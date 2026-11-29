@@ -85,9 +85,19 @@ func TestDerivedRelationsAreNeitherGrantableNorStructural(t *testing.T) {
 	assert.False(t, authorization.RelationCanView.Structural())
 }
 
-func TestZeroValueRelationIsInvalidAndNeitherGrantableNorStructural(t *testing.T) {
+// A struct literal must never pass for a checked relation.
+func TestZeroValueRelationIsInvalid(t *testing.T) {
 	assert.False(t, authorization.Relation{}.Valid())
+}
+
+func TestZeroValueRelationIsNotGrantable(t *testing.T) {
 	assert.False(t, authorization.Relation{}.Grantable())
+}
+
+func TestZeroValueRelationIsNotStructural(t *testing.T) {
 	assert.False(t, authorization.Relation{}.Structural())
+}
+
+func TestZeroValueRelationRendersEmpty(t *testing.T) {
 	assert.Empty(t, authorization.Relation{}.String())
 }

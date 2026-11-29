@@ -99,18 +99,18 @@ func TestSubjectFromOIDCSubRendersUserColonSub(t *testing.T) {
 func TestSubjectFromOIDCSubKeepsPunctuationRealProvidersUse(t *testing.T) {
 	// Auth0 subs carry "|", email-style subs carry "@" and ".": none of them
 	// changes a tuple's meaning, so refusing them would lock real users out.
-	cases := map[string]string{
-		"auth0 connection prefix": "auth0|5f7c8ec7c33c6c004bbafe82",
-		"email address":           "alice@example.com",
-		"keycloak uuid":           "f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
-		"non-ASCII letters":       "ключ",
+	cases := map[string]struct{ sub, want string }{
+		"auth0 connection prefix": {"auth0|5f7c8ec7c33c6c004bbafe82", "user:auth0|5f7c8ec7c33c6c004bbafe82"},
+		"email address":           {"alice@example.com", "user:alice@example.com"},
+		"keycloak uuid":           {"f81d4fae-7dec-11d0-a765-00a0c91e6bf6", "user:f81d4fae-7dec-11d0-a765-00a0c91e6bf6"},
+		"non-ASCII letters":       {"ключ", "user:ключ"},
 	}
-	for name, sub := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			subject, err := authorization.SubjectFromOIDCSub(sub)
+			subject, err := authorization.SubjectFromOIDCSub(tc.sub)
 
 			require.NoError(t, err)
-			assert.Equal(t, "user:"+sub, subject.String())
+			assert.Equal(t, tc.want, subject.String())
 		})
 	}
 }
@@ -139,11 +139,21 @@ func TestObjectFromIDCountsTheLimitInCharactersNotBytes(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestZeroValueIdentifiersAreInvalidAndRenderEmpty(t *testing.T) {
-	// A struct literal must never pass for a validated identifier.
+// A struct literal must never pass for a validated identifier.
+func TestZeroValueObjectIsInvalid(t *testing.T) {
 	assert.False(t, authorization.Object{}.Valid())
+}
+
+func TestZeroValueSubjectIsInvalid(t *testing.T) {
 	assert.False(t, authorization.Subject{}.Valid())
+}
+
+func TestZeroValueObjectRendersEmpty(t *testing.T) {
+	// Not ":" -- an empty string is what OpenFGA refuses outright.
 	assert.Empty(t, authorization.Object{}.String())
+}
+
+func TestZeroValueSubjectRendersEmpty(t *testing.T) {
 	assert.Empty(t, authorization.Subject{}.String())
 }
 
@@ -155,17 +165,27 @@ func TestPlatformSingletonIsPlatformOpenplanInBothSlots(t *testing.T) {
 	assert.True(t, authorization.PlatformSubject.Valid())
 }
 
-func TestNewGrantBuildsADirectRoleAssignment(t *testing.T) {
-	alice, stack := subject(t, "alice"), stackObject(t, "abc")
-
-	grant, err := authorization.NewGrant(alice, stack, authorization.RelationOwner)
+func TestNewGrantAcceptsARoleOnAStack(t *testing.T) {
+	grant, err := authorization.NewGrant(subject(t, "alice"), stackObject(t, "abc"), authorization.RelationOwner)
 
 	require.NoError(t, err)
-	assert.Equal(t, "user:alice", grant.Subject().String())
-	assert.Equal(t, "stack:abc", grant.Object().String())
-	assert.Equal(t, authorization.RelationOwner, grant.Relation())
-	assert.False(t, grant.Structural())
 	assert.True(t, grant.Valid())
+}
+
+func TestNewGrantKeepsTheTupleItWasGiven(t *testing.T) {
+	grant, err := authorization.NewGrant(subject(t, "alice"), stackObject(t, "abc"), authorization.RelationOwner)
+	require.NoError(t, err)
+
+	assert.Equal(t, "user:alice owner stack:abc", render([]authorization.Grant{grant})[0])
+}
+
+func TestNewGrantIsNotStructural(t *testing.T) {
+	// A reader skips structural grants, so a role marked structural would
+	// vanish from the who-has-access list.
+	grant, err := authorization.NewGrant(subject(t, "alice"), stackObject(t, "abc"), authorization.RelationOwner)
+	require.NoError(t, err)
+
+	assert.False(t, grant.Structural())
 }
 
 func TestNewGrantRefusesTheStructuralParentEdge(t *testing.T) {
@@ -215,15 +235,25 @@ func TestZeroValueGrantIsInvalid(t *testing.T) {
 	assert.False(t, authorization.Grant{}.Valid())
 }
 
-func TestNewStructuralRelationshipBuildsThePlatformParentEdge(t *testing.T) {
+func TestNewStructuralRelationshipAcceptsThePlatformParentEdge(t *testing.T) {
 	grant, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, stackObject(t, "abc"), authorization.RelationParent)
 
 	require.NoError(t, err)
-	assert.Equal(t, "platform:openplan", grant.Subject().String())
-	assert.Equal(t, "stack:abc", grant.Object().String())
-	assert.Equal(t, authorization.RelationParent, grant.Relation())
-	assert.True(t, grant.Structural())
 	assert.True(t, grant.Valid())
+}
+
+func TestNewStructuralRelationshipKeepsTheTupleItWasGiven(t *testing.T) {
+	grant, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, stackObject(t, "abc"), authorization.RelationParent)
+	require.NoError(t, err)
+
+	assert.Equal(t, "platform:openplan parent stack:abc", render([]authorization.Grant{grant})[0])
+}
+
+func TestNewStructuralRelationshipIsStructural(t *testing.T) {
+	grant, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, stackObject(t, "abc"), authorization.RelationParent)
+	require.NoError(t, err)
+
+	assert.True(t, grant.Structural())
 }
 
 func TestNewStructuralRelationshipRefusesAGrantableRelation(t *testing.T) {

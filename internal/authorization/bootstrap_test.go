@@ -77,14 +77,96 @@ func TestNewAdoptsAnExistingStoreAndWritesANewModelVersionWhenNoneMatches(t *tes
 	assert.Equal(t, 2, countModels(t, datastore, existingStoreID))
 }
 
+// The stored model is compared with the repository's on every start, and a
+// false "different" does not fail: it writes a new model version and moves the
+// process off the one existing tuples were written against. Each test below
+// plants a stored model that differs from the repository's only in form and
+// asserts it is adopted, or differs in meaning and asserts it is not.
+
+func TestNewAdoptsAStoredCopyOfTheRepositoryModelDespiteItsID(t *testing.T) {
+	// The planted copy carries a server-minted id; the repository model has none.
+	datastore := plantModel(t, repositoryModel(t))
+
+	auth := start(t, datastore, "openplan")
+
+	assert.Equal(t, existingModelID, auth.ModelID())
+	assert.Equal(t, 1, countModels(t, datastore, existingStoreID))
+}
+
+func TestNewAdoptsAStoredModelWithItsTypesInAnotherOrder(t *testing.T) {
+	model := repositoryModel(t)
+	types := model.GetTypeDefinitions()
+	types[0], types[len(types)-1] = types[len(types)-1], types[0]
+	datastore := plantModel(t, model)
+
+	auth := start(t, datastore, "openplan")
+
+	assert.Equal(t, existingModelID, auth.ModelID())
+	assert.Equal(t, 1, countModels(t, datastore, existingStoreID))
+}
+
+func TestNewAdoptsAStoredModelCarryingEmptyMetadata(t *testing.T) {
+	// An encoder that materializes the field stores "metadata":{} on a type
+	// with no relations, where the DSL transform leaves it unset.
+	model := repositoryModel(t)
+	typeDefinition(t, model, "user").Metadata = &openfgav1.Metadata{}
+	datastore := plantModel(t, model)
+
+	auth := start(t, datastore, "openplan")
+
+	assert.Equal(t, existingModelID, auth.ModelID())
+	assert.Equal(t, 1, countModels(t, datastore, existingStoreID))
+}
+
+func TestNewAdoptsAStoredModelWithoutEmptyMetadataEntries(t *testing.T) {
+	// A derived relation's metadata entry names no assignable types, so a
+	// stored model that omits it says the same thing.
+	model := repositoryModel(t)
+	delete(typeDefinition(t, model, "stack").GetMetadata().GetRelations(), "can_view")
+	datastore := plantModel(t, model)
+
+	auth := start(t, datastore, "openplan")
+
+	assert.Equal(t, existingModelID, auth.ModelID())
+	assert.Equal(t, 1, countModels(t, datastore, existingStoreID))
+}
+
+func TestNewWritesANewModelVersionWhenTheStoredRewriteDiffers(t *testing.T) {
+	// can_view on stack reduced to direct assignment: a real change in who
+	// may view, so the stored model must not be adopted.
+	model := repositoryModel(t)
+	typeDefinition(t, model, "stack").GetRelations()["can_view"] = &openfgav1.Userset{
+		Userset: &openfgav1.Userset_This{This: &openfgav1.DirectUserset{}},
+	}
+	datastore := plantModel(t, model)
+
+	auth := start(t, datastore, "openplan")
+
+	assert.NotEqual(t, existingModelID, auth.ModelID())
+	assert.Equal(t, 2, countModels(t, datastore, existingStoreID))
+}
+
+func TestNewWritesANewModelVersionWhenTheStoredAssignableTypesDiffer(t *testing.T) {
+	// owner: [user:*] would let everyone own; [user] is what the repository says.
+	model := repositoryModel(t)
+	typeDefinition(t, model, "stack").GetMetadata().GetRelations()["owner"].DirectlyRelatedUserTypes = []*openfgav1.RelationReference{{
+		Type:               "user",
+		RelationOrWildcard: &openfgav1.RelationReference_Wildcard{Wildcard: &openfgav1.Wildcard{}},
+	}}
+	datastore := plantModel(t, model)
+
+	auth := start(t, datastore, "openplan")
+
+	assert.NotEqual(t, existingModelID, auth.ModelID())
+	assert.Equal(t, 2, countModels(t, datastore, existingStoreID))
+}
+
 func TestNewFindsItsStorePastTheFirstPageOfStores(t *testing.T) {
 	// Stores list 100 to a page, oldest id first; 100 older stores push
 	// ours onto page two. Missing it would create a second "openplan" store
 	// and split every tuple between them.
 	datastore := memory.New()
-	for index := range 100 {
-		createStore(t, datastore, fmt.Sprintf("01J0%022d", index), fmt.Sprintf("decoy-%d", index))
-	}
+	createDecoyStores(t, datastore, 100)
 	createStore(t, datastore, "01JZZZZZZZZZZZZZZZZZZZZZZZ", "openplan")
 
 	auth := start(t, datastore, "openplan")
@@ -149,6 +231,48 @@ func createStore(t *testing.T, datastore storage.OpenFGADatastore, id, name stri
 	t.Helper()
 	_, err := datastore.CreateStore(context.Background(), &openfgav1.Store{Id: id, Name: name})
 	require.NoError(t, err)
+}
+
+// repositoryModel is the model bootstrap writes, read back from a scratch
+// datastore: the public way to get the repository's model as OpenFGA stores it.
+func repositoryModel(t *testing.T) *openfgav1.AuthorizationModel {
+	t.Helper()
+	scratch := memory.New()
+	auth := start(t, scratch, "openplan")
+	model, err := scratch.ReadAuthorizationModel(context.Background(), auth.StoreID(), auth.ModelID())
+	require.NoError(t, err)
+	return model
+}
+
+// plantModel returns a datastore holding an "openplan" store whose only model
+// is model, stored as existingModelID -- what a previous run left behind.
+func plantModel(t *testing.T, model *openfgav1.AuthorizationModel) storage.OpenFGADatastore {
+	t.Helper()
+	datastore := memory.New()
+	createStore(t, datastore, existingStoreID, "openplan")
+	model.Id = existingModelID
+	require.NoError(t, datastore.WriteAuthorizationModel(context.Background(), existingStoreID, model))
+	return datastore
+}
+
+func typeDefinition(t *testing.T, model *openfgav1.AuthorizationModel, name string) *openfgav1.TypeDefinition {
+	t.Helper()
+	for _, definition := range model.GetTypeDefinitions() {
+		if definition.GetType() == name {
+			return definition
+		}
+	}
+	t.Fatalf("model has no type %q", name)
+	return nil
+}
+
+// createDecoyStores creates count stores with other names, all with ids that
+// sort before any "01JA…" id.
+func createDecoyStores(t *testing.T, datastore storage.OpenFGADatastore, count int) {
+	t.Helper()
+	for index := range count {
+		createStore(t, datastore, fmt.Sprintf("01J0%022d", index), fmt.Sprintf("decoy-%d", index))
+	}
 }
 
 // copyModel stores the model at modelID again, under newID, in the same store.

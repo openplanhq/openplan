@@ -3,6 +3,7 @@ package authorization_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/openfga/openfga/pkg/storage"
@@ -78,6 +79,111 @@ func TestCanRefusesAZeroRelationAsInvalidInput(t *testing.T) {
 	_, err := auth.Can(ctx, "alice", authorization.Relation{}, stackObject(t, "one"))
 
 	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+// OpenFGA failing to answer must surface as an error and never as a decision:
+// a swallowed failure reads as "denied" at best and, for a mutation, as a
+// change that happened when it did not.
+
+func TestCanReturnsAnErrorWhenOpenFGARejectsTheQuestion(t *testing.T) {
+	// "nonsense" is well-formed, so it passes NewRelation, but the stack type
+	// does not declare it: OpenFGA answers with an error, not with false.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+
+	allowed, err := auth.Can(ctx, "alice", relation(t, "nonsense"), stackObject(t, "one"))
+
+	require.ErrorContains(t, err, "stack#nonsense")
+	assert.False(t, allowed)
+}
+
+func TestCanReturnsAnErrorWhenTheContextIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	cancel()
+
+	allowed, err := auth.Can(ctx, "alice", authorization.RelationCanView, stackObject(t, "one"))
+
+	require.Error(t, err)
+	assert.False(t, allowed)
+}
+
+func TestCanAllReturnsAnErrorWhenOneCheckCannotBeAnswered(t *testing.T) {
+	// BatchCheck reports the bad question as a per-item error while answering
+	// the others; ignoring it would read as a denial.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	checks := []authorization.Check{
+		{Relation: authorization.RelationCanView, Object: stackObject(t, "one")},
+		{Relation: relation(t, "nonsense"), Object: stackObject(t, "one")},
+	}
+
+	answers, err := auth.CanAll(ctx, "alice", checks)
+
+	require.ErrorContains(t, err, "stack#nonsense")
+	assert.Nil(t, answers)
+}
+
+func TestCanAllReturnsAnErrorWhenOpenFGARejectsTheWholeBatch(t *testing.T) {
+	// OpenFGA caps relation names at 50 characters and validates the request
+	// before answering any of it, so a 51-character name -- well-formed to
+	// NewRelation -- fails the whole BatchCheck rather than one item.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	checks := []authorization.Check{
+		{Relation: authorization.RelationCanView, Object: stackObject(t, "one")},
+		{Relation: relation(t, strings.Repeat("r", 51)), Object: stackObject(t, "one")},
+	}
+
+	answers, err := auth.CanAll(ctx, "alice", checks)
+
+	require.ErrorContains(t, err, "batch check:")
+	assert.Nil(t, answers)
+}
+
+func TestCanAllReturnsAnErrorWhenTheContextIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	cancel()
+
+	answers, err := auth.CanAll(ctx, "alice", []authorization.Check{{Relation: authorization.RelationCanView, Object: stackObject(t, "one")}})
+
+	require.Error(t, err)
+	assert.Nil(t, answers)
+}
+
+func TestGrantReturnsAnErrorWhenOpenFGARefusesTheWriteAndWritesNothing(t *testing.T) {
+	// alice's grant is already stored, so OpenFGA refuses the whole write;
+	// bob's grant beside it must not land on its own.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+
+	err := auth.Grant(ctx,
+		newGrant(t, "alice", "one", authorization.RelationOwner),
+		newGrant(t, "bob", "one", authorization.RelationViewer))
+
+	require.Error(t, err)
+	assert.Equal(t, []string{"user:alice owner stack:one"}, listGrants(t, auth, "one"))
+}
+
+func TestRevokeReturnsAnErrorWhenOpenFGARefusesTheDeleteAndRemovesNothing(t *testing.T) {
+	// bob holds nothing, so OpenFGA refuses the whole delete; alice's grant
+	// beside it must survive.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+
+	err := auth.Revoke(ctx,
+		newGrant(t, "alice", "one", authorization.RelationOwner),
+		newGrant(t, "bob", "one", authorization.RelationViewer))
+
+	require.Error(t, err)
+	assert.Equal(t, []string{"user:alice owner stack:one"}, listGrants(t, auth, "one"))
 }
 
 func TestCanAllWithNoChecksAnswersNothing(t *testing.T) {
@@ -163,9 +269,7 @@ func TestListGrantsReadsEveryPage(t *testing.T) {
 	// One page holds 100 tuples, so 101 grants forces a continuation token.
 	ctx := context.Background()
 	auth, _ := newAuthorization(t)
-	for index := range 101 {
-		grant(t, auth, fmt.Sprintf("user-%03d", index), "one", authorization.RelationViewer)
-	}
+	grantViewers(t, auth, "one", 101)
 
 	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
 
@@ -188,7 +292,7 @@ func TestListGrantsFailsWhenTheStoreHoldsATupleOpenFGAWouldNeverWrite(t *testing
 
 	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
 
-	require.Error(t, err)
+	require.ErrorContains(t, err, "tuple is malformed")
 	assert.Nil(t, grants)
 }
 
@@ -211,6 +315,32 @@ func TestGrantWritesEveryGrantInOneCall(t *testing.T) {
 	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"user:alice owner stack:one", "user:bob viewer stack:one"}, render(grants))
+}
+
+func TestGrantAcceptsOneRoleOnTwoStacksInOneCall(t *testing.T) {
+	// Same subject and relation, different objects: not duplicates.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+
+	err := auth.Grant(ctx,
+		newGrant(t, "alice", "one", authorization.RelationOwner),
+		newGrant(t, "alice", "two", authorization.RelationOwner))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user:alice owner stack:two"}, listGrants(t, auth, "two"))
+}
+
+func TestGrantAcceptsTwoRolesOnOneStackInOneCall(t *testing.T) {
+	// Same subject and object, different relations: not duplicates.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+
+	err := auth.Grant(ctx,
+		newGrant(t, "alice", "one", authorization.RelationOwner),
+		newGrant(t, "alice", "one", authorization.RelationViewer))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user:alice owner stack:one", "user:alice viewer stack:one"}, listGrants(t, auth, "one"))
 }
 
 func TestGrantRefusesAnEmptyMutation(t *testing.T) {
@@ -289,6 +419,28 @@ func newGrant(t *testing.T, sub, stackID string, relation authorization.Relation
 func grant(t *testing.T, auth *authorization.Authorization, sub, stackID string, relation authorization.Relation) {
 	t.Helper()
 	require.NoError(t, auth.Grant(context.Background(), newGrant(t, sub, stackID, relation)))
+}
+
+// grantViewers makes count users, user-000 upward, viewers of stackID.
+func grantViewers(t *testing.T, auth *authorization.Authorization, stackID string, count int) {
+	t.Helper()
+	for index := range count {
+		grant(t, auth, fmt.Sprintf("user-%03d", index), stackID, authorization.RelationViewer)
+	}
+}
+
+func listGrants(t *testing.T, auth *authorization.Authorization, stackID string) []string {
+	t.Helper()
+	grants, err := auth.ListGrants(context.Background(), stackObject(t, stackID))
+	require.NoError(t, err)
+	return render(grants)
+}
+
+func relation(t *testing.T, name string) authorization.Relation {
+	t.Helper()
+	relation, err := authorization.NewRelation(name)
+	require.NoError(t, err)
+	return relation
 }
 
 // alternatingViewOperateChecks builds count checks on object alternating

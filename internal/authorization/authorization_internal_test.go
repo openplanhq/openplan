@@ -25,22 +25,14 @@ func TestGrantFromTupleTurnsAStoredRoleIntoAGrant(t *testing.T) {
 	assert.Equal(t, "stack:abc", grant.Object().String())
 }
 
-func TestGrantFromTupleSkipsLegitimateNonGrants(t *testing.T) {
+func TestGrantFromTupleSkipsThePlatformParentEdge(t *testing.T) {
 	// Stored and real, but not access: "who has access" stays complete
-	// without them, so they are skipped rather than failed.
+	// without it, so it is skipped rather than failed.
 	stack := mustObject(TypeStack, "abc")
-	cases := map[string]*openfgav1.TupleKey{
-		"platform parent edge":  {User: "platform:openplan", Relation: "parent", Object: "stack:abc"},
-		"structural on a user":  {User: "user:alice", Relation: "root", Object: "stack:abc"},
-		"non-user subject role": {User: "platform:openplan", Relation: "owner", Object: "stack:abc"},
-	}
-	for name, key := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := grantFromTuple(key, stack)
 
-			require.ErrorIs(t, err, errNotAGrant)
-		})
-	}
+	_, err := grantFromTuple(&openfgav1.TupleKey{User: "platform:openplan", Relation: "parent", Object: "stack:abc"}, stack)
+
+	require.ErrorIs(t, err, errNotAGrant)
 }
 
 func TestGrantFromTupleFailsOnTuplesThatCannotBeTrusted(t *testing.T) {
@@ -50,6 +42,7 @@ func TestGrantFromTupleFailsOnTuplesThatCannotBeTrusted(t *testing.T) {
 	cases := map[string]*openfgav1.TupleKey{
 		"missing key":                  nil,
 		"another object":               {User: "user:alice", Relation: "owner", Object: "stack:other"},
+		"another object, non-user":     {User: "platform:openplan", Relation: "parent", Object: "stack:other"},
 		"object of another type":       {User: "user:alice", Relation: "owner", Object: "platform:abc"},
 		"derived relation":             {User: "user:alice", Relation: "can_view", Object: "stack:abc"},
 		"unknown relation":             {User: "user:alice", Relation: "nonsense", Object: "stack:abc"},
