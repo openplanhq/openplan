@@ -1,0 +1,351 @@
+package activities
+
+// Internal: SyncTemplate clones with git, and the one seam for the clone is
+// the git runner's executor, which only this package can set. The fake below
+// stands in for the git subprocess alone; everything after it (os.Root, the
+// HCL parser, the messages) is the real code.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/githubapp"
+	"github.com/vishu42/openplan/internal/runner"
+)
+
+// fakeGit is the git subprocess: clone lays out files and links in its
+// destination, or fails as git does, naming that destination.
+type fakeGit struct {
+	files map[string]string // path in the clone -> content
+	links map[string]string // path in the clone -> symlink target
+	// head is what git log prints for the clone's HEAD: its SHA, a newline,
+	// its subject. Empty means headLog.
+	head     string
+	cloneErr error
+	clones   int
+}
+
+const headSHA = "0123456789abcdef0123456789abcdef01234567"
+
+var headLog = headSHA + "\nAdd the VPC module\n"
+
+func (g *fakeGit) Run(_ context.Context, _ string, _ []string, stdout, stderr io.Writer, _ string, args ...string) error {
+	if args[0] != "clone" {
+		// git -C <repo> log -1 --format=%H%n%s
+		head := g.head
+		if head == "" {
+			head = headLog
+		}
+		_, err := fmt.Fprint(stdout, head)
+		return err
+	}
+	g.clones++
+	dest := args[len(args)-1]
+	if g.cloneErr != nil {
+		_, _ = fmt.Fprintf(stderr, "fatal: could not create work tree dir '%s': Permission denied\n", dest)
+		return g.cloneErr
+	}
+	for name, content := range g.files {
+		path := filepath.Join(dest, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	for name, target := range g.links {
+		path := filepath.Join(dest, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := os.Symlink(target, path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncStore records what a sync read, or fails with err.
+type syncStore struct {
+	revisions []domain.TemplateRevision
+	variables [][]domain.TemplateVariable
+	err       error
+}
+
+func (*syncStore) RecordTemplateSyncStatus(context.Context, domain.TemplateSyncStatusActivityInput) error {
+	return nil
+}
+
+func (*syncStore) RecordTemplateSyncStep(context.Context, domain.TemplateSyncStepActivityInput) error {
+	return nil
+}
+
+func (s *syncStore) RecordSyncedTemplateRevision(_ context.Context, _ domain.TemplateSyncID, revision domain.TemplateRevision, variables []domain.TemplateVariable) (domain.TemplateRevision, error) {
+	if s.err != nil {
+		return domain.TemplateRevision{}, s.err
+	}
+	s.revisions = append(s.revisions, revision)
+	s.variables = append(s.variables, variables)
+	revision.ID = "revision-1"
+	return revision, nil
+}
+
+// tokenSource answers every lookup with err.
+type tokenSource struct{ err error }
+
+func (s tokenSource) Token(context.Context, string, string) (string, error) { return "", s.err }
+
+type syncFixture struct {
+	git      *fakeGit
+	store    *syncStore
+	tempRoot string
+	tokens   GitHubTokenSource
+}
+
+func newSyncFixture(t *testing.T, git *fakeGit) *syncFixture {
+	t.Helper()
+	return &syncFixture{git: git, store: &syncStore{}, tempRoot: t.TempDir()}
+}
+
+var syncInput = domain.TemplateSyncActivityInput{
+	SyncID: "sync-1", TenantID: "tenant-1", TemplateID: "template-1",
+	RepoOwner: "acme", RepoName: "infra", SourceRef: "main", RootPath: "modules/vpc",
+}
+
+func (f *syncFixture) sync(input domain.TemplateSyncActivityInput) (domain.TemplateSyncActivityOutput, error) {
+	activities := NewTemplateSyncActivities(f.store, WithTemplateSyncTokenSource(f.tokens))
+	activities.git = runner.NewLocalGitRunnerWithExecutor(f.git)
+	activities.tempRoot = f.tempRoot
+	return activities.SyncTemplate(context.Background(), input)
+}
+
+func TestSyncTemplateCompletesWithTheRevisionTheStoreRecorded(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncActivityOutput{
+		Status: domain.TemplateSyncStateCompleted, Recorded: true, TemplateRevisionID: "revision-1",
+		ResolvedCommitSHA: headSHA,
+	}, output)
+}
+
+// Name falls back to the root's last segment without a template.yaml.
+func TestSyncTemplateRecordsTheRevisionItWasAskedToSync(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateRevision{{
+		TenantID: "tenant-1", TemplateID: "template-1", RepoOwner: "acme", RepoName: "infra", SourceRef: "main",
+		ResolvedCommitSHA: headSHA, CommitSubject: "Add the VPC module", RootPath: "modules/vpc",
+		Name: "vpc", Status: domain.TemplateRevisionActive,
+	}}, f.store.revisions)
+}
+
+// The subject is the template author's text: a bidi override (U+202E) would
+// reverse how the SHA beside it reads, a NUL or invalid UTF-8 would fail the
+// insert, and a newline would break the line it is shown on.
+func TestSyncTemplateRecordsTheCommitSubjectAsOneCleanLine(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{
+		files: map[string]string{"modules/vpc/main.tf": ``},
+		head:  headSHA + "\nAdd \u202ethe\tVPC\x00module \xff\n",
+	})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.revisions, 1)
+	assert.Equal(t, "Add the VPC module \ufffd", f.store.revisions[0].CommitSubject)
+}
+
+func TestSyncTemplateOfACloneWithNoCommitIsInvalid(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, head: "\nAdd the VPC module\n"})
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncActivityOutput{Status: domain.TemplateSyncStateInvalid, ErrorSummary: "resolve repository head: empty commit sha"}, output)
+	assert.Empty(t, f.store.revisions)
+}
+
+func TestSyncTemplateRecordsTheRootsVariablesSortedByName(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/variables.tf": `
+variable "name" {
+  default   = "vpc"
+  sensitive = true
+  validation {
+    condition     = length(var.name) > 0
+    error_message = "name is required"
+  }
+}
+variable "cidr" {
+  type        = string
+  description = "The VPC's range"
+}`,
+		// Outside the root: not this template's.
+		"modules/other.tf": `variable "unrelated" {}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "cidr", TypeExpression: "string", Description: "The VPC's range", Required: true},
+		{Name: "name", HasDefault: true, Sensitive: true, HasValidation: true},
+	}, f.store.variables[0])
+}
+
+func TestSyncTemplateReadsNameDescriptionAndTagsFromTemplateYAML(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf": ``,
+		"modules/vpc/template.yaml": "name: '  Network  '\ndescription: ' A VPC. '\n" +
+			"tags: [' net', aws, net, '']\n",
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.revisions, 1)
+	revision := f.store.revisions[0]
+	assert.Equal(t, "Network", revision.Name)
+	assert.Equal(t, "A VPC.", revision.Description)
+	assert.Equal(t, []string{"net", "aws"}, revision.Tags)
+}
+
+// The template is untrusted: a root committed as a symlink is refused rather
+// than followed, even to a directory inside the clone.
+func TestSyncTemplateRefusesARootCommittedAsASymlink(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{
+		files: map[string]string{"real/main.tf": `variable "x" {}`},
+		links: map[string]string{"modules/vpc": "../real"},
+	})
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
+	assert.Contains(t, output.ErrorSummary, "is a symbolic link")
+	assert.Empty(t, f.store.revisions)
+}
+
+// A .tf file linked to a file on the api host must fail to read, or the host
+// file's contents would reach the sync's error summary or its variables.
+func TestSyncTemplateCannotReadAFileLinkedOutsideTheClone(t *testing.T) {
+	host := filepath.Join(t.TempDir(), "host.tf")
+	require.NoError(t, os.WriteFile(host, []byte(`variable "from_the_host" {}`), 0o600))
+	f := newSyncFixture(t, &fakeGit{links: map[string]string{"modules/vpc/main.tf": host}})
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
+	assert.NotContains(t, output.ErrorSummary, "from_the_host")
+	assert.Empty(t, f.store.revisions)
+}
+
+// The same for template.yaml, whose name and description are shown to users.
+func TestSyncTemplateCannotReadATemplateYAMLLinkedOutsideTheClone(t *testing.T) {
+	host := filepath.Join(t.TempDir(), "template.yaml")
+	require.NoError(t, os.WriteFile(host, []byte("name: from_the_host\n"), 0o600))
+	f := newSyncFixture(t, &fakeGit{
+		files: map[string]string{"modules/vpc/main.tf": ``},
+		links: map[string]string{"modules/vpc/template.yaml": host},
+	})
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
+	assert.NotContains(t, output.ErrorSummary, "from_the_host")
+	assert.Empty(t, f.store.revisions)
+}
+
+func TestSyncTemplateRefusesAVariableDeclaredTwice(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/a.tf": `variable "region" {}`,
+		"modules/vpc/b.tf": `variable "region" {}`,
+	}})
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
+	assert.Contains(t, output.ErrorSummary, `duplicate variable "region"`)
+	assert.Empty(t, f.store.revisions)
+}
+
+func TestSyncTemplateWithoutATemplateIsInvalidAndClonesNothing(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{})
+	input := syncInput
+	input.TemplateID = ""
+
+	output, err := f.sync(input)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
+	assert.Zero(t, f.git.clones)
+}
+
+// Retrying can only fail the same way, so a deleted template is an outcome.
+func TestSyncTemplateOfADeletedTemplateIsInvalid(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
+	f.store.err = fmt.Errorf("template-1: %w", os.ErrNotExist)
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncActivityOutput{Status: domain.TemplateSyncStateInvalid, ErrorSummary: "template was deleted"}, output)
+}
+
+// Both the summary and the error are shown to the user; the server's temp
+// directory is no business of theirs.
+func TestSyncTemplateMessagesNeverCarryTheServersTempPath(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Contains(t, output.ErrorSummary, "could not create work tree dir '.'")
+	assert.NotContains(t, output.ErrorSummary, f.tempRoot)
+}
+
+// A clone that failed while the token lookup was failing too is
+// infrastructure: returned as an error, it spends one of Temporal's retries
+// instead of ending the sync.
+func TestSyncTemplateReturnsAnErrorWhenTheCloneFailsDuringATokenOutage(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
+	f.tokens = tokenSource{err: errors.New("github: 503 Service Unavailable")}
+
+	_, err := f.sync(syncInput)
+
+	require.ErrorContains(t, err, "likely transient, retry")
+	assert.NotContains(t, err.Error(), f.tempRoot)
+}
+
+// An uninstalled App is a standing condition no retry changes, so the sync
+// ends, telling the user who can fix it.
+func TestSyncTemplateIsInvalidWhenTheCloneFailsWithoutTheAppInstalled(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
+	f.tokens = tokenSource{err: githubapp.ErrAppNotInstalled}
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
+	assert.Contains(t, output.ErrorSummary, "ask an organization admin to install the App")
+}

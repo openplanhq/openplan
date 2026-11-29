@@ -1,0 +1,263 @@
+package activities_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/temporal"
+
+	"github.com/vishu42/openplan/internal/activities"
+	"github.com/vishu42/openplan/internal/artifacts"
+	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/runseal"
+)
+
+// terraformRun is one run on one executor whose Terraform commands print and
+// return what the test scripts.
+type terraformRun struct {
+	t        *testing.T
+	sandbox  *bodiesSandbox
+	executor *activities.TemplateRunActivities
+	prepared domain.PrepareWorkspaceActivityOutput
+	sealed   []byte
+	store    artifacts.PlanChangesStore
+}
+
+// newTerraformRun prepares a run whose commands get credentials, sealed to
+// the run's key as the control plane seals them.
+func newTerraformRun(t *testing.T, credentials domain.RunCredentials) *terraformRun {
+	t.Helper()
+	store := artifactStore(t)
+	sandbox := newBodiesSandbox()
+	executor := newExecutor(t, sandbox, store)
+	prepared := prepareRun(t, executor, run)
+	sealed, err := runseal.Seal(prepared.PublicKey, credentials)
+	require.NoError(t, err)
+	return &terraformRun{
+		t: t, sandbox: sandbox, executor: executor, prepared: prepared, sealed: sealed,
+		store: artifacts.NewPlanChangesStore(artifacts.NewFilesystemStore(store.FilesystemRoot)),
+	}
+}
+
+// plan runs a plan command as plan-1, its sandbox running script on the
+// request the body would get.
+func (r *terraformRun) plan(script func(request terraformRequest, output io.Writer) (json.RawMessage, error)) error {
+	r.sandbox.terraform = script
+	_, err := r.executor.RunTerraform(context.Background(), domain.RunTerraformActivityInput{
+		TenantID: tenant, RunID: run, TerraformPath: r.prepared.WorkspacePath,
+		Command: domain.TerraformCommandPlan, LogName: "plan-1", SealedEnvironment: r.sealed,
+	})
+	return err
+}
+
+// log is what plan-1 spooled: the run's logs/ sits beside its workspace.
+func (r *terraformRun) log() string {
+	r.t.Helper()
+	content, err := os.ReadFile(filepath.Join(filepath.Dir(r.prepared.WorkspacePath), "logs", "plan-1.log"))
+	require.NoError(r.t, err)
+	return string(content)
+}
+
+// prints is a command that prints text and ends with result and err.
+func prints(text string, result string, err error) func(terraformRequest, io.Writer) (json.RawMessage, error) {
+	return func(_ terraformRequest, output io.Writer) (json.RawMessage, error) {
+		if _, writeErr := io.WriteString(output, text); writeErr != nil {
+			return nil, writeErr
+		}
+		return json.RawMessage(result), err
+	}
+}
+
+// fails is a command that prints text and exits 1.
+func fails(text string) func(terraformRequest, io.Writer) (json.RawMessage, error) {
+	return prints(text, ``, errors.New("exit status 1"))
+}
+
+// commandMessage is the message a failed command's error carries for the
+// run to lead with (issue 522).
+func commandMessage(t *testing.T, err error) string {
+	t.Helper()
+	var applicationErr *temporal.ApplicationError
+	require.ErrorAs(t, err, &applicationErr)
+	require.Equal(t, domain.TerraformCommandFailedErrorType, applicationErr.Type())
+	var failure domain.TerraformCommandFailure
+	require.NoError(t, applicationErr.Details(&failure))
+	return failure.Message
+}
+
+var awsCredentials = domain.RunCredentials{
+	Environment: map[string]string{"AWS_REGION": "eu-west-1", "AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example"},
+	Plain:       []string{"AWS_REGION"},
+}
+
+func TestRunTerraformGivesTheCommandTheRunsCredentials(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	var environment map[string]string
+
+	err := r.plan(func(request terraformRequest, _ io.Writer) (json.RawMessage, error) {
+		environment = request.Environment
+		return json.RawMessage(`{}`), nil
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"AWS_REGION": "eu-west-1", "AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example"}, environment)
+}
+
+// Run-log redaction (credentials, top tier): the spool is the log that is
+// uploaded and published live, so what it holds is what anyone sees.
+
+func TestRunTerraformRedactsEverySensitiveValueFromTheLog(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{
+		"AWS_ACCESS_KEY_ID":     "AKIAEXAMPLE",
+		"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example",
+	}})
+
+	err := r.plan(prints("id AKIAEXAMPLE secret wJalrXUtnFEMI-example again AKIAEXAMPLE\n", `{}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, "id ****** secret ****** again ******\n", r.log())
+}
+
+func TestRunTerraformKeepsValuesWhoseNameIsMarkedPlainInTheLog(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(prints("region eu-west-1, key wJalrXUtnFEMI-example\n", `{}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, "region eu-west-1, key ******\n", r.log())
+}
+
+// Replacing a shorter value before one that contains it leaves the rest of
+// the longer secret in the log. Four nested values: a shortest-first order
+// fails every time, and an unsorted one passes only in the 1 of 24 map
+// orders that happen to be longest first.
+func TestRunTerraformRedactsAValueContainingAnotherWhole(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{
+		"TOKEN": "s3cr3t", "TOKEN_A": "s3cr3t-a", "TOKEN_AB": "s3cr3t-ab", "TOKEN_ABC": "s3cr3t-abc",
+	}})
+
+	err := r.plan(prints("s3cr3t-abc s3cr3t-ab s3cr3t-a s3cr3t\n", `{}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, "****** ****** ****** ******\n", r.log())
+}
+
+// An empty value matches between every byte: replacing it would bury the
+// whole log in asterisks.
+func TestRunTerraformSkipsEmptyValuesWhenRedacting(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{"AWS_SESSION_TOKEN": ""}})
+
+	err := r.plan(prints("plan ok\n", `{}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, "plan ok\n", r.log())
+}
+
+// A failed command's own error: the first block it printed, read back from
+// the spool, so it is redacted like the log is.
+
+func TestRunTerraformFailsWithTheCommandsFirstErrorRedacted(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Planning...\n" +
+		"Error: invalid credentials\n\n  key wJalrXUtnFEMI-example was rejected\n\n" +
+		"Warning: deprecated argument\n"))
+
+	assert.Equal(t, "Error: invalid credentials\n\n  key ****** was rejected", commandMessage(t, err))
+}
+
+func TestRunTerraformFailureMessageEndsAtTheNextError(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: Unsupported argument\n\n  on main.tf line 3:\n\n" +
+		"Error: Missing required argument\n\n  on main.tf line 9:\n"))
+
+	assert.Equal(t, "Error: Unsupported argument\n\n  on main.tf line 3:", commandMessage(t, err))
+}
+
+// The message is template-controlled text stored on every failed execution,
+// so it is capped at 4096 bytes.
+func TestRunTerraformFailureMessageIsCappedAt4096Bytes(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: " + strings.Repeat("x", 8192)))
+
+	assert.Len(t, commandMessage(t, err), 4096)
+}
+
+// "é" is two bytes. "Error: " (7 bytes) and 4088 "é" make 8183 bytes; the
+// cut at 4096 falls inside the 2045th "é" (7 + 2*2044 = 4095), which is
+// dropped whole rather than left as half a rune.
+func TestRunTerraformFailureMessageCapNeverSplitsARune(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: " + strings.Repeat("é", 4088)))
+
+	message := commandMessage(t, err)
+	assert.True(t, utf8.ValidString(message))
+	assert.Len(t, message, 4095)
+}
+
+// A command killed before it printed an error, as on a timeout, still fails;
+// it only has no message of its own to lead with. An indented "Error: " is
+// part of some other text, not a diagnostic.
+func TestRunTerraformFailsWithTheSandboxErrorWhenTheCommandPrintedNone(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(prints("Planning...\nWarning: Deprecated attribute\n  Error: indented\n", ``, errors.New("signal: killed")))
+
+	require.ErrorContains(t, err, "signal: killed")
+	var applicationErr *temporal.ApplicationError
+	assert.False(t, errors.As(err, &applicationErr))
+}
+
+// uploadAndFinish takes plan-1 through UploadLog and FinishPlan, as the
+// workflow does after the plan command, and returns the changes FinishPlan
+// recorded.
+func (r *terraformRun) uploadAndFinish() *domain.PlanChanges {
+	r.t.Helper()
+	ctx := context.Background()
+	_, err := r.executor.UploadLog(ctx, domain.UploadLogActivityInput{TenantID: tenant, RunID: run, LogName: "plan-1"})
+	require.NoError(r.t, err)
+	db := newControlStore()
+	_, err = activities.NewControlActivities(db, nil, nil).WithPlanChanges(r.store).FinishPlan(ctx, finishedWithChanges)
+	require.NoError(r.t, err)
+	require.Len(r.t, db.finishedPlans, 1)
+	return db.finishedPlans[0].changes
+}
+
+// The changes travel beside the log, through the artifact store, rather than
+// in the activity's output, which Temporal's history keeps.
+func TestPlanChangesReachFinishPlanThroughTheUploadedLog(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	require.NoError(t, r.plan(prints("Plan: 1 to add.\n",
+		`{"HasChanges":true,"Changes":{"changes":[{"address":"aws_s3_bucket.logs","action":"create"}],"total":1}}`, nil)))
+
+	changes := r.uploadAndFinish()
+
+	assert.Equal(t, &domain.PlanChanges{Total: 1, Changes: []domain.PlanResourceChange{
+		{Address: "aws_s3_bucket.logs", Action: domain.PlanChangeCreate},
+	}}, changes)
+}
+
+// A retried plan whose sandbox returned no changes must not have an earlier
+// attempt's list recorded as its own.
+func TestRunTerraformDropsAnEarlierAttemptsChangesBeforeRunning(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	require.NoError(t, r.plan(prints("attempt 1\n",
+		`{"HasChanges":true,"Changes":{"changes":[{"address":"aws_s3_bucket.logs","action":"create"}],"total":1}}`, nil)))
+	require.NoError(t, r.plan(prints("attempt 2\n", `{"HasChanges":true}`, nil)))
+
+	changes := r.uploadAndFinish()
+
+	assert.Nil(t, changes)
+}
