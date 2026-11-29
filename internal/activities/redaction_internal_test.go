@@ -192,19 +192,44 @@ func TestCloseReportsAFailedFlushAndStillClosesTheLog(t *testing.T) {
 }
 
 // A short value whose own text overlaps, printed over and over, could keep
-// every byte in doubt: past a bound the writer lets it go redacted rather
-// than hold the command's output without limit.
-func TestRepeatedOverlappingValueIsNotHeldWithoutBound(t *testing.T) {
-	log := &logBuffer{}
-	writer := newRedactingWriter(log, redactedValues(domain.RunCredentials{Environment: map[string]string{"PIN": "aa"}}))
-	chunk := []byte(strings.Repeat("a", 64<<10))
+// every byte in doubt: past a bound the chain is let go redacted, but a value
+// still unfinished at the end of the write is held, not let out with it.
+func TestRepeatedOverlappingValueIsLetGoButAnUnfinishedValueIsHeld(t *testing.T) {
+	credentials := domain.RunCredentials{Environment: map[string]string{"PIN": "aa", "KEY": "aSECRETKEY"}}
 
-	for range 20 {
-		_, err := writer.Write(chunk)
-		require.NoError(t, err)
-	}
+	log := redactedLog(t, credentials, strings.Repeat("a", 1001)+"aSECR", "ETKEY tail\n")
 
-	assert.NotZero(t, log.Len(), "1.25 MiB of output held back")
+	assert.NotContains(t, log, "SECRETKEY")
+	assert.True(t, strings.HasSuffix(log, "****** tail\n"), log)
+}
+
+// The window spanning searches is exact at both ends: a whole value that
+// starts one byte after the cut's earliest reach, or ends one byte before
+// its latest, still moves the cut back. Values from the verifier's fuzz.
+func TestCutMovesBackOverAValueStartingAtTheEarliestPoint(t *testing.T) {
+	credentials := domain.RunCredentials{Environment: map[string]string{"A": "abcdQ", "B": "Qrstuvw"}}
+
+	log := redactedLog(t, credentials, "x abcdQ", "end\n")
+
+	assert.Equal(t, "x ******end\n", log)
+}
+
+func TestCutMovesBackOverAValueEndingAtTheLatestPoint(t *testing.T) {
+	credentials := domain.RunCredentials{Environment: map[string]string{"A": "ZQrs", "B": "Qrstuvw"}}
+
+	log := redactedLog(t, credentials, "x ZQrs", "end\n")
+
+	assert.Equal(t, "x ******end\n", log)
+}
+
+// Moving the cut back can bring another whole value across it, so the check
+// runs again until the cut stops moving.
+func TestCutKeepsMovingBackWhileAWholeValueSpansIt(t *testing.T) {
+	credentials := domain.RunCredentials{Environment: map[string]string{"A": "Qrstuvwxyz", "B": "ccd", "C": "dQ"}}
+
+	log := redactedLog(t, credentials, "x ccdQ", "end\n")
+
+	assert.Equal(t, "x ******Qend\n", log)
 }
 
 // A whole value can be held at the end, because its end also starts another

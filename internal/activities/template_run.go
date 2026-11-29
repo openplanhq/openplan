@@ -494,24 +494,25 @@ type redactingWriter struct {
 	// held is raw output not yet redacted: what a value may still be running
 	// through. It is redacted when it is let go, with whatever follows it.
 	held []byte
+	// maxHeld bounds held. A value runs through at most its own length, plus
+	// one whole value the cut moved back over, so only a value whose text
+	// overlaps itself (aa, abab), printed over and over, can chain past it.
+	maxHeld int
 }
 
 // newRedactingWriter wraps a log destination and replaces exact credential
 // values, longest first as redactedValues orders them.
 func newRedactingWriter(writer io.WriteCloser, secrets []string) *redactingWriter {
 	values := make([][]byte, len(secrets))
+	longest := 0
 	for i, secret := range secrets {
 		values[i] = []byte(secret)
+		longest = max(longest, len(secret))
 	}
-	return &redactingWriter{writer: writer, secrets: values}
+	return &redactingWriter{writer: writer, secrets: values, maxHeld: 4 * longest}
 }
 
 var redactedMark = []byte("******")
-
-// maxHeldBytes bounds what Write keeps back. Only output that repeats a
-// value's own overlapping text (a short value printed over and over) can
-// reach it; past it the output is redacted and let go whole.
-const maxHeldBytes = 1 << 20
 
 // Write redacts configured secrets before forwarding command output to the
 // destination, keeping back only what a value may still be running through.
@@ -544,8 +545,11 @@ func (writer *redactingWriter) settled(output []byte) int {
 			}
 		}
 	}
-	if len(output)-cut > maxHeldBytes {
-		return len(output)
+	// Past the bound, a chain of one self-overlapping value is let go
+	// redacted, but an unfinished value at the end is still held. Without the
+	// bound every write would walk the whole chain again.
+	if len(output)-cut > writer.maxHeld {
+		return len(output) - writer.unfinishedValue(output)
 	}
 	return cut
 }
@@ -612,7 +616,14 @@ func redactedValues(credentials domain.RunCredentials) []string {
 			secrets = append(secrets, value)
 		}
 	}
-	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	// Ties break by value, so overlapping values of one length are replaced
+	// in the same order on every run.
+	sort.Slice(secrets, func(i, j int) bool {
+		if len(secrets[i]) != len(secrets[j]) {
+			return len(secrets[i]) > len(secrets[j])
+		}
+		return secrets[i] < secrets[j]
+	})
 	return secrets
 }
 
