@@ -177,14 +177,38 @@ func TestPlanChangesValidate_RefusesChangeAHostileExecutorCouldSend(t *testing.T
 		"no action":                   func(c *domain.PlanResourceChange) { c.Action = "" },
 		"text field one byte over":    func(c *domain.PlanResourceChange) { c.ActionReason = strings.Repeat("r", 2049) },
 		"address not UTF-8":           func(c *domain.PlanResourceChange) { c.Address = "aws_s3_bucket.\xff" },
-		"NUL in a text field":         func(c *domain.PlanResourceChange) { c.Name = "lo\x00gs" },
-		"NUL in the action":           func(c *domain.PlanResourceChange) { c.Action = "create\x00" },
 		"value one byte over":         func(c *domain.PlanResourceChange) { c.After = json.RawMessage(`"` + strings.Repeat("v", 16383) + `"`) },
 		"value not JSON":              func(c *domain.PlanResourceChange) { c.Before = json.RawMessage(`{"size":`) },
 		"replace paths not JSON":      func(c *domain.PlanResourceChange) { c.ReplacePaths = json.RawMessage(`[[`) },
 		"NUL in a value string":       func(c *domain.PlanResourceChange) { c.After = json.RawMessage(`{"name":"a\u0000b"}`) },
 		"NUL in a value key":          func(c *domain.PlanResourceChange) { c.After = json.RawMessage(`{"a\u0000b":"x"}`) },
 		"NUL in a nested list string": func(c *domain.PlanResourceChange) { c.Before = json.RawMessage(`{"tags":[["ok","\u0000"]]}`) },
+	}
+	for name, breakRule := range cases {
+		t.Run(name, func(t *testing.T) {
+			change := validChange()
+			breakRule(&change)
+
+			assert.Error(t, listOf(change).Validate())
+		})
+	}
+}
+
+func TestPlanChangesValidate_RefusesNULInAnyTextField(t *testing.T) {
+	// Postgres text cannot hold a NUL, and every one of these fields is
+	// stored as text.
+	cases := map[string]func(*domain.PlanResourceChange){
+		"address":          func(c *domain.PlanResourceChange) { c.Address = "aws_s3_bucket.\x00" },
+		"previous address": func(c *domain.PlanResourceChange) { c.PreviousAddress = "aws_s3_bucket.\x00" },
+		"module address":   func(c *domain.PlanResourceChange) { c.ModuleAddress = "module.\x00" },
+		"mode":             func(c *domain.PlanResourceChange) { c.Mode = "managed\x00" },
+		"type":             func(c *domain.PlanResourceChange) { c.Type = "aws_s3_bucket\x00" },
+		"name":             func(c *domain.PlanResourceChange) { c.Name = "lo\x00gs" },
+		"provider name":    func(c *domain.PlanResourceChange) { c.ProviderName = "aws\x00" },
+		"deposed":          func(c *domain.PlanResourceChange) { c.Deposed = "\x00" },
+		"action":           func(c *domain.PlanResourceChange) { c.Action = "create\x00" },
+		"action reason":    func(c *domain.PlanResourceChange) { c.ActionReason = "\x00" },
+		"importing ID":     func(c *domain.PlanResourceChange) { c.ImportingID = "bucket\x00" },
 	}
 	for name, breakRule := range cases {
 		t.Run(name, func(t *testing.T) {

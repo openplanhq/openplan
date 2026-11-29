@@ -79,14 +79,6 @@ func TestOperationType_Valid(t *testing.T) {
 	}
 }
 
-func TestTemplateRunStatus_EveryListedStatusIsValid(t *testing.T) {
-	for _, status := range domain.AllTemplateRunStatuses {
-		t.Run(string(status), func(t *testing.T) {
-			assert.True(t, status.Valid())
-		})
-	}
-}
-
 func TestTemplateRunStatus_AllStatusesListsEveryConstant(t *testing.T) {
 	// Valid checks against the list, so a constant missing from it would be
 	// refused everywhere.
@@ -130,12 +122,21 @@ func TestTemplateRunStatus_Terminal(t *testing.T) {
 	}
 }
 
-func TestTemplateRunStep_EveryListedStepIsValid(t *testing.T) {
-	for _, step := range domain.AllTemplateRunSteps {
-		t.Run(string(step), func(t *testing.T) {
-			assert.True(t, step.Valid())
-		})
-	}
+func TestTemplateRunStep_AllStepsListsEveryConstantInRunOrder(t *testing.T) {
+	// Valid checks against the list, so a constant missing from it would be
+	// refused everywhere; the list is documented to be in the order a run
+	// takes the steps.
+	assert.Equal(t, []domain.TemplateRunStep{
+		domain.TemplateRunStepWaitingForExecutor,
+		domain.TemplateRunStepPreparingWorkspace,
+		domain.TemplateRunStepFetchingSource,
+		domain.TemplateRunStepRestoringPlan,
+		domain.TemplateRunStepInitializing,
+		domain.TemplateRunStepSelectingWorkspace,
+		domain.TemplateRunStepPlanning,
+		domain.TemplateRunStepSavingPlan,
+		domain.TemplateRunStepApplying,
+	}, domain.AllTemplateRunSteps)
 }
 
 func TestTemplateRunStep_ZeroAndUnknownStepsAreInvalid(t *testing.T) {

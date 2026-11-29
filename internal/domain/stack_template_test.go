@@ -91,6 +91,16 @@ func TestPlanState_RevisionChangeOnEmptyConfigIsStale(t *testing.T) {
 	assert.Equal(t, domain.PlanStale, stackTemplate.PlanState())
 }
 
+func TestPlanState_RecordedPlanWithEmptyRevisionIsStale(t *testing.T) {
+	// The revision columns are text not null default '', so a plan row can
+	// carry a run ID and no revision. Nothing says which module it planned,
+	// so it must not open the gate.
+	stackTemplate := planReviewedForDesired()
+	stackTemplate.PendingPlanTemplateRevisionID = ""
+
+	assert.Equal(t, domain.PlanStale, stackTemplate.PlanState())
+}
+
 func TestPlanState_RecordedPlanWithNilConfigIsStale(t *testing.T) {
 	// A plan run whose config snapshot is null cannot be vouched for, so it
 	// fails closed even when desired is empty and would otherwise compare equal.
@@ -232,6 +242,15 @@ func TestLiveState_DesiredConfigEditedAfterApplyDiffers(t *testing.T) {
 func TestLiveState_DesiredRevisionChangedAfterApplyDiffers(t *testing.T) {
 	stackTemplate := appliedAsDesired()
 	stackTemplate.DesiredTemplateRevisionID = "rev-3"
+
+	assert.Equal(t, domain.LiveDiffers, stackTemplate.LiveState())
+}
+
+func TestLiveState_AppliedWithEmptyRevisionDiffers(t *testing.T) {
+	// The same default '' as a plan's: an apply that does not say which
+	// module it applied reads as pending work.
+	stackTemplate := appliedAsDesired()
+	stackTemplate.LastAppliedTemplateRevisionID = ""
 
 	assert.Equal(t, domain.LiveDiffers, stackTemplate.LiveState())
 }

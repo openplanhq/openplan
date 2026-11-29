@@ -215,16 +215,28 @@ func TestLatestTemplateSyncStatusAt_FinishedSyncIgnoresAge(t *testing.T) {
 			sync: domain.LatestTemplateSync{Status: domain.TemplateSyncStateCompleted, UpToDate: true},
 			want: domain.TemplateSyncUpToDate,
 		},
-		"invalid":    {sync: domain.LatestTemplateSync{Status: domain.TemplateSyncStateInvalid}, want: domain.TemplateSyncInvalid},
-		"failed":     {sync: domain.LatestTemplateSync{Status: domain.TemplateSyncStateFailed}, want: domain.TemplateSyncFailed},
-		"unknown":    {sync: domain.LatestTemplateSync{Status: "exploded"}, want: domain.TemplateSyncFailed},
-		"zero state": {sync: domain.LatestTemplateSync{}, want: domain.TemplateSyncFailed},
+		"invalid": {sync: domain.LatestTemplateSync{Status: domain.TemplateSyncStateInvalid}, want: domain.TemplateSyncInvalid},
+		"failed":  {sync: domain.LatestTemplateSync{Status: domain.TemplateSyncStateFailed}, want: domain.TemplateSyncFailed},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			tc.sync.RequestedAt = requestedAt.Add(-24 * time.Hour)
 
 			assert.Equal(t, tc.want, tc.sync.StatusAt(requestedAt))
+		})
+	}
+}
+
+func TestLatestTemplateSyncStatusAt_StateOutsideTheConstraintReadsFailed(t *testing.T) {
+	// The check constraint admits no other state; were one stored, failed is
+	// the reading that asks for another sync rather than one that waits.
+	cases := map[string]domain.LatestTemplateSync{
+		"unknown":    {Status: "exploded", RequestedAt: requestedAt},
+		"zero state": {RequestedAt: requestedAt},
+	}
+	for name, sync := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, domain.TemplateSyncFailed, sync.StatusAt(requestedAt))
 		})
 	}
 }
