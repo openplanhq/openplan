@@ -250,6 +250,38 @@ func TestAnotherTenantCannotDiscardATenantsPlan(t *testing.T) {
 	assert.Equal(t, string(webRun), f.snapshots(webTemplate).pendingRunID)
 }
 
+func TestAnotherTenantCannotEndATenantsRun(t *testing.T) {
+	t.Parallel()
+	// st-web's apply is running and still its pending plan.
+	f := awaitingApply(t)
+
+	var ended bool
+	err := f.store.InTx(t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {
+		var err error
+		ended, err = repo.EndTemplateRun(ctx, domain.TemplateRunEnd{
+			RunID: webRun, TenantID: tenantB, EndedBy: "intruder", Summary: "ended", WorkflowID: "workflow-apply",
+		})
+		return err
+	})
+	require.NoError(t, err)
+
+	assert.False(t, ended)
+	assert.Equal(t, "running", f.runStatus(webRun))
+	assert.Equal(t, string(webRun), f.snapshots(webTemplate).pendingRunID)
+}
+
+func TestAnotherTenantCannotClaimATenantsApprovedRun(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunApproved)
+
+	claimed, err := f.store.BeginTemplateApply(t.Context(), tenantB, webRun, false, "workflow-apply")
+	require.NoError(t, err)
+
+	assert.False(t, claimed)
+	assert.Equal(t, "approved", f.runStatus(webRun))
+	assert.Equal(t, 0, f.count(`select count(*) from template_run_workflow_executions where phase = 'apply'`))
+}
+
 func TestAnotherTenantCannotRecordATenantsPlan(t *testing.T) {
 	t.Parallel()
 	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)

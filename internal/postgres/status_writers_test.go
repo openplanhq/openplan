@@ -175,6 +175,19 @@ func TestFinishPlanNamingAnotherStackTemplateIsNotFoundAndWritesNothing(t *testi
 	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
 }
 
+func TestFinishPlanForAnOperationTheRunIsNotIsNotFoundAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	// A plan run saved no plan; recorded as an apply's, it would become a
+	// pending plan the apply gate reads as PlanMatches with nothing behind it.
+	f := planning(t, domain.OperationPlan, desiredRevision, desiredConfig)
+
+	_, err := finishPlan(f, domain.OperationApply, true)
+
+	require.ErrorIs(t, err, postgres.ErrNotFound)
+	assert.Equal(t, "running", f.runStatus(webRun))
+	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
+}
+
 func TestFinishPlanRetriedWhileTheRunWaitsSucceeds(t *testing.T) {
 	t.Parallel()
 	// The first attempt committed and its acknowledgement was lost: the run
@@ -380,6 +393,20 @@ func TestDiscardingAPlanWaitingForApprovalCancelsTheRunAndClearsThePendingPlan(t
 	assert.Equal(t, domain.PlanNone, f.seen(tenantA, dbTemplate).PlanState())
 }
 
+func TestDiscardingAnApprovedPlanItsApplyHasNotClaimedCancelsTheRunAndClearsThePendingPlan(t *testing.T) {
+	t.Parallel()
+	// The discard got there before the apply's claim.
+	f := runIn(t, domain.TemplateRunApproved)
+	f.pendingPlan(webTemplate, webRun)
+
+	discarded, err := discard(f, webRun)
+	require.NoError(t, err)
+
+	assert.True(t, discarded)
+	assert.Equal(t, "canceled", f.runStatus(webRun))
+	assert.Equal(t, domain.PlanNone, f.seen(tenantA, webTemplate).PlanState())
+}
+
 func TestDiscardingARunWhoseApplyIsRunningChangesNothing(t *testing.T) {
 	t.Parallel()
 	// The apply claimed the run first; the discard lost the race.
@@ -410,4 +437,70 @@ func TestEndingARunningRunFailsItAndClearsThePendingPlan(t *testing.T) {
 	assert.True(t, ended)
 	assert.Equal(t, "failed", f.runStatus(webRun))
 	assert.Equal(t, domain.PlanNone, f.seen(tenantA, webTemplate).PlanState())
+}
+
+// destroying arranges st-web in lifecycle with a destroy run whose apply is
+// running: a destroy that has begun destroying when lifecycle is destroying.
+func destroying(t *testing.T, lifecycle domain.StackTemplateLifecycle) fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.exec(`update stack_templates set lifecycle = $2 where id = $1`, webTemplate, lifecycle)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationDestroy,
+		status: domain.TemplateRunRunning, revision: desiredRevision, config: desiredConfig, number: 1})
+	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded)
+	f.execution(tenantA, webRun, domain.RunPhaseApply, domain.TemplateRunExecutionRunning)
+	return f
+}
+
+func lifecycle(f fixture) string {
+	f.t.Helper()
+	var got string
+	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), `select lifecycle from stack_templates where id = $1`, webTemplate).Scan(&got))
+	return got
+}
+
+func failDestroy(f fixture) error {
+	return f.store.RecordTemplateRunStatus(f.t.Context(), domain.TemplateRunStatusActivityInput{
+		RunID: webRun, TenantID: tenantA, StackTemplateID: webTemplate, Operation: domain.OperationDestroy,
+		Status: domain.TemplateRunFailed, Phase: domain.RunPhaseApply, WorkflowID: "workflow-apply", ErrorSummary: "provider error",
+	})
+}
+
+func TestADestroyFailingAfterItBeganDestroyingLeavesItsStackTemplateFailed(t *testing.T) {
+	t.Parallel()
+	// Some resources may be gone and some not: neither active nor destroyed.
+	f := destroying(t, domain.StackTemplateDestroying)
+
+	require.NoError(t, failDestroy(f))
+
+	assert.Equal(t, "failed", lifecycle(f))
+}
+
+func TestADestroyFailingBeforeItBeganDestroyingLeavesItsStackTemplateActive(t *testing.T) {
+	t.Parallel()
+	// Nothing was destroyed yet, so the install is as it was.
+	f := destroying(t, domain.StackTemplateActive)
+
+	require.NoError(t, failDestroy(f))
+
+	assert.Equal(t, "active", lifecycle(f))
+}
+
+func TestEndingADestroyThatBeganDestroyingLeavesItsStackTemplateFailed(t *testing.T) {
+	t.Parallel()
+	f := destroying(t, domain.StackTemplateDestroying)
+
+	var ended bool
+	err := f.store.InTx(t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {
+		var err error
+		ended, err = repo.EndTemplateRun(ctx, domain.TemplateRunEnd{
+			RunID: webRun, TenantID: tenantA, EndedBy: "operator", Summary: "workflow lost", WorkflowID: "workflow-apply",
+		})
+		return err
+	})
+	require.NoError(t, err)
+
+	assert.True(t, ended)
+	assert.Equal(t, "failed", lifecycle(f))
 }
