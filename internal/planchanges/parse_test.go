@@ -122,8 +122,9 @@ func TestRead_LeavesOutChangesNobodyNeedsToReview(t *testing.T) {
 		{"a data source read", resource("data.http.ip", `["read"]`, "")},
 		{"a no-op", resource("null_resource.x", `["no-op"]`, `"before":{},"after":{}`)},
 		{"an empty action list", resource("null_resource.x", `[]`, "")},
-		// tofu writes previous_address equal to address for a resource
-		// that was not moved; that is not a move.
+		// Defensive, not a tofu snapshot: tofu omits previous_address for a
+		// resource that wasn't moved, but one equal to the address must
+		// still not read as a move.
 		{"a no-op whose previous address is its address", `{"address":"null_resource.x","previous_address":"null_resource.x",` +
 			`"mode":"managed","type":"null_resource","name":"x","change":{"actions":["no-op"]}}`},
 		{"a null resource change", `null`},
@@ -225,11 +226,15 @@ func TestRead_ListsChangesInReadingOrder(t *testing.T) {
 		resource("x.replace", `["create","delete"]`, ""),
 	))
 
-	addresses := make([]string, 0, len(changes.Changes))
-	for _, change := range changes.Changes {
+	assert.Equal(t, []string{"x.replace", "y.destroy", "z.update", "a.create", "b.create"}, addressesOf(changes.Changes))
+}
+
+func addressesOf(changes []domain.PlanResourceChange) []string {
+	addresses := make([]string, 0, len(changes))
+	for _, change := range changes {
 		addresses = append(addresses, change.Address)
 	}
-	assert.Equal(t, []string{"x.replace", "y.destroy", "z.update", "a.create", "b.create"}, addresses)
+	return addresses
 }
 
 // --- summary ---
@@ -455,6 +460,8 @@ func TestRead_PutsBackEveryUnknownValueAsKnownAfterApply(t *testing.T) {
 			wantAfter: `{"ips":["10.0.0.1",` + knownAfter + `]}`,
 		},
 		{
+			// Defensive, not a tofu snapshot: tofu never marks a whole
+			// resource's after unknown, but a marked value must still show.
 			name:      "a whole after",
 			change:    `"before":null,"after":null,"after_unknown":true`,
 			wantAfter: knownAfter,
@@ -507,30 +514,98 @@ func TestRead_CutsAPlanOverTheRowLimitAndSaysSo(t *testing.T) {
 	assert.True(t, changes.Truncated)
 }
 
-func TestRead_CutsAPlanOverTheByteLimitKeepingDestroysBeforeCreates(t *testing.T) {
-	// 40 destroys and 40 creates, each carrying a ~15 KiB value: 80 rows is
-	// about 1.2 MiB, over the 768 KiB budget, while the 40 destroys alone
-	// (~600 KiB) fit. The cut must keep every destroy.
+// destroysAndCreates is n destroys and n creates, each carrying a ~15 KiB
+// value: 40 of each is about 1.2 MiB, over the 768 KiB budget, while the 40
+// destroys alone (~600 KiB) fit.
+func destroysAndCreates(n int) []string {
 	big := strings.Repeat("v", 15<<10)
 	var resources []string
-	for i := range 40 {
+	for i := range n {
 		resources = append(resources,
 			resource(fmt.Sprintf("null_resource.create%02d", i), `["create"]`, `"before":null,"after":{"v":"`+big+`"}`),
 			resource(fmt.Sprintf("null_resource.destroy%02d", i), `["delete"]`, `"before":{"v":"`+big+`"},"after":null`))
 	}
+	return resources
+}
 
-	changes := readChanges(t, plan(resources...))
+func countAction(changes []domain.PlanResourceChange, action domain.PlanChangeAction) int {
+	count := 0
+	for _, change := range changes {
+		if change.Action == action {
+			count++
+		}
+	}
+	return count
+}
+
+// encodedSize is the byte budget as the limit defines it: each row's own
+// encoding, summed.
+func encodedSize(t *testing.T, changes []domain.PlanResourceChange) int {
+	t.Helper()
+	size := 0
+	for _, change := range changes {
+		encoded, err := json.Marshal(change)
+		require.NoError(t, err)
+		size += len(encoded)
+	}
+	return size
+}
+
+func TestRead_CutsAPlanOverTheByteLimitAndSaysSo(t *testing.T) {
+	changes := readChanges(t, plan(destroysAndCreates(40)...))
 
 	assert.True(t, changes.Truncated)
 	assert.Equal(t, 80, changes.Total)
-	require.Greater(t, len(changes.Changes), 40)
-	assert.Less(t, len(changes.Changes), 80)
-	for _, change := range changes.Changes[:40] {
-		assert.Equal(t, domain.PlanChangeAction("destroy"), change.Action)
+}
+
+func TestRead_CutsCreatesBeforeAnyDestroyAtTheByteLimit(t *testing.T) {
+	changes := readChanges(t, plan(destroysAndCreates(40)...))
+
+	assert.Equal(t, 40, countAction(changes.Changes, "destroy"))
+	assert.Less(t, countAction(changes.Changes, "create"), 40)
+}
+
+func TestRead_KeepsTheCutWithinTheByteBudget(t *testing.T) {
+	changes := readChanges(t, plan(destroysAndCreates(40)...))
+
+	assert.LessOrEqual(t, encodedSize(t, changes.Changes), domain.MaxPlanChangesBytes)
+}
+
+// rowOverhead is what a row from fillBudget encodes to with an empty after
+// value, counted by hand from PlanResourceChange's JSON tags:
+// {"address":"null_resource.r00","mode":"managed","type":"null_resource",
+// "name":"x","provider_name":"registry.opentofu.org/hashicorp/null",
+// "action":"create","after":""} is 166 bytes.
+const rowOverhead = 166
+
+// fillBudget is 48 creates, r00 to r47 in reading order, each of whose rows
+// encodes to 16 KiB, so together they are exactly the 768 KiB budget
+// (48 x 16384 = 786432). The last row, r47, carries extra more bytes.
+func fillBudget(extra int) []string {
+	resources := make([]string, 48)
+	for i := range resources {
+		value := strings.Repeat("a", 16<<10-rowOverhead)
+		if i == len(resources)-1 {
+			value += strings.Repeat("a", extra)
+		}
+		resources[i] = resource(fmt.Sprintf("null_resource.r%02d", i), `["create"]`, `"before":null,"after":"`+value+`"`)
 	}
-	encoded, err := json.Marshal(changes.Changes)
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(encoded), domain.MaxPlanChangesBytes)
+	return resources
+}
+
+func TestRead_KeepsAPlanExactlyAtTheByteBudgetWhole(t *testing.T) {
+	changes := readChanges(t, plan(fillBudget(0)...))
+
+	assert.Len(t, changes.Changes, 48)
+	assert.False(t, changes.Truncated)
+}
+
+func TestRead_CutsTheRowThatGoesOneByteOverTheBudget(t *testing.T) {
+	changes := readChanges(t, plan(fillBudget(1)...))
+
+	assert.Len(t, changes.Changes, 47)
+	assert.Equal(t, 48, changes.Total)
+	assert.True(t, changes.Truncated)
 }
 
 func TestRead_KeepsAValueAtTheValueLimit(t *testing.T) {
@@ -609,27 +684,27 @@ func TestRead_ReplacesEveryNULItHandsOn(t *testing.T) {
 		`"replace_paths":[["k\u0000"]],"importing":{"id":"i\u0000"}}}`))
 
 	assert.Equal(t, domain.PlanResourceChange{
-		Address:         "null_resource.a�",
-		PreviousAddress: "null_resource.b�",
-		ModuleAddress:   "module.m�",
-		Mode:            "managed�",
-		Type:            "null�",
-		Name:            "a�",
-		ProviderName:    "p�",
-		Deposed:         "d�",
+		Address:         "null_resource.a\uFFFD",
+		PreviousAddress: "null_resource.b\uFFFD",
+		ModuleAddress:   "module.m\uFFFD",
+		Mode:            "managed\uFFFD",
+		Type:            "null\uFFFD",
+		Name:            "a\uFFFD",
+		ProviderName:    "p\uFFFD",
+		Deposed:         "d\uFFFD",
 		Action:          "update",
-		ActionReason:    "r�",
-		ImportingID:     "i�",
-		ReplacePaths:    json.RawMessage(`[["k` + "�" + `"]]`),
-		Before:          json.RawMessage(`{"k` + "�" + `":"v` + "�" + `"}`),
-		After:           json.RawMessage(`["` + "�" + `"]`),
+		ActionReason:    "r\uFFFD",
+		ImportingID:     "i\uFFFD",
+		ReplacePaths:    json.RawMessage(`[["k` + "\uFFFD" + `"]]`),
+		Before:          json.RawMessage(`{"k` + "\uFFFD" + `":"v` + "\uFFFD" + `"}`),
+		After:           json.RawMessage(`["` + "\uFFFD" + `"]`),
 	}, row)
 }
 
 func TestRead_ReplacesANULInAnUnknownAction(t *testing.T) {
 	row := onlyRow(t, plan(resource("null_resource.x", `["future\u0000"]`, "")))
 
-	assert.Equal(t, domain.PlanChangeAction("future�"), row.Action)
+	assert.Equal(t, domain.PlanChangeAction("future\uFFFD"), row.Action)
 }
 
 func TestRead_ReplacesInvalidUTF8(t *testing.T) {
@@ -638,17 +713,17 @@ func TestRead_ReplacesInvalidUTF8(t *testing.T) {
 	row := onlyRow(t, plan(`{"address":"null_resource.`+"\xff"+`","change":{"actions":["create"],`+
 		`"before":null,"after":{"v":"\ud800"}}}`))
 
-	assert.Equal(t, "null_resource.�", row.Address)
-	assert.Equal(t, `{"v":"`+"�"+`"}`, string(row.After))
+	assert.Equal(t, "null_resource.\uFFFD", row.Address)
+	assert.Equal(t, `{"v":"`+"\uFFFD"+`"}`, string(row.After))
 }
 
 func TestRead_IgnoresMarksOfTheWrongShape(t *testing.T) {
-	// Marks that don't mirror the value's shape mark nothing; the value
-	// still comes through rather than failing the plan or the list.
-	row := onlyRow(t, plan(resource("null_resource.x", `["update"]`,
+	// Marks that don't mirror the value's shape fail neither the plan nor
+	// the list. What such a value shows is deliberately not pinned, so the
+	// masking can still move to fail closed.
+	changes := readChanges(t, plan(resource("null_resource.x", `["update"]`,
 		`"before":{"a":["x"]},"after":{"a":"y"},"after_unknown":"yes",`+
 			`"before_sensitive":{"a":{"b":true}},"after_sensitive":[true]`)))
 
-	assert.JSONEq(t, `{"a":["x"]}`, string(row.Before))
-	assert.JSONEq(t, `{"a":"y"}`, string(row.After))
+	assert.Len(t, changes.Changes, 1)
 }
