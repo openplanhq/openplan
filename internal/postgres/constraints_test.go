@@ -1,0 +1,182 @@
+package postgres_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/domain"
+)
+
+// The store turns the database's unique and foreign keys into the app's
+// errors, which the API turns into 409s and 404s. Each mapping matches one
+// constraint by name, so a renamed index would silently surface as a 500.
+
+func stack(tenant domain.TenantID, id domain.StackID, slug string) domain.Stack {
+	return domain.Stack{ID: id, TenantID: tenant, Name: slug, Slug: slug, CreatedBy: "user-1", CreatedAt: time.Now()}
+}
+
+func TestCreatingAStackWithASlugTheTenantUsesIsADuplicate(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	require.NoError(t, f.store.CreateStack(t.Context(), stack(tenantA, "stack-1", "web")))
+
+	err := f.store.CreateStack(t.Context(), stack(tenantA, "stack-2", "web"))
+
+	assert.ErrorIs(t, err, app.ErrDuplicateStackSlug)
+}
+
+func TestCreatingAStackWithASlugAnotherTenantUsesSucceeds(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	require.NoError(t, f.store.CreateStack(t.Context(), stack(tenantA, "stack-1", "web")))
+
+	err := f.store.CreateStack(t.Context(), stack(tenantB, "stack-2", "web"))
+
+	assert.NoError(t, err)
+}
+
+// installable arranges stack-1 and template tmpl-1 in tenant A.
+func installable(t *testing.T) fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.exec(`insert into stacks (id, tenant_id, name, slug, created_by, created_at)
+		values ('stack-1', $1, 'web', 'web', 'user-1', now())`, tenantA)
+	f.exec(`insert into templates (id, tenant_id, repo_owner, repo_name, source_ref, root_path)
+		values ('tmpl-1', $1, 'acme', 'infra', 'main', 'web')`, tenantA)
+	return f
+}
+
+func install(id domain.StackTemplateID, key string) domain.StackTemplate {
+	return domain.StackTemplate{
+		ID: id, TenantID: tenantA, StackID: "stack-1", Key: key, TemplateID: "tmpl-1",
+		WorkspaceName: "default", Lifecycle: domain.StackTemplateActive,
+	}
+}
+
+func TestInstallingWithAKeyAnActiveInstallInTheStackHasIsADuplicate(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	require.NoError(t, f.store.CreateStackTemplate(t.Context(), install("st-1", "network")))
+
+	err := f.store.CreateStackTemplate(t.Context(), install("st-2", "network"))
+
+	assert.ErrorIs(t, err, app.ErrDuplicateStackTemplateKey)
+}
+
+func TestInstallingWithTheKeyOfADestroyedInstallSucceeds(t *testing.T) {
+	t.Parallel()
+	// Only active installs hold their key, so a destroyed one frees it.
+	f := installable(t)
+	require.NoError(t, f.store.CreateStackTemplate(t.Context(), install("st-1", "network")))
+	f.exec(`update stack_templates set lifecycle = 'destroyed', template_id = null where id = 'st-1'`)
+
+	err := f.store.CreateStackTemplate(t.Context(), install("st-2", "network"))
+
+	assert.NoError(t, err)
+}
+
+func TestInstallingIntoAStackThatDoesNotExistIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	missing := install("st-1", "network")
+	missing.StackID = "stack-gone"
+
+	err := f.store.CreateStackTemplate(t.Context(), missing)
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, 0, f.count(`select count(*) from stack_templates`))
+}
+
+func TestInstallingATemplateThatWasDeletedIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	missing := install("st-1", "network")
+	missing.TemplateID = "tmpl-gone"
+
+	err := f.store.CreateStackTemplate(t.Context(), missing)
+
+	assert.ErrorIs(t, err, app.ErrNotFound)
+}
+
+func TestDeletingATemplateAStackStillHasInstalledIsRefused(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	require.NoError(t, f.store.CreateStackTemplate(t.Context(), install("st-1", "network")))
+
+	err := f.store.DeleteTemplate(t.Context(), tenantA, "tmpl-1")
+
+	require.ErrorIs(t, err, app.ErrTemplateInUse)
+	assert.Equal(t, 1, f.count(`select count(*) from templates`))
+}
+
+func TestDeletingATemplateThatDoesNotExistIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	err := f.store.DeleteTemplate(t.Context(), tenantA, "tmpl-gone")
+
+	assert.ErrorIs(t, err, app.ErrNotFound)
+}
+
+func source(id domain.TemplateID, ref string) domain.Template {
+	return domain.Template{ID: id, TenantID: tenantA, RepoOwner: "acme", RepoName: "infra", SourceRef: ref, RootPath: "web"}
+}
+
+func TestRegisteringASourceAgainReturnsTheTemplateAlreadyRegistered(t *testing.T) {
+	t.Parallel()
+	// The source, not the minted id, is what makes two registrations one.
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+
+	again, err := f.store.CreateTemplate(t.Context(), source("tmpl-2", "main"))
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.TemplateID("tmpl-1"), again.ID)
+	assert.Equal(t, 1, f.count(`select count(*) from templates`))
+}
+
+func TestMovingATemplateOntoARefAnotherTemplateFollowsIsADuplicate(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	_, err = f.store.CreateTemplate(t.Context(), source("tmpl-2", "release"))
+	require.NoError(t, err)
+
+	_, err = f.store.ChangeTemplateRef(t.Context(), tenantA, "tmpl-2", "main")
+
+	require.ErrorIs(t, err, app.ErrDuplicateTemplateSource)
+	assert.Equal(t, 1, f.count(`select count(*) from templates where id = 'tmpl-2' and source_ref = 'release'`))
+}
+
+func credential(id domain.CredentialID, name string) domain.Credential {
+	return domain.Credential{ID: id, TenantID: tenantA, StackID: "stack-1", Name: name, Ciphertext: "sealed", CreatedAt: time.Now()}
+}
+
+func TestAddingACredentialWithANameTheStackHasIsADuplicate(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	require.NoError(t, f.store.CreateCredential(t.Context(), credential("cred-1", "AWS_KEY")))
+
+	err := f.store.CreateCredential(t.Context(), credential("cred-2", "AWS_KEY"))
+
+	assert.ErrorIs(t, err, app.ErrDuplicateCredentialName)
+}
+
+func TestRecordingALogOfARunThatDoesNotExistIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	err := f.store.RecordTemplateRunLog(t.Context(), domain.TemplateRunLog{
+		TenantID: tenantA, RunID: "run-gone", RunPhase: domain.RunPhasePlan, Seq: 1,
+		Command: "plan", State: domain.TemplateRunLogLive,
+	})
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, 0, f.count(`select count(*) from template_run_logs`))
+}

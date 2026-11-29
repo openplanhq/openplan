@@ -1,0 +1,258 @@
+package postgres_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/postgres"
+	"github.com/vishu42/openplan/internal/queue"
+)
+
+// A run moves only from the statuses its next step allows. These writes are
+// conditional updates, and the conditional is what makes the races between
+// approve, discard, claim and end safe, so each is checked from a status it
+// must refuse as well as from the one it accepts.
+
+// runIn arranges st-web with one apply run in status, its plan execution
+// ended, as a run past its plan stands.
+func runIn(t *testing.T, status domain.TemplateRunStatus) fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: status, revision: desiredRevision, config: desiredConfig, number: 1})
+	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded)
+	return f
+}
+
+func approve(f fixture) error {
+	return f.store.ApproveTemplateRun(f.t.Context(), domain.TemplateRunApproval{
+		RunID: webRun, TenantID: tenantA, ApprovedBy: "approver-1", ApprovedAt: time.Now(),
+	})
+}
+
+func TestApprovingAWaitingRunApprovesItAndRecordsTheApprover(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunWaitingApproval)
+
+	require.NoError(t, approve(f))
+
+	assert.Equal(t, "approved", f.runStatus(webRun))
+	assert.Equal(t, 1, f.count(`select count(*) from template_run_approvals where run_id = $1 and approved_by = 'approver-1'`, webRun))
+}
+
+func TestApprovingARunTwiceIsRefusedTheSecondTime(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunWaitingApproval)
+	require.NoError(t, approve(f))
+
+	err := approve(f)
+
+	require.ErrorIs(t, err, app.ErrRunNotApprovable)
+	assert.Equal(t, 1, f.count(`select count(*) from template_run_approvals`))
+}
+
+func TestApprovingARunThatIsNotWaitingIsRefusedAndRecordsNoApproval(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunCanceled)
+
+	err := approve(f)
+
+	require.ErrorIs(t, err, app.ErrRunNotApprovable)
+	assert.Equal(t, "canceled", f.runStatus(webRun))
+	assert.Equal(t, 0, f.count(`select count(*) from template_run_approvals`))
+}
+
+func claim(f fixture) (bool, error) {
+	return f.store.BeginTemplateApply(f.t.Context(), tenantA, webRun, false, "workflow-apply")
+}
+
+func TestClaimingAnApprovedRunStartsItsApplyAsTheApprover(t *testing.T) {
+	t.Parallel()
+	// The apply runs on the approver's say-so, so it is theirs.
+	f := runIn(t, domain.TemplateRunWaitingApproval)
+	require.NoError(t, approve(f))
+
+	claimed, err := claim(f)
+	require.NoError(t, err)
+
+	assert.True(t, claimed)
+	assert.Equal(t, "running", f.runStatus(webRun))
+	assert.Equal(t, 1, f.count(`select count(*) from template_run_workflow_executions
+		where run_id = $1 and phase = 'apply' and status = 'running' and actor = 'approver-1'`, webRun))
+}
+
+func TestClaimingADiscardedRunLosesAndStartsNothing(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunCanceled)
+
+	claimed, err := claim(f)
+	require.NoError(t, err)
+
+	assert.False(t, claimed)
+	assert.Equal(t, "canceled", f.runStatus(webRun))
+	assert.Equal(t, 0, f.count(`select count(*) from template_run_workflow_executions where phase = 'apply'`))
+}
+
+func TestClaimingARunWaitingForApprovalLoses(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunWaitingApproval)
+
+	claimed, err := claim(f)
+	require.NoError(t, err)
+
+	assert.False(t, claimed)
+	assert.Equal(t, "waiting_approval", f.runStatus(webRun))
+}
+
+func TestClaimingARunAgainAfterALostAcknowledgementReportsTheClaimOnce(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunApproved)
+	_, err := claim(f)
+	require.NoError(t, err)
+
+	claimed, err := claim(f)
+	require.NoError(t, err)
+
+	assert.True(t, claimed)
+	assert.Equal(t, 1, f.count(`select count(*) from template_run_workflow_executions where phase = 'apply'`))
+}
+
+func end(f fixture) (bool, error) {
+	var ended bool
+	err := f.store.InTx(f.t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {
+		var err error
+		ended, err = repo.EndTemplateRun(ctx, domain.TemplateRunEnd{
+			RunID: webRun, TenantID: tenantA, EndedBy: "operator", Summary: "workflow lost", WorkflowID: "workflow-plan",
+		})
+		return err
+	})
+	return ended, err
+}
+
+func TestEndingARunWaitingForApprovalLeavesItToBeDiscarded(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunWaitingApproval)
+
+	ended, err := end(f)
+	require.NoError(t, err)
+
+	assert.False(t, ended)
+	assert.Equal(t, "waiting_approval", f.runStatus(webRun))
+}
+
+func TestEndingAQueuedRunNoWorkflowClaimedRecordsItsFailedPlan(t *testing.T) {
+	t.Parallel()
+	// No workflow ever claimed the run, so its error needs an execution to
+	// live on: the plan's, the phase that should have carried it.
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunQueued, revision: desiredRevision, config: desiredConfig, number: 1})
+
+	ended, err := end(f)
+	require.NoError(t, err)
+
+	assert.True(t, ended)
+	assert.Equal(t, "failed", f.runStatus(webRun))
+	assert.Equal(t, 1, f.count(`select count(*) from template_run_workflow_executions
+		where run_id = $1 and phase = 'plan' and status = 'failed' and error_summary = 'workflow lost'`, webRun))
+}
+
+func recordStatus(f fixture, status domain.TemplateRunStatus, phase domain.RunPhase) error {
+	return f.store.RecordTemplateRunStatus(f.t.Context(), domain.TemplateRunStatusActivityInput{
+		RunID: webRun, TenantID: tenantA, StackTemplateID: webTemplate, Operation: domain.OperationApply,
+		Status: status, Phase: phase, WorkflowID: "workflow-" + string(phase),
+	})
+}
+
+func TestCompletingAQueuedRunIsNotATransition(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunQueued)
+
+	err := recordStatus(f, domain.TemplateRunCompleted, domain.RunPhasePlan)
+
+	require.ErrorIs(t, err, postgres.ErrTemplateRunTransition)
+	assert.Equal(t, "queued", f.runStatus(webRun))
+}
+
+func TestRecordingTheStatusARunIsAlreadyInChangesNothing(t *testing.T) {
+	t.Parallel()
+	// The write retried after its acknowledgement was lost.
+	f := runIn(t, domain.TemplateRunCompleted)
+
+	err := recordStatus(f, domain.TemplateRunCompleted, domain.RunPhaseApply)
+
+	require.NoError(t, err)
+	assert.Equal(t, "completed", f.runStatus(webRun))
+}
+
+func TestAPlanFailingLateAfterTheApplyClaimedTheRunChangesNothing(t *testing.T) {
+	t.Parallel()
+	// The plan workflow lost its FinishPlan acknowledgement and fails after
+	// the apply took the run over: the run is the apply's to end.
+	f := runIn(t, domain.TemplateRunRunning)
+	f.execution(tenantA, webRun, domain.RunPhaseApply, domain.TemplateRunExecutionRunning)
+
+	err := recordStatus(f, domain.TemplateRunFailed, domain.RunPhasePlan)
+
+	require.NoError(t, err)
+	assert.Equal(t, "running", f.runStatus(webRun))
+}
+
+func TestRecordingTheStatusOfAnUnknownRunIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	err := recordStatus(f, domain.TemplateRunRunning, domain.RunPhasePlan)
+
+	assert.ErrorIs(t, err, postgres.ErrNotFound)
+}
+
+// queuedRun is a new run of st-web as the service starts one.
+func queuedRun(id domain.TemplateRunID) domain.TemplateRun {
+	return domain.TemplateRun{
+		ID: id, TenantID: tenantA, StackTemplateID: webTemplate, Operation: domain.OperationApply,
+		SourceRef: "main", WorkspaceName: "default", Status: domain.TemplateRunQueued, TriggerActor: "user-1",
+	}
+}
+
+func TestStartingARunWhileAnotherIsInFlightIsRefused(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunWaitingApproval)
+
+	_, err := f.store.CreateTemplateRun(t.Context(), queuedRun("run-second"))
+
+	require.ErrorIs(t, err, app.ErrTemplateRunInFlight)
+	assert.Equal(t, 1, f.count(`select count(*) from template_runs`))
+}
+
+func TestStartingARunAfterTheLastOneEndedTakesTheNextNumber(t *testing.T) {
+	t.Parallel()
+	// The arranged run is number 1 and over, so the next is number 2.
+	f := runIn(t, domain.TemplateRunCompleted)
+
+	number, err := f.store.CreateTemplateRun(t.Context(), queuedRun("run-second"))
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, number)
+}
+
+func TestARunInFlightOnOneStackTemplateDoesNotHoldUpAnother(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunRunning)
+	f.stackTemplate(tenantA, dbTemplate)
+	other := queuedRun("run-db")
+	other.StackTemplateID = dbTemplate
+
+	number, err := f.store.CreateTemplateRun(t.Context(), other)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, number)
+}
