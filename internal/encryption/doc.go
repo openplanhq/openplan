@@ -4,6 +4,6 @@
 // themselves.
 //
 // It deliberately does not own "security helpers" generally -- scrubbing a
-// secret out of text is strval.Redact, and minting an unguessable token is
-// authentication.NewRandomToken.
+// secret out of a run's log is the activities package's redactingWriter, and
+// minting an unguessable token is authentication.NewRandomToken.
 package encryption
