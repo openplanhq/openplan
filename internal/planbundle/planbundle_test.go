@@ -51,13 +51,22 @@ func file(name string, content []byte) entry {
 	return entry{name: name, typeflag: tar.TypeReg, content: content}
 }
 
+// endOfArchive is tar's end marker: two zero 512-byte blocks.
+var endOfArchive = make([]byte, 1024)
+
 // gzipTar builds a bundle by hand, so Unpack can be fed archives Pack would
 // never produce.
 func gzipTar(t *testing.T, entries ...entry) []byte {
 	t.Helper()
+	return gzipped(t, append(tarEntries(t, entries...), endOfArchive...))
+}
+
+// tarEntries writes entries with no end marker, so a test can append raw
+// blocks after them that the reader will still reach.
+func tarEntries(t *testing.T, entries ...entry) []byte {
+	t.Helper()
 	var buffer bytes.Buffer
-	gz := gzip.NewWriter(&buffer)
-	archive := tar.NewWriter(gz)
+	archive := tar.NewWriter(&buffer)
 	for _, e := range entries {
 		header := &tar.Header{Name: e.name, Typeflag: e.typeflag, Mode: 0o600, Size: int64(len(e.content))}
 		if e.typeflag == tar.TypeSymlink {
@@ -67,8 +76,7 @@ func gzipTar(t *testing.T, entries ...entry) []byte {
 		_, err := archive.Write(e.content)
 		require.NoError(t, err)
 	}
-	require.NoError(t, archive.Close())
-	require.NoError(t, gz.Close())
+	require.NoError(t, archive.Flush())
 	return buffer.Bytes()
 }
 
@@ -80,16 +88,23 @@ func gzipHeaderOnly(t *testing.T, name string, size int64) []byte {
 	t.Helper()
 	var tarball bytes.Buffer
 	require.NoError(t, tar.NewWriter(&tarball).WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o600, Size: size}))
+	return gzipped(t, tarball.Bytes())
+}
+
+func gzipped(t *testing.T, raw []byte) []byte {
+	t.Helper()
 	var buffer bytes.Buffer
 	gz := gzip.NewWriter(&buffer)
-	_, err := gz.Write(tarball.Bytes())
+	_, err := gz.Write(raw)
 	require.NoError(t, err)
 	require.NoError(t, gz.Close())
 	return buffer.Bytes()
 }
 
+// Order is not part of the contract: sandbox.ReadFiles, the one caller,
+// reads each name on its own.
 func TestFilesAreThePlanAndTheLockFile(t *testing.T) {
-	assert.Equal(t, []string{planFile, lockFile}, planbundle.Files)
+	assert.ElementsMatch(t, []string{planFile, lockFile}, planbundle.Files)
 }
 
 func TestNewKeyIsAnAES256Key(t *testing.T) {
@@ -210,6 +225,19 @@ func TestUnpackRejectsAnEntryThatIsNotPartOfABundle(t *testing.T) {
 			require.ErrorContains(t, err, "unexpected entry")
 		})
 	}
+}
+
+// A corrupt header after a valid plan must fail the whole bundle: stopping
+// there would hand the apply its plan without the lock file it was made with.
+// The block is non-zero, so it is neither an end marker nor a valid header
+// (its checksum field is garbage).
+func TestUnpackRejectsACorruptHeaderAfterAValidPlan(t *testing.T) {
+	corrupt := bytes.Repeat([]byte{'x'}, 512)
+	bundle := gzipped(t, append(tarEntries(t, file(planFile, planContent)), corrupt...))
+
+	_, err := planbundle.Unpack(bundle)
+
+	require.ErrorContains(t, err, "read plan bundle")
 }
 
 func TestUnpackRejectsAnEntryDeclaredLargerThanTheBound(t *testing.T) {
