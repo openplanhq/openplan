@@ -1,9 +1,9 @@
 package activities
 
-// Internal: the redacting writer is the one place a credential is taken out
-// of a run's log, and its contract with the stream feeding it (the count Write
-// reports, what happens across writes) is not observable through RunTerraform,
-// whose sandbox stream ignores the count.
+// Internal: what the log holds is tested through RunTerraform. What stays
+// here is the writer's contract with the stream feeding it, which RunTerraform
+// can't show: the count Write reports (the sandbox stream ignores it), and
+// writes split at a point the test chooses.
 
 import (
 	"bytes"
@@ -31,59 +31,6 @@ func redactedLog(t *testing.T, credentials domain.RunCredentials, writes ...stri
 		require.NoError(t, err)
 	}
 	return log.String()
-}
-
-func TestRedactionReplacesEverySensitiveValue(t *testing.T) {
-	credentials := domain.RunCredentials{Environment: map[string]string{
-		"AWS_ACCESS_KEY_ID":     "AKIAEXAMPLE",
-		"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example",
-	}}
-
-	log := redactedLog(t, credentials, "id AKIAEXAMPLE secret wJalrXUtnFEMI-example again AKIAEXAMPLE\n")
-
-	assert.Equal(t, "id ****** secret ****** again ******\n", log)
-}
-
-func TestRedactionKeepsValuesWhoseNameIsMarkedPlain(t *testing.T) {
-	credentials := domain.RunCredentials{
-		Environment: map[string]string{"AWS_REGION": "eu-west-1", "AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example"},
-		Plain:       []string{"AWS_REGION"},
-	}
-
-	log := redactedLog(t, credentials, "region eu-west-1 secret wJalrXUtnFEMI-example\n")
-
-	assert.Equal(t, "region eu-west-1 secret ******\n", log)
-}
-
-// Replacing the shorter value first would leave "-suffix", the rest of the
-// longer secret, in the log.
-func TestRedactionReplacesAValueContainingAnotherWhole(t *testing.T) {
-	credentials := domain.RunCredentials{Environment: map[string]string{
-		"TOKEN":          "s3cr3t",
-		"TOKEN_EXTENDED": "s3cr3t-suffix",
-	}}
-
-	log := redactedLog(t, credentials, "full s3cr3t-suffix short s3cr3t\n")
-
-	assert.Equal(t, "full ****** short ******\n", log)
-}
-
-func TestRedactedValuesAreOrderedLongestFirst(t *testing.T) {
-	credentials := domain.RunCredentials{Environment: map[string]string{
-		"A": "ab", "B": "abcd", "C": "abc", "D": "abcde",
-	}}
-
-	assert.Equal(t, []string{"abcde", "abcd", "abc", "ab"}, redactedValues(credentials))
-}
-
-// An empty value matches between every byte: replacing it would bury the
-// whole log in asterisks.
-func TestRedactionSkipsEmptyValues(t *testing.T) {
-	credentials := domain.RunCredentials{Environment: map[string]string{"AWS_SESSION_TOKEN": ""}}
-
-	log := redactedLog(t, credentials, "plan ok\n")
-
-	assert.Equal(t, "plan ok\n", log)
 }
 
 // The stream feeding the writer wrote len(body) bytes; reporting the shorter

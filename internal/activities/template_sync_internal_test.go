@@ -12,9 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,16 +25,27 @@ import (
 // fakeGit is the git subprocess: clone lays out files and links in its
 // destination, or fails as git does, naming that destination.
 type fakeGit struct {
-	files    map[string]string // path in the clone -> content
-	links    map[string]string // path in the clone -> symlink target
+	files map[string]string // path in the clone -> content
+	links map[string]string // path in the clone -> symlink target
+	// head is what git log prints for the clone's HEAD: its SHA, a newline,
+	// its subject. Empty means headLog.
+	head     string
 	cloneErr error
 	clones   int
 }
 
+const headSHA = "0123456789abcdef0123456789abcdef01234567"
+
+var headLog = headSHA + "\nAdd the VPC module\n"
+
 func (g *fakeGit) Run(_ context.Context, _ string, _ []string, stdout, stderr io.Writer, _ string, args ...string) error {
 	if args[0] != "clone" {
 		// git -C <repo> log -1 --format=%H%n%s
-		_, err := fmt.Fprint(stdout, "0123456789abcdef0123456789abcdef01234567\nAdd the VPC module\n")
+		head := g.head
+		if head == "" {
+			head = headLog
+		}
+		_, err := fmt.Fprint(stdout, head)
 		return err
 	}
 	g.clones++
@@ -128,8 +137,48 @@ func TestSyncTemplateCompletesWithTheRevisionTheStoreRecorded(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, domain.TemplateSyncActivityOutput{
 		Status: domain.TemplateSyncStateCompleted, Recorded: true, TemplateRevisionID: "revision-1",
-		ResolvedCommitSHA: "0123456789abcdef0123456789abcdef01234567",
+		ResolvedCommitSHA: headSHA,
 	}, output)
+}
+
+// Name falls back to the root's last segment without a template.yaml.
+func TestSyncTemplateRecordsTheRevisionItWasAskedToSync(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateRevision{{
+		TenantID: "tenant-1", TemplateID: "template-1", RepoOwner: "acme", RepoName: "infra", SourceRef: "main",
+		ResolvedCommitSHA: headSHA, CommitSubject: "Add the VPC module", RootPath: "modules/vpc",
+		Name: "vpc", Status: domain.TemplateRevisionActive,
+	}}, f.store.revisions)
+}
+
+// The subject is the template author's text: a bidi override (U+202E) would
+// reverse how the SHA beside it reads, a NUL or invalid UTF-8 would fail the
+// insert, and a newline would break the line it is shown on.
+func TestSyncTemplateRecordsTheCommitSubjectAsOneCleanLine(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{
+		files: map[string]string{"modules/vpc/main.tf": ``},
+		head:  headSHA + "\nAdd \u202ethe\tVPC\x00module \xff\n",
+	})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.revisions, 1)
+	assert.Equal(t, "Add the VPC module \ufffd", f.store.revisions[0].CommitSubject)
+}
+
+func TestSyncTemplateOfACloneWithNoCommitIsInvalid(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, head: "\nAdd the VPC module\n"})
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncActivityOutput{Status: domain.TemplateSyncStateInvalid, ErrorSummary: "resolve repository head: empty commit sha"}, output)
+	assert.Empty(t, f.store.revisions)
 }
 
 func TestSyncTemplateRecordsTheRootsVariablesSortedByName(t *testing.T) {
@@ -209,6 +258,23 @@ func TestSyncTemplateCannotReadAFileLinkedOutsideTheClone(t *testing.T) {
 	assert.Empty(t, f.store.revisions)
 }
 
+// The same for template.yaml, whose name and description are shown to users.
+func TestSyncTemplateCannotReadATemplateYAMLLinkedOutsideTheClone(t *testing.T) {
+	host := filepath.Join(t.TempDir(), "template.yaml")
+	require.NoError(t, os.WriteFile(host, []byte("name: from_the_host\n"), 0o600))
+	f := newSyncFixture(t, &fakeGit{
+		files: map[string]string{"modules/vpc/main.tf": ``},
+		links: map[string]string{"modules/vpc/template.yaml": host},
+	})
+
+	output, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
+	assert.NotContains(t, output.ErrorSummary, "from_the_host")
+	assert.Empty(t, f.store.revisions)
+}
+
 func TestSyncTemplateRefusesAVariableDeclaredTwice(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{
 		"modules/vpc/a.tf": `variable "region" {}`,
@@ -220,6 +286,7 @@ func TestSyncTemplateRefusesAVariableDeclaredTwice(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
 	assert.Contains(t, output.ErrorSummary, `duplicate variable "region"`)
+	assert.Empty(t, f.store.revisions)
 }
 
 func TestSyncTemplateWithoutATemplateIsInvalidAndClonesNothing(t *testing.T) {
@@ -281,25 +348,4 @@ func TestSyncTemplateIsInvalidWhenTheCloneFailsWithoutTheAppInstalled(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
 	assert.Contains(t, output.ErrorSummary, "ask an organization admin to install the App")
-}
-
-func TestCleanCommitSubjectDropsBidiControls(t *testing.T) {
-	// U+202E reverses what follows it, the SHA shown beside it included.
-	assert.Equal(t, "Fix a bug", cleanCommitSubject("Fix \u202ea bug"))
-}
-
-func TestCleanCommitSubjectFoldsControlsAndNewlinesIntoOneLine(t *testing.T) {
-	assert.Equal(t, "Fix the bug in vpc", cleanCommitSubject("Fix\tthe bug\x00in\n\nvpc "))
-}
-
-func TestCleanCommitSubjectReplacesInvalidUTF8(t *testing.T) {
-	assert.Equal(t, "Fix \ufffd bug", cleanCommitSubject("Fix \xff bug"))
-}
-
-// 600 runes cut to 499 and an ellipsis: 500 runes.
-func TestCleanCommitSubjectCutsALongSubjectTo500Runes(t *testing.T) {
-	subject := cleanCommitSubject(strings.Repeat("é", 600))
-
-	assert.Equal(t, 500, utf8.RuneCountInString(subject))
-	assert.Equal(t, strings.Repeat("é", 499)+"…", subject)
 }

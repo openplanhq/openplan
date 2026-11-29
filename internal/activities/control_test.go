@@ -44,10 +44,9 @@ func TestFinishPlanRecordsUploadedChangesInReadingOrder(t *testing.T) {
 	],"total":2}`)
 	control := activities.NewControlActivities(db, nil, nil).WithPlanChanges(changes)
 
-	outcome, err := control.FinishPlan(context.Background(), finishedWithChanges)
+	_, err := control.FinishPlan(context.Background(), finishedWithChanges)
 
 	require.NoError(t, err)
-	assert.Equal(t, domain.PlanOutcomeWaiting, outcome)
 	require.Len(t, db.finishedPlans, 1)
 	assert.Equal(t, &domain.PlanChanges{Total: 2, Changes: []domain.PlanResourceChange{
 		{Address: "aws_iam_role.old", Action: domain.PlanChangeDestroy},
@@ -89,10 +88,9 @@ func TestFinishPlanRecordsChangesItCannotTrustAsUnavailable(t *testing.T) {
 			db := newControlStore()
 			control := activities.NewControlActivities(db, nil, nil).WithPlanChanges(uploadedChanges(t, tc.body))
 
-			outcome, err := control.FinishPlan(context.Background(), finishedWithChanges)
+			_, err := control.FinishPlan(context.Background(), finishedWithChanges)
 
 			require.NoError(t, err)
-			assert.Equal(t, domain.PlanOutcomeWaiting, outcome)
 			require.Len(t, db.finishedPlans, 1)
 			assert.Nil(t, db.finishedPlans[0].changes)
 		})
@@ -118,12 +116,28 @@ func TestFinishPlanRecordsNoChangesForAPlanWithoutChanges(t *testing.T) {
 	changes := uploadedChanges(t, `{"changes":[{"address":"aws_s3_bucket.logs","action":"create"}],"total":1}`)
 	control := activities.NewControlActivities(db, nil, nil).WithPlanChanges(changes)
 
-	outcome, err := control.FinishPlan(context.Background(), domain.FinishPlanActivityInput{TenantID: tenant, RunID: run})
+	_, err := control.FinishPlan(context.Background(), domain.FinishPlanActivityInput{TenantID: tenant, RunID: run})
 
 	require.NoError(t, err)
-	assert.Equal(t, domain.PlanOutcomeNoChanges, outcome)
 	require.Len(t, db.finishedPlans, 1)
 	assert.Nil(t, db.finishedPlans[0].changes)
+}
+
+// The upload goes only once Postgres holds the list: deleted before a record
+// that then failed, the retry would find none and record the plan's changes
+// as unavailable for good.
+func TestFinishPlanKeepsTheUploadWhenRecordingThePlanFails(t *testing.T) {
+	db := newControlStore()
+	db.finishErr = errors.New("connection reset by peer")
+	changes := uploadedChanges(t, `{"changes":[{"address":"aws_s3_bucket.logs","action":"create"}],"total":1}`)
+	control := activities.NewControlActivities(db, nil, nil).WithPlanChanges(changes)
+
+	_, err := control.FinishPlan(context.Background(), finishedWithChanges)
+
+	require.ErrorContains(t, err, "connection reset by peer")
+	body, err := changes.GetPlanChanges(context.Background(), tenant, run)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"changes":[{"address":"aws_s3_bucket.logs","action":"create"}],"total":1}`, string(body))
 }
 
 // unreachableChanges is a store that cannot be reached.

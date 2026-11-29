@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,9 +48,9 @@ func newTerraformRun(t *testing.T, credentials domain.RunCredentials) *terraform
 	}
 }
 
-// plan runs a plan command as plan-1, its sandbox printing what script
-// prints and returning what it returns.
-func (r *terraformRun) plan(script func(output io.Writer) (json.RawMessage, error)) error {
+// plan runs a plan command as plan-1, its sandbox running script on the
+// request the body would get.
+func (r *terraformRun) plan(script func(request terraformRequest, output io.Writer) (json.RawMessage, error)) error {
 	r.sandbox.terraform = script
 	_, err := r.executor.RunTerraform(context.Background(), domain.RunTerraformActivityInput{
 		TenantID: tenant, RunID: run, TerraformPath: r.prepared.WorkspacePath,
@@ -65,8 +67,9 @@ func (r *terraformRun) log() string {
 	return string(content)
 }
 
-func prints(text string, result string, err error) func(io.Writer) (json.RawMessage, error) {
-	return func(output io.Writer) (json.RawMessage, error) {
+// prints is a command that prints text and ends with result and err.
+func prints(text string, result string, err error) func(terraformRequest, io.Writer) (json.RawMessage, error) {
+	return func(_ terraformRequest, output io.Writer) (json.RawMessage, error) {
 		if _, writeErr := io.WriteString(output, text); writeErr != nil {
 			return nil, writeErr
 		}
@@ -74,12 +77,57 @@ func prints(text string, result string, err error) func(io.Writer) (json.RawMess
 	}
 }
 
+// fails is a command that prints text and exits 1.
+func fails(text string) func(terraformRequest, io.Writer) (json.RawMessage, error) {
+	return prints(text, ``, errors.New("exit status 1"))
+}
+
+// commandMessage is the message a failed command's error carries for the
+// run to lead with (issue 522).
+func commandMessage(t *testing.T, err error) string {
+	t.Helper()
+	var applicationErr *temporal.ApplicationError
+	require.ErrorAs(t, err, &applicationErr)
+	require.Equal(t, domain.TerraformCommandFailedErrorType, applicationErr.Type())
+	var failure domain.TerraformCommandFailure
+	require.NoError(t, applicationErr.Details(&failure))
+	return failure.Message
+}
+
 var awsCredentials = domain.RunCredentials{
 	Environment: map[string]string{"AWS_REGION": "eu-west-1", "AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example"},
 	Plain:       []string{"AWS_REGION"},
 }
 
-func TestRunTerraformRedactsSensitiveCredentialsFromTheLogButNotPlainOnes(t *testing.T) {
+func TestRunTerraformGivesTheCommandTheRunsCredentials(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	var environment map[string]string
+
+	err := r.plan(func(request terraformRequest, _ io.Writer) (json.RawMessage, error) {
+		environment = request.Environment
+		return json.RawMessage(`{}`), nil
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"AWS_REGION": "eu-west-1", "AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example"}, environment)
+}
+
+// Run-log redaction (credentials, top tier): the spool is the log that is
+// uploaded and published live, so what it holds is what anyone sees.
+
+func TestRunTerraformRedactsEverySensitiveValueFromTheLog(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{
+		"AWS_ACCESS_KEY_ID":     "AKIAEXAMPLE",
+		"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example",
+	}})
+
+	err := r.plan(prints("id AKIAEXAMPLE secret wJalrXUtnFEMI-example again AKIAEXAMPLE\n", `{}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, "id ****** secret ****** again ******\n", r.log())
+}
+
+func TestRunTerraformKeepsValuesWhoseNameIsMarkedPlainInTheLog(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 
 	err := r.plan(prints("region eu-west-1, key wJalrXUtnFEMI-example\n", `{}`, nil))
@@ -88,30 +136,84 @@ func TestRunTerraformRedactsSensitiveCredentialsFromTheLogButNotPlainOnes(t *tes
 	assert.Equal(t, "region eu-west-1, key ******\n", r.log())
 }
 
-// A failed command's own error leads the run (issue 522), read back from the
-// spool, so it is redacted like the log is.
+// Replacing a shorter value before one that contains it leaves the rest of
+// the longer secret in the log. Four nested values: a shortest-first order
+// fails every time, and an unsorted one passes only in the 1 of 24 map
+// orders that happen to be longest first.
+func TestRunTerraformRedactsAValueContainingAnotherWhole(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{
+		"TOKEN": "s3cr3t", "TOKEN_A": "s3cr3t-a", "TOKEN_AB": "s3cr3t-ab", "TOKEN_ABC": "s3cr3t-abc",
+	}})
+
+	err := r.plan(prints("s3cr3t-abc s3cr3t-ab s3cr3t-a s3cr3t\n", `{}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, "****** ****** ****** ******\n", r.log())
+}
+
+// An empty value matches between every byte: replacing it would bury the
+// whole log in asterisks.
+func TestRunTerraformSkipsEmptyValuesWhenRedacting(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{"AWS_SESSION_TOKEN": ""}})
+
+	err := r.plan(prints("plan ok\n", `{}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, "plan ok\n", r.log())
+}
+
+// A failed command's own error: the first block it printed, read back from
+// the spool, so it is redacted like the log is.
+
 func TestRunTerraformFailsWithTheCommandsFirstErrorRedacted(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
-	output := "Planning...\n" +
+
+	err := r.plan(fails("Planning...\n" +
 		"Error: invalid credentials\n\n  key wJalrXUtnFEMI-example was rejected\n\n" +
-		"Warning: deprecated argument\n"
+		"Warning: deprecated argument\n"))
 
-	err := r.plan(prints(output, ``, errors.New("exit status 1")))
+	assert.Equal(t, "Error: invalid credentials\n\n  key ****** was rejected", commandMessage(t, err))
+}
 
-	var applicationErr *temporal.ApplicationError
-	require.ErrorAs(t, err, &applicationErr)
-	assert.Equal(t, domain.TerraformCommandFailedErrorType, applicationErr.Type())
-	var failure domain.TerraformCommandFailure
-	require.NoError(t, applicationErr.Details(&failure))
-	assert.Equal(t, "Error: invalid credentials\n\n  key ****** was rejected", failure.Message)
+func TestRunTerraformFailureMessageEndsAtTheNextError(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: Unsupported argument\n\n  on main.tf line 3:\n\n" +
+		"Error: Missing required argument\n\n  on main.tf line 9:\n"))
+
+	assert.Equal(t, "Error: Unsupported argument\n\n  on main.tf line 3:", commandMessage(t, err))
+}
+
+// The message is template-controlled text stored on every failed execution,
+// so it is capped at 4096 bytes.
+func TestRunTerraformFailureMessageIsCappedAt4096Bytes(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: " + strings.Repeat("x", 8192)))
+
+	assert.Len(t, commandMessage(t, err), 4096)
+}
+
+// "é" is two bytes. "Error: " (7 bytes) and 4088 "é" make 8183 bytes; the
+// cut at 4096 falls inside the 2045th "é" (7 + 2*2044 = 4095), which is
+// dropped whole rather than left as half a rune.
+func TestRunTerraformFailureMessageCapNeverSplitsARune(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: " + strings.Repeat("é", 4088)))
+
+	message := commandMessage(t, err)
+	assert.True(t, utf8.ValidString(message))
+	assert.Len(t, message, 4095)
 }
 
 // A command killed before it printed an error, as on a timeout, still fails;
-// it only has no message of its own to lead with.
+// it only has no message of its own to lead with. An indented "Error: " is
+// part of some other text, not a diagnostic.
 func TestRunTerraformFailsWithTheSandboxErrorWhenTheCommandPrintedNone(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 
-	err := r.plan(prints("Planning...\n", ``, errors.New("signal: killed")))
+	err := r.plan(prints("Planning...\nWarning: Deprecated attribute\n  Error: indented\n", ``, errors.New("signal: killed")))
 
 	require.ErrorContains(t, err, "signal: killed")
 	var applicationErr *temporal.ApplicationError

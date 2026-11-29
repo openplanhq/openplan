@@ -131,27 +131,39 @@ func TestDownloadPlanRefusesAPlanUploadedForAnotherRun(t *testing.T) {
 
 	err = apply.executor.DownloadPlan(ctx, apply.input(other))
 
-	require.Error(t, err)
+	require.ErrorContains(t, err, "open sealed plan")
 	assert.NoFileExists(t, filepath.Join(apply.root, planFile))
 }
 
-// The path comes from the workflow. The run's logs/ sits beside its
-// workspace and no tofu sandbox mounts it, so it is the nearest place a
-// download must not be pointed at.
+// The path comes from the workflow, and a download writes where it points.
+// The run's own directory, the workspace's parent, and its logs/ beside the
+// workspace, which no tofu sandbox mounts, are the nearest places it must not.
 func TestDownloadPlanRefusesAPathOutsideTheRunsWorkspace(t *testing.T) {
-	ctx := context.Background()
-	store := artifactStore(t)
-	control := activities.NewControlActivities(newControlStore(), nil, nil)
-	plan := newSavedPlanRun(t, control, store, run, true)
-	writeFile(t, plan.root, planFile, "the reviewed plan")
-	require.NoError(t, plan.executor.UploadPlan(ctx, plan.input(run)))
-	apply := newSavedPlanRun(t, control, store, run, false)
-	outside := filepath.Join(filepath.Dir(filepath.Dir(apply.root)), "logs")
-	input := apply.input(run)
-	input.TerraformPath = outside
+	cases := []struct {
+		name string
+		// outside is the path, from the workspace's parent.
+		outside func(runDir string) string
+	}{
+		{"the workspace's parent", func(runDir string) string { return runDir }},
+		{"the logs directory beside the workspace", func(runDir string) string { return filepath.Join(runDir, "logs") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := artifactStore(t)
+			control := activities.NewControlActivities(newControlStore(), nil, nil)
+			plan := newSavedPlanRun(t, control, store, run, true)
+			writeFile(t, plan.root, planFile, "the reviewed plan")
+			require.NoError(t, plan.executor.UploadPlan(ctx, plan.input(run)))
+			apply := newSavedPlanRun(t, control, store, run, false)
+			outside := tc.outside(filepath.Dir(filepath.Dir(apply.root)))
+			input := apply.input(run)
+			input.TerraformPath = outside
 
-	err := apply.executor.DownloadPlan(ctx, input)
+			err := apply.executor.DownloadPlan(ctx, input)
 
-	require.ErrorContains(t, err, "outside the run's workspace")
-	assert.NoFileExists(t, filepath.Join(outside, planFile))
+			require.ErrorContains(t, err, "outside the run's workspace")
+			assert.NoFileExists(t, filepath.Join(outside, planFile))
+		})
+	}
 }

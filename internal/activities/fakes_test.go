@@ -35,7 +35,9 @@ type controlStore struct {
 	// finishedPlans holds every plan FinishTemplatePlan recorded, with the
 	// changes it was handed.
 	finishedPlans []finishedPlan
-	logs          []domain.TemplateRunLog
+	// finishErr, when set, fails FinishTemplatePlan, as a lost database does.
+	finishErr error
+	logs      []domain.TemplateRunLog
 }
 
 type finishedPlan struct {
@@ -89,12 +91,14 @@ func (s *controlStore) PlanKey(_ context.Context, tenantID domain.TenantID, runI
 	return key, nil
 }
 
+// FinishTemplatePlan records the plan. The outcome is the real store's
+// decision, from the run's operation and state, so no test reads this one.
 func (s *controlStore) FinishTemplatePlan(_ context.Context, input domain.FinishPlanActivityInput, changes *domain.PlanChanges) (domain.PlanOutcome, error) {
-	s.finishedPlans = append(s.finishedPlans, finishedPlan{input: input, changes: changes})
-	if input.HasChanges {
-		return domain.PlanOutcomeWaiting, nil
+	if s.finishErr != nil {
+		return "", s.finishErr
 	}
-	return domain.PlanOutcomeNoChanges, nil
+	s.finishedPlans = append(s.finishedPlans, finishedPlan{input: input, changes: changes})
+	return domain.PlanOutcomeWaiting, nil
 }
 
 func (*controlStore) BeginTemplateApply(context.Context, domain.TenantID, domain.TemplateRunID, bool, string) (bool, error) {
@@ -104,10 +108,17 @@ func (*controlStore) BeginTemplateApply(context.Context, domain.TenantID, domain
 // bodiesSandbox runs each job's body in this process, as the executor's
 // sandbox runs it in its own: the request and the result cross as JSON, so
 // nothing reaches a body that the real boundary would not carry. Terraform,
-// when set, stands in for the run-terraform body, which would run tofu.
+// when set, stands in for the run-terraform body, which would run tofu: it
+// gets the request as that body would decode it.
 type bodiesSandbox struct {
 	handlers  map[string]sandbox.Handler
-	terraform func(output io.Writer) (json.RawMessage, error)
+	terraform func(request terraformRequest, output io.Writer) (json.RawMessage, error)
+}
+
+// terraformRequest is the part of the run-terraform body's request the tests
+// read, decoded by field name as the body decodes it.
+type terraformRequest struct {
+	Environment map[string]string
 }
 
 func newBodiesSandbox() *bodiesSandbox {
@@ -115,12 +126,16 @@ func newBodiesSandbox() *bodiesSandbox {
 }
 
 func (s *bodiesSandbox) Run(ctx context.Context, job sandbox.Job, output io.Writer) (json.RawMessage, error) {
-	if job.Activity == "run-terraform" && s.terraform != nil {
-		return s.terraform(output)
-	}
 	request, err := json.Marshal(job.Request)
 	if err != nil {
 		return nil, err
+	}
+	if job.Activity == "run-terraform" && s.terraform != nil {
+		var decoded terraformRequest
+		if err := json.Unmarshal(request, &decoded); err != nil {
+			return nil, err
+		}
+		return s.terraform(decoded, output)
 	}
 	handler, ok := s.handlers[job.Activity]
 	if !ok {
