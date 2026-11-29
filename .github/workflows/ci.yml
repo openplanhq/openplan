@@ -142,10 +142,12 @@ jobs:
       # test migrates a schema of its own, and the migrations that share the
       # public schema (cmd/api's and internal/authorization's) take the
       # migration lock, so they do not race.
+      # -race: tests of types that promise safety for concurrent use (runseal's
+      # KeyRing) can only catch a missing lock under the race detector.
       - name: test
         env:
           OPENPLAN_POSTGRES_TEST_DSN: postgres://openplan:openplan@localhost:5432/openplan_test?sslmode=disable
-        run: go test ./...
+        run: go test -race ./...
 
   sandbox:
     name: "sandbox (executor image, #245)"
