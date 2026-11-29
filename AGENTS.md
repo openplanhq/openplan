@@ -44,14 +44,26 @@ TypeScript/React conventions: components and types use PascalCase, hooks use
 
 ## Testing Guidelines
 
-The repository keeps only guard tests: checks on behaviour that would
-otherwise fail silently, in production. They are the authorization model matrix
-and the differential test (`internal/authorization`), the sandbox tests
-(`internal/sandbox/sandboxtest`, `make sandbox-test`) and the workflow replay
-test (`internal/workflows`, `make workflow-replay`). Unit tests that pin
-internals are not kept: they push a change into new code beside the old rather
-than into the code that should change. Add a test only when it guards something
-of that kind, using the standard `testing` package with Testify helpers.
+Tests use the standard `testing` package with Testify helpers. There are two
+kinds.
+
+**Unit tests** cover a package through its exported contract (issue #685 tracks
+adding them package by package). They test the contract, not the
+implementation: a refactor that keeps behaviour must not break them, so never
+assert internal state or call order unless the interaction is the contract.
+Each test makes one claim, named after it, with arrange/act/assert and no logic
+in the body; expected values are literals worked out by hand (say how in a
+comment), never recomputed with the production code. Mock only the boundaries
+we don't own (clock, network, filesystem, Temporal, exec); use real
+collaborators otherwise. No real time, network or sleeps. Failure paths are
+tested too. When a behaviour change makes a test wrong, change the test with
+the code instead of adding new code beside the old.
+
+**Guard tests** check behaviour that would otherwise fail silently, in
+production: the authorization model matrix and the differential test
+(`internal/authorization`), the sandbox tests (`internal/sandbox/sandboxtest`,
+`make sandbox-test`) and the workflow replay test (`internal/workflows`,
+`make workflow-replay`).
 
 `make differential-test` runs the authorization tests that need a real Postgres
 (`docker compose up -d postgres` first). They skip silently without one, and one
