@@ -1030,21 +1030,23 @@ func writeRunQueued(response http.ResponseWriter, request *http.Request, run dom
 	writeJSON(response, http.StatusAccepted, newTemplateRunResponse(run))
 }
 
-// stackTemplateConfigJSON encodes a request's config for the app. A config the
-// request left out stays nil: an install reads that as {}, while an edit or a
-// revision change decides for itself what a missing config means.
-func stackTemplateConfigJSON(response http.ResponseWriter, config map[string]any) (json.RawMessage, bool) {
-	if config == nil {
+// stackTemplateConfigJSON hands a request's config to the app as the caller
+// wrote it. Decoding it into Go values would read every number as a float64
+// and round any past 2^53 before tofu saw it (#694). A config the request
+// left out, or sent as null, stays nil: an install reads that as {}, while an
+// edit or a revision change decides for itself what a missing config means.
+// One that isn't an object is a body the schema refuses, as it was when
+// config decoded into a map.
+func stackTemplateConfigJSON(response http.ResponseWriter, config json.RawMessage) (json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(config)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return nil, true
 	}
-	// config was decoded from JSON into a map, so encoding it again can't
-	// fail on anything the caller sent: a failure is the server's.
-	configJSON, err := json.Marshal(config)
-	if err != nil {
-		writeAppError(response, fmt.Errorf("encode stack template config: %w", err))
+	if trimmed[0] != '{' {
+		writeMalformedBody(response, schemaMismatch)
 		return nil, false
 	}
-	return configJSON, true
+	return trimmed, true
 }
 
 type registerTemplateRequest struct {
@@ -1061,18 +1063,18 @@ type createStackRequest struct {
 }
 
 type addTemplateToStackRequest struct {
-	TemplateRevisionID string         `json:"template_revision_id"`
-	Key                string         `json:"key"`
-	Config             map[string]any `json:"config"`
+	TemplateRevisionID string          `json:"template_revision_id"`
+	Key                string          `json:"key"`
+	Config             json.RawMessage `json:"config"`
 }
 
 type updateStackTemplateConfigRequest struct {
-	Config map[string]any `json:"config"`
+	Config json.RawMessage `json:"config"`
 }
 
 type changeStackTemplateRevisionRequest struct {
-	TargetTemplateRevisionID string         `json:"target_template_revision_id"`
-	Config                   map[string]any `json:"config"`
+	TargetTemplateRevisionID string          `json:"target_template_revision_id"`
+	Config                   json.RawMessage `json:"config"`
 }
 
 type startTemplateRunRequest struct {
@@ -1201,14 +1203,14 @@ type stackTemplateResponse struct {
 	LastAppliedTemplateRevisionID string `json:"last_applied_template_revision_id"`
 	// SourceRef is the desired revision's ref, resolved per request. It is a
 	// label, not stack template state — an installed template does not own a ref.
-	SourceRef        string         `json:"source_ref"`
-	WorkspaceName    string         `json:"workspace_name"`
-	DisplayName      string         `json:"display_name"`
-	Config           map[string]any `json:"config"`
-	LastAppliedRunID string         `json:"last_applied_run_id"`
-	LastAppliedAt    string         `json:"last_applied_at,omitempty"`
-	PendingPlanRunID string         `json:"pending_plan_run_id"`
-	PendingPlanAt    string         `json:"pending_plan_at,omitempty"`
+	SourceRef        string          `json:"source_ref"`
+	WorkspaceName    string          `json:"workspace_name"`
+	DisplayName      string          `json:"display_name"`
+	Config           json.RawMessage `json:"config"`
+	LastAppliedRunID string          `json:"last_applied_run_id"`
+	LastAppliedAt    string          `json:"last_applied_at,omitempty"`
+	PendingPlanRunID string          `json:"pending_plan_run_id"`
+	PendingPlanAt    string          `json:"pending_plan_at,omitempty"`
 	// PlanState and LiveState are the two derived comparisons. The snapshot
 	// configs they are derived from are deliberately not returned: the client
 	// re-deriving the comparison is the mistake this replaced.
@@ -1261,13 +1263,13 @@ func newStackResponse(stack domain.Stack, capabilities app.StackCapabilities) st
 // from the desired revision and are not stack template state.
 func newStackTemplateResponse(view app.StackTemplateView) stackTemplateResponse {
 	stackTemplate := view.StackTemplate
-	var config map[string]any
-	configJSON := stackTemplate.DesiredConfig()
-	if len(configJSON) > 0 {
-		_ = json.Unmarshal(configJSON, &config)
-	}
-	if config == nil {
-		config = map[string]any{}
+	// The stored config goes out as stored, so its numbers keep every digit
+	// (#694). A stored config is a validated object; anything else would be
+	// a corrupt row, answered as no config, as it was when config decoded
+	// into a map.
+	config := stackTemplate.DesiredConfig()
+	if trimmed := bytes.TrimSpace(config); len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		config = json.RawMessage(`{}`)
 	}
 
 	response := stackTemplateResponse{
