@@ -27,9 +27,8 @@ func TestNewObjectStoreForFilesystemStoresUnderTheConfiguredRoot(t *testing.T) {
 	assert.Equal(t, "stored", string(content))
 }
 
-// The S3 store's wire protocol (SigV4 signing, the URL styles, the status
-// handling) is a boundary these tests do not cover: they check only that the
-// S3 configuration reaches it.
+// These check only that the S3 configuration reaches the S3 store; s3_test.go
+// covers how that store talks to S3.
 func TestNewObjectStoreForS3ReturnsAnS3Store(t *testing.T) {
 	store, err := artifacts.NewObjectStore(config.ArtifactStoreConfig{Kind: config.ArtifactStoreS3, S3: config.S3Config{
 		Bucket:          "openplan-artifacts",
