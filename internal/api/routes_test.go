@@ -88,7 +88,7 @@ func TestListCredentials_ShowsOnlyValuesThatAreNotSensitive(t *testing.T) {
 		`],"next_cursor":null}`, response.Body.String())
 }
 
-func TestDeleteCredential_Is204AndTheCredentialIsGone(t *testing.T) {
+func TestDeleteCredential_Is204WithNoBody(t *testing.T) {
 	h := ownerHarness(t)
 	h.world.GivenStackCredential(apptest.CredentialID, "AWS_REGION", "eu-west-1", false)
 
@@ -96,7 +96,16 @@ func TestDeleteCredential_Is204AndTheCredentialIsGone(t *testing.T) {
 
 	assert.Equal(t, http.StatusNoContent, response.Code)
 	assert.Empty(t, response.Body.String())
-	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, h.call("olive", http.MethodGet, stackCredentials, "").Body.String())
+}
+
+func TestDeleteCredential_CredentialIsGoneFromTheList(t *testing.T) {
+	h := ownerHarness(t)
+	h.world.GivenStackCredential(apptest.CredentialID, "AWS_REGION", "eu-west-1", false)
+	h.call("olive", http.MethodDelete, stackCredentials+"/cred-1", "")
+
+	response := h.call("olive", http.MethodGet, stackCredentials, "")
+
+	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, response.Body.String())
 }
 
 const startRunOnST1 = tenantRoot + "/stack-templates/st-1/runs"
@@ -145,8 +154,7 @@ func TestStartRun_WhileAPlanWaitsIsRunInFlightNamingIt(t *testing.T) {
 }
 
 // The answer is the run read back, so it carries its executions as a read
-// of one run does. The fixture's run #7 has no creation time, hence the zero
-// created_at here and in the read below.
+// of one run does. The fixture's run #7 was created at 10:00.
 func TestApproveRun_Is202WithTheApprovedRunAtItsLocation(t *testing.T) {
 	h := waitingPlanHarness(t)
 
@@ -156,7 +164,7 @@ func TestApproveRun_Is202WithTheApprovedRunAtItsLocation(t *testing.T) {
 	assert.Equal(t, "/v1/tenants/tenant-1/template-runs/run-7", response.Header().Get("Location"))
 	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"approved","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
-		`"created_at":"0001-01-01T00:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
+		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
 		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
 }
 
@@ -215,7 +223,7 @@ func TestGetRun_IsTheRunWithItsExecutions(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
-		`"created_at":"0001-01-01T00:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
+		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
 		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
 }
 

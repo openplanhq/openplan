@@ -690,6 +690,8 @@ func (w *World) GivenPlanWaitingApproval() {
 		Status:             domain.TemplateRunWaitingApproval,
 		TriggerActor:       "olly",
 		RunNumber:          RunNumber,
+		// Planned two hours before the fixed clock's now.
+		CreatedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC),
 	}
 }
 

@@ -98,12 +98,14 @@ func (s *sessions) countRevoked(at time.Time, match func(authentication.Session)
 
 // idp is the identity provider as the flow meets it. It hands out one fixed
 // authorization code, and signs whoever is signing in with the nonce of the
-// last login it was sent, unless nonce overrides it.
+// last login it was sent, unless nonce overrides it or omitNonce leaves the
+// claim out.
 type idp struct {
 	subject   string
 	sid       string
 	lastNonce string
 	nonce     string
+	omitNonce bool
 }
 
 func (p *idp) AuthorizationURL(state, nonce, _ string) (string, error) {
@@ -129,6 +131,9 @@ func (p *idp) Verify(_ context.Context, raw string) (authentication.VerifiedToke
 	nonce := p.lastNonce
 	if p.nonce != "" {
 		nonce = p.nonce
+	}
+	if p.omitNonce {
+		nonce = ""
 	}
 	return authentication.VerifiedToken{Subject: p.subject, Name: "Uma", Email: "uma@example.com", Nonce: nonce, SessionID: p.sid}, nil
 }
@@ -297,6 +302,18 @@ func TestBackchannelLogout_SidEndsOnlyThatBrowsersSession(t *testing.T) {
 	assert.Equal(t, http.StatusOK, h.meWithSession("phone").Code)
 }
 
+// The fallback to the subject's sessions without a sid is for a sid that
+// matched nothing; one that matched has said which browser it meant.
+func TestBackchannelLogout_MatchedSidLeavesTheSubjectsSessionsWithoutASid(t *testing.T) {
+	h := newAuthHarness(t, umasTokens)
+	h.givenSession("laptop", "uma", "sid-1")
+	h.givenSession("desktop", "uma", "")
+
+	h.send(postLogoutToken("logout_token=token-sid-1"))
+
+	assert.Equal(t, http.StatusOK, h.meWithSession("desktop").Code)
+}
+
 // A sid that matches nothing falls back to the subject's sessions that carry
 // no sid, which a sid can never reach, and leaves the ones that do alone.
 func TestBackchannelLogout_UnmatchedSidEndsOnlyTheSubjectsSessionsWithoutASid(t *testing.T) {
@@ -390,14 +407,26 @@ func TestCallback_RedirectsToTheLoginsReturnTo(t *testing.T) {
 	assert.Equal(t, "/stacks/stack-1", response.Header().Get("Location"))
 }
 
-// return_to is the one untrusted input of the flow; another origin is
-// reduced to "/".
-func TestCallback_ReturnToAnotherOriginLandsOnTheRoot(t *testing.T) {
+// return_to is the one untrusted input of the flow, and both ends reduce
+// another origin to "/": login before sealing it, and the callback before
+// redirecting, so neither alone is the only guard.
+func TestLogin_SealsReturnToAnotherOriginAsTheRoot(t *testing.T) {
 	h := newAuthHarness(t, nil)
-	transaction, state := h.login(t, "//evil.example/phish")
 
-	response := h.callback("code=code-1&state="+url.QueryEscape(state), transaction)
+	transaction, _ := h.login(t, "//evil.example/phish")
 
+	sealed, err := authentication.OpenTransaction(h.sealer, transaction.Value)
+	require.NoError(t, err)
+	assert.Equal(t, "/", sealed.ReturnTo)
+}
+
+func TestCallback_SealedReturnToAnotherOriginLandsOnTheRoot(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	h.idp.nonce = "nonce-1"
+
+	response := h.callback("code=code-1&state=state-1", sealedTransaction(t, h.sealer, time.Now().Unix(), "//evil.example/phish"))
+
+	assert.Equal(t, http.StatusFound, response.Code)
 	assert.Equal(t, "/", response.Header().Get("Location"))
 }
 
@@ -457,12 +486,13 @@ func TestCallback_WithoutAStateIsTheSignInFailedPage(t *testing.T) {
 	assert.Empty(t, h.sessions.rows)
 }
 
-// sealedTransaction is a transaction cookie for state-1 and nonce-1, sealed
-// with sealer and stamped issuedAt (Unix seconds), as no login of this
-// server would stamp it.
-func sealedTransaction(t *testing.T, sealer *encryption.Cipher, issuedAt int64) *http.Cookie {
+// sealedTransaction is a transaction cookie for state-1 and nonce-1 coming
+// back to returnTo, sealed with sealer and stamped issuedAt (Unix seconds),
+// as no login of this server would seal it. OpenTransaction ages it by the
+// real clock, which it reads itself.
+func sealedTransaction(t *testing.T, sealer *encryption.Cipher, issuedAt int64, returnTo string) *http.Cookie {
 	t.Helper()
-	sealed, err := sealer.Encrypt(fmt.Sprintf(`{"state":"state-1","nonce":"nonce-1","code_verifier":"verifier-1","return_to":"/","issued_at":%d}`, issuedAt))
+	sealed, err := sealer.Encrypt(fmt.Sprintf(`{"state":"state-1","nonce":"nonce-1","code_verifier":"verifier-1","return_to":%q,"issued_at":%d}`, returnTo, issuedAt))
 	require.NoError(t, err)
 	return &http.Cookie{Name: authentication.TransactionCookieName, Value: sealed}
 }
@@ -473,7 +503,7 @@ func TestCallback_ExpiredTransactionIsTheSignInFailedPage(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.idp.nonce = "nonce-1"
 
-	response := h.callback("code=code-1&state=state-1", sealedTransaction(t, h.sealer, 1))
+	response := h.callback("code=code-1&state=state-1", sealedTransaction(t, h.sealer, 1, "/"))
 
 	assert.Equal(t, signInFailedPage, response.Body.String())
 	assert.Empty(t, h.sessions.rows)
@@ -485,7 +515,19 @@ func TestCallback_TransactionSealedWithAnotherKeyIsTheSignInFailedPage(t *testin
 	otherKey, err := encryption.NewCipher(strings.Repeat("x", 32))
 	require.NoError(t, err)
 
-	response := h.callback("code=code-1&state=state-1", sealedTransaction(t, otherKey, time.Now().Unix()))
+	response := h.callback("code=code-1&state=state-1", sealedTransaction(t, otherKey, time.Now().Unix(), "/"))
+
+	assert.Equal(t, signInFailedPage, response.Body.String())
+	assert.Empty(t, h.sessions.rows)
+}
+
+// A token without a nonce claim could be one replayed from another login.
+func TestCallback_TokenWithoutANonceIsTheSignInFailedPage(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	transaction, state := h.login(t, "/")
+	h.idp.omitNonce = true
+
+	response := h.callback("code=code-1&state="+url.QueryEscape(state), transaction)
 
 	assert.Equal(t, signInFailedPage, response.Body.String())
 	assert.Empty(t, h.sessions.rows)

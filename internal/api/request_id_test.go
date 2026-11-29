@@ -66,6 +66,12 @@ func TestRequestID_InboundIDWithALineBreakIsReplaced(t *testing.T) {
 	assert.Regexp(t, freshID, response.Header().Get(api.RequestIDHeader))
 }
 
+func TestRequestID_InboundIDWithASpaceIsReplaced(t *testing.T) {
+	response := unroutedWithID(t, "has space")
+
+	assert.Regexp(t, freshID, response.Header().Get(api.RequestIDHeader))
+}
+
 func TestRequestID_ReplacedIDIsTheOneTheBodyRepeats(t *testing.T) {
 	response := unroutedWithID(t, "has space")
 

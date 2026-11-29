@@ -33,12 +33,18 @@ type liveStream struct {
 	staysOpen bool
 	// unreachable, when set, fails every subscribe, as a Valkey outage would.
 	unreachable error
+	// whileFollowed, when set, runs as the stream is subscribed to: what
+	// happens elsewhere while the viewer follows it.
+	whileFollowed func()
 }
 
 // Subscribe replays the entries after afterID, as XREAD does.
 func (s *liveStream) Subscribe(_ context.Context, _, afterID string) (<-chan logsink.Entry, error) {
 	if s.unreachable != nil {
 		return nil, s.unreachable
+	}
+	if s.whileFollowed != nil {
+		s.whileFollowed()
 	}
 	replay := s.entries
 	for i, entry := range s.entries {
@@ -111,9 +117,17 @@ func TestLogEvents_FinishedLogIsAStreamOfOneEndEvent(t *testing.T) {
 	response := h.follow("")
 
 	assert.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, endedComplete, response.Body.String())
+}
+
+// An event stream nothing may cache, or a proxy would replay a stale log.
+func TestLogEvents_StreamIsAnUncachedEventStream(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogComplete, nil)
+
+	response := h.follow("")
+
 	assert.Equal(t, "text/event-stream", response.Header().Get("Content-Type"))
 	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-	assert.Equal(t, endedComplete, response.Body.String())
 }
 
 // Nobody will finish a live log of a finished run, so it ends as lost.
@@ -218,14 +232,38 @@ func TestLogEvents_StreamThatCannotBeFollowedAsksTheBrowserToRetry(t *testing.T)
 }
 
 // A channel that closes with no end entry (the subscriber fell behind)
-// leaves the row to say what happened; here it is still live.
-func TestLogEvents_StreamClosedWithoutAnEndEndsAsTheRowSays(t *testing.T) {
+// leaves the row to say what happened since: here it is still live, so the
+// viewer reconnects.
+func TestLogEvents_StreamClosedWithoutAnEndEndsLiveWhileTheRowIsLive(t *testing.T) {
 	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{entries: []logsink.Entry{piece("1-0", 0, "hello\n")}})
 
 	response := h.follow("")
 
 	assert.Equal(t, "event: log\nid: 1-0\ndata: {\"offset\":0,\"end\":6,\"data\":\"hello\\n\"}\n\n"+
 		"event: log_end\ndata: {\"state\":\"live\"}\n\n", response.Body.String())
+}
+
+// The row is read again when the channel closes: here the command finished
+// while the viewer followed, so the stream ends with the row's new state.
+func TestLogEvents_StreamClosedWithoutAnEndEndsCompleteWhenTheRowCompleted(t *testing.T) {
+	stream := &liveStream{entries: []logsink.Entry{piece("1-0", 0, "hello\n")}}
+	h := logHarness(t, domain.TemplateRunLogLive, stream)
+	stream.whileFollowed = func() { h.world.Store.Logs[0].State = domain.TemplateRunLogComplete }
+
+	response := h.follow("")
+
+	assert.Equal(t, "event: log\nid: 1-0\ndata: {\"offset\":0,\"end\":6,\"data\":\"hello\\n\"}\n\n"+endedComplete, response.Body.String())
+}
+
+func TestLogEvents_StreamClosedWithoutAnEndEndsLostWhenTheRowWasLost(t *testing.T) {
+	stream := &liveStream{entries: []logsink.Entry{piece("1-0", 0, "hello\n")}}
+	h := logHarness(t, domain.TemplateRunLogLive, stream)
+	stream.whileFollowed = func() { h.world.Store.Logs[0].State = domain.TemplateRunLogLost }
+
+	response := h.follow("")
+
+	assert.Equal(t, "event: log\nid: 1-0\ndata: {\"offset\":0,\"end\":6,\"data\":\"hello\\n\"}\n\n"+
+		"event: log_end\ndata: {\"state\":\"lost\"}\n\n", response.Body.String())
 }
 
 // CloseLiveStreams runs before http.Server.Shutdown, which would otherwise

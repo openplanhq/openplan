@@ -79,18 +79,39 @@ func TestDocumentedProblems_CoverEveryAppSentinel(t *testing.T) {
 	assert.ElementsMatch(t, app.Sentinels(), documented)
 }
 
+// answeredProblem is the status a response was sent with and the type its
+// body names.
+func answeredProblem(t *testing.T, err error) problemOf {
+	t.Helper()
+	response := renderAppError(err)
+	var got problemDocument
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &got))
+	return problemOf{response.Code, got.Type}
+}
+
 func TestWriteAppError_EachSentinelAnswersItsDocumentedStatusAndType(t *testing.T) {
 	for sentinel, want := range documentedProblems {
 		t.Run(sentinel.Error(), func(t *testing.T) {
-			response := renderAppError(sentinel)
+			got := answeredProblem(t, sentinel)
 
-			var got problemDocument
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &got))
-			assert.Equal(t, want, problemOf{response.Code, got.Type})
-			assert.Equal(t, response.Code, got.Status)
-			assert.Equal(t, "application/problem+json", response.Header().Get("Content-Type"))
+			assert.Equal(t, want, got)
 		})
 	}
+}
+
+// The body repeats the status it was sent with (RFC 9457).
+func TestWriteAppError_BodyStatusRepeatsTheResponseStatus(t *testing.T) {
+	response := renderAppError(app.ErrLastOwner)
+
+	var got problemDocument
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &got))
+	assert.Equal(t, http.StatusConflict, got.Status)
+}
+
+func TestWriteAppError_IsServedAsProblemJSON(t *testing.T) {
+	response := renderAppError(app.ErrLastOwner)
+
+	assert.Equal(t, "application/problem+json", response.Header().Get("Content-Type"))
 }
 
 // The specific sentinels come before ErrInvalidCommand, which they may be
@@ -228,18 +249,21 @@ func TestWriteAppError_UnreadableParameterBesideABrokenRuleIsA400(t *testing.T) 
 
 // The detail names the run in the way, worded from its status; the spec's
 // own example is "Run #4 is still planning. Wait for it to finish or discard it."
+// runInFlightDetails is the detail for run #4 in the way, by its status.
+var runInFlightDetails = []struct {
+	status domain.TemplateRunStatus
+	detail string
+}{
+	{domain.TemplateRunQueued, "Run #4 is queued. Wait for it to finish or discard it."},
+	{domain.TemplateRunRunning, "Run #4 is still running. Wait for it to finish or discard it."},
+	{domain.TemplateRunWaitingApproval, "Run #4 has a plan waiting for approval. Approve or discard it first."},
+	{domain.TemplateRunApproved, "Run #4 is applying. Wait for it to finish."},
+	// A finished run is in nobody's way; the type's own sentence stands.
+	{domain.TemplateRunCompleted, "Another run on this template is still in progress. Wait for it to finish or discard it."},
+}
+
 func TestWriteAppError_RunInFlightDetailNamesTheRunAndWhatToDo(t *testing.T) {
-	for _, tc := range []struct {
-		status domain.TemplateRunStatus
-		detail string
-	}{
-		{domain.TemplateRunQueued, "Run #4 is queued. Wait for it to finish or discard it."},
-		{domain.TemplateRunRunning, "Run #4 is still running. Wait for it to finish or discard it."},
-		{domain.TemplateRunWaitingApproval, "Run #4 has a plan waiting for approval. Approve or discard it first."},
-		{domain.TemplateRunApproved, "Run #4 is applying. Wait for it to finish."},
-		// A finished run is in nobody's way; the type's own sentence stands.
-		{domain.TemplateRunCompleted, "Another run on this template is still in progress. Wait for it to finish or discard it."},
-	} {
+	for _, tc := range runInFlightDetails {
 		t.Run(string(tc.status), func(t *testing.T) {
 			response := renderAppError(fmt.Errorf("start run: %w", &app.RunInFlightError{RunNumber: 4, Status: tc.status}))
 
