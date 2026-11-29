@@ -177,6 +177,9 @@ func TestPlanState_ConfigsThatDifferInValueAreStale(t *testing.T) {
 		"decimals past float precision": {planned: `{"ratio":0.1}`, desired: `{"ratio":0.10000000000000000001}`},
 		"nested numbers past 2^53":      {planned: `{"ids":[9007199254740993]}`, desired: `{"ids":[9007199254740992]}`},
 		"list item added":               {planned: `{"zones":["a"]}`, desired: `{"zones":["a","b"]}`},
+		"boolean flipped":               {planned: `{"enabled":true}`, desired: `{"enabled":false}`},
+		"null versus a value":           {planned: `{"size":null}`, desired: `{"size":"m"}`},
+		"same size, another key":        {planned: `{"size":null}`, desired: `{"zone":null}`},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
