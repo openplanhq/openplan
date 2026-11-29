@@ -92,7 +92,7 @@ func TestVerifyLogoutTokenRefusesATokenSignedByAnotherKey(t *testing.T) {
 	// An attacker's key under the provider's key ID: only the signature
 	// tells it apart.
 	provider := newIdentityProvider(t)
-	attacker := newIdentityProvider(t)
+	attacker := newSigningKey(t, testKeyID)
 
 	_, err := provider.verifier(t).VerifyLogoutToken(context.Background(), attacker.sign(t, logoutClaims()))
 

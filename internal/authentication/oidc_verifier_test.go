@@ -64,7 +64,7 @@ func TestVerifyRefusesAnInvalidIDToken(t *testing.T) {
 
 func TestVerifyRefusesAnIDTokenSignedByAnotherKey(t *testing.T) {
 	provider := newIdentityProvider(t)
-	attacker := newIdentityProvider(t)
+	attacker := newSigningKey(t, testKeyID)
 
 	_, err := provider.verifier(t).Verify(context.Background(), attacker.sign(t, idTokenClaims()))
 
