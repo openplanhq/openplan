@@ -189,10 +189,12 @@ func TestAppJWTIsBackdatedAMinuteAndExpiresNineMinutesOut(t *testing.T) {
 	assert.LessOrEqual(t, expiresAt, after.Add(9*time.Minute).Unix())
 }
 
-func TestGitHubFailuresReturnAnErrorNamingTheCause(t *testing.T) {
-	// None of these is ErrAppNotInstalled: callers retry every other failure
-	// as transient, and must not tell a user to install an App that is
-	// installed because GitHub had an outage.
+func TestGitHubFailuresReturnExactlyTheirCause(t *testing.T) {
+	// Each message is matched whole: these errors reach logs, so nothing may
+	// ride along with the cause -- not the App JWT, not a token. None is
+	// ErrAppNotInstalled either: callers retry every other failure as
+	// transient, and must not tell a user to install an App that is installed
+	// because GitHub had an outage.
 	cases := []struct {
 		name   string
 		call   func(*githubapp.Client) error
@@ -202,14 +204,37 @@ func TestGitHubFailuresReturnAnErrorNamingTheCause(t *testing.T) {
 	}{
 		{"an unauthorized installation lookup reports its status and message", installationLookup, http.StatusUnauthorized, `{"message": "Bad credentials"}`, `resolve installation: unexpected status 401 Unauthorized: {"message": "Bad credentials"}`},
 		{"a failing installation lookup reports its status", installationLookup, http.StatusBadGateway, "upstream down", "resolve installation: unexpected status 502 Bad Gateway: upstream down"},
-		{"a malformed installation response is a decode failure", installationLookup, http.StatusOK, `{"id": `, "decode installation"},
 		{"an installation response with no id is refused", installationLookup, http.StatusOK, `{}`, "resolve installation: response carried no id"},
 		{"an unauthorized mint reports its status and message", tokenMint, http.StatusUnauthorized, `{"message": "Bad credentials"}`, `mint installation token: unexpected status 401 Unauthorized: {"message": "Bad credentials"}`},
 		{"a mint for a missing installation reports its status", tokenMint, http.StatusNotFound, `{"message": "Not Found"}`, `mint installation token: unexpected status 404 Not Found: {"message": "Not Found"}`},
 		{"a failing mint reports its status", tokenMint, http.StatusServiceUnavailable, "try later", "mint installation token: unexpected status 503 Service Unavailable: try later"},
-		{"a malformed mint response is a decode failure", tokenMint, http.StatusCreated, `not json`, "decode installation token"},
 		{"a mint response with no token is refused", tokenMint, http.StatusCreated, `{"expires_at": "2026-11-29T13:00:00Z"}`, "mint installation token: response carried no token"},
-		{"a mint response with an unreadable expiry is refused", tokenMint, http.StatusCreated, `{"token": "ghs_example", "expires_at": "in an hour"}`, "parse installation token expiry"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := clientServedBy(t, respond(tc.status, tc.body))
+
+			err := tc.call(client)
+
+			require.EqualError(t, err, tc.want)
+			assert.NotErrorIs(t, err, githubapp.ErrAppNotInstalled)
+		})
+	}
+}
+
+func TestUnreadableGitHubResponsesFailAsDecodeErrors(t *testing.T) {
+	// The tail of each message is the JSON or time package's own wording, so
+	// only our prefix is matched.
+	cases := []struct {
+		name   string
+		call   func(*githubapp.Client) error
+		status int
+		body   string
+		want   string
+	}{
+		{"a malformed installation response is a decode failure", installationLookup, http.StatusOK, `{"id": `, "decode installation: "},
+		{"a malformed mint response is a decode failure", tokenMint, http.StatusCreated, `not json`, "decode installation token: "},
+		{"a mint response with an unreadable expiry is refused", tokenMint, http.StatusCreated, `{"token": "ghs_example", "expires_at": "in an hour"}`, "parse installation token expiry: "},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -223,12 +248,35 @@ func TestGitHubFailuresReturnAnErrorNamingTheCause(t *testing.T) {
 	}
 }
 
+func TestMintErrorsNeverCarryTheTokenGitHubSent(t *testing.T) {
+	// A response can hold a live token and still fail to decode. The token
+	// must not reach the error, and through it a log.
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"a token beside an unreadable expiry stays out of the error", `{"token": "ghs_leaked", "expires_at": "in an hour"}`},
+		{"a token beside a mistyped expiry stays out of the error", `{"token": "ghs_leaked", "expires_at": 3600}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := clientServedBy(t, respond(http.StatusCreated, tc.body))
+
+			err := tokenMint(client)
+
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "ghs_leaked")
+		})
+	}
+}
+
 func TestAnUnreachableGitHubIsNotReportedAsAppNotInstalled(t *testing.T) {
 	// No response means no status: in particular not the 404 that would
-	// make the failure permanent.
+	// make the failure permanent. The message is matched whole so the App
+	// JWT cannot ride along with the transport error.
 	err := installationLookup(unreachableClient())
 
-	require.ErrorContains(t, err, "connection refused")
+	require.EqualError(t, err, `github request failed: Get "https://api.github.com/repos/acme/infra/installation": connection refused`)
 	assert.NotErrorIs(t, err, githubapp.ErrAppNotInstalled)
 }
 

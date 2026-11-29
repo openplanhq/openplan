@@ -63,6 +63,15 @@ func TestANilTokenSourceYieldsNoCredential(t *testing.T) {
 	assert.Empty(t, token)
 }
 
+func TestANewTokenSourceWithNoClientYieldsNoCredential(t *testing.T) {
+	source := githubapp.NewTokenSource(nil)
+
+	token, err := source.Token(context.Background(), "acme", "infra")
+
+	require.NoError(t, err)
+	assert.Empty(t, token)
+}
+
 func TestTokenMintsForTheInstallationCoveringTheRepository(t *testing.T) {
 	source, sent := tokenSourceServedBy(t, &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK})
 
@@ -74,6 +83,18 @@ func TestTokenMintsForTheInstallationCoveringTheRepository(t *testing.T) {
 		"GET https://api.github.com/repos/acme/infra/installation",
 		"POST https://api.github.com/app/installations/7/access_tokens",
 	}, requestLines(*sent))
+}
+
+func TestTokenAsksForAReadOnlyTokenScopedToTheRepositoryName(t *testing.T) {
+	// GitHub scopes the token by bare repository name within the
+	// installation; owner/repo or the owner alone would not narrow it.
+	source, sent := tokenSourceServedBy(t, &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK})
+
+	_, err := source.Token(context.Background(), "acme", "infra")
+
+	require.NoError(t, err)
+	require.Len(t, *sent, 2)
+	assert.JSONEq(t, `{"repositories": ["infra"], "permissions": {"contents": "read"}}`, string((*sent)[1].Body))
 }
 
 func TestTokenServesARepositorysUnexpiredTokenFromCache(t *testing.T) {
@@ -125,6 +146,20 @@ func TestTokenDoesNotServeOneOwnersTokenForAnotherOwnersSameNamedRepository(t *t
 	require.NoError(t, err)
 
 	token, err := source.Token(context.Background(), "globex", "infra")
+
+	require.NoError(t, err)
+	assert.Equal(t, "token-2", token)
+}
+
+func TestTokenDoesNotServeATokenForANameThatOnlyConcatenatesTheSame(t *testing.T) {
+	// acme/infra and ac/meinfra are both valid GitHub names that join to
+	// "acmeinfra"; one organisation's token must never reach the other's repo.
+	fake := &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK}
+	source, _ := tokenSourceServedBy(t, fake)
+	_, err := source.Token(context.Background(), "acme", "infra")
+	require.NoError(t, err)
+
+	token, err := source.Token(context.Background(), "ac", "meinfra")
 
 	require.NoError(t, err)
 	assert.Equal(t, "token-2", token)
