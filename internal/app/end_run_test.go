@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
 )
@@ -18,46 +19,46 @@ import (
 
 // runningRunWorld is the fixture's run #7 mid-apply, with an operator to end
 // it and whatever Temporal says about it.
-func runningRunWorld(t *testing.T, held ...domain.TemplateRunWorkflow) *world {
+func runningRunWorld(t *testing.T, held ...domain.TemplateRunWorkflow) *apptest.World {
 	t.Helper()
-	w := newWorld(t)
-	w.givenPlanWaitingApproval()
-	w.givenRunStatus(domain.TemplateRunRunning)
-	w.grantStack(operator, authorization.RelationOperator)
-	w.workflows.held = held
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GivenRunStatus(domain.TemplateRunRunning)
+	w.GrantStack(operator, authorization.RelationOperator)
+	w.Workflows.Held = held
 	return w
 }
 
 func TestEndRun_RunWhoseWorkflowStillRunsIsNotEnded(t *testing.T) {
 	w := runningRunWorld(t, domain.TemplateRunWorkflow{Phase: domain.RunPhasePlan, WorkflowID: "wf-plan", State: domain.TemplateRunWorkflowRunning})
 
-	err := w.service.EndRun(as(operator), app.EndRunCommand{TenantID: tenant, RunID: runID})
+	err := w.Service.EndRun(apptest.As(operator), app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	var running *app.RunWorkflowRunningError
 	require.ErrorAs(t, err, &running)
-	assert.Equal(t, runNumber, running.RunNumber)
-	assert.Equal(t, domain.TemplateRunRunning, w.store.Runs[runID].Status)
+	assert.Equal(t, apptest.RunNumber, running.RunNumber)
+	assert.Equal(t, domain.TemplateRunRunning, w.Store.Runs[apptest.RunID].Status)
 }
 
 func TestEndRun_TemporalNotAnsweringEndsNothing(t *testing.T) {
 	w := runningRunWorld(t)
-	w.workflows.unreachable = errors.New("connection refused")
+	w.Workflows.Unreachable = errors.New("connection refused")
 
-	err := w.service.EndRun(as(operator), app.EndRunCommand{TenantID: tenant, RunID: runID})
+	err := w.Service.EndRun(apptest.As(operator), app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.ErrorIs(t, err, app.ErrWorkflowsUnavailable)
-	assert.Equal(t, domain.TemplateRunRunning, w.store.Runs[runID].Status)
+	assert.Equal(t, domain.TemplateRunRunning, w.Store.Runs[apptest.RunID].Status)
 }
 
 func TestEndRun_RunWhoseWorkflowIsGoneEndsFailedByTheOperator(t *testing.T) {
 	w := runningRunWorld(t)
 
-	err := w.service.EndRun(as(operator), app.EndRunCommand{TenantID: tenant, RunID: runID, Reason: "temporal restored from backup"})
+	err := w.Service.EndRun(apptest.As(operator), app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID, Reason: "temporal restored from backup"})
 
 	require.NoError(t, err)
-	require.Len(t, w.store.Ends, 1)
-	assert.Equal(t, domain.UserID(operator), w.store.Ends[0].EndedBy)
-	assert.Equal(t, "temporal restored from backup", w.store.Ends[0].Reason)
+	require.Len(t, w.Store.Ends, 1)
+	assert.Equal(t, domain.UserID(operator), w.Store.Ends[0].EndedBy)
+	assert.Equal(t, "temporal restored from backup", w.Store.Ends[0].Reason)
 }
 
 func TestEndRun_EndedApplyTellsPeopleToPlanAgain(t *testing.T) {
@@ -65,20 +66,20 @@ func TestEndRun_EndedApplyTellsPeopleToPlanAgain(t *testing.T) {
 	// nothing about the stack should be trusted until a new plan.
 	w := runningRunWorld(t)
 
-	err := w.service.EndRun(as(operator), app.EndRunCommand{TenantID: tenant, RunID: runID})
+	err := w.Service.EndRun(apptest.As(operator), app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.NoError(t, err)
-	require.Len(t, w.store.Ends, 1)
-	assert.Contains(t, w.store.Ends[0].Summary, "plan again")
+	require.Len(t, w.Store.Ends, 1)
+	assert.Contains(t, w.Store.Ends[0].Summary, "plan again")
 }
 
 func TestEndRun_RunWaitingForApprovalIsNotEndable(t *testing.T) {
 	// A waiting plan has no workflow carrying it; it is discarded, not ended.
 	w := runningRunWorld(t)
-	w.givenRunStatus(domain.TemplateRunWaitingApproval)
+	w.GivenRunStatus(domain.TemplateRunWaitingApproval)
 
-	err := w.service.EndRun(as(operator), app.EndRunCommand{TenantID: tenant, RunID: runID})
+	err := w.Service.EndRun(apptest.As(operator), app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.ErrorIs(t, err, app.ErrRunNotEndable)
-	assert.Equal(t, domain.TemplateRunWaitingApproval, w.store.Runs[runID].Status)
+	assert.Equal(t, domain.TemplateRunWaitingApproval, w.Store.Runs[apptest.RunID].Status)
 }

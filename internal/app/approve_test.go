@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
 )
@@ -22,50 +23,50 @@ import (
 const approver = "ann"
 
 func TestApproveRun_PlanMatchingDesiredStateIsApproved(t *testing.T) {
-	w := newWorld(t)
-	w.givenPlanWaitingApproval()
-	w.grantStack(approver, authorization.RelationApprover)
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GrantStack(approver, authorization.RelationApprover)
 
-	run, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+	run, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.NoError(t, err)
 	assert.Equal(t, domain.TemplateRunApproved, run.Status)
-	assert.Equal(t, []domain.TemplateRunApproval{{RunID: runID, TenantID: tenant, ApprovedBy: approver, ApprovedAt: now}}, w.store.Approvals)
+	assert.Equal(t, []domain.TemplateRunApproval{{RunID: apptest.RunID, TenantID: apptest.Tenant, ApprovedBy: approver, ApprovedAt: apptest.Now}}, w.Store.Approvals)
 }
 
 func TestApproveRun_QueuesTheApplyOfTheApprovedRunsSnapshot(t *testing.T) {
 	// The apply must run the snapshot that was planned, so the intent carries
 	// the run's own commit and config.
-	w := newWorld(t)
-	w.givenPlanWaitingApproval()
-	w.grantStack(approver, authorization.RelationApprover)
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GrantStack(approver, authorization.RelationApprover)
 
-	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+	_, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.NoError(t, err)
-	require.Len(t, w.store.Enqueued, 1)
-	assert.Equal(t, app.KindStartTemplateApply, w.store.Enqueued[0].Kind)
+	require.Len(t, w.Store.Enqueued, 1)
+	assert.Equal(t, app.KindStartTemplateApply, w.Store.Enqueued[0].Kind)
 	var payload app.StartTemplateApplyPayload
-	require.NoError(t, json.Unmarshal(w.store.Enqueued[0].Payload, &payload))
-	assert.Equal(t, runID, payload.RunID)
+	require.NoError(t, json.Unmarshal(w.Store.Enqueued[0].Payload, &payload))
+	assert.Equal(t, apptest.RunID, payload.RunID)
 	assert.Equal(t, "abc123", payload.ResolvedCommitSHA)
 	assert.JSONEq(t, `{"size":"m"}`, string(payload.ConfigJSON))
 }
 
 func TestApproveRun_ApprovalIsAudited(t *testing.T) {
-	w := newWorld(t)
-	w.givenPlanWaitingApproval()
-	w.grantStack(approver, authorization.RelationApprover)
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GrantStack(approver, authorization.RelationApprover)
 
-	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+	_, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.SecurityAuditEvent{{
 		ActorSubject: approver,
 		Action:       domain.AuditActionApprovalGranted,
-		TenantID:     tenant,
+		TenantID:     apptest.Tenant,
 		Outcome:      domain.AuditOutcomeSuccess,
-	}}, w.store.Audit)
+	}}, w.Store.Audit)
 }
 
 // Every way the plan can stop vouching for what would run. Each row changes
@@ -108,19 +109,19 @@ var stalePlans = []struct {
 func TestApproveRun_RefusesAPlanThatNoLongerDescribesDesiredState(t *testing.T) {
 	for _, tc := range stalePlans {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newWorld(t)
-			w.givenPlanWaitingApproval()
-			w.grantStack(approver, authorization.RelationApprover)
-			stackTemplate := w.store.StackTemplates[stackTemplateID]
+			w := apptest.NewWorld(t)
+			w.GivenPlanWaitingApproval()
+			w.GrantStack(approver, authorization.RelationApprover)
+			stackTemplate := w.Store.StackTemplates[apptest.StackTemplateID]
 			tc.change(&stackTemplate)
-			w.store.StackTemplates[stackTemplateID] = stackTemplate
+			w.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
 
-			_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+			_, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 			require.ErrorIs(t, err, app.ErrStackTemplatePlanStale)
 			var stale *app.PlanStaleError
 			require.ErrorAs(t, err, &stale)
-			assert.Equal(t, app.PlanStaleError{RunNumber: runNumber, PlanState: tc.planState}, *stale)
+			assert.Equal(t, app.PlanStaleError{RunNumber: apptest.RunNumber, PlanState: tc.planState}, *stale)
 		})
 	}
 }
@@ -128,18 +129,18 @@ func TestApproveRun_RefusesAPlanThatNoLongerDescribesDesiredState(t *testing.T) 
 func TestApproveRun_RefusedStalePlanStartsNothing(t *testing.T) {
 	for _, tc := range stalePlans {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newWorld(t)
-			w.givenPlanWaitingApproval()
-			w.grantStack(approver, authorization.RelationApprover)
-			stackTemplate := w.store.StackTemplates[stackTemplateID]
+			w := apptest.NewWorld(t)
+			w.GivenPlanWaitingApproval()
+			w.GrantStack(approver, authorization.RelationApprover)
+			stackTemplate := w.Store.StackTemplates[apptest.StackTemplateID]
 			tc.change(&stackTemplate)
-			w.store.StackTemplates[stackTemplateID] = stackTemplate
-			before := w.store.withoutAudit()
+			w.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
+			before := w.Store.WithoutAudit()
 
-			_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+			_, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 			require.Error(t, err)
-			assert.Equal(t, before, w.store.withoutAudit(), "the run stays waiting, with no approval and no apply queued")
+			assert.Equal(t, before, w.Store.WithoutAudit(), "the run stays waiting, with no approval and no apply queued")
 		})
 	}
 }
@@ -147,82 +148,82 @@ func TestApproveRun_RefusedStalePlanStartsNothing(t *testing.T) {
 func TestApproveRun_RefusedStalePlanIsAuditedAsPlanStale(t *testing.T) {
 	for _, tc := range stalePlans {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newWorld(t)
-			w.givenPlanWaitingApproval()
-			w.grantStack(approver, authorization.RelationApprover)
-			stackTemplate := w.store.StackTemplates[stackTemplateID]
+			w := apptest.NewWorld(t)
+			w.GivenPlanWaitingApproval()
+			w.GrantStack(approver, authorization.RelationApprover)
+			stackTemplate := w.Store.StackTemplates[apptest.StackTemplateID]
 			tc.change(&stackTemplate)
-			w.store.StackTemplates[stackTemplateID] = stackTemplate
+			w.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
 
-			_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+			_, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 			require.Error(t, err)
 			assert.Equal(t, []domain.SecurityAuditEvent{{
 				ActorSubject: approver,
 				Action:       domain.AuditActionApprovalRejected,
-				TenantID:     tenant,
-				StackID:      stackID,
+				TenantID:     apptest.Tenant,
+				StackID:      apptest.StackID,
 				Outcome:      domain.AuditOutcomeFailure,
 				Operation:    domain.AuditOperationApproveRun,
 				Reason:       domain.AuditReasonPlanStale,
-				TargetID:     string(runID),
-			}}, w.store.Audit)
+				TargetID:     string(apptest.RunID),
+			}}, w.Store.Audit)
 		})
 	}
 }
 
 // approvedRunWorld is a double-clicked approve: the first click approved
 // run #7, and the second finds it no longer waiting.
-func approvedRunWorld(t *testing.T) *world {
+func approvedRunWorld(t *testing.T) *apptest.World {
 	t.Helper()
-	w := newWorld(t)
-	w.givenPlanWaitingApproval()
-	w.givenRunStatus(domain.TemplateRunApproved)
-	w.grantStack(approver, authorization.RelationApprover)
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GivenRunStatus(domain.TemplateRunApproved)
+	w.GrantStack(approver, authorization.RelationApprover)
 	return w
 }
 
 func TestApproveRun_RunNotWaitingForApprovalIsRefused(t *testing.T) {
 	w := approvedRunWorld(t)
 
-	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+	_, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.ErrorIs(t, err, app.ErrRunNotApprovable)
 }
 
 func TestApproveRun_RunNotWaitingForApprovalStartsNothing(t *testing.T) {
 	w := approvedRunWorld(t)
-	before := w.store.withoutAudit()
+	before := w.Store.WithoutAudit()
 
-	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+	_, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.Error(t, err)
-	assert.Equal(t, before, w.store.withoutAudit())
+	assert.Equal(t, before, w.Store.WithoutAudit())
 }
 
 func TestApproveRun_RunNotWaitingForApprovalIsAuditedAsNotApprovable(t *testing.T) {
 	w := approvedRunWorld(t)
 
-	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+	_, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.Error(t, err)
-	require.Len(t, w.store.Audit, 1)
-	assert.Equal(t, domain.AuditActionApprovalRejected, w.store.Audit[0].Action)
-	assert.Equal(t, domain.AuditReasonRunNotApprovable, w.store.Audit[0].Reason)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, domain.AuditActionApprovalRejected, w.Store.Audit[0].Action)
+	assert.Equal(t, domain.AuditReasonRunNotApprovable, w.Store.Audit[0].Reason)
 }
 
 func TestApproveRun_ApprovalIsUndoneWhenItsApplyCannotBeQueued(t *testing.T) {
 	// The approval, its audit record and the apply intent commit together:
 	// an approved run with no apply queued would never be applied, and a
 	// retry would be refused as not approvable.
-	w := newWorld(t)
-	w.givenPlanWaitingApproval()
-	w.grantStack(approver, authorization.RelationApprover)
-	w.store.refuseEnqueue = errors.New("outbox insert failed")
-	before := w.store.clone()
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GrantStack(approver, authorization.RelationApprover)
+	w.Store.RefuseEnqueue = errors.New("outbox insert failed")
+	before := w.Store.Clone()
 
-	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+	_, err := w.Service.ApproveRun(apptest.As(approver), app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.Error(t, err)
-	assert.Equal(t, before, w.store.clone())
+	assert.Equal(t, before, w.Store.Clone())
 }

@@ -1,0 +1,165 @@
+package api_test
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/vishu42/openplan/internal/api"
+	"github.com/vishu42/openplan/internal/app/apptest"
+	"github.com/vishu42/openplan/internal/authorization"
+)
+
+// Who may reach what, as a client sees it. docs/openapi.yaml: a stack you
+// can't view answers 404 on every route under it, exactly as one that doesn't
+// exist; 403 means you can view it but your role doesn't allow the action.
+
+// authenticatedServer is the server the API runs in production, with no
+// session store: no request can authenticate against it.
+func authenticatedServer(t *testing.T) http.Handler {
+	t.Helper()
+	return api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, false)
+}
+
+func TestAuthenticatedServer_TenantRouteWithoutASessionIs401(t *testing.T) {
+	server := authenticatedServer(t)
+
+	response := serve(server, anonymous, newRequest(http.MethodGet, tenantRoot+"/stacks", ""))
+
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.Equal(t, "application/problem+json", response.Header().Get("Content-Type"))
+	assert.JSONEq(t, unauthorizedBody, response.Body.String())
+}
+
+// Only the listed public paths are open, so a path no route serves is
+// refused as unauthenticated rather than telling a stranger it doesn't exist.
+func TestAuthenticatedServer_UnroutedPathWithoutASessionIs401(t *testing.T) {
+	server := authenticatedServer(t)
+
+	response := serve(server, anonymous, newRequest(http.MethodGet, "/v2/stacks", ""))
+
+	assert.JSONEq(t, unauthorizedBody, response.Body.String())
+}
+
+func TestAuthenticatedServer_HealthProbeNeedsNoSession(t *testing.T) {
+	server := authenticatedServer(t)
+
+	response := serve(server, anonymous, newRequest(http.MethodGet, "/healthz", ""))
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"status":"ok"}`, response.Body.String())
+}
+
+// internal/authentication writes the middleware's 401 itself; the handlers'
+// own 401 goes through writeAppError. A client must not be able to tell them
+// apart, so both answer unauthorizedBody (the middleware's is asserted above).
+func TestMe_WithoutAPrincipalIsTheSame401AsTheMiddlewares(t *testing.T) {
+	h := newHarness(t)
+
+	response := h.call(anonymous, http.MethodGet, "/v1/me", "")
+
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.JSONEq(t, unauthorizedBody, response.Body.String())
+}
+
+// internal/authentication's writeUnauthorized promises a test here keeps
+// its 401 identical to the API's own. Compared as JSON: the API's encoder
+// ends the body with a newline the middleware's doesn't, which no client
+// parsing it can see.
+func TestUnauthorized_MiddlewaresBodyEqualsTheAPIs(t *testing.T) {
+	middlewares := serve(authenticatedServer(t), anonymous, newRequest(http.MethodGet, "/v1/me", ""))
+
+	apis := newHarness(t).call(anonymous, http.MethodGet, "/v1/me", "")
+
+	assert.JSONEq(t, apis.Body.String(), middlewares.Body.String())
+	assert.Equal(t, apis.Header().Get("Content-Type"), middlewares.Header().Get("Content-Type"))
+}
+
+func TestTenantRoute_AnotherTenantIs404(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenStack()
+	h.world.GrantStack("olive", authorization.RelationOwner)
+
+	response := h.call("olive", http.MethodGet, "/v1/tenants/tenant-2/stacks/stack-1/credentials", "")
+
+	assert.Equal(t, http.StatusNotFound, response.Code)
+	assert.JSONEq(t, notFoundBody, response.Body.String())
+}
+
+const startPlan = `{"operation":"plan"}`
+
+func TestStartRun_ViewerIsForbidden(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodPost, tenantRoot+"/stack-templates/st-1/runs", startPlan)
+
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	assert.JSONEq(t, forbiddenBody, response.Body.String())
+}
+
+// A write by someone who can't view the stack answers what a template that
+// doesn't exist answers (next test), so a refusal never confirms it exists.
+func TestStartRun_StrangerToTheStackGetsNotFound(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenIdleStackTemplate()
+
+	response := h.call("sam", http.MethodPost, tenantRoot+"/stack-templates/st-1/runs", startPlan)
+
+	assert.Equal(t, http.StatusNotFound, response.Code)
+	assert.JSONEq(t, notFoundBody, response.Body.String())
+}
+
+func TestStartRun_TemplateThatDoesNotExistIsNotFound(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ada", authorization.RelationAdmin)
+
+	response := h.call("ada", http.MethodPost, tenantRoot+"/stack-templates/st-missing/runs", startPlan)
+
+	assert.JSONEq(t, notFoundBody, response.Body.String())
+}
+
+func TestListCredentials_ViewerIsForbidden(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenStack()
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks/stack-1/credentials", "")
+
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	assert.JSONEq(t, forbiddenBody, response.Body.String())
+}
+
+func TestListCredentials_StrangerToTheStackGetsNotFound(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenStack()
+	h.world.GivenStackCredential(apptest.CredentialID, "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
+
+	response := h.call("sam", http.MethodGet, tenantRoot+"/stacks/stack-1/credentials", "")
+
+	assert.Equal(t, http.StatusNotFound, response.Code)
+	assert.JSONEq(t, notFoundBody, response.Body.String())
+}
+
+func TestUnroutedPath_IsANotFoundProblem(t *testing.T) {
+	h := newHarness(t)
+
+	response := h.call(anonymous, http.MethodGet, "/v1/nothing-here", "")
+
+	assert.Equal(t, http.StatusNotFound, response.Code)
+	assert.Equal(t, "application/problem+json", response.Header().Get("Content-Type"))
+	assert.JSONEq(t, notFoundBody, response.Body.String())
+}
+
+func TestKnownPathWithTheWrongMethod_Is405WithAllow(t *testing.T) {
+	h := newHarness(t)
+
+	response := h.call(anonymous, http.MethodDelete, "/healthz", "")
+
+	assert.Equal(t, http.StatusMethodNotAllowed, response.Code)
+	assert.Equal(t, "GET, HEAD", response.Header().Get("Allow"))
+	assert.JSONEq(t, `{"type":"about:blank","title":"Method Not Allowed","status":405,`+
+		`"detail":"This route doesn't accept this method; Allow lists the ones it does.","request_id":"req-1"}`, response.Body.String())
+}

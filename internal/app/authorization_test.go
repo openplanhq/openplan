@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
 )
@@ -36,7 +37,7 @@ var guardedWrites = []struct {
 		name: "register template takes template management", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
 		operation: domain.AuditOperationRegisterTemplate,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.RegisterTemplate(ctx, app.RegisterTemplateCommand{TenantID: tenant, RepoOwner: "acme", RepoName: "infra", SourceRef: "main", RootPath: "."})
+			_, err := s.RegisterTemplate(ctx, app.RegisterTemplateCommand{TenantID: apptest.Tenant, RepoOwner: "acme", RepoName: "infra", SourceRef: "main", RootPath: "."})
 			return err
 		},
 	},
@@ -44,7 +45,7 @@ var guardedWrites = []struct {
 		name: "sync template takes template management", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
 		operation: domain.AuditOperationStartTemplateSync,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.StartTemplateSync(ctx, app.StartTemplateSyncCommand{TenantID: tenant, TemplateID: templateID})
+			_, err := s.StartTemplateSync(ctx, app.StartTemplateSyncCommand{TenantID: apptest.Tenant, TemplateID: apptest.TemplateID})
 			return err
 		},
 	},
@@ -52,7 +53,7 @@ var guardedWrites = []struct {
 		name: "change template ref takes template management", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
 		operation: domain.AuditOperationChangeTemplateRef,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.ChangeTemplateRef(ctx, app.ChangeTemplateRefCommand{TenantID: tenant, TemplateID: templateID, SourceRef: "v2"})
+			_, err := s.ChangeTemplateRef(ctx, app.ChangeTemplateRefCommand{TenantID: apptest.Tenant, TemplateID: apptest.TemplateID, SourceRef: "v2"})
 			return err
 		},
 	},
@@ -60,14 +61,14 @@ var guardedWrites = []struct {
 		name: "delete template takes template management", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
 		operation: domain.AuditOperationDeleteTemplate,
 		write: func(ctx context.Context, s *app.Service) error {
-			return s.DeleteTemplate(ctx, app.DeleteTemplateCommand{TenantID: tenant, TemplateID: templateID})
+			return s.DeleteTemplate(ctx, app.DeleteTemplateCommand{TenantID: apptest.Tenant, TemplateID: apptest.TemplateID})
 		},
 	},
 	{
 		name: "create stack takes platform edit", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
 		operation: domain.AuditOperationCreateStack,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.CreateStack(ctx, app.CreateStackCommand{TenantID: tenant, Name: "Billing"})
+			_, err := s.CreateStack(ctx, app.CreateStackCommand{TenantID: apptest.Tenant, Name: "Billing"})
 			return err
 		},
 	},
@@ -75,7 +76,7 @@ var guardedWrites = []struct {
 		name: "assign platform role takes platform administration", stackRole: authorization.RelationOwner, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationAssignPlatformRole,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.AssignPlatformRole(ctx, app.AssignPlatformRoleCommand{TenantID: tenant, UserSub: "pat", Role: "admin"})
+			_, err := s.AssignPlatformRole(ctx, app.AssignPlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "pat", Role: "admin"})
 			return err
 		},
 	},
@@ -83,14 +84,14 @@ var guardedWrites = []struct {
 		name: "revoke platform role takes platform administration", stackRole: authorization.RelationOwner, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationRevokePlatformRole,
 		write: func(ctx context.Context, s *app.Service) error {
-			return s.RevokePlatformRole(ctx, app.RevokePlatformRoleCommand{TenantID: tenant, UserSub: "pat"})
+			return s.RevokePlatformRole(ctx, app.RevokePlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "pat"})
 		},
 	},
 	{
 		name: "add template to stack takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationAddTemplateToStack,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.AddTemplateToStack(ctx, app.AddTemplateToStackCommand{TenantID: tenant, StackID: stackID, TemplateRevisionID: revisionID, ConfigJSON: json.RawMessage(`{}`)})
+			_, err := s.AddTemplateToStack(ctx, app.AddTemplateToStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, TemplateRevisionID: apptest.RevisionID, ConfigJSON: json.RawMessage(`{}`)})
 			return err
 		},
 	},
@@ -98,7 +99,7 @@ var guardedWrites = []struct {
 		name: "start run takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationStartTemplateRun,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.StartTemplateRun(ctx, app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationPlan})
+			_, err := s.StartTemplateRun(ctx, app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
 			return err
 		},
 	},
@@ -107,7 +108,7 @@ var guardedWrites = []struct {
 		name: "start auto-approved apply takes approve", stackRole: authorization.RelationOperator, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationStartTemplateRun,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.StartTemplateRun(ctx, app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationApply, AutoApprove: true})
+			_, err := s.StartTemplateRun(ctx, app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationApply, AutoApprove: true})
 			return err
 		},
 	},
@@ -115,7 +116,7 @@ var guardedWrites = []struct {
 		name: "update config takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationUpdateStackTemplateConfig,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.UpdateStackTemplateConfig(ctx, app.UpdateStackTemplateConfigCommand{TenantID: tenant, StackTemplateID: stackTemplateID, ConfigJSON: json.RawMessage(`{"size":"l"}`)})
+			_, err := s.UpdateStackTemplateConfig(ctx, app.UpdateStackTemplateConfigCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"size":"l"}`)})
 			return err
 		},
 	},
@@ -123,7 +124,7 @@ var guardedWrites = []struct {
 		name: "change revision takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationChangeStackTemplateRevision,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.ChangeStackTemplateRevision(ctx, app.ChangeStackTemplateRevisionCommand{TenantID: tenant, StackTemplateID: stackTemplateID, TargetTemplateRevisionID: revisionID})
+			_, err := s.ChangeStackTemplateRevision(ctx, app.ChangeStackTemplateRevisionCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: apptest.RevisionID})
 			return err
 		},
 	},
@@ -131,7 +132,7 @@ var guardedWrites = []struct {
 		name: "approve run takes approve", stackRole: authorization.RelationOperator, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationApproveRun,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.ApproveRun(ctx, app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+			_, err := s.ApproveRun(ctx, app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 			return err
 		},
 	},
@@ -139,21 +140,21 @@ var guardedWrites = []struct {
 		name: "discard run takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationDiscardRun,
 		write: func(ctx context.Context, s *app.Service) error {
-			return s.DiscardRun(ctx, app.DiscardRunCommand{TenantID: tenant, RunID: runID})
+			return s.DiscardRun(ctx, app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 		},
 	},
 	{
 		name: "end run takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationEndRun,
 		write: func(ctx context.Context, s *app.Service) error {
-			return s.EndRun(ctx, app.EndRunCommand{TenantID: tenant, RunID: runID})
+			return s.EndRun(ctx, app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 		},
 	},
 	{
 		name: "create stack credential takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationCreateCredential,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.CreateCredential(ctx, app.CreateCredentialCommand{TenantID: tenant, Scope: domain.CredentialScopeStack, StackID: stackID, Name: "AWS_SECRET_ACCESS_KEY", Value: "s3cr3t"})
+			_, err := s.CreateCredential(ctx, app.CreateCredentialCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStack, StackID: apptest.StackID, Name: "AWS_SECRET_ACCESS_KEY", Value: "s3cr3t"})
 			return err
 		},
 	},
@@ -161,7 +162,7 @@ var guardedWrites = []struct {
 		name: "create stack template credential takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationCreateCredential,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.CreateCredential(ctx, app.CreateCredentialCommand{TenantID: tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: stackTemplateID, Name: "TOKEN", Value: "s3cr3t"})
+			_, err := s.CreateCredential(ctx, app.CreateCredentialCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: apptest.StackTemplateID, Name: "TOKEN", Value: "s3cr3t"})
 			return err
 		},
 	},
@@ -169,21 +170,21 @@ var guardedWrites = []struct {
 		name: "delete credential takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationDeleteCredential,
 		write: func(ctx context.Context, s *app.Service) error {
-			return s.DeleteCredential(ctx, app.DeleteCredentialCommand{TenantID: tenant, StackID: stackID, CredentialID: credentialID})
+			return s.DeleteCredential(ctx, app.DeleteCredentialCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, CredentialID: apptest.CredentialID})
 		},
 	},
 	{
 		name: "delete stack template credential takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationDeleteCredential,
 		write: func(ctx context.Context, s *app.Service) error {
-			return s.DeleteCredential(ctx, app.DeleteCredentialCommand{TenantID: tenant, StackTemplateID: stackTemplateID, CredentialID: "cred-template"})
+			return s.DeleteCredential(ctx, app.DeleteCredentialCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, CredentialID: "cred-template"})
 		},
 	},
 	{
 		name: "assign stack role takes access management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationAssignStackRole,
 		write: func(ctx context.Context, s *app.Service) error {
-			_, err := s.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: tenant, StackID: stackID, UserSub: "pat", Role: "owner"})
+			_, err := s.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "pat", Role: "owner"})
 			return err
 		},
 	},
@@ -191,7 +192,7 @@ var guardedWrites = []struct {
 		name: "revoke stack role takes access management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationRevokeStackRole,
 		write: func(ctx context.Context, s *app.Service) error {
-			return s.RevokeStackRole(ctx, app.RevokeStackRoleCommand{TenantID: tenant, StackID: stackID, UserSub: "olive"})
+			return s.RevokeStackRole(ctx, app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "olive"})
 		},
 	},
 }
@@ -200,24 +201,24 @@ var guardedWrites = []struct {
 // someone allowed to make it: a plan waiting approval, a credential, a
 // signed-in person to grant to, and an owner whose role could be revoked.
 // Its credentials are one in each scope.
-func (w *world) givenEveryTarget() {
-	w.givenPlanWaitingApproval()
-	w.givenStackCredential(credentialID, "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
-	w.givenStackTemplateCredential("cred-template", "TOKEN", "t0k3n", true)
-	w.signedIn("pat", "Pat")
-	w.grantStack("olive", authorization.RelationOwner)
-	w.grantStack("oscar", authorization.RelationOwner)
+func givenEveryTarget(w *apptest.World) {
+	w.GivenPlanWaitingApproval()
+	w.GivenStackCredential(apptest.CredentialID, "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
+	w.GivenStackTemplateCredential("cred-template", "TOKEN", "t0k3n", true)
+	w.SignedIn("pat", "Pat")
+	w.GrantStack("olive", authorization.RelationOwner)
+	w.GrantStack("oscar", authorization.RelationOwner)
 }
 
 func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newWorld(t)
-			w.givenEveryTarget()
-			w.grantStack(refused, tc.stackRole)
-			w.grantPlatform(refused, tc.platformRole)
+			w := apptest.NewWorld(t)
+			givenEveryTarget(w)
+			w.GrantStack(refused, tc.stackRole)
+			w.GrantPlatform(refused, tc.platformRole)
 
-			err := tc.write(as(refused), w.service)
+			err := tc.write(apptest.As(refused), w.Service)
 
 			require.ErrorIs(t, err, app.ErrForbidden)
 		})
@@ -227,18 +228,18 @@ func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
 func TestGuardedWrite_RefusalChangesNothing(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newWorld(t)
-			w.givenEveryTarget()
-			w.grantStack(refused, tc.stackRole)
-			w.grantPlatform(refused, tc.platformRole)
-			before, stackGrants, platformGrants := w.store.withoutAudit(), w.stackGrants(), w.platformGrants()
+			w := apptest.NewWorld(t)
+			givenEveryTarget(w)
+			w.GrantStack(refused, tc.stackRole)
+			w.GrantPlatform(refused, tc.platformRole)
+			before, stackGrants, platformGrants := w.Store.WithoutAudit(), w.StackGrants(), w.PlatformGrants()
 
-			err := tc.write(as(refused), w.service)
+			err := tc.write(apptest.As(refused), w.Service)
 
 			require.Error(t, err)
-			assert.Equal(t, before, w.store.withoutAudit())
-			assert.Equal(t, stackGrants, w.stackGrants())
-			assert.Equal(t, platformGrants, w.platformGrants())
+			assert.Equal(t, before, w.Store.WithoutAudit())
+			assert.Equal(t, stackGrants, w.StackGrants())
+			assert.Equal(t, platformGrants, w.PlatformGrants())
 		})
 	}
 }
@@ -246,16 +247,16 @@ func TestGuardedWrite_RefusalChangesNothing(t *testing.T) {
 func TestGuardedWrite_RefusalIsAuditedAsAFailedAccessAttempt(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newWorld(t)
-			w.givenEveryTarget()
-			w.grantStack(refused, tc.stackRole)
-			w.grantPlatform(refused, tc.platformRole)
+			w := apptest.NewWorld(t)
+			givenEveryTarget(w)
+			w.GrantStack(refused, tc.stackRole)
+			w.GrantPlatform(refused, tc.platformRole)
 
-			err := tc.write(as(refused), w.service)
+			err := tc.write(apptest.As(refused), w.Service)
 
 			require.Error(t, err)
-			require.Len(t, w.store.Audit, 1)
-			event := w.store.Audit[0]
+			require.Len(t, w.Store.Audit, 1)
+			event := w.Store.Audit[0]
 			assert.Equal(t, refused, event.ActorSubject)
 			assert.Equal(t, domain.AuditActionFailedAccessAttempt, event.Action)
 			assert.Equal(t, domain.AuditOutcomeFailure, event.Outcome)
@@ -268,11 +269,11 @@ func TestGuardedWrite_RefusalIsAuditedAsAFailedAccessAttempt(t *testing.T) {
 // The rows above refuse for want of permission, not because the fixture is
 // broken: the same write by someone holding the next rung goes through.
 func TestGuardedWrite_NextRungUpIsAllowed(t *testing.T) {
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.grantStack("olly", authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack("olly", authorization.RelationOperator)
 
-	_, err := w.service.StartTemplateRun(as("olly"), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationPlan})
+	_, err := w.Service.StartTemplateRun(apptest.As("olly"), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
 
 	require.NoError(t, err)
 }
@@ -280,38 +281,38 @@ func TestGuardedWrite_NextRungUpIsAllowed(t *testing.T) {
 func TestStackWrite_CallerWhoCannotSeeTheStackIsToldItIsNotThere(t *testing.T) {
 	// A refused write must not confirm that a stack the caller can't see
 	// exists, so it answers as for a stack that doesn't.
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
 
-	_, err := w.service.StartTemplateRun(as("stranger"), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationPlan})
+	_, err := w.Service.StartTemplateRun(apptest.As("stranger"), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
 
 	require.ErrorIs(t, err, app.ErrNotFound)
-	assert.Empty(t, w.store.Runs)
-	require.Len(t, w.store.Audit, 1)
-	assert.Equal(t, domain.AuditReasonNotFound, w.store.Audit[0].Reason)
+	assert.Empty(t, w.Store.Runs)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, domain.AuditReasonNotFound, w.Store.Audit[0].Reason)
 }
 
 func TestWrite_UnauthenticatedCallerIsRefusedWithoutARecord(t *testing.T) {
 	// Nobody is asking, so there is nobody to record an attempt against.
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	before := w.store.clone()
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	before := w.Store.Clone()
 
-	_, err := w.service.StartTemplateRun(context.Background(), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationPlan})
+	_, err := w.Service.StartTemplateRun(context.Background(), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
 
 	require.ErrorIs(t, err, app.ErrUnauthenticated)
-	assert.Equal(t, before, w.store.clone())
+	assert.Equal(t, before, w.Store.Clone())
 }
 
 func TestListCredentials_RefusesAnApproverWhoCannotManageCredentials(t *testing.T) {
 	// A read, but one that returns the values of credentials that are not
 	// sensitive, so it takes the same permission as changing them.
-	w := newWorld(t)
-	w.givenStack()
-	w.givenStackCredential(credentialID, "REGION", "eu-west-1", false)
-	w.grantStack(approver, authorization.RelationApprover)
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.GivenStackCredential(apptest.CredentialID, "REGION", "eu-west-1", false)
+	w.GrantStack(approver, authorization.RelationApprover)
 
-	_, err := w.service.ListCredentials(as(approver), app.ListCredentialsCommand{TenantID: tenant, Scope: domain.CredentialScopeStack, StackID: stackID})
+	_, err := w.Service.ListCredentials(apptest.As(approver), app.ListCredentialsCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStack, StackID: apptest.StackID})
 
 	require.ErrorIs(t, err, app.ErrForbidden)
 }
