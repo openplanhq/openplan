@@ -65,6 +65,14 @@ production: the authorization model matrix and the differential test
 `make sandbox-test`) and the workflow replay test (`internal/workflows`,
 `make workflow-replay`).
 
+Code whose contract is what Postgres does (`internal/postgres`,
+`internal/migrationlock`) is tested against a real Postgres, not a mock of pgx:
+`internal/postgres/postgrestest` gives each test a schema of its own (`Pool`,
+`MigratedPool`, or `Config` for code that opens its own connections), dropped
+when the test ends. It uses the database `OPENPLAN_POSTGRES_TEST_DSN` names,
+which CI and `make check` set; without it those tests are skipped with the
+reason.
+
 `make differential-test` runs the authorization tests that need a real Postgres
 (`docker compose up -d postgres` first). They skip silently without one, and one
 of them -- `TestTransactionalWriteMatchesUpstream` -- is the only guard on
