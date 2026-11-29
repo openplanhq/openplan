@@ -143,6 +143,10 @@ func TestPlanState_ConfigsEqualAsJSONButNotAsBytesMatch(t *testing.T) {
 		"whitespace differs":      {planned: `{ "size" : "m" }`, desired: `{"size":"m"}`},
 		"nested keys reordered":   {planned: `{"tags":{"b":"2","a":"1"}}`, desired: `{"tags":{"a":"1","b":"2"}}`},
 		"number spelled two ways": {planned: `{"count":1.0}`, desired: `{"count":1}`},
+		// jsonb compares numbers by value (checked against postgres:16).
+		"number with an exponent":   {planned: `{"count":1e2}`, desired: `{"count":100}`},
+		"number with trailing zero": {planned: `{"ratio":0.50}`, desired: `{"ratio":0.5}`},
+		"negative zero":             {planned: `{"offset":-0}`, desired: `{"offset":0}`},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -166,6 +170,13 @@ func TestPlanState_ConfigsThatDifferInValueAreStale(t *testing.T) {
 		"explicit null versus unset": {planned: `{"size":null}`, desired: `{}`},
 		"string versus number":       {planned: `{"count":"2"}`, desired: `{"count":2}`},
 		"nested value changed":       {planned: `{"tags":{"env":"dev"}}`, desired: `{"tags":{"env":"prod"}}`},
+		// Both pairs are distinct in jsonb but the same float64 (#693): read
+		// as floats, a plan for one value would pass the apply gate for the
+		// other.
+		"integers past 2^53 one apart":  {planned: `{"id":9007199254740993}`, desired: `{"id":9007199254740992}`},
+		"decimals past float precision": {planned: `{"ratio":0.1}`, desired: `{"ratio":0.10000000000000000001}`},
+		"nested numbers past 2^53":      {planned: `{"ids":[9007199254740993]}`, desired: `{"ids":[9007199254740992]}`},
+		"list item added":               {planned: `{"zones":["a"]}`, desired: `{"zones":["a","b"]}`},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -271,6 +282,24 @@ func TestLiveState_ConfigEqualAsJSONButNotAsBytesMatches(t *testing.T) {
 	stackTemplate.DesiredConfigJSON = json.RawMessage(`{"region":"eu","zone":"a"}`)
 
 	assert.Equal(t, domain.LiveMatches, stackTemplate.LiveState())
+}
+
+func TestPlanState_PlannedConfigWithASecondValueIsStale(t *testing.T) {
+	// Two JSON values are not one config, even when the first matches:
+	// fail closed rather than read only the first.
+	stackTemplate := planReviewedForDesired()
+	stackTemplate.PendingPlanConfigJSON = json.RawMessage(`{"size":"m"} {"size":"l"}`)
+
+	assert.Equal(t, domain.PlanStale, stackTemplate.PlanState())
+}
+
+func TestLiveState_IntegersPast2To53OneApartDiffer(t *testing.T) {
+	// The same float64, distinct in jsonb (#693).
+	stackTemplate := appliedAsDesired()
+	stackTemplate.LastAppliedConfigJSON = json.RawMessage(`{"id":9007199254740993}`)
+	stackTemplate.DesiredConfigJSON = json.RawMessage(`{"id":9007199254740992}`)
+
+	assert.Equal(t, domain.LiveDiffers, stackTemplate.LiveState())
 }
 
 func TestLiveState_UnparseableAppliedConfigDiffers(t *testing.T) {
