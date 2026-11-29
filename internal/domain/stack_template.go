@@ -4,8 +4,11 @@ package domain
 // desired, planned, and applied snapshots.
 
 import (
+	"bytes"
 	"encoding/json"
-	"reflect"
+	"errors"
+	"io"
+	"math/big"
 	"time"
 )
 
@@ -189,22 +192,85 @@ func (stackTemplate StackTemplate) matchesDesired(recorded snapshot) bool {
 	return sameJSONConfig(recorded.configJSON, stackTemplate.DesiredConfig())
 }
 
-// sameJSONConfig compares two configs by parsed structure. Comparing the bytes
-// would be wrong: these are jsonb columns, and Postgres orders object keys by
-// length then bytewise where Go sorts them alphabetically, so two identical
-// configs can differ byte-for-byte and the user would be told to re-plan forever.
-// Unmarshalling into any yields map[string]any/[]any/float64/string/bool/nil,
-// and reflect.DeepEqual on maps ignores key order. Unparseable input reports
-// false so callers fail closed.
+// sameJSONConfig compares two configs the way jsonb compares them. Comparing
+// the bytes would be wrong: Postgres orders object keys by length then
+// bytewise where Go sorts them alphabetically, and drops the original spacing,
+// so two identical configs can differ byte-for-byte and the user would be told
+// to re-plan forever. Unparseable input reports false so callers fail closed.
 func sameJSONConfig(left json.RawMessage, right json.RawMessage) bool {
-	var leftValue, rightValue any
-	if err := json.Unmarshal(ConfigOrEmpty(left), &leftValue); err != nil {
+	leftValue, ok := decodeConfig(left)
+	if !ok {
 		return false
 	}
-	if err := json.Unmarshal(ConfigOrEmpty(right), &rightValue); err != nil {
+	rightValue, ok := decodeConfig(right)
+	if !ok {
 		return false
 	}
-	return reflect.DeepEqual(leftValue, rightValue)
+	return sameJSONValue(leftValue, rightValue)
+}
+
+// decodeConfig parses a config keeping each number as written. Decoding to
+// float64 would make 9007199254740993 and 9007199254740992 one value, and a
+// plan for one would pass the apply gate for the other (#693).
+func decodeConfig(config json.RawMessage) (any, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(ConfigOrEmpty(config)))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, false
+	}
+	// A second value after the first is not one config.
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	return value, true
+}
+
+// sameJSONValue compares decoded JSON structurally: objects by key whatever
+// their order, arrays in order, numbers by exact value.
+func sameJSONValue(left any, right any) bool {
+	switch left := left.(type) {
+	case map[string]any:
+		right, ok := right.(map[string]any)
+		if !ok || len(left) != len(right) {
+			return false
+		}
+		for key, value := range left {
+			other, ok := right[key]
+			if !ok || !sameJSONValue(value, other) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		right, ok := right.([]any)
+		if !ok || len(left) != len(right) {
+			return false
+		}
+		for i := range left {
+			if !sameJSONValue(left[i], right[i]) {
+				return false
+			}
+		}
+		return true
+	case json.Number:
+		right, ok := right.(json.Number)
+		return ok && sameNumber(left, right)
+	default: // string, bool or nil
+		return left == right
+	}
+}
+
+// sameNumber compares two JSON numbers by exact value, as jsonb's numeric
+// does: 1.0 equals 1 and 1e2 equals 100, but no two distinct values are
+// rounded together.
+func sameNumber(left json.Number, right json.Number) bool {
+	leftValue, ok := new(big.Rat).SetString(left.String())
+	if !ok {
+		return false
+	}
+	rightValue, ok := new(big.Rat).SetString(right.String())
+	return ok && leftValue.Cmp(rightValue) == 0
 }
 
 // ConfigOrEmpty treats an empty config as the empty object it is persisted
