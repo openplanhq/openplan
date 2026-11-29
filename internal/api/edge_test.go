@@ -63,6 +63,19 @@ func TestMe_WithoutAPrincipalIsTheSame401AsTheMiddlewares(t *testing.T) {
 	assert.JSONEq(t, unauthorizedBody, response.Body.String())
 }
 
+// internal/authentication's writeUnauthorized promises a test here keeps
+// its 401 identical to the API's own. Compared as JSON: the API's encoder
+// ends the body with a newline the middleware's doesn't, which no client
+// parsing it can see.
+func TestUnauthorized_MiddlewaresBodyEqualsTheAPIs(t *testing.T) {
+	middlewares := serve(authenticatedServer(t), anonymous, newRequest(http.MethodGet, "/v1/me", ""))
+
+	apis := newHarness(t).call(anonymous, http.MethodGet, "/v1/me", "")
+
+	assert.JSONEq(t, apis.Body.String(), middlewares.Body.String())
+	assert.Equal(t, apis.Header().Get("Content-Type"), middlewares.Header().Get("Content-Type"))
+}
+
 func TestTenantRoute_AnotherTenantIs404(t *testing.T) {
 	h := newHarness(t)
 	h.world.GivenStack()

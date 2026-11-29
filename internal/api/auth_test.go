@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -146,6 +147,7 @@ func (tokens logoutTokens) VerifyLogoutToken(_ context.Context, raw string) (aut
 type authHarness struct {
 	world    *apptest.World
 	idp      *idp
+	sealer   *encryption.Cipher
 	sessions *sessions
 	server   http.Handler
 }
@@ -167,7 +169,7 @@ func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier) *authHarness
 		SessionIdleTTL:      time.Hour,
 		LogoutTokenVerifier: verifier,
 	}))
-	return &authHarness{world: world, idp: provider, sessions: store, server: server}
+	return &authHarness{world: world, idp: provider, sealer: sealer, sessions: store, server: server}
 }
 
 // givenSession stores a standing session that the cookie value cookie names,
@@ -431,6 +433,62 @@ func TestCallback_StateThatIsNotTheLoginsIsTheSignInFailedPage(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, response.Code)
 	assert.Equal(t, signInFailedPage, response.Body.String())
 	assert.Empty(t, sessionCookieFrom(response))
+}
+
+// The state check is the only defence against login CSRF: an attacker's
+// callback, carrying their own code and state, must not sign the victim's
+// browser in. It fails silently if it regresses, since logins keep working.
+func TestCallback_StateThatIsNotTheLoginsCreatesNoSession(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	transaction, _ := h.login(t, "/")
+
+	h.callback("code=code-1&state=attackers-state", transaction)
+
+	assert.Empty(t, h.sessions.rows)
+}
+
+func TestCallback_WithoutAStateIsTheSignInFailedPage(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	transaction, _ := h.login(t, "/")
+
+	response := h.callback("code=code-1", transaction)
+
+	assert.Equal(t, signInFailedPage, response.Body.String())
+	assert.Empty(t, h.sessions.rows)
+}
+
+// sealedTransaction is a transaction cookie for state-1 and nonce-1, sealed
+// with sealer and stamped issuedAt (Unix seconds), as no login of this
+// server would stamp it.
+func sealedTransaction(t *testing.T, sealer *encryption.Cipher, issuedAt int64) *http.Cookie {
+	t.Helper()
+	sealed, err := sealer.Encrypt(fmt.Sprintf(`{"state":"state-1","nonce":"nonce-1","code_verifier":"verifier-1","return_to":"/","issued_at":%d}`, issuedAt))
+	require.NoError(t, err)
+	return &http.Cookie{Name: authentication.TransactionCookieName, Value: sealed}
+}
+
+// A login is resumable for 600 seconds; one stamped at the Unix epoch is
+// long past that. Its state and nonce match, so expiry alone refuses it.
+func TestCallback_ExpiredTransactionIsTheSignInFailedPage(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	h.idp.nonce = "nonce-1"
+
+	response := h.callback("code=code-1&state=state-1", sealedTransaction(t, h.sealer, 1))
+
+	assert.Equal(t, signInFailedPage, response.Body.String())
+	assert.Empty(t, h.sessions.rows)
+}
+
+func TestCallback_TransactionSealedWithAnotherKeyIsTheSignInFailedPage(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	h.idp.nonce = "nonce-1"
+	otherKey, err := encryption.NewCipher(strings.Repeat("x", 32))
+	require.NoError(t, err)
+
+	response := h.callback("code=code-1&state=state-1", sealedTransaction(t, otherKey, time.Now().Unix()))
+
+	assert.Equal(t, signInFailedPage, response.Body.String())
+	assert.Empty(t, h.sessions.rows)
 }
 
 func TestCallback_TokenWithAnotherNonceIsTheSignInFailedPage(t *testing.T) {
