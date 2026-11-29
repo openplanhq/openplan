@@ -77,15 +77,18 @@ func TestServeExitsOneForABodyThatFails(t *testing.T) {
 	assert.Equal(t, 1, code)
 }
 
-func TestServeExitsTwoAndSaysWhyForAnActivityNoBodyAnswers(t *testing.T) {
-	var stdout strings.Builder
-	code := sandbox.Serve(context.Background(), map[string]sandbox.Handler{}, []string{"apply"}, strings.NewReader(`{}`), &stdout)
+func TestServeExitsTwoForAnActivityNoBodyAnswers(t *testing.T) {
+	answered := serve(map[string]sandbox.Handler{}, "apply")
+
+	assert.Equal(t, 2, answered.code)
+}
+
+func TestAnActivityNoBodyAnswersFailsItsRunNamingIt(t *testing.T) {
 	runsc := newFakeRunsc(t)
-	runsc.sandboxWill(t, "frames", []byte(stdout.String()))
+	runsc.sandboxWill(t, "frames", serve(map[string]sandbox.Handler{}, "apply").stdout)
 
 	got := run(runsc.runtime(t), planJob)
 
-	assert.Equal(t, 2, code)
 	assert.EqualError(t, got.err, `no activity "apply"`)
 }
 
@@ -95,6 +98,19 @@ func TestServeExitsTwoWithoutExactlyOneActivityName(t *testing.T) {
 	code := sandbox.Serve(context.Background(), handlers, []string{"plan", "apply"}, strings.NewReader(`{}`), io.Discard)
 
 	assert.Equal(t, 2, code)
+}
+
+func TestServeAcceptsARequestOfExactlySixteenMiB(t *testing.T) {
+	ran := false
+	handlers := map[string]sandbox.Handler{"plan": func(context.Context, json.RawMessage, io.Writer) (any, error) {
+		ran = true
+		return nil, nil
+	}}
+
+	code := sandbox.Serve(context.Background(), handlers, []string{"plan"}, strings.NewReader(strings.Repeat(" ", 16<<20)), io.Discard)
+
+	assert.Equal(t, 0, code)
+	assert.True(t, ran)
 }
 
 func TestServeRefusesARequestOverSixteenMiBWithoutRunningTheBody(t *testing.T) {
@@ -112,17 +128,32 @@ func TestServeRefusesARequestOverSixteenMiBWithoutRunningTheBody(t *testing.T) {
 	assert.False(t, ran)
 }
 
-func TestServeReportsAResultItCannotEncodeAsTheBodysFailure(t *testing.T) {
-	var stdout strings.Builder
-	handlers := map[string]sandbox.Handler{"plan": writes("", make(chan int))}
-	code := sandbox.Serve(context.Background(), handlers, []string{"plan"}, strings.NewReader(`{}`), &stdout)
+func TestServeExitsOneForAResultItCannotEncode(t *testing.T) {
+	answered := serve(map[string]sandbox.Handler{"plan": writes("", make(chan int))}, "plan")
+
+	assert.Equal(t, 1, answered.code)
+}
+
+func TestAResultTheBodyCannotEncodeFailsItsRunSayingSo(t *testing.T) {
 	runsc := newFakeRunsc(t)
-	runsc.sandboxWill(t, "frames", []byte(stdout.String()))
+	runsc.sandboxWill(t, "frames", served(t, writes("", make(chan int))))
 
 	got := run(runsc.runtime(t), planJob)
 
-	assert.Equal(t, 1, code)
 	assert.ErrorContains(t, got.err, "encode the result")
+}
+
+func TestAResultLargerThanAnOutputFrameReachesTheWorker(t *testing.T) {
+	// A result may run to 1 MiB, past the 32 KiB an output frame may: 100 KiB
+	// of plan JSON is ordinary.
+	large := strings.Repeat("x", 100<<10)
+	runsc := newFakeRunsc(t)
+	runsc.sandboxWill(t, "frames", served(t, writes("", large)))
+
+	got := run(runsc.runtime(t), planJob)
+
+	require.NoError(t, got.err)
+	assert.JSONEq(t, `"`+large+`"`, string(got.data))
 }
 
 func TestAnOutputFrameLongerThan32KiBIsRefusedBeforeItsPayloadIsRead(t *testing.T) {
@@ -190,6 +221,17 @@ func TestAnythingWrittenAfterTheResultFailsTheRun(t *testing.T) {
 	// The result must be last: a body sharing its sandbox with tofu could
 	// otherwise have its answer followed, or replaced, by tofu's.
 	stream := append(served(t, writes("", "planned")), 'o', 0x00, 0x00, 0x00, 0x01, 'x')
+	runsc := newFakeRunsc(t)
+	runsc.sandboxWill(t, "frames", stream)
+
+	got := run(runsc.runtime(t), planJob)
+
+	assert.ErrorContains(t, got.err, "the sandbox wrote past its result")
+	assert.Nil(t, got.data)
+}
+
+func TestASecondResultCannotReplaceTheFirst(t *testing.T) {
+	stream := append(served(t, writes("", "planned")), served(t, writes("", "replaced"))...)
 	runsc := newFakeRunsc(t)
 	runsc.sandboxWill(t, "frames", stream)
 

@@ -18,14 +18,14 @@ import (
 
 // runsc is the exec boundary Runtime drives, so these tests put a script in
 // its place. It records every call, keeps the config.json create was handed
-// (the exact bundle runsc would boot), and plays a sandbox from files the
-// test leaves in its directory: create writes "frames" to the sandbox's stdout
-// and "stderr" to its log, and copies "memory.events" into the sandbox's
-// cgroup; wait prints "wait". A real runsc keeps the pipes in the sandbox
-// after create returns; written by create itself, the frames sit in the pipe
-// until Run reads them, so a test needs no timing. Keep them under the pipe's
-// 64 KiB buffer, which nothing reads until create returns. It sets its own
-// PATH: tests give this process an executor's.
+// (the exact bundle runsc would boot) and the modes of it and its bundle, and
+// plays a sandbox from files the test leaves in its directory: create writes
+// "stderr" to the sandbox's log and copies "memory.events" into its cgroup;
+// wait prints "wait". As a real sandbox does, create leaves a body behind
+// holding the sandbox's stdin and stdout: it reads the whole request to
+// "stdin", then writes "frames". An asynchronous list's stdin is /dev/null
+// unless redirected, hence fd 3. The script sets its own PATH: tests give
+// this process an executor's.
 const fakeRunscScript = `#!/bin/sh
 PATH=/usr/bin:/bin
 dir='%s'
@@ -40,12 +40,14 @@ done
 case "$1" in
 create)
 	cp "$3/config.json" "$dir/config.json"
+	stat -c %%a "$3" "$3/config.json" > "$dir/modes"
 	if [ -f "$dir/stderr" ]; then cat "$dir/stderr" >&2; fi
 	if [ -f "$dir/memory.events" ]; then
 		mkdir -p "$dir/cgroup/sandboxes/$id"
 		cp "$dir/memory.events" "$dir/cgroup/sandboxes/$id/memory.events"
 	fi
-	if [ -f "$dir/frames" ]; then cat "$dir/frames"; fi
+	exec 3<&0
+	( cat <&3 > "$dir/stdin"; if [ -f "$dir/frames" ]; then cat "$dir/frames"; fi ) &
 	;;
 wait)
 	if [ -f "$dir/wait" ]; then cat "$dir/wait"; fi
@@ -92,9 +94,27 @@ func (f *fakeRunsc) runtime(t *testing.T) *sandbox.Runtime {
 // calls are runsc's command lines, one per call, in order.
 func (f *fakeRunsc) calls(t *testing.T) []string {
 	t.Helper()
-	calls, err := os.ReadFile(filepath.Join(f.dir, "calls"))
+	return strings.Split(strings.TrimRight(f.read(t, "calls"), "\n"), "\n")
+}
+
+// subcommands are the runsc subcommands called, in order.
+func (f *fakeRunsc) subcommands(t *testing.T) []string {
+	t.Helper()
+	var subcommands []string
+	for _, call := range f.calls(t) {
+		// Past the global flags: --root, --platform, --overlay2, --network
+		// and their values.
+		subcommands = append(subcommands, strings.Fields(call)[8])
+	}
+	return subcommands
+}
+
+// read is the file the sandbox left in the runsc stand-in's directory.
+func (f *fakeRunsc) read(t *testing.T, file string) string {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(f.dir, file))
 	require.NoError(t, err)
-	return strings.Split(strings.TrimRight(string(calls), "\n"), "\n")
+	return string(content)
 }
 
 // sandboxID is the id the sandbox was created as: create's last argument.
@@ -113,10 +133,8 @@ func (f *fakeRunsc) sandboxID(t *testing.T) string {
 // spec is the bundle configuration create was handed.
 func (f *fakeRunsc) spec(t *testing.T) specs.Spec {
 	t.Helper()
-	config, err := os.ReadFile(filepath.Join(f.dir, "config.json"))
-	require.NoError(t, err)
 	var spec specs.Spec
-	require.NoError(t, json.Unmarshal(config, &spec))
+	require.NoError(t, json.Unmarshal([]byte(f.read(t, "config.json")), &spec))
 	return spec
 }
 
@@ -139,9 +157,20 @@ func run(runtime *sandbox.Runtime, job sandbox.Job) result {
 // what a real body inside a sandbox writes to its stdout.
 func served(t *testing.T, handler sandbox.Handler) []byte {
 	t.Helper()
+	return serve(map[string]sandbox.Handler{"plan": handler}, "plan").stdout
+}
+
+// serving is what Serve returned and wrote for one call.
+type serving struct {
+	code   int
+	stdout []byte
+}
+
+// serve runs Serve for activity on a request of {}.
+func serve(handlers map[string]sandbox.Handler, activity string) serving {
 	var stdout strings.Builder
-	sandbox.Serve(context.Background(), map[string]sandbox.Handler{"plan": handler}, []string{"plan"}, strings.NewReader(`{}`), &stdout)
-	return []byte(stdout.String())
+	code := sandbox.Serve(context.Background(), handlers, []string{activity}, strings.NewReader(`{}`), &stdout)
+	return serving{code: code, stdout: []byte(stdout.String())}
 }
 
 // writes is a handler that writes output and returns data.

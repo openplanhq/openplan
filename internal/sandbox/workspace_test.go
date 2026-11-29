@@ -124,14 +124,19 @@ func TestRemoveLeavesWhatASymlinkInTheWorkspacePointsAt(t *testing.T) {
 	workspaces := sandbox.Workspaces{Root: t.TempDir()}
 	workspace, err := workspaces.Prepare(context.Background(), "tenant-1", "run-1")
 	require.NoError(t, err)
+	// 0500, so following the link would show in its mode as well as in its
+	// file: Remove's first pass gives directories it walks u+rwx.
 	outside := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "keep"), []byte("not the run's"), 0o600))
+	require.NoError(t, os.Chmod(outside, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(outside, 0o700) })
 	require.NoError(t, os.Symlink(outside, filepath.Join(workspace, "escape")))
 
 	err = workspaces.Remove(context.Background(), "tenant-1", "run-1")
 
 	require.NoError(t, err)
 	assert.FileExists(t, filepath.Join(outside, "keep"))
+	assert.Equal(t, fs.FileMode(0o500), mode(t, outside))
 }
 
 func TestRemovingARunNeverPreparedSucceeds(t *testing.T) {

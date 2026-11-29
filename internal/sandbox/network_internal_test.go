@@ -102,19 +102,55 @@ func TestTheRelayAsksEachOfTheExecutorsNameserversOnPort53(t *testing.T) {
 	assert.Equal(t, []string{"127.0.0.11:53", "[::1]:53"}, resolvers(executor))
 }
 
-func TestASandboxOnTheNetworkJoinsItsPinnedNamespaceAndMountsTheRelaysResolverReadOnly(t *testing.T) {
-	// Internal for the same reason: only Network.attach, through netlink,
-	// gives Run a namespace. The resolver configuration is one file every
-	// sandbox mounts, so written to by one it would steer all their DNS.
-	runtime := &Runtime{GuestRoot: "/opt/openplan/guest", Cgroups: "/sandboxes", Limits: Limits{MemoryMiB: 512, CPUs: 2, Pids: 256}}
+func TestTheBundleOfASandboxOnTheNetworkIsExactlyTheDeclaredSandbox(t *testing.T) {
+	// The executor always runs with a Network, so this is the production
+	// bundle, compared whole as spec_test.go compares the one without.
+	// Internal because only Network.attach, through netlink, gives Run a
+	// namespace. resolv.conf is one file every sandbox mounts, so written to
+	// by one it would steer all their DNS: read-only.
+	runtime := &Runtime{
+		GuestRoot: "/opt/openplan/guest", Cgroups: "/sandboxes",
+		Limits: Limits{MemoryMiB: 512, CPUs: 2, Pids: 256},
+		Env:    []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
+		Mounts: []Mount{{Path: "/etc/ssl/corp-ca.pem", ReadOnly: true}},
+	}
+	job := Job{Activity: "plan", Mounts: []Mount{{Path: "/runs/tenant/run/workspace"}}, Groups: []uint32{10001}}
 	network := sandboxNetwork{Namespace: "/state/netns/openplan-1", ResolvConf: "/state/resolv.conf"}
 
-	spec := runtime.spec(Job{Activity: "plan"}, "openplan-1", network)
+	spec := runtime.spec(job, "openplan-1", network)
 
-	assert.Contains(t, spec.Mounts, specs.Mount{Destination: "/etc/resolv.conf", Type: "bind", Source: "/state/resolv.conf", Options: []string{"rbind", "ro"}})
-	assert.Equal(t, []specs.LinuxNamespace{
-		{Type: specs.PIDNamespace}, {Type: specs.IPCNamespace},
-		{Type: specs.UTSNamespace}, {Type: specs.MountNamespace},
-		{Type: specs.NetworkNamespace, Path: "/state/netns/openplan-1"},
-	}, spec.Linux.Namespaces)
+	assert.Equal(t, &specs.Spec{
+		Version: specs.Version,
+		Process: &specs.Process{
+			User:            specs.User{UID: 70000, GID: 70000, AdditionalGids: []uint32{10001}},
+			Args:            []string{"/usr/local/bin/openplan-executor", "activity", "plan"},
+			Env:             []string{"PATH=/usr/bin:/bin", "HOME=/tmp"},
+			Cwd:             "/",
+			Capabilities:    &specs.LinuxCapabilities{},
+			NoNewPrivileges: true,
+		},
+		Root:     &specs.Root{Path: "/opt/openplan/guest", Readonly: true},
+		Hostname: "sandbox",
+		Mounts: []specs.Mount{
+			{Destination: "/proc", Type: "proc", Source: "proc"},
+			{Destination: "/dev", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "mode=755"}},
+			{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777"}},
+			{Destination: "/etc/resolv.conf", Type: "bind", Source: "/state/resolv.conf", Options: []string{"rbind", "ro"}},
+			{Destination: "/etc/ssl/corp-ca.pem", Type: "bind", Source: "/etc/ssl/corp-ca.pem", Options: []string{"rbind", "ro"}},
+			{Destination: "/runs/tenant/run/workspace", Type: "bind", Source: "/runs/tenant/run/workspace", Options: []string{"rbind", "rw"}},
+		},
+		Linux: &specs.Linux{
+			Namespaces: []specs.LinuxNamespace{
+				{Type: specs.PIDNamespace}, {Type: specs.IPCNamespace},
+				{Type: specs.UTSNamespace}, {Type: specs.MountNamespace},
+				{Type: specs.NetworkNamespace, Path: "/state/netns/openplan-1"},
+			},
+			CgroupsPath: "/sandboxes/openplan-1",
+			Resources: &specs.LinuxResources{
+				Memory: &specs.LinuxMemory{Limit: new(int64(536870912)), Swap: new(int64(536870912))},
+				Pids:   &specs.LinuxPids{Limit: 256},
+				CPU:    &specs.LinuxCPU{Quota: new(int64(200000)), Period: new(uint64(100000))},
+			},
+		},
+	}, spec)
 }

@@ -74,14 +74,23 @@ func TestReadFilesRefusesADirectory(t *testing.T) {
 }
 
 func TestReadFilesRefusesANameThatIsNotOnePathComponent(t *testing.T) {
-	for _, name := range []string{"../tfplan", "sub/tfplan", "..", ".", "", "/etc/passwd"} {
-		t.Run(name, func(t *testing.T) {
-			dir := workspaceWith(t, map[string]string{"tfplan": "plan bytes"})
+	t.Run("parent", readFilesRefuses("../tfplan"))
+	t.Run("nested", readFilesRefuses("sub/tfplan"))
+	t.Run("dot dot", readFilesRefuses(".."))
+	t.Run("dot", readFilesRefuses("."))
+	t.Run("empty", readFilesRefuses(""))
+	t.Run("absolute", readFilesRefuses("/etc/passwd"))
+}
 
-			_, err := sandbox.ReadFiles(dir, []string{name})
+// readFilesRefuses is a test that ReadFiles refuses name in a workspace
+// holding tfplan.
+func readFilesRefuses(name string) func(*testing.T) {
+	return func(t *testing.T) {
+		dir := workspaceWith(t, map[string]string{"tfplan": "plan bytes"})
 
-			assert.ErrorContains(t, err, "is not a single path component")
-		})
+		_, err := sandbox.ReadFiles(dir, []string{name})
+
+		assert.ErrorContains(t, err, "is not a single path component")
 	}
 }
 
@@ -96,6 +105,18 @@ func TestWriteFilesReplacesWhatIsThere(t *testing.T) {
 	written, err := os.ReadFile(filepath.Join(dir, "tfplan"))
 	require.NoError(t, err)
 	assert.Equal(t, "new plan", string(written))
+}
+
+func TestWriteFilesCreatesFilesOnlyTheirOwnerCanRead(t *testing.T) {
+	// 0600: a plan holds the run's resolved variables, secrets among them.
+	dir := t.TempDir()
+
+	err := sandbox.WriteFiles(dir, map[string][]byte{"tfplan": []byte("plan bytes")})
+
+	require.NoError(t, err)
+	info, err := os.Stat(filepath.Join(dir, "tfplan"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
 
 func TestWriteFilesDoesNotWriteThroughASymlinkOutOfTheWorkspace(t *testing.T) {
