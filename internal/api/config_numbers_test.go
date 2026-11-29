@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,8 +22,13 @@ import (
 
 const stackTemplateConfig = tenantRoot + "/stack-templates/st-1/config"
 
-// replicasVariable is a number variable, so a large integer is a valid value.
-var replicasVariable = domain.TemplateVariable{Name: "replicas", TypeExpression: "number"}
+// replicasVariable is a number variable, so a large integer is a valid value;
+// tagsVariable takes nested strings and keys.
+var (
+	replicasVariable = domain.TemplateVariable{Name: "replicas", TypeExpression: "number"}
+	tagsVariable     = domain.TemplateVariable{Name: "tags", TypeExpression: "map(string)"}
+	portsVariable    = domain.TemplateVariable{Name: "ports", TypeExpression: "list(number)"}
+)
 
 // configHarness is the fixture's idle template, its revision declaring
 // replicas, edited by the stack's owner.
@@ -30,7 +36,7 @@ func configHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.world.GivenIdleStackTemplate()
-	h.world.GivenRevision(apptest.RevisionID, replicasVariable)
+	h.world.GivenRevision(apptest.RevisionID, replicasVariable, tagsVariable, portsVariable)
 	h.world.GrantStack("olive", authorization.RelationOwner)
 	return h
 }
@@ -56,18 +62,6 @@ func TestUpdateConfig_ReturnsANumberPast2To53AsWritten(t *testing.T) {
 	assert.Equal(t, `{"replicas":9007199254740993}`, configOf(t, response))
 }
 
-func TestStackTemplateResponse_ReturnsAStoredNumberPast2To53AsWritten(t *testing.T) {
-	h := configHarness(t)
-	stackTemplate := h.world.Store.StackTemplates[apptest.StackTemplateID]
-	stackTemplate.DesiredConfigJSON = json.RawMessage(`{"replicas":9007199254740993}`)
-	h.world.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
-
-	// An edit to the same value answers with the stack template as stored.
-	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"replicas":9007199254740993}}`)
-
-	assert.Equal(t, `{"replicas":9007199254740993}`, configOf(t, response))
-}
-
 // A config of null was read as no config before #694, and still is.
 func TestUpdateConfig_NullConfigIsAnsweredAsAnOmittedOne(t *testing.T) {
 	omitted := configHarness(t).call("olive", http.MethodPut, stackTemplateConfig, `{}`)
@@ -87,6 +81,92 @@ func TestUpdateConfig_ConfigThatIsNotAnObjectIsMalformed(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, response.Code)
 	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
 	assert.Equal(t, `{"size":"m"}`, desiredConfig(h))
+}
+
+// The config is still cleaned the way decoding it always cleaned it, so what
+// reaches Postgres is text it accepts: a byte that isn't UTF-8, or a lone
+// surrogate, becomes U+FFFD rather than a server error from the database.
+func TestUpdateConfig_StoresInvalidUTF8AsTheReplacementCharacter(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, "{\"config\":{\"tags\":{\"env\":\"pro\xffd\"}}}")
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, "{\"tags\":{\"env\":\"pro\ufffdd\"}}", desiredConfig(h))
+}
+
+func TestUpdateConfig_StoresALoneSurrogateAsTheReplacementCharacter(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"tags":{"env":"\ud800"}}}`)
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, "{\"tags\":{\"env\":\"\ufffd\"}}", desiredConfig(h))
+}
+
+// A key written twice keeps its last value at every depth, as jsonb does.
+func TestUpdateConfig_StoresANestedKeyWrittenTwiceOnce(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"tags":{"env":"dev","env":"prod"}}}`)
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, `{"tags":{"env":"prod"}}`, desiredConfig(h))
+}
+
+// Numbers keep their digits but not any magnitude: past float64's range is
+// refused, as it was when config decoded to float64, rather than stored or
+// overflowing Postgres's numeric into a server error.
+func TestUpdateConfig_NumberPastFloat64RangeIsMalformed(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"replicas":1e400}}`)
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
+	assert.Equal(t, `{"size":"m"}`, desiredConfig(h))
+}
+
+func TestUpdateConfig_NumberPastFloat64RangeInAListIsMalformed(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"ports":[443,1e400]}}`)
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
+}
+
+// A number's text is bounded: checking and comparing it costs time that
+// grows with its digits, and tofu keeps about 154 of them anyway. 1000
+// characters is far past any real value.
+func TestUpdateConfig_NumberWrittenWithMoreThan1000CharactersIsMalformed(t *testing.T) {
+	h := configHarness(t)
+	long := "0." + strings.Repeat("7", 999) // 1001 characters
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"replicas":`+long+`}}`)
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
+}
+
+func TestUpdateConfig_NumberWrittenWith1000CharactersIsStoredAsWritten(t *testing.T) {
+	h := configHarness(t)
+	long := "0." + strings.Repeat("7", 998) // 1000 characters
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"replicas":`+long+`}}`)
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, `{"replicas":`+long+`}`, desiredConfig(h))
+}
+
+// A config of a string or a number is refused at the edge like an array.
+func TestUpdateConfig_ConfigThatIsAStringIsMalformed(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":"replicas"}`)
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
 }
 
 // configOf is the raw text of the response's config member, compacted.
