@@ -517,7 +517,7 @@ const maxHeldBytes = 1 << 20
 // destination, keeping back only what a value may still be running through.
 // It reports len(body): the stream wrote all of it, whatever is held.
 func (writer *redactingWriter) Write(body []byte) (int, error) {
-	output := append(writer.held, body...)
+	output := slices.Concat(writer.held, body)
 	release := writer.settled(output)
 	if release > 0 {
 		if _, err := writer.writer.Write(writer.redact(output[:release])); err != nil {
