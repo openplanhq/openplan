@@ -111,10 +111,6 @@ type Controller struct {
 	registry *Registry
 	enqueuer Enqueuer
 	options  Options
-
-	// beforeComplete is a test seam for simulating a newer intent arriving
-	// while an item is in flight.
-	beforeComplete func()
 }
 
 // NewController builds a controller. The enqueuer receives the follow-up work
@@ -191,10 +187,6 @@ func (controller *Controller) process(ctx context.Context, item Item) {
 			controller.reschedule(ctx, item, maxBackoff, err.Error())
 			return
 		}
-	}
-
-	if controller.beforeComplete != nil {
-		controller.beforeComplete()
 	}
 
 	completed, err := controller.backend.Complete(ctx, item.ID, item.Revision)
