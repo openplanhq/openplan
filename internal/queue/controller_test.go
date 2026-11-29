@@ -73,7 +73,9 @@ type rescheduling struct {
 }
 
 // backend is an in-memory Backend. Claim hands out one scripted batch per
-// call and then nothing; settling a row is only recorded.
+// call and then nothing; settling a row is only recorded. Like the real store,
+// settling fails on a done context, so a test sees which context the
+// controller settles on.
 type backend struct {
 	mu          sync.Mutex
 	batches     [][]queue.Item
@@ -107,14 +109,23 @@ func (b *backend) Claim(_ context.Context, lease time.Duration, limit int, kinds
 	return batch, nil
 }
 
-func (b *backend) Complete(_ context.Context, id, revision int64) (bool, error) {
+func (b *backend) Complete(ctx context.Context, id, revision int64) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if b.completeErr != nil {
+		return false, b.completeErr
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.completions = append(b.completions, completion{ID: id, Revision: revision})
-	return !b.superseded, b.completeErr
+	return !b.superseded, nil
 }
 
-func (b *backend) Reschedule(_ context.Context, id int64, delay time.Duration, lastErr string) error {
+func (b *backend) Reschedule(ctx context.Context, id int64, delay time.Duration, lastErr string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reschedules = append(b.reschedules, rescheduling{ID: id, Delay: delay, LastErr: lastErr})
@@ -337,6 +348,24 @@ func TestPanickingHandlerIsRescheduledInsteadOfCrashingTheProcess(t *testing.T) 
 	assert.Empty(t, b.completions)
 }
 
+func TestDeliveryThatRunsPastItsTimeoutIsRescheduledWithWhy(t *testing.T) {
+	// The handler is cancelled at ItemTimeout, but the row is settled on the
+	// outer context, which is still live, so the timeout is recorded rather
+	// than lost with the cancelled one.
+	untilCancelled := func(ctx context.Context, _ queue.Item) ([]queue.Request, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}}
+	controller := newController(t, b, nil, queue.Options{ItemTimeout: time.Millisecond}, handlerFor("stack.apply", untilCancelled))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, "context deadline exceeded", b.reschedules[0].LastErr)
+}
+
 func TestItemOfAnUnregisteredKindIsRescheduledNotDropped(t *testing.T) {
 	// During a rolling deploy a producer can enqueue a kind this worker does
 	// not know yet; completing or dropping the row would lose that work.
@@ -350,6 +379,23 @@ func TestItemOfAnUnregisteredKindIsRescheduledNotDropped(t *testing.T) {
 	assert.Equal(t, int64(7), b.reschedules[0].ID)
 	assert.Equal(t, "no handler registered for kind stack.import", b.reschedules[0].LastErr)
 	assert.Empty(t, b.completions)
+}
+
+func TestItemOfAnUnregisteredKindBacksOffToTheFiveMinuteDefaultCap(t *testing.T) {
+	// The kind stays unknown until this worker is upgraded, so retrying it
+	// faster than the default cap would only spin. Attempt 40 puts the
+	// uncapped delay far past 5m, so the cap is exact; the controller's own
+	// 10s MaxBackoff is for kinds it can deliver, not this one.
+	unknown := item(7, "stack.import")
+	unknown.Attempts = 40
+	b := &backend{batches: [][]queue.Item{{unknown}}}
+	controller := newController(t, b, nil, queue.Options{MaxBackoff: 10 * time.Second}, handlerFor("stack.apply", succeed))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, 5*time.Minute, b.reschedules[0].Delay)
 }
 
 func TestSupersededItemIsRescheduledToRunAgainImmediately(t *testing.T) {
@@ -380,7 +426,7 @@ func TestFollowUpWorkIsEnqueuedAndTheItemCompleted(t *testing.T) {
 	next := queue.Request{Kind: "stack.notify", Payload: json.RawMessage(`{"name":"network"}`)}
 	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}}
 	e := &enqueuer{}
-	controller := newController(t, b, e, queue.Options{}, handlerFor("stack.apply", followUp(next)))
+	controller := newController(t, b, e, queue.Options{}, handlerFor("stack.apply", followUp(next)), handlerFor("stack.notify", succeed))
 
 	_, err := controller.DispatchOnce(context.Background())
 
@@ -395,7 +441,7 @@ func TestFollowUpWorkThatCannotBeEnqueuedRetriesTheItem(t *testing.T) {
 	next := queue.Request{Kind: "stack.notify", Payload: json.RawMessage(`{"name":"network"}`)}
 	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}}
 	e := &enqueuer{err: errors.New("enqueue failed")}
-	controller := newController(t, b, e, queue.Options{}, handlerFor("stack.apply", followUp(next)))
+	controller := newController(t, b, e, queue.Options{}, handlerFor("stack.apply", followUp(next)), handlerFor("stack.notify", succeed))
 
 	_, err := controller.DispatchOnce(context.Background())
 
@@ -408,7 +454,7 @@ func TestFollowUpWorkThatCannotBeEnqueuedRetriesTheItem(t *testing.T) {
 func TestFollowUpWorkWithoutAnEnqueuerRetriesTheItem(t *testing.T) {
 	next := queue.Request{Kind: "stack.notify", Payload: json.RawMessage(`{"name":"network"}`)}
 	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}}
-	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", followUp(next)))
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", followUp(next)), handlerFor("stack.notify", succeed))
 
 	_, err := controller.DispatchOnce(context.Background())
 
@@ -487,6 +533,23 @@ func TestBackoffNeverExceedsMaxBackoff(t *testing.T) {
 	assert.Equal(t, 10*time.Second, b.reschedules[0].Delay)
 }
 
+func TestBackoffCapHoldsWhereTheUncappedDelayWouldOverflow(t *testing.T) {
+	// Attempt 40 with a 2s base: 2s × 2^32 ≈ 8.59e18ns still fits an int64
+	// (max ≈ 9.22e18), but adding up to a quarter of it as jitter would wrap
+	// negative. Capping the delay before the jitter is what keeps it at 10s.
+	failing := item(7, "stack.apply")
+	failing.Attempts = 40
+	b := &backend{batches: [][]queue.Item{{failing}}}
+	controller := newController(t, b, nil, queue.Options{BaseBackoff: 2 * time.Second, MaxBackoff: 10 * time.Second},
+		handlerFor("stack.apply", failWith(errors.New("target unavailable"))))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, 10*time.Second, b.reschedules[0].Delay)
+}
+
 func TestHandlerTimingsOverrideTheBackoffCap(t *testing.T) {
 	failing := item(7, "stack.apply")
 	failing.Attempts = 40
@@ -528,17 +591,32 @@ func TestDefaultItemTimeoutLeavesASixthOfTheLeaseSpare(t *testing.T) {
 	assert.GreaterOrEqual(t, highest, 25*time.Second)
 }
 
-func TestItemTimeoutWithinTheLeaseIsKept(t *testing.T) {
-	lowest, highest := itemTimeout(t, queue.Options{ItemTimeout: 3 * time.Second})
+// The next four share one configuration: a 60s lease and a batch of 8 on 2
+// workers, which is 4 rounds. The safe timeout is (60s - 60s/6) / 4 =
+// 50s / 4 = 12.5s, so 4 rounds take at most 50s and leave 10s of the lease
+// spare.
 
-	assert.LessOrEqual(t, lowest, 3*time.Second)
-	assert.GreaterOrEqual(t, highest, 3*time.Second)
+func TestItemTimeoutJustInsideTheSafetyMarginIsKept(t *testing.T) {
+	// 12s × 4 rounds = 48s, inside the 50s that may be spent.
+	lowest, highest := itemTimeout(t, queue.Options{Lease: time.Minute, BatchSize: 8, Workers: 2, ItemTimeout: 12 * time.Second})
+
+	assert.LessOrEqual(t, lowest, 12*time.Second)
+	assert.GreaterOrEqual(t, highest, 12*time.Second)
 }
 
-func TestItemTimeoutThatWouldOutliveTheLeaseIsClamped(t *testing.T) {
-	// 60s lease, batch of 8 on 2 workers is 4 rounds:
-	// (60s - 10s) / 4 = 12.5s, so 12.5s × 4 = 50s stays inside the lease.
-	lowest, highest := itemTimeout(t, queue.Options{Lease: time.Minute, BatchSize: 8, Workers: 2, ItemTimeout: time.Hour})
+func TestItemTimeoutThatEatsIntoTheSafetyMarginIsClamped(t *testing.T) {
+	// 14s × 4 rounds = 56s: inside the 60s lease, but past the 50s that
+	// leaves room for dispatch, settling and clock skew. Clamped to 12.5s.
+	lowest, highest := itemTimeout(t, queue.Options{Lease: time.Minute, BatchSize: 8, Workers: 2, ItemTimeout: 14 * time.Second})
+
+	assert.LessOrEqual(t, lowest, 12500*time.Millisecond)
+	assert.GreaterOrEqual(t, highest, 12500*time.Millisecond)
+}
+
+func TestItemTimeoutShorterThanTheLeaseButLongerOverTheBatchIsClamped(t *testing.T) {
+	// 20s is a third of the lease, but 4 rounds × 20s = 80s outlive it.
+	// Clamped to 12.5s.
+	lowest, highest := itemTimeout(t, queue.Options{Lease: time.Minute, BatchSize: 8, Workers: 2, ItemTimeout: 20 * time.Second})
 
 	assert.LessOrEqual(t, lowest, 12500*time.Millisecond)
 	assert.GreaterOrEqual(t, highest, 12500*time.Millisecond)
@@ -546,8 +624,9 @@ func TestItemTimeoutThatWouldOutliveTheLeaseIsClamped(t *testing.T) {
 
 func TestItemTimeoutCountsAPartialLastRoundAsARound(t *testing.T) {
 	// A batch of 5 on 2 workers takes 3 rounds, not 2:
-	// (60s - 10s) / 3 = 16.666666666s (integer nanoseconds).
-	lowest, highest := itemTimeout(t, queue.Options{Lease: time.Minute, BatchSize: 5, Workers: 2, ItemTimeout: time.Hour})
+	// (60s - 10s) / 3 = 16.666666666s (integer nanoseconds). 20s is kept by a
+	// 2-round count (safe 25s) and clamped by the 3-round one.
+	lowest, highest := itemTimeout(t, queue.Options{Lease: time.Minute, BatchSize: 5, Workers: 2, ItemTimeout: 20 * time.Second})
 
 	assert.LessOrEqual(t, lowest, 16666666666*time.Nanosecond)
 	assert.GreaterOrEqual(t, highest, 16666666666*time.Nanosecond)
