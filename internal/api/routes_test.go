@@ -1,0 +1,337 @@
+package api_test
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/vishu42/openplan/internal/app/apptest"
+	"github.com/vishu42/openplan/internal/authorization"
+	"github.com/vishu42/openplan/internal/domain"
+)
+
+// Each route's status, Location and body against docs/openapi.yaml, for its
+// main success and failure paths. Bodies are the fixture's values (apptest),
+// written out: ids are minted "new-<kind>-<n>" in order, and every timestamp
+// is the fixed clock's 2026-11-29T12:00:00Z.
+
+func TestCreateStack_Is201AtItsLocationWithTheCreatorsCapabilities(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks", `{"name":"Billing Team"}`)
+
+	// The slug is the name's, so slug_is_derived; the creator becomes its
+	// owner, so every capability is true.
+	assert.Equal(t, http.StatusCreated, response.Code)
+	assert.Equal(t, "/v1/tenants/tenant-1/stacks/new-stack-1", response.Header().Get("Location"))
+	assert.JSONEq(t, `{"id":"new-stack-1","tenant_id":"tenant-1","name":"Billing Team","slug":"billing-team","slug_is_derived":true,`+
+		`"status":"ready","tags":{},"created_by":"ed","created_at":"2026-11-29T12:00:00Z",`+
+		`"effective_capabilities":{"can_view":true,"can_operate":true,"can_approve":true,"can_manage_access":true}}`, response.Body.String())
+}
+
+func TestCreateStack_WithoutANameIsValidationFailedOnName(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks", `{"name":""}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"name is required","request_id":"req-1","errors":[{"pointer":"#/name","issue":"required","detail":"name is required"}]}`,
+		response.Body.String())
+}
+
+func TestCreateStack_PlatformViewerIsForbidden(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("vera", authorization.RelationViewer)
+
+	response := h.call("vera", http.MethodPost, tenantRoot+"/stacks", `{"name":"Billing Team"}`)
+
+	assert.JSONEq(t, forbiddenBody, response.Body.String())
+}
+
+// A credential has no read of its own, so its 201 carries no Location, and a
+// value defaults to sensitive and never comes back.
+func TestCreateCredential_SensitiveByDefaultAndItsValueIsNotReturned(t *testing.T) {
+	h := ownerHarness(t)
+
+	response := h.call("olive", http.MethodPost, stackCredentials, `{"name":"AWS_SECRET_ACCESS_KEY","value":"s3cr3t"}`)
+
+	assert.Equal(t, http.StatusCreated, response.Code)
+	assert.Empty(t, response.Header().Get("Location"))
+	assert.JSONEq(t, `{"id":"new-cred-1","name":"AWS_SECRET_ACCESS_KEY","scope":"stack","stack_id":"stack-1","sensitive":true,`+
+		`"created_at":"2026-11-29T12:00:00Z"}`, response.Body.String())
+}
+
+func TestCreateCredential_NotSensitiveReturnsItsValue(t *testing.T) {
+	h := ownerHarness(t)
+
+	response := h.call("olive", http.MethodPost, stackCredentials, `{"name":"AWS_REGION","value":"eu-west-1","sensitive":false}`)
+
+	assert.JSONEq(t, `{"id":"new-cred-1","name":"AWS_REGION","scope":"stack","stack_id":"stack-1","sensitive":false,`+
+		`"value":"eu-west-1","created_at":"2026-11-29T12:00:00Z"}`, response.Body.String())
+}
+
+func TestListCredentials_ShowsOnlyValuesThatAreNotSensitive(t *testing.T) {
+	h := ownerHarness(t)
+	h.world.GivenStackCredential("cred-secret", "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
+	h.world.GivenStackCredential("cred-region", "AWS_REGION", "eu-west-1", false)
+
+	response := h.call("olive", http.MethodGet, stackCredentials, "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"items":[`+
+		`{"id":"cred-secret","name":"AWS_SECRET_ACCESS_KEY","scope":"stack","stack_id":"stack-1","sensitive":true,"created_at":"2026-11-29T12:00:00Z"},`+
+		`{"id":"cred-region","name":"AWS_REGION","scope":"stack","stack_id":"stack-1","sensitive":false,"value":"eu-west-1","created_at":"2026-11-29T12:00:00Z"}`+
+		`],"next_cursor":null}`, response.Body.String())
+}
+
+func TestDeleteCredential_Is204AndTheCredentialIsGone(t *testing.T) {
+	h := ownerHarness(t)
+	h.world.GivenStackCredential(apptest.CredentialID, "AWS_REGION", "eu-west-1", false)
+
+	response := h.call("olive", http.MethodDelete, stackCredentials+"/cred-1", "")
+
+	assert.Equal(t, http.StatusNoContent, response.Code)
+	assert.Empty(t, response.Body.String())
+	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, h.call("olive", http.MethodGet, stackCredentials, "").Body.String())
+}
+
+const startRunOnST1 = tenantRoot + "/stack-templates/st-1/runs"
+
+// The run is queued, not done, so the 202 points at where to follow it. It
+// runs the desired revision, rev-2 at main/abc123, and is the template's
+// first run.
+func TestStartRun_Is202WithTheQueuedRunAtItsLocation(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("otis", authorization.RelationOperator)
+
+	response := h.call("otis", http.MethodPost, startRunOnST1, startPlan)
+
+	assert.Equal(t, http.StatusAccepted, response.Code)
+	assert.Equal(t, "/v1/tenants/tenant-1/template-runs/new-run-1", response.Header().Get("Location"))
+	assert.JSONEq(t, `{"id":"new-run-1","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"plan",`+
+		`"source_ref":"main","resolved_commit_sha":"abc123","status":"queued","step":"","trigger_actor":"otis","trigger_actor_display_name":"otis",`+
+		`"created_at":"2026-11-29T12:00:00Z","error_summary":"","command_error":"","run_number":1,"auto_approve":false,`+
+		`"plan_summary":null,"plan_changes":null}`, response.Body.String())
+}
+
+func TestStartRun_UnknownOperationIsValidationFailed(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("otis", authorization.RelationOperator)
+
+	response := h.call("otis", http.MethodPost, startRunOnST1, `{"operation":"nuke"}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"operation must be plan, apply or destroy","request_id":"req-1",`+
+		`"errors":[{"pointer":"#/operation","issue":"unsupported","detail":"operation must be plan, apply or destroy"}]}`, response.Body.String())
+}
+
+// Run #7's plan is waiting, so it is the run in the way, named in the detail.
+func TestStartRun_WhileAPlanWaitsIsRunInFlightNamingIt(t *testing.T) {
+	h := waitingPlanHarness(t)
+	h.world.GrantStack("otis", authorization.RelationOperator)
+
+	response := h.call("otis", http.MethodPost, startRunOnST1, startPlan)
+
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/run-in-flight","title":"Another run is in progress","status":409,`+
+		`"detail":"Run #7 has a plan waiting for approval. Approve or discard it first.","request_id":"req-1"}`, response.Body.String())
+}
+
+// The answer is the run read back, so it carries its executions as a read
+// of one run does. The fixture's run #7 has no creation time, hence the zero
+// created_at here and in the read below.
+func TestApproveRun_Is202WithTheApprovedRunAtItsLocation(t *testing.T) {
+	h := waitingPlanHarness(t)
+
+	response := h.call("ann", http.MethodPost, approveRun7, "")
+
+	assert.Equal(t, http.StatusAccepted, response.Code)
+	assert.Equal(t, "/v1/tenants/tenant-1/template-runs/run-7", response.Header().Get("Location"))
+	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
+		`"source_ref":"main","resolved_commit_sha":"abc123","status":"approved","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
+		`"created_at":"0001-01-01T00:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
+		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
+}
+
+func TestApproveRun_RunNoLongerWaitingIsRunNotApprovable(t *testing.T) {
+	h := waitingPlanHarness(t)
+	h.call("ann", http.MethodPost, approveRun7, "")
+
+	response := h.call("ann", http.MethodPost, approveRun7, "")
+
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/run-not-approvable","title":"The run can't be approved","status":409,`+
+		`"detail":"The run isn't waiting for approval any more. Someone may have acted on it first.","request_id":"req-1"}`, response.Body.String())
+}
+
+const discardRun7 = tenantRoot + "/template-runs/run-7/discard"
+
+func TestDiscardRun_Is204WithAReason(t *testing.T) {
+	h := waitingPlanHarness(t)
+
+	response := h.call("ann", http.MethodPost, discardRun7, `{"reason":"superseded"}`)
+
+	assert.Equal(t, http.StatusNoContent, response.Code)
+	assert.Empty(t, response.Body.String())
+}
+
+func TestDiscardRun_FinishedRunIsRunNotDiscardable(t *testing.T) {
+	h := waitingPlanHarness(t)
+	h.world.GivenRunStatus(domain.TemplateRunCompleted)
+
+	response := h.call("ann", http.MethodPost, discardRun7, "")
+
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/run-not-discardable","title":"The run can't be discarded","status":409,`+
+		`"detail":"The run has no plan waiting to discard.","request_id":"req-1"}`, response.Body.String())
+}
+
+func TestEndRun_PlanWaitingForApprovalIsRunNotEndable(t *testing.T) {
+	h := waitingPlanHarness(t)
+	h.world.GrantStack("otis", authorization.RelationOperator)
+
+	response := h.call("otis", http.MethodPost, tenantRoot+"/template-runs/run-7/end", "")
+
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/run-not-endable","title":"The run can't be ended","status":409,`+
+		`"detail":"Only a run that is queued or running can be ended. A plan waiting for approval is discarded instead, and a finished run needs nothing.",`+
+		`"request_id":"req-1"}`, response.Body.String())
+}
+
+// A read of one run fills executions, empty for a run no workflow has
+// carried yet; the trigger actor hasn't signed in, so their sub labels them.
+func TestGetRun_IsTheRunWithItsExecutions(t *testing.T) {
+	h := waitingPlanHarness(t)
+
+	response := h.call("ann", http.MethodGet, tenantRoot+"/template-runs/run-7", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
+		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
+		`"created_at":"0001-01-01T00:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
+		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
+}
+
+// A run's page is addressed by its number, so one that isn't a number names
+// no run.
+func TestGetRunByNumber_NumberThatIsNotOneIsNotFound(t *testing.T) {
+	h := waitingPlanHarness(t)
+
+	response := h.call("ann", http.MethodGet, tenantRoot+"/stack-templates/st-1/runs/seven", "")
+
+	assert.Equal(t, http.StatusNotFound, response.Code)
+	assert.JSONEq(t, notFoundBody, response.Body.String())
+}
+
+const patsStackGrant = tenantRoot + "/stacks/stack-1/grants/pat"
+
+// grantHarness is the fixture's stack owned by olive, with pat signed in.
+func grantHarness(t *testing.T) *harness {
+	t.Helper()
+	h := ownerHarness(t)
+	h.world.SignedIn("pat", "Pat")
+	return h
+}
+
+func TestAssignStackRole_NewGrantIs201(t *testing.T) {
+	h := grantHarness(t)
+
+	response := h.call("olive", http.MethodPut, patsStackGrant, `{"role":"viewer"}`)
+
+	assert.Equal(t, http.StatusCreated, response.Code)
+	assert.JSONEq(t, `{"user_sub":"pat","role":"viewer","display_name":"Pat","email":""}`, response.Body.String())
+}
+
+func TestAssignStackRole_ChangedGrantIs200(t *testing.T) {
+	h := grantHarness(t)
+	h.world.GrantStack("pat", authorization.RelationViewer)
+
+	response := h.call("olive", http.MethodPut, patsStackGrant, `{"role":"operator"}`)
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"user_sub":"pat","role":"operator","display_name":"Pat","email":""}`, response.Body.String())
+}
+
+// The person is named by the path alone, so a body naming one is refused.
+func TestAssignStackRole_UserSubInTheBodyIsMalformed(t *testing.T) {
+	h := grantHarness(t)
+
+	response := h.call("olive", http.MethodPut, patsStackGrant, `{"role":"viewer","user_sub":"mallory"}`)
+
+	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
+}
+
+func TestAssignStackRole_PersonWhoNeverSignedInIsValidationFailed(t *testing.T) {
+	h := ownerHarness(t)
+
+	response := h.call("olive", http.MethodPut, patsStackGrant, `{"role":"viewer"}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"that person hasn't signed in to openplan yet; they need to sign in once before a role can be granted","request_id":"req-1",`+
+		`"errors":[{"pointer":"#/user_sub","issue":"not_signed_in","detail":"that person hasn't signed in to openplan yet; they need to sign in once before a role can be granted"}]}`,
+		response.Body.String())
+}
+
+func TestListStackGrants_IsEveryGrantInOnePage(t *testing.T) {
+	h := grantHarness(t)
+	h.world.GrantStack("pat", authorization.RelationViewer)
+
+	response := h.call("olive", http.MethodGet, tenantRoot+"/stacks/stack-1/grants", "")
+
+	// olive never signed in, so her sub labels her.
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"items":[{"user_sub":"olive","role":"owner","display_name":"olive","email":""},`+
+		`{"user_sub":"pat","role":"viewer","display_name":"Pat","email":""}],"next_cursor":null}`, response.Body.String())
+}
+
+func TestRevokeStackRole_Is204(t *testing.T) {
+	h := grantHarness(t)
+	h.world.GrantStack("pat", authorization.RelationViewer)
+
+	response := h.call("olive", http.MethodDelete, patsStackGrant, "")
+
+	assert.Equal(t, http.StatusNoContent, response.Code)
+}
+
+func TestRevokeStackRole_LastOwnerIsRefused(t *testing.T) {
+	h := ownerHarness(t)
+
+	response := h.call("olive", http.MethodDelete, tenantRoot+"/stacks/stack-1/grants/olive", "")
+
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/last-owner","title":"The stack needs an owner","status":409,`+
+		`"detail":"This is the stack's last owner. Make someone else owner first.","request_id":"req-1"}`, response.Body.String())
+}
+
+func TestMe_PlatformAdminHoldsEveryGlobalCapability(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ada", authorization.RelationAdmin)
+
+	response := h.call("ada", http.MethodGet, "/v1/me", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"sub":"ada","display_name":"ada",`+
+		`"global_capabilities":{"can_create_stack":true,"can_manage_templates":true,"can_manage_platform_access":true},`+
+		`"tenant_id":"tenant-1"}`, response.Body.String())
+}
+
+// A revision that declares no variables still answers a list, not null:
+// the repository's nil means none.
+func TestRevisionVariables_NoneIsAnEmptyList(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenRevision("rev-bare")
+	h.world.GrantPlatform("vera", authorization.RelationViewer)
+
+	response := h.call("vera", http.MethodGet, tenantRoot+"/template-revisions/rev-bare/variables", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, response.Body.String())
+}

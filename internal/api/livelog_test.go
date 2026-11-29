@@ -1,0 +1,303 @@
+package api_test
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/api"
+	"github.com/vishu42/openplan/internal/app/apptest"
+	"github.com/vishu42/openplan/internal/authentication"
+	"github.com/vishu42/openplan/internal/authorization"
+	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/logsink"
+)
+
+// A run's log, read once it is stored and followed live, as server-sent
+// events, while its command runs. The live stream is Valkey in production;
+// liveStream stands in for it at the LiveLogSubscriber seam.
+
+// liveStream is one log's stream: the entries it holds, in order.
+type liveStream struct {
+	entries []logsink.Entry
+	// staysOpen leaves the channel open after the entries, as a stream whose
+	// command is still running does.
+	staysOpen bool
+	// unreachable, when set, fails every subscribe, as a Valkey outage would.
+	unreachable error
+}
+
+// Subscribe replays the entries after afterID, as XREAD does.
+func (s *liveStream) Subscribe(_ context.Context, _, afterID string) (<-chan logsink.Entry, error) {
+	if s.unreachable != nil {
+		return nil, s.unreachable
+	}
+	replay := s.entries
+	for i, entry := range s.entries {
+		if entry.ID == afterID {
+			replay = s.entries[i+1:]
+		}
+	}
+	entries := make(chan logsink.Entry, len(replay))
+	for _, entry := range replay {
+		entries <- entry
+	}
+	if !s.staysOpen {
+		close(entries)
+	}
+	return entries, nil
+}
+
+func (s *liveStream) Entry(_ context.Context, _, id string) (logsink.Entry, bool, error) {
+	for _, entry := range s.entries {
+		if entry.ID == id {
+			return entry, true, nil
+		}
+	}
+	return logsink.Entry{}, false, nil
+}
+
+func piece(id string, offset int64, data string) logsink.Entry {
+	return logsink.Entry{ID: id, Kind: logsink.KindPiece, Offset: offset, Data: []byte(data)}
+}
+
+func ended(id string) logsink.Entry {
+	return logsink.Entry{ID: id, Kind: logsink.KindEnd, State: domain.TemplateRunLogComplete}
+}
+
+// logHarness is run #7, which ann can view, with its plan-1 log in state,
+// and stream as the live stream when there is one.
+func logHarness(t *testing.T, state domain.TemplateRunLogState, stream *liveStream) *harness {
+	t.Helper()
+	var options []api.ServerOption
+	if stream != nil {
+		options = append(options, api.WithLiveLogs(stream))
+	}
+	h := newHarness(t, options...)
+	h.world.GivenPlanWaitingApproval()
+	h.world.GrantStack("ann", authorization.RelationViewer)
+	h.world.Store.Logs = append(h.world.Store.Logs, domain.TemplateRunLog{
+		TenantID: apptest.Tenant, RunID: apptest.RunID, Name: "plan-1", RunPhase: domain.RunPhasePlan, Seq: 1,
+		Command: domain.TerraformCommandPlan, State: state, ObjectKey: "logs/run-7/plan-1",
+	})
+	return h
+}
+
+const plan1Events = tenantRoot + "/template-runs/run-7/logs/plan-1/events"
+
+// follow opens the live stream as ann, resuming after lastEventID unless it
+// is empty.
+func (h *harness) follow(lastEventID string) *httptest.ResponseRecorder {
+	request := newRequest(http.MethodGet, plan1Events, "")
+	if lastEventID != "" {
+		request.Header.Set("Last-Event-ID", lastEventID)
+	}
+	return serve(h.server, "ann", request)
+}
+
+const endedComplete = "event: log_end\ndata: {\"state\":\"complete\"}\n\n"
+
+func TestLogEvents_FinishedLogIsAStreamOfOneEndEvent(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogComplete, nil)
+
+	response := h.follow("")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, "text/event-stream", response.Header().Get("Content-Type"))
+	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	assert.Equal(t, endedComplete, response.Body.String())
+}
+
+// Nobody will finish a live log of a finished run, so it ends as lost.
+func TestLogEvents_LiveLogOfAFinishedRunEndsLost(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, nil)
+	h.world.GivenRunStatus(domain.TemplateRunFailed)
+
+	response := h.follow("")
+
+	assert.Equal(t, "event: log_end\ndata: {\"state\":\"lost\"}\n\n", response.Body.String())
+}
+
+func TestLogEvents_LiveLogWithoutLiveLogsIsUnavailable(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, nil)
+
+	response := h.follow("")
+
+	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/live-logs-unavailable","title":"Live logs aren't configured","status":503,`+
+		`"detail":"The API was started without live logs. Read the log once its command finishes.","request_id":"req-1"}`, response.Body.String())
+}
+
+func TestLogEvents_StrangerGetsNotFoundNotAStream(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogComplete, nil)
+
+	response := serve(h.server, "sam", newRequest(http.MethodGet, plan1Events, ""))
+
+	assert.Equal(t, http.StatusNotFound, response.Code)
+	assert.JSONEq(t, notFoundBody, response.Body.String())
+}
+
+// Each piece is a log event carrying its id, for the browser to resume
+// from, and its byte range; the end entry ends the stream.
+func TestLogEvents_LiveLogStreamsEachPieceThenItsEnd(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{entries: []logsink.Entry{
+		piece("1-0", 0, "hello\n"), piece("1-1", 6, "world\n"), ended("1-2"),
+	}})
+
+	response := h.follow("")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, "text/event-stream", response.Header().Get("Content-Type"))
+	assert.Equal(t, "event: log\nid: 1-0\ndata: {\"offset\":0,\"end\":6,\"data\":\"hello\\n\"}\n\n"+
+		"event: log\nid: 1-1\ndata: {\"offset\":6,\"end\":12,\"data\":\"world\\n\"}\n\n"+
+		endedComplete, response.Body.String())
+}
+
+// A retried append repeats bytes under a new id. The client resuming after
+// 1-0 holds bytes 0-6, so of 1-1's "lo\nworld\n" (3 to 12) it is sent only
+// "world\n" (6 to 12).
+func TestLogEvents_ResumeSendsOnlyTheBytesTheClientLacks(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{entries: []logsink.Entry{
+		piece("1-0", 0, "hello\n"), piece("1-1", 3, "lo\nworld\n"), ended("1-2"),
+	}})
+
+	response := h.follow("1-0")
+
+	assert.Equal(t, "event: log\nid: 1-1\ndata: {\"offset\":6,\"end\":12,\"data\":\"world\\n\"}\n\n"+endedComplete, response.Body.String())
+}
+
+func TestLogEvents_PieceTheClientAlreadyHoldsIsSkipped(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{entries: []logsink.Entry{
+		piece("1-0", 0, "hello\n"), piece("1-1", 0, "hello\n"), ended("1-2"),
+	}})
+
+	response := h.follow("1-0")
+
+	assert.Equal(t, endedComplete, response.Body.String())
+}
+
+// end is counted on the raw bytes: 0xff and "a" are 2 bytes, though the
+// replacement character the data carries is 3.
+func TestLogEvents_InvalidUTF8IsReplacedButEndCountsTheRawBytes(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{entries: []logsink.Entry{
+		piece("1-0", 0, "\xffa"), ended("1-1"),
+	}})
+
+	response := h.follow("")
+
+	assert.Equal(t, "event: log\nid: 1-0\ndata: {\"offset\":0,\"end\":2,\"data\":\"�a\"}\n\n"+endedComplete, response.Body.String())
+}
+
+func TestLogEvents_TruncationIsItsOwnEvent(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{entries: []logsink.Entry{
+		{ID: "1-0", Kind: logsink.KindTruncated}, ended("1-1"),
+	}})
+
+	response := h.follow("")
+
+	assert.Equal(t, "event: log_truncated\ndata: {}\n\n"+endedComplete, response.Body.String())
+}
+
+// An error status would end EventSource for good; a stream that ends live,
+// with a retry delay, has the browser reconnect.
+func TestLogEvents_StreamThatCannotBeFollowedAsksTheBrowserToRetry(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{unreachable: errors.New("valkey: connection refused")})
+
+	response := h.follow("")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, "retry: 3000\n\nevent: log_end\ndata: {\"state\":\"live\"}\n\n", response.Body.String())
+}
+
+// A channel that closes with no end entry (the subscriber fell behind)
+// leaves the row to say what happened; here it is still live.
+func TestLogEvents_StreamClosedWithoutAnEndEndsAsTheRowSays(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{entries: []logsink.Entry{piece("1-0", 0, "hello\n")}})
+
+	response := h.follow("")
+
+	assert.Equal(t, "event: log\nid: 1-0\ndata: {\"offset\":0,\"end\":6,\"data\":\"hello\\n\"}\n\n"+
+		"event: log_end\ndata: {\"state\":\"live\"}\n\n", response.Body.String())
+}
+
+// CloseLiveStreams runs before http.Server.Shutdown, which would otherwise
+// wait on every viewer: each open stream ends as live, so its viewer
+// reconnects to whatever serves next.
+func TestLogEvents_CloseLiveStreamsEndsAnOpenStreamAsLive(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{entries: []logsink.Entry{piece("1-0", 0, "hello\n")}, staysOpen: true})
+	viewer := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		principal := authentication.Principal{Subject: "ann"}
+		h.server.ServeHTTP(response, request.WithContext(authentication.ContextWithPrincipal(request.Context(), principal)))
+	}))
+	t.Cleanup(viewer.Close)
+	stream, err := http.Get(viewer.URL + plan1Events) //nolint:noctx // the test's own short-lived server
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Body.Close() })
+	body := bufio.NewReader(stream.Body)
+	// The first event's data line arriving is the condition: the stream is
+	// open and waiting on the next entry.
+	readUntil(t, body, "data: ")
+
+	h.server.CloseLiveStreams()
+
+	rest, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Equal(t, "\nevent: log_end\ndata: {\"state\":\"live\"}\n\n", string(rest))
+}
+
+// readUntil reads body up to and including the first line that starts with
+// prefix, failing if the stream ends first.
+func readUntil(t *testing.T, body *bufio.Reader, prefix string) {
+	t.Helper()
+	for {
+		line, err := body.ReadString('\n')
+		require.NoError(t, err)
+		if strings.HasPrefix(line, prefix) {
+			return
+		}
+	}
+}
+
+// A stored log's body is plain text; a live one isn't stored yet, and a
+// lost one never will be.
+
+const plan1Body = tenantRoot + "/template-runs/run-7/logs/plan-1"
+
+func TestLogBody_StoredLogIsItsText(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogComplete, nil)
+	h.world.Store.LogBodies["logs/run-7/plan-1"] = []byte("Plan: 1 to add, 0 to change, 0 to destroy.\n")
+
+	response := h.call("ann", http.MethodGet, plan1Body, "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, "text/plain; charset=utf-8", response.Header().Get("Content-Type"))
+	assert.Equal(t, "Plan: 1 to add, 0 to change, 0 to destroy.\n", response.Body.String())
+}
+
+func TestLogBody_LiveLogIsLogLive(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLive, nil)
+
+	response := h.call("ann", http.MethodGet, plan1Body, "")
+
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/log-live","title":"The log is still being written","status":409,`+
+		`"detail":"This command is still running. Follow it live, or try again when it finishes.","request_id":"req-1"}`, response.Body.String())
+}
+
+func TestLogBody_LostLogIsLogLost(t *testing.T) {
+	h := logHarness(t, domain.TemplateRunLogLost, nil)
+
+	response := h.call("ann", http.MethodGet, plan1Body, "")
+
+	assert.Equal(t, http.StatusNotFound, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/log-lost","title":"The log was lost","status":404,`+
+		`"detail":"This command's output was not stored.","request_id":"req-1"}`, response.Body.String())
+}

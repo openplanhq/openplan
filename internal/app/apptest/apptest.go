@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -100,6 +101,10 @@ type Store struct {
 	Revisions map[domain.TemplateRevisionID]domain.TemplateRevision
 	Variables map[domain.TemplateRevisionID][]domain.TemplateVariable
 	Users     map[string]app.UserProfile
+	// Logs are the runs' log rows, and LogBodies the uploaded logs by object
+	// key: the workflow writes both, the service only reads them.
+	Logs      []domain.TemplateRunLog
+	LogBodies map[string][]byte
 	// RefuseEnqueue, when set, fails every enqueue, as an outbox insert can
 	// fail after the transaction's other writes went in.
 	RefuseEnqueue error
@@ -116,6 +121,7 @@ func NewStore() *Store {
 		Revisions: map[domain.TemplateRevisionID]domain.TemplateRevision{},
 		Variables: map[domain.TemplateRevisionID][]domain.TemplateVariable{},
 		Users:     map[string]app.UserProfile{},
+		LogBodies: map[string][]byte{},
 	}
 }
 
@@ -241,7 +247,14 @@ func (s *Store) ListCredentialsForStackTemplate(context.Context, domain.TenantID
 
 // Template runs.
 
+// CreateTemplateRun refuses a second unfinished run of one stack template, as
+// the Postgres store's template_runs_in_flight_idx does.
 func (s *Store) CreateTemplateRun(_ context.Context, run domain.TemplateRun) (int, error) {
+	for _, other := range s.Runs {
+		if other.TenantID == run.TenantID && other.StackTemplateID == run.StackTemplateID && !other.Status.Terminal() {
+			return 0, app.ErrTemplateRunInFlight
+		}
+	}
 	run.RunNumber = len(s.Runs) + 1
 	s.Runs[run.ID] = run
 	return run.RunNumber, nil
@@ -287,8 +300,10 @@ func (s *Store) ApproveTemplateRun(_ context.Context, approval domain.TemplateRu
 	return nil
 }
 
+// ListTemplateRunExecutions holds no executions; like the Postgres store, it
+// says so with an empty slice, not nil.
 func (s *Store) ListTemplateRunExecutions(context.Context, domain.TenantID, domain.TemplateRunID) ([]domain.TemplateRunWorkflowExecution, error) {
-	return nil, nil
+	return []domain.TemplateRunWorkflowExecution{}, nil
 }
 
 func (s *Store) DiscardTemplateRun(_ context.Context, discard domain.TemplateRunDiscard) (bool, error) {
@@ -369,6 +384,37 @@ func (s *Store) ListTemplateRevisions(context.Context, domain.TenantID) ([]domai
 
 func (s *Store) GetTemplateRevisionVariables(_ context.Context, _ domain.TenantID, id domain.TemplateRevisionID) ([]domain.TemplateVariable, error) {
 	return s.Variables[id], nil
+}
+
+// Run logs.
+
+func (s *Store) GetTemplateRunLog(_ context.Context, tenantID domain.TenantID, runID domain.TemplateRunID, name string) (domain.TemplateRunLog, error) {
+	for _, log := range s.Logs {
+		if log.TenantID == tenantID && log.RunID == runID && log.Name == name {
+			return log, nil
+		}
+	}
+	return domain.TemplateRunLog{}, app.ErrNotFound
+}
+
+func (s *Store) ListTemplateRunLogs(_ context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]domain.TemplateRunLog, error) {
+	var logs []domain.TemplateRunLog
+	for _, log := range s.Logs {
+		if log.TenantID == tenantID && log.RunID == runID {
+			logs = append(logs, log)
+		}
+	}
+	return logs, nil
+}
+
+// ReadTemplateRunLog answers a body that was never uploaded as the object
+// store does, with os.ErrNotExist.
+func (s *Store) ReadTemplateRunLog(_ context.Context, log domain.TemplateRunLog) ([]byte, error) {
+	body, ok := s.LogBodies[log.ObjectKey]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return body, nil
 }
 
 // Users.
@@ -499,6 +545,8 @@ func NewWorld(t *testing.T) *World {
 		TemplateRevisions:        s,
 		Templates:                s,
 		StackTemplateInstaller:   s,
+		TemplateRunLogs:          s,
+		TemplateRunLogMetadata:   s,
 		Workflows:                workflows,
 		StackIDs:                 ids,
 		StackTemplateIDs:         ids,
