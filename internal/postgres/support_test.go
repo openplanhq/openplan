@@ -1,0 +1,156 @@
+package postgres_test
+
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/postgres"
+	"github.com/vishu42/openplan/internal/postgres/postgrestest"
+)
+
+// The tests arrange rows with their own SQL rather than through the store, so
+// a scenario says exactly which facts it starts from, and read what a write
+// did with their own SQL too, so the expectation never comes from the store
+// under test.
+
+const (
+	tenantA domain.TenantID = "tenant-a"
+	tenantB domain.TenantID = "tenant-b"
+)
+
+// Two snapshots a stack template can be compared against. desired* is what
+// every arranged stack template wants; an arranged run carries either it or
+// the older one, so a write that copied the wrong side shows.
+const (
+	olderRevision   domain.TemplateRevisionID = "rev-1"
+	olderConfig                               = `{"size": "s"}`
+	desiredRevision domain.TemplateRevisionID = "rev-2"
+	desiredConfig                             = `{"size": "m"}`
+)
+
+type fixture struct {
+	t     *testing.T
+	pool  *pgxpool.Pool
+	store *postgres.Store
+}
+
+// newFixture is a migrated schema of the test's own and a store over it.
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	pool := postgrestest.MigratedPool(t)
+	return fixture{t: t, pool: pool, store: postgres.NewStore(pool)}
+}
+
+func (f fixture) exec(sql string, args ...any) {
+	f.t.Helper()
+	_, err := f.pool.Exec(f.t.Context(), sql, args...)
+	require.NoError(f.t, err)
+}
+
+// stackTemplate installs an active stack template that wants desiredRevision
+// with desiredConfig, with nothing planned or applied yet.
+func (f fixture) stackTemplate(tenant domain.TenantID, id domain.StackTemplateID) {
+	f.t.Helper()
+	f.exec(`
+		insert into stack_templates (id, tenant_id, stack_id, key, workspace_name, lifecycle,
+			desired_template_revision_id, desired_config_json)
+		values ($1, $2, 'stack-1', $1, 'default', 'active', $3, $4::jsonb)
+	`, id, tenant, desiredRevision, desiredConfig)
+}
+
+// pendingPlan makes runID the stack template's pending plan, as a finished
+// plan with changes leaves it.
+func (f fixture) pendingPlan(id domain.StackTemplateID, runID domain.TemplateRunID) {
+	f.t.Helper()
+	f.exec(`
+		update stack_templates
+		set pending_plan_run_id = $2, pending_plan_template_revision_id = $3,
+			pending_plan_config_json = $4::jsonb, pending_plan_at = now()
+		where id = $1
+	`, id, runID, desiredRevision, desiredConfig)
+}
+
+// run is a template run as arranged: one row of template_runs, carrying the
+// revision and config it snapshotted when it started.
+type run struct {
+	tenant        domain.TenantID
+	id            domain.TemplateRunID
+	stackTemplate domain.StackTemplateID
+	operation     domain.OperationType
+	status        domain.TemplateRunStatus
+	revision      domain.TemplateRevisionID
+	config        string
+	number        int
+}
+
+func (f fixture) run(r run) {
+	f.t.Helper()
+	f.exec(`
+		insert into template_runs (id, tenant_id, stack_template_id, operation, status,
+			template_revision_id, config_json, run_number, source_ref, workspace_name, trigger_actor, created_at)
+		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 'main', 'default', 'user-1', now())
+	`, r.id, r.tenant, r.stackTemplate, r.operation, r.status, r.revision, r.config, r.number)
+}
+
+// execution records a workflow execution of the run's phase in status.
+func (f fixture) execution(tenant domain.TenantID, runID domain.TemplateRunID, phase domain.RunPhase, status domain.TemplateRunExecutionStatus) {
+	f.t.Helper()
+	f.exec(`
+		insert into template_run_workflow_executions (tenant_id, run_id, phase, workflow_id, actor, status, started_at, finished_at)
+		values ($1, $2, $3, 'workflow-' || $3, 'user-1', $4::text, now(), case when $4::text = 'running' then null else now() end)
+	`, tenant, runID, phase, status)
+}
+
+// snapshots are a stack template's pending-plan and last-applied columns as
+// stored. A null config reads as "", and a timestamp as whether it is set.
+type snapshots struct {
+	pendingRunID    string
+	pendingRevision string
+	pendingConfig   string
+	pendingAtSet    bool
+	appliedRunID    string
+	appliedRevision string
+	appliedConfig   string
+	appliedAtSet    bool
+}
+
+func (f fixture) snapshots(id domain.StackTemplateID) snapshots {
+	f.t.Helper()
+	var s snapshots
+	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), `
+		select pending_plan_run_id, pending_plan_template_revision_id,
+			coalesce(pending_plan_config_json::text, ''), pending_plan_at is not null,
+			last_applied_run_id, last_applied_template_revision_id,
+			coalesce(last_applied_config_json::text, ''), last_applied_at is not null
+		from stack_templates where id = $1
+	`, id).Scan(&s.pendingRunID, &s.pendingRevision, &s.pendingConfig, &s.pendingAtSet,
+		&s.appliedRunID, &s.appliedRevision, &s.appliedConfig, &s.appliedAtSet))
+	return s
+}
+
+func (f fixture) runStatus(id domain.TemplateRunID) string {
+	f.t.Helper()
+	var status string
+	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), `select status from template_runs where id = $1`, id).Scan(&status))
+	return status
+}
+
+// count runs a select count(*) of the caller's.
+func (f fixture) count(sql string, args ...any) int {
+	f.t.Helper()
+	var n int
+	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), sql, args...).Scan(&n))
+	return n
+}
+
+// seen reads the stack template the way the app does, for the status a reader
+// is shown.
+func (f fixture) seen(tenant domain.TenantID, id domain.StackTemplateID) domain.StackTemplate {
+	f.t.Helper()
+	stackTemplate, err := f.store.GetStackTemplate(f.t.Context(), tenant, id)
+	require.NoError(f.t, err)
+	return stackTemplate
+}

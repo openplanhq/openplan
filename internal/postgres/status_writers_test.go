@@ -1,0 +1,413 @@
+package postgres_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/postgres"
+	"github.com/vishu42/openplan/internal/queue"
+)
+
+// The stack template's pending-plan and last-applied snapshots are what
+// PlanState and LiveState derive the status from, and PlanMatches is the gate
+// on apply. A wrong write here poisons every later read, so each writer is
+// checked twice: the columns it stored, and the status a reader then sees.
+//
+// Every scenario runs on stack template "st-web", next to a bystander
+// "st-db" in the same tenant that no write should touch.
+
+const (
+	webTemplate domain.StackTemplateID = "st-web"
+	dbTemplate  domain.StackTemplateID = "st-db"
+	webRun      domain.TemplateRunID   = "run-web"
+	dbRun       domain.TemplateRunID   = "run-db"
+)
+
+// planning arranges st-web and st-db, and a run of operation on st-web whose
+// plan is running, made with the given revision and config.
+func planning(t *testing.T, operation domain.OperationType, revision domain.TemplateRevisionID, config string) fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.stackTemplate(tenantA, dbTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: operation,
+		status: domain.TemplateRunRunning, revision: revision, config: config, number: 1})
+	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionRunning)
+	return f
+}
+
+func finishPlan(f fixture, operation domain.OperationType, hasChanges bool) (domain.PlanOutcome, error) {
+	return f.store.FinishTemplatePlan(f.t.Context(), domain.FinishPlanActivityInput{
+		TenantID:        tenantA,
+		RunID:           webRun,
+		StackTemplateID: webTemplate,
+		Operation:       operation,
+		HasChanges:      hasChanges,
+		Summary:         domain.PlanSummary{Add: 1},
+	}, nil)
+}
+
+func TestFinishPlanWithChangesRecordsTheRunsOwnSnapshotAsThePendingPlan(t *testing.T) {
+	t.Parallel()
+	// The run snapshotted rev-1/{"size":"s"} while st-web now wants
+	// rev-2/{"size":"m"}: the pending plan must be what the plan ran with.
+	f := planning(t, domain.OperationApply, olderRevision, olderConfig)
+
+	_, err := finishPlan(f, domain.OperationApply, true)
+	require.NoError(t, err)
+
+	got := f.snapshots(webTemplate)
+	assert.Equal(t, string(webRun), got.pendingRunID)
+	assert.Equal(t, string(olderRevision), got.pendingRevision)
+	assert.JSONEq(t, olderConfig, got.pendingConfig)
+	assert.True(t, got.pendingAtSet)
+}
+
+func TestFinishPlanWithChangesMadeForDesiredReadsAsAMatchingPlan(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+
+	_, err := finishPlan(f, domain.OperationApply, true)
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.PlanMatches, f.seen(tenantA, webTemplate).PlanState())
+}
+
+func TestFinishPlanWithChangesReadsAsStaleWhenDesiredMovedSinceTheRunStarted(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, olderRevision, olderConfig)
+
+	_, err := finishPlan(f, domain.OperationApply, true)
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.PlanStale, f.seen(tenantA, webTemplate).PlanState())
+}
+
+func TestFinishPlanWithChangesMakesTheRunWaitForApproval(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+
+	outcome, err := finishPlan(f, domain.OperationApply, true)
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.PlanOutcomeWaiting, outcome)
+	assert.Equal(t, "waiting_approval", f.runStatus(webRun))
+}
+
+func TestFinishPlanWithChangesLeavesAnotherStackTemplateAlone(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+
+	_, err := finishPlan(f, domain.OperationApply, true)
+	require.NoError(t, err)
+
+	assert.Equal(t, snapshots{}, f.snapshots(dbTemplate))
+}
+
+func TestFinishPlanWithoutChangesRecordsTheRunsOwnSnapshotAsLastApplied(t *testing.T) {
+	t.Parallel()
+	// Nothing to change means the run's snapshot is what is live already.
+	f := planning(t, domain.OperationApply, olderRevision, olderConfig)
+
+	outcome, err := finishPlan(f, domain.OperationApply, false)
+	require.NoError(t, err)
+
+	got := f.snapshots(webTemplate)
+	assert.Equal(t, domain.PlanOutcomeNoChanges, outcome)
+	assert.Equal(t, snapshots{
+		appliedRunID:    string(webRun),
+		appliedRevision: string(olderRevision),
+		appliedConfig:   `{"size": "s"}`, // jsonb's own text form of olderConfig
+		appliedAtSet:    true,
+	}, got)
+}
+
+func TestFinishPlanWithoutChangesMadeForDesiredReadsAsLive(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+
+	_, err := finishPlan(f, domain.OperationApply, false)
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.LiveMatches, f.seen(tenantA, webTemplate).LiveState())
+}
+
+func TestFinishPlanWithoutChangesOnADestroyLeavesLastAppliedAlone(t *testing.T) {
+	t.Parallel()
+	// A destroy with nothing left to destroy puts nothing live.
+	f := planning(t, domain.OperationDestroy, desiredRevision, desiredConfig)
+
+	outcome, err := finishPlan(f, domain.OperationDestroy, false)
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.PlanOutcomeNoChanges, outcome)
+	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
+}
+
+func TestFinishPlanWithChangesOnAPlanRunRecordsNoPendingPlan(t *testing.T) {
+	t.Parallel()
+	// A plan run saved no plan, so there is nothing anyone could approve.
+	f := planning(t, domain.OperationPlan, desiredRevision, desiredConfig)
+
+	outcome, err := finishPlan(f, domain.OperationPlan, true)
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.PlanOutcomePlanned, outcome)
+	assert.Equal(t, domain.PlanNone, f.seen(tenantA, webTemplate).PlanState())
+}
+
+func TestFinishPlanNamingAnotherStackTemplateIsNotFoundAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+
+	_, err := f.store.FinishTemplatePlan(t.Context(), domain.FinishPlanActivityInput{
+		TenantID: tenantA, RunID: webRun, StackTemplateID: dbTemplate,
+		Operation: domain.OperationApply, HasChanges: true,
+	}, nil)
+
+	require.ErrorIs(t, err, postgres.ErrNotFound)
+	assert.Equal(t, snapshots{}, f.snapshots(dbTemplate))
+	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
+}
+
+func TestFinishPlanRetriedWhileTheRunWaitsSucceeds(t *testing.T) {
+	t.Parallel()
+	// The first attempt committed and its acknowledgement was lost: the run
+	// already waits and its plan execution already ended.
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunWaitingApproval, revision: desiredRevision, config: desiredConfig, number: 1})
+	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded)
+
+	outcome, err := finishPlan(f, domain.OperationApply, true)
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.PlanOutcomeWaiting, outcome)
+	assert.Equal(t, domain.PlanMatches, f.seen(tenantA, webTemplate).PlanState())
+}
+
+func TestFinishPlanRetriedAfterApprovalFailsAndRollsBackItsWrites(t *testing.T) {
+	t.Parallel()
+	// The run is past waiting: re-recording its plan would move it back to
+	// waiting_approval and re-point the pending plan, so all of it must roll
+	// back. The pending plan is arranged empty to show the rewrite didn't land.
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunApproved, revision: desiredRevision, config: desiredConfig, number: 1})
+	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded)
+
+	_, err := finishPlan(f, domain.OperationApply, true)
+
+	require.Error(t, err)
+	assert.Equal(t, "approved", f.runStatus(webRun))
+	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
+}
+
+// applying arranges st-web and st-db, and an apply run on st-web whose apply
+// is running, made with the given revision and config.
+func applying(t *testing.T, revision domain.TemplateRevisionID, config string) fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.stackTemplate(tenantA, dbTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunRunning, revision: revision, config: config, number: 1})
+	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded)
+	f.execution(tenantA, webRun, domain.RunPhaseApply, domain.TemplateRunExecutionRunning)
+	return f
+}
+
+func appliedEvent(f fixture, tenant domain.TenantID, operation domain.OperationType) error {
+	return f.store.RecordTemplateRunEvent(f.t.Context(), domain.TemplateRunEventActivityInput{
+		RunID: webRun, TenantID: tenant, StackTemplateID: webTemplate,
+		Operation: operation, Event: domain.TemplateRunApplied,
+	})
+}
+
+func TestAppliedEventRecordsTheRunsOwnSnapshotAsLastApplied(t *testing.T) {
+	t.Parallel()
+	f := applying(t, olderRevision, olderConfig)
+
+	require.NoError(t, appliedEvent(f, tenantA, domain.OperationApply))
+
+	got := f.snapshots(webTemplate)
+	assert.Equal(t, string(webRun), got.appliedRunID)
+	assert.Equal(t, string(olderRevision), got.appliedRevision)
+	assert.JSONEq(t, olderConfig, got.appliedConfig)
+	assert.True(t, got.appliedAtSet)
+}
+
+func TestAppliedEventOfTheDesiredSnapshotReadsAsLive(t *testing.T) {
+	t.Parallel()
+	f := applying(t, desiredRevision, desiredConfig)
+
+	require.NoError(t, appliedEvent(f, tenantA, domain.OperationApply))
+
+	assert.Equal(t, domain.LiveMatches, f.seen(tenantA, webTemplate).LiveState())
+}
+
+func TestAppliedEventOfAnOlderSnapshotReadsAsDiffering(t *testing.T) {
+	t.Parallel()
+	f := applying(t, olderRevision, olderConfig)
+
+	require.NoError(t, appliedEvent(f, tenantA, domain.OperationApply))
+
+	assert.Equal(t, domain.LiveDiffers, f.seen(tenantA, webTemplate).LiveState())
+}
+
+func TestAppliedEventLeavesAnotherStackTemplateAlone(t *testing.T) {
+	t.Parallel()
+	f := applying(t, desiredRevision, desiredConfig)
+
+	require.NoError(t, appliedEvent(f, tenantA, domain.OperationApply))
+
+	assert.Equal(t, snapshots{}, f.snapshots(dbTemplate))
+}
+
+func TestAppliedEventForARunThatIsNoLongerRunningIsNotFoundAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	// A run that already moved on must not become live.
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunCompleted, revision: desiredRevision, config: desiredConfig, number: 1})
+
+	err := appliedEvent(f, tenantA, domain.OperationApply)
+
+	require.ErrorIs(t, err, postgres.ErrNotFound)
+	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
+}
+
+func TestAppliedEventOfADestroyRunIsRefusedAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	// Applied belongs to apply runs only; a destroy's snapshot is never live.
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationDestroy,
+		status: domain.TemplateRunRunning, revision: desiredRevision, config: desiredConfig, number: 1})
+	f.execution(tenantA, webRun, domain.RunPhaseApply, domain.TemplateRunExecutionRunning)
+
+	err := appliedEvent(f, tenantA, domain.OperationDestroy)
+
+	require.Error(t, err)
+	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
+}
+
+// awaitingApply arranges st-web whose pending plan is its apply run, which an
+// approval and the apply's claim moved to running; st-db holds a pending plan
+// of its own, from run-db waiting for approval.
+func awaitingApply(t *testing.T) fixture {
+	t.Helper()
+	f := applying(t, desiredRevision, desiredConfig)
+	f.pendingPlan(webTemplate, webRun)
+	f.run(run{tenant: tenantA, id: dbRun, stackTemplate: dbTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunWaitingApproval, revision: desiredRevision, config: desiredConfig, number: 1})
+	f.pendingPlan(dbTemplate, dbRun)
+	return f
+}
+
+func completeApply(f fixture) error {
+	return f.store.RecordTemplateRunStatus(f.t.Context(), domain.TemplateRunStatusActivityInput{
+		RunID: webRun, TenantID: tenantA, StackTemplateID: webTemplate,
+		Operation: domain.OperationApply, Status: domain.TemplateRunCompleted,
+		Phase: domain.RunPhaseApply, WorkflowID: "workflow-apply",
+	})
+}
+
+func TestARunCompletingClearsThePendingPlanItWas(t *testing.T) {
+	t.Parallel()
+	f := awaitingApply(t)
+
+	require.NoError(t, completeApply(f))
+
+	got := f.snapshots(webTemplate)
+	assert.Empty(t, got.pendingRunID)
+	assert.Empty(t, got.pendingRevision)
+	assert.Empty(t, got.pendingConfig)
+	assert.False(t, got.pendingAtSet)
+	assert.Equal(t, domain.PlanNone, f.seen(tenantA, webTemplate).PlanState())
+}
+
+func TestARunCompletingLeavesAnotherStackTemplatesPendingPlanAlone(t *testing.T) {
+	t.Parallel()
+	f := awaitingApply(t)
+
+	require.NoError(t, completeApply(f))
+
+	assert.Equal(t, string(dbRun), f.snapshots(dbTemplate).pendingRunID)
+	assert.Equal(t, domain.PlanMatches, f.seen(tenantA, dbTemplate).PlanState())
+}
+
+func TestARunCompletingDropsItsPlanKey(t *testing.T) {
+	t.Parallel()
+	// Without its key the saved plan file can never be opened again.
+	f := awaitingApply(t)
+	f.exec(`update template_runs set plan_artifact_dek = 'sealed-key' where id = $1`, webRun)
+
+	require.NoError(t, completeApply(f))
+
+	assert.Equal(t, 0, f.count(`select count(*) from template_runs where id = $1 and plan_artifact_dek is not null`, webRun))
+}
+
+func discard(f fixture, runID domain.TemplateRunID) (bool, error) {
+	var discarded bool
+	err := f.store.InTx(f.t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {
+		var err error
+		discarded, err = repo.DiscardTemplateRun(ctx, domain.TemplateRunDiscard{
+			RunID: runID, TenantID: tenantA, RequestedBy: "user-2", Reason: "not now",
+		})
+		return err
+	})
+	return discarded, err
+}
+
+func TestDiscardingAPlanWaitingForApprovalCancelsTheRunAndClearsThePendingPlan(t *testing.T) {
+	t.Parallel()
+	f := awaitingApply(t)
+
+	discarded, err := discard(f, dbRun)
+	require.NoError(t, err)
+
+	assert.True(t, discarded)
+	assert.Equal(t, "canceled", f.runStatus(dbRun))
+	assert.Equal(t, domain.PlanNone, f.seen(tenantA, dbTemplate).PlanState())
+}
+
+func TestDiscardingARunWhoseApplyIsRunningChangesNothing(t *testing.T) {
+	t.Parallel()
+	// The apply claimed the run first; the discard lost the race.
+	f := awaitingApply(t)
+
+	discarded, err := discard(f, webRun)
+	require.NoError(t, err)
+
+	assert.False(t, discarded)
+	assert.Equal(t, "running", f.runStatus(webRun))
+	assert.Equal(t, string(webRun), f.snapshots(webTemplate).pendingRunID)
+}
+
+func TestEndingARunningRunFailsItAndClearsThePendingPlan(t *testing.T) {
+	t.Parallel()
+	f := awaitingApply(t)
+
+	var ended bool
+	err := f.store.InTx(t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {
+		var err error
+		ended, err = repo.EndTemplateRun(ctx, domain.TemplateRunEnd{
+			RunID: webRun, TenantID: tenantA, EndedBy: "user-2", Summary: "workflow lost", WorkflowID: "workflow-apply",
+		})
+		return err
+	})
+	require.NoError(t, err)
+
+	assert.True(t, ended)
+	assert.Equal(t, "failed", f.runStatus(webRun))
+	assert.Equal(t, domain.PlanNone, f.seen(tenantA, webTemplate).PlanState())
+}
