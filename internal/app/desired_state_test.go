@@ -221,7 +221,7 @@ func TestStartTemplateRun_QueuesThePlanOfTheNewRun(t *testing.T) {
 	assert.Equal(t, started.ID, decodeRunID(t, w.store.Enqueued[0]))
 }
 
-func TestStartTemplateRun_AutoApprovedApplySkipsThePlanAndIsAuditedAsAnApproval(t *testing.T) {
+func TestStartTemplateRun_AutoApprovedApplyQueuesTheApplyWithNoPlan(t *testing.T) {
 	w := newWorld(t)
 	w.givenIdleStackTemplate()
 	w.grantStack(approver, authorization.RelationApprover)
@@ -232,9 +232,86 @@ func TestStartTemplateRun_AutoApprovedApplySkipsThePlanAndIsAuditedAsAnApproval(
 	require.Len(t, w.store.Enqueued, 1)
 	assert.Equal(t, app.KindStartTemplateApply, w.store.Enqueued[0].Kind)
 	assert.Equal(t, started.ID, decodeRunID(t, w.store.Enqueued[0]))
+}
+
+func TestStartTemplateRun_AutoApprovedApplyIsAuditedAsAnApproval(t *testing.T) {
+	// The approval is given at start, so its record is written at start.
+	w := newWorld(t)
+	w.givenIdleStackTemplate()
+	w.grantStack(approver, authorization.RelationApprover)
+
+	_, err := w.service.StartTemplateRun(as(approver), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationApply, AutoApprove: true})
+
+	require.NoError(t, err)
 	assert.Equal(t, []domain.SecurityAuditEvent{{
 		ActorSubject: approver, Action: domain.AuditActionApprovalGranted, TenantID: tenant, Outcome: domain.AuditOutcomeSuccess,
 	}}, w.store.Audit)
+}
+
+// Only an apply can be auto-approved. Without that rule an auto-approved
+// destroy would start the apply workflow: a destroy with no plan anyone
+// reviewed.
+var notAutoApprovable = []domain.OperationType{domain.OperationDestroy, domain.OperationPlan}
+
+func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyIsRefused(t *testing.T) {
+	for _, operation := range notAutoApprovable {
+		t.Run(string(operation), func(t *testing.T) {
+			w := newWorld(t)
+			w.givenIdleStackTemplate()
+			w.grantStack(approver, authorization.RelationApprover)
+
+			_, err := w.service.StartTemplateRun(as(approver), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: operation, AutoApprove: true})
+
+			require.ErrorIs(t, err, app.ErrInvalidCommand)
+			assert.Equal(t, []fieldProblem{{Path: []string{"auto_approve"}, Issue: app.IssueApplyOnly}}, fieldProblems(err))
+		})
+	}
+}
+
+func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyQueuesNothing(t *testing.T) {
+	for _, operation := range notAutoApprovable {
+		t.Run(string(operation), func(t *testing.T) {
+			w := newWorld(t)
+			w.givenIdleStackTemplate()
+			w.grantStack(approver, authorization.RelationApprover)
+
+			_, err := w.service.StartTemplateRun(as(approver), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: operation, AutoApprove: true})
+
+			require.Error(t, err)
+			assert.Empty(t, w.store.Runs)
+			assert.Empty(t, w.store.Enqueued)
+		})
+	}
+}
+
+func TestChangeStackTemplateRevision_RevisionThatIsNotActiveIsRefused(t *testing.T) {
+	w := newWorld(t)
+	w.givenIdleStackTemplate()
+	w.givenRevision("rev-3", sizeVariable)
+	w.givenRevisionStatus("rev-3", domain.TemplateRevisionInvalid)
+	w.grantStack(operator, authorization.RelationOperator)
+
+	_, err := w.service.ChangeStackTemplateRevision(as(operator), app.ChangeStackTemplateRevisionCommand{
+		TenantID: tenant, StackTemplateID: stackTemplateID, TargetTemplateRevisionID: "rev-3",
+	})
+
+	require.ErrorIs(t, err, app.ErrRevisionNotInstallable)
+	assert.Equal(t, revisionID, w.store.StackTemplates[stackTemplateID].DesiredTemplateRevisionID)
+}
+
+func TestAddTemplateToStack_RevisionThatIsNotActiveIsRefused(t *testing.T) {
+	w := newWorld(t)
+	w.givenStack()
+	w.givenRevision(revisionID, sizeVariable)
+	w.givenRevisionStatus(revisionID, domain.TemplateRevisionValidating)
+	w.grantStack(operator, authorization.RelationOperator)
+
+	_, err := w.service.AddTemplateToStack(as(operator), app.AddTemplateToStackCommand{
+		TenantID: tenant, StackID: stackID, TemplateRevisionID: revisionID, ConfigJSON: json.RawMessage(`{"size":"m"}`),
+	})
+
+	require.ErrorIs(t, err, app.ErrRevisionNotInstallable)
+	assert.Empty(t, w.store.StackTemplates)
 }
 
 func TestStartTemplateRun_TemplateThatIsNotActiveIsNotRunnable(t *testing.T) {

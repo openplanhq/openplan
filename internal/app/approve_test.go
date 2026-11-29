@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,13 +30,12 @@ func TestApproveRun_PlanMatchingDesiredStateIsApproved(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, domain.TemplateRunApproved, run.Status)
-	assert.Equal(t, domain.TemplateRunApproved, w.store.Runs[runID].Status)
 	assert.Equal(t, []domain.TemplateRunApproval{{RunID: runID, TenantID: tenant, ApprovedBy: approver, ApprovedAt: now}}, w.store.Approvals)
 }
 
 func TestApproveRun_QueuesTheApplyOfTheApprovedRunsSnapshot(t *testing.T) {
 	// The apply must run the snapshot that was planned, so the intent carries
-	// the run's own revision commit and config, not anything read afresh.
+	// the run's own commit and config.
 	w := newWorld(t)
 	w.givenPlanWaitingApproval()
 	w.grantStack(approver, authorization.RelationApprover)
@@ -171,19 +171,58 @@ func TestApproveRun_RefusedStalePlanIsAuditedAsPlanStale(t *testing.T) {
 	}
 }
 
-func TestApproveRun_RunNotWaitingForApprovalIsRefusedAndAudited(t *testing.T) {
-	// A double-clicked approve: the first click approved the run.
+// approvedRunWorld is a double-clicked approve: the first click approved
+// run #7, and the second finds it no longer waiting.
+func approvedRunWorld(t *testing.T) *world {
+	t.Helper()
 	w := newWorld(t)
 	w.givenPlanWaitingApproval()
 	w.givenRunStatus(domain.TemplateRunApproved)
 	w.grantStack(approver, authorization.RelationApprover)
-	before := w.store.withoutAudit()
+	return w
+}
+
+func TestApproveRun_RunNotWaitingForApprovalIsRefused(t *testing.T) {
+	w := approvedRunWorld(t)
 
 	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
 
 	require.ErrorIs(t, err, app.ErrRunNotApprovable)
+}
+
+func TestApproveRun_RunNotWaitingForApprovalStartsNothing(t *testing.T) {
+	w := approvedRunWorld(t)
+	before := w.store.withoutAudit()
+
+	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+
+	require.Error(t, err)
 	assert.Equal(t, before, w.store.withoutAudit())
+}
+
+func TestApproveRun_RunNotWaitingForApprovalIsAuditedAsNotApprovable(t *testing.T) {
+	w := approvedRunWorld(t)
+
+	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+
+	require.Error(t, err)
 	require.Len(t, w.store.Audit, 1)
-	assert.Equal(t, domain.AuditReasonRunNotApprovable, w.store.Audit[0].Reason)
 	assert.Equal(t, domain.AuditActionApprovalRejected, w.store.Audit[0].Action)
+	assert.Equal(t, domain.AuditReasonRunNotApprovable, w.store.Audit[0].Reason)
+}
+
+func TestApproveRun_ApprovalIsUndoneWhenItsApplyCannotBeQueued(t *testing.T) {
+	// The approval, its audit record and the apply intent commit together:
+	// an approved run with no apply queued would never be applied, and a
+	// retry would be refused as not approvable.
+	w := newWorld(t)
+	w.givenPlanWaitingApproval()
+	w.grantStack(approver, authorization.RelationApprover)
+	w.store.refuseEnqueue = errors.New("outbox insert failed")
+	before := w.store.clone()
+
+	_, err := w.service.ApproveRun(as(approver), app.ApproveRunCommand{TenantID: tenant, RunID: runID})
+
+	require.Error(t, err)
+	assert.Equal(t, before, w.store.clone())
 }

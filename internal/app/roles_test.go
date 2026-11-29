@@ -35,6 +35,14 @@ func TestAssignStackRole_DemotingTheLastOwnerIsRefused(t *testing.T) {
 
 	require.ErrorIs(t, err, app.ErrLastOwner)
 	assert.Equal(t, grants, w.stackGrants())
+}
+
+func TestAssignStackRole_DemotingTheLastOwnerIsAuditedAsLastOwner(t *testing.T) {
+	w := soleOwnerWorld(t)
+
+	_, err := w.service.AssignStackRole(as(owner), app.AssignStackRoleCommand{TenantID: tenant, StackID: stackID, UserSub: owner, Role: "viewer"})
+
+	require.Error(t, err)
 	require.Len(t, w.store.Audit, 1)
 	assert.Equal(t, domain.AuditReasonLastOwner, w.store.Audit[0].Reason)
 }
@@ -47,6 +55,14 @@ func TestRevokeStackRole_RemovingTheLastOwnerIsRefused(t *testing.T) {
 
 	require.ErrorIs(t, err, app.ErrLastOwner)
 	assert.Equal(t, grants, w.stackGrants())
+}
+
+func TestRevokeStackRole_RemovingTheLastOwnerIsAuditedAsLastOwner(t *testing.T) {
+	w := soleOwnerWorld(t)
+
+	err := w.service.RevokeStackRole(as(owner), app.RevokeStackRoleCommand{TenantID: tenant, StackID: stackID, UserSub: owner})
+
+	require.Error(t, err)
 	require.Len(t, w.store.Audit, 1)
 	assert.Equal(t, domain.AuditReasonLastOwner, w.store.Audit[0].Reason)
 }

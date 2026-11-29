@@ -173,6 +173,13 @@ var guardedWrites = []struct {
 		},
 	},
 	{
+		name: "delete stack template credential takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationDeleteCredential,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.DeleteCredential(ctx, app.DeleteCredentialCommand{TenantID: tenant, StackTemplateID: stackTemplateID, CredentialID: "cred-template"})
+		},
+	},
+	{
 		name: "assign stack role takes access management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationAssignStackRole,
 		write: func(ctx context.Context, s *app.Service) error {
@@ -192,9 +199,11 @@ var guardedWrites = []struct {
 // givenEveryTarget is a world in which each guarded write would succeed for
 // someone allowed to make it: a plan waiting approval, a credential, a
 // signed-in person to grant to, and an owner whose role could be revoked.
+// Its credentials are one in each scope.
 func (w *world) givenEveryTarget() {
 	w.givenPlanWaitingApproval()
 	w.givenStackCredential(credentialID, "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
+	w.givenStackTemplateCredential("cred-template", "TOKEN", "t0k3n", true)
 	w.signedIn("pat", "Pat")
 	w.grantStack("olive", authorization.RelationOwner)
 	w.grantStack("oscar", authorization.RelationOwner)

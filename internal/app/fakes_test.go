@@ -94,6 +94,9 @@ type store struct {
 	revisions map[domain.TemplateRevisionID]domain.TemplateRevision
 	variables map[domain.TemplateRevisionID][]domain.TemplateVariable
 	users     map[string]app.UserProfile
+	// refuseEnqueue, when set, fails every enqueue, as an outbox insert can
+	// fail after the transaction's other writes went in.
+	refuseEnqueue error
 }
 
 func newStore() *store {
@@ -110,8 +113,11 @@ func newStore() *store {
 	}
 }
 
-// InTx runs fn against the store itself and rolls every write back when fn
-// fails, as the Postgres unit of work does.
+// InTx runs fn against the store itself and rolls the store's writes back
+// when fn fails, as the Postgres unit of work does. Unlike that unit of work,
+// it does not roll back OpenFGA tuple writes (the real one carries the
+// transaction to them through authorization.WithTx), so a test can't use it
+// to say a grant was undone.
 func (s *store) InTx(ctx context.Context, fn func(context.Context, app.TxRepo, queue.Enqueuer) error) error {
 	saved := s.clone()
 	if err := fn(ctx, s, s); err != nil {
@@ -122,6 +128,9 @@ func (s *store) InTx(ctx context.Context, fn func(context.Context, app.TxRepo, q
 }
 
 func (s *store) Enqueue(_ context.Context, requests ...queue.Request) error {
+	if s.refuseEnqueue != nil {
+		return s.refuseEnqueue
+	}
 	s.Enqueued = append(s.Enqueued, requests...)
 	return nil
 }
@@ -646,4 +655,23 @@ func (w *world) givenStackCredential(id domain.CredentialID, name, value string,
 	w.store.Credentials = append(w.store.Credentials, domain.Credential{
 		ID: id, TenantID: tenant, StackID: stackID, Name: name, Ciphertext: ciphertext, Sensitive: sensitive, CreatedAt: now,
 	})
+}
+
+// givenStackTemplateCredential stores one credential owned by the fixture's
+// stack template, sealed with the world's cipher.
+func (w *world) givenStackTemplateCredential(id domain.CredentialID, name, value string, sensitive bool) {
+	w.t.Helper()
+	ciphertext, err := w.cipher.Encrypt(value)
+	require.NoError(w.t, err)
+	w.store.Credentials = append(w.store.Credentials, domain.Credential{
+		ID: id, TenantID: tenant, StackTemplateID: stackTemplateID, Name: name, Ciphertext: ciphertext, Sensitive: sensitive, CreatedAt: now,
+	})
+}
+
+// givenRevisionStatus moves a stored revision to status: one still being
+// validated, or one that failed validation.
+func (w *world) givenRevisionStatus(id domain.TemplateRevisionID, status domain.TemplateRevisionStatus) {
+	revision := w.store.revisions[id]
+	revision.Status = status
+	w.store.revisions[id] = revision
 }

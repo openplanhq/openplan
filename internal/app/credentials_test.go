@@ -156,3 +156,49 @@ func TestDeleteCredential_RemovesTheScopesCredential(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, w.store.Credentials)
 }
+
+func TestListCredentials_SensitiveValueIsNeverDecrypted(t *testing.T) {
+	// The first of two layers: a sensitive row is not opened at all, so a
+	// list needs no key that could open it. The fake cipher refuses ciphertext
+	// it didn't seal, so decrypting this row would fail the list.
+	w := credentialWorld(t)
+	w.store.Credentials = append(w.store.Credentials, domain.Credential{
+		ID: credentialID, TenantID: tenant, StackID: stackID, Name: "AWS_SECRET_ACCESS_KEY", Ciphertext: "sealed-with-another-key", Sensitive: true,
+	})
+
+	listed, err := w.service.ListCredentials(as(owner), app.ListCredentialsCommand{TenantID: tenant, Scope: domain.CredentialScopeStack, StackID: stackID})
+
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Empty(t, listed[0].Value)
+}
+
+func TestListCredentials_StackTemplateScopeRefusesAnApproverWhoCannotManageCredentials(t *testing.T) {
+	// The template's stack decides; a viewer of it must not read the
+	// plain-text values of credentials that are not sensitive.
+	w := newWorld(t)
+	w.givenIdleStackTemplate()
+	w.givenStackTemplateCredential("cred-template", "REGION", "eu-west-1", false)
+	w.grantStack(approver, authorization.RelationApprover)
+
+	_, err := w.service.ListCredentials(as(approver), app.ListCredentialsCommand{TenantID: tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: stackTemplateID})
+
+	require.ErrorIs(t, err, app.ErrForbidden)
+}
+
+func TestListCredentials_StackTemplateScopeListsOnlyThatTemplatesCredentials(t *testing.T) {
+	// The stack's own credential is a different scope and must not appear.
+	w := newWorld(t)
+	w.givenIdleStackTemplate()
+	w.grantStack(owner, authorization.RelationOwner)
+	w.givenStackCredential(credentialID, "AWS_REGION", "us-east-1", false)
+	w.givenStackTemplateCredential("cred-template", "REGION", "eu-west-1", false)
+
+	listed, err := w.service.ListCredentials(as(owner), app.ListCredentialsCommand{TenantID: tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: stackTemplateID})
+
+	require.NoError(t, err)
+	assert.Equal(t, []app.CredentialMetadata{{
+		ID: "cred-template", Name: "REGION", Scope: domain.CredentialScopeStackTemplate, StackTemplateID: stackTemplateID,
+		Sensitive: false, Value: "eu-west-1", CreatedAt: now,
+	}}, listed)
+}

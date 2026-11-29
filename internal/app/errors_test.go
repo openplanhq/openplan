@@ -14,9 +14,10 @@ import (
 	"github.com/vishu42/openplan/internal/app"
 )
 
-// TestSentinels_ListsEveryExportedError guards the API's problem-type table:
-// the API checks that each of Sentinels() has a problem type, so a sentinel
-// missing from the list would reach a client as an unexplained 500. The
+// TestSentinels_ListsEveryExportedError guards a runtime check: the API
+// answers with a field error only when every cause in the error's tree is one
+// of Sentinels() (onlyKnownCauses in internal/api/problem.go), so a sentinel
+// missing from the list turns a field error into a logged 500. The
 // declarations are counted from the package source, so a new Err var that
 // isn't added to the list goes red here.
 func TestSentinels_ListsEveryExportedError(t *testing.T) {
@@ -30,11 +31,15 @@ func TestSentinels_ListsEveryExportedError(t *testing.T) {
 func TestSentinels_EachIsDistinct(t *testing.T) {
 	listed := app.Sentinels()
 
+	assert.Len(t, distinct(listed), len(listed))
+}
+
+func distinct(errs []error) map[error]bool {
 	seen := map[error]bool{}
-	for _, sentinel := range listed {
-		seen[sentinel] = true
+	for _, err := range errs {
+		seen[err] = true
 	}
-	assert.Len(t, seen, len(listed))
+	return seen
 }
 
 // exportedErrorVars names every package-level var of this package's non-test
