@@ -2,6 +2,7 @@ package logsink_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -74,6 +75,36 @@ func fillTailers(ctx context.Context, t *testing.T, reg *logsink.Registry, n int
 	for i := range n {
 		_, err := reg.Subscribe(ctx, fmt.Sprintf("runlog:{run-%d}:plan-1", i), "")
 		require.NoError(t, err)
+	}
+}
+
+// subscribeOnceASlotFrees subscribes to key, retrying while every tailer
+// slot is taken: slots come back asynchronously, as each stopped tailer's
+// read loop returns.
+func subscribeOnceASlotFrees(ctx context.Context, t *testing.T, reg *logsink.Registry, key string) {
+	t.Helper()
+	deadline := time.After(receiveDeadline)
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+	for {
+		_, err := reg.Subscribe(ctx, key, "")
+		if !errors.Is(err, logsink.ErrTooManyTailers) {
+			require.NoError(t, err)
+			return
+		}
+		select {
+		case <-poll.C:
+		case <-deadline:
+			require.FailNow(t, "no tailer slot came back", "subscribing to %s", key)
+		}
+	}
+}
+
+// refillTailers subscribes to n distinct new logs as slots come back.
+func refillTailers(ctx context.Context, t *testing.T, reg *logsink.Registry, n int) {
+	t.Helper()
+	for i := range n {
+		subscribeOnceASlotFrees(ctx, t, reg, fmt.Sprintf("runlog:{refill-%d}:plan-1", i))
 	}
 }
 
@@ -192,7 +223,9 @@ func TestSubscriberJoiningALiveLogGetsEveryEntryOnceWithNoGap(t *testing.T) {
 	// The joiner shares the first viewer's tailer. Held reads make the two
 	// overlap: the joiner's backlog holds the first two pieces, and the
 	// tailer, released, fans the same two out to it. They must reach it
-	// once, and nothing after them may reach it by neither.
+	// once, and nothing after them may reach it by neither. The four ids,
+	// 5-0 to 5-3, share a millisecond, as one flusher pass's pieces do, so
+	// only their sequences tell which are new.
 	valkey := newValkey()
 	reg := logsink.NewRegistry(valkey)
 	first := subscribe(t, reg, logKey, "")
@@ -312,10 +345,23 @@ func TestTailerSlotsComeBackWhenTheirViewersLeave(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	assert.Eventually(t, func() bool {
-		_, err := reg.Subscribe(ctx, "runlog:{run-new}:plan-1", "")
-		return err == nil
-	}, receiveDeadline, 5*time.Millisecond)
+	subscribeOnceASlotFrees(ctx, t, reg, "runlog:{run-new}:plan-1")
+}
+
+func TestATailerSlotIsGivenBackOnlyOnce(t *testing.T) {
+	// A slot given back twice, by teardown and by the read loop, would let
+	// the registry run more than MaxTailers tailers, and connections.
+	reg := logsink.NewRegistry(newValkey())
+	viewers, leave := context.WithCancel(context.Background())
+	fillTailers(viewers, t, reg, logsink.MaxTailers)
+	leave()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	refillTailers(ctx, t, reg, logsink.MaxTailers)
+
+	_, err := reg.Subscribe(ctx, "runlog:{run-new}:plan-1", "")
+
+	assert.ErrorIs(t, err, logsink.ErrTooManyTailers)
 }
 
 func TestFailedSubscribesGiveTheirTailerSlotBack(t *testing.T) {

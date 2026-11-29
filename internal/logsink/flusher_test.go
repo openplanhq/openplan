@@ -122,6 +122,23 @@ func TestFlushAfterTheTruncatedEntryPublishesNothingMore(t *testing.T) {
 	assert.Equal(t, []logsink.Entry{piece(0, "0123"), piece(4, "4567"), {Kind: logsink.KindTruncated}}, valkey.entries(t, flusherKey))
 }
 
+func TestFlushRetriesATruncatedEntryItFailedToAppend(t *testing.T) {
+	// Without the marker a reader never learns the live log stopped short,
+	// and waits for pieces that will never come.
+	ctx := context.Background()
+	valkey, spool := newValkey(), newSpool(t)
+	spool.write("0123456789")
+	flusher := logsink.NewFlusher(valkey, flusherKey, spool.path)
+	flusher.Limit, flusher.PieceSize = 8, 4
+	valkey.failXAdd(nil, nil, errValkeyDown)
+	require.ErrorIs(t, flusher.Flush(ctx), errValkeyDown)
+
+	err := flusher.Flush(ctx)
+
+	require.NoError(t, err)
+	assert.Equal(t, []logsink.Entry{piece(0, "0123"), piece(4, "4567"), {Kind: logsink.KindTruncated}}, valkey.entries(t, flusherKey))
+}
+
 func TestFlushOfALogOfExactlyTheLimitPublishesItWholeWithNoTruncatedEntry(t *testing.T) {
 	valkey, spool := newValkey(), newSpool(t)
 	spool.write("01234567")
@@ -145,6 +162,19 @@ func TestFlushNeverEndsAPieceInsideAMultiByteRune(t *testing.T) {
 	require.NoError(t, flusher.Flush(context.Background()))
 
 	assert.Equal(t, []logsink.Entry{piece(0, "abc"), piece(3, "€d")}, valkey.entries(t, flusherKey))
+}
+
+func TestFlushNeverEndsAPieceInsideAFourByteRune(t *testing.T) {
+	// "a😀b" is a F0 9F 98 80 b: the first 4-byte cut ends three bytes into
+	// the emoji, the widest incomplete tail UTF-8 has.
+	valkey, spool := newValkey(), newSpool(t)
+	spool.write("a😀b")
+	flusher := logsink.NewFlusher(valkey, flusherKey, spool.path)
+	flusher.PieceSize = 4
+
+	require.NoError(t, flusher.Flush(context.Background()))
+
+	assert.Equal(t, []logsink.Entry{piece(0, "a"), piece(1, "😀"), piece(5, "b")}, valkey.entries(t, flusherKey))
 }
 
 func TestFlushHoldsBackARuneTheSpoolHasOnlyHalfWritten(t *testing.T) {
@@ -205,7 +235,10 @@ func TestStartPublishesOutputAsTheCommandWritesIt(t *testing.T) {
 
 	spool.write("Refreshing state...\n")
 
-	assert.Eventually(t, func() bool { return valkey.published(t, flusherKey) == "Refreshing state...\n" }, 5*time.Second, 5*time.Millisecond)
+	assert.Eventually(t, func() bool {
+		entries, err := valkey.parse(flusherKey)
+		return err == nil && string(concatPieces(entries)) == "Refreshing state...\n"
+	}, 5*time.Second, 5*time.Millisecond)
 }
 
 func TestStopPublishesEverythingWrittenBeforeItWasCalled(t *testing.T) {

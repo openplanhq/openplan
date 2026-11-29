@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,8 +20,9 @@ import (
 
 // fakeValkey stands in for Valkey at the package's own seams, logsink.Stream (the
 // executor's writes) and logsink.Reader (the api's reads), keeping streams in
-// memory. It models only what those calls promise: ids that grow, inclusive
-// XRANGE bounds with "-" and "+", XREAD returning entries after an id or
+// memory. It models only what those calls promise: ids of milliseconds and a
+// sequence within one, inclusive XRANGE bounds with "-" and "+", an error for
+// any other bound that is not an id, XREAD returning entries after an id or
 // blocking until one comes, its context ends, or Block passes (redis.Nil),
 // EXPIRE/EXPIRE NX doing nothing to a key that does not exist, and every
 // call failing on a context that has already ended, as go-redis does.
@@ -27,7 +30,8 @@ type fakeValkey struct {
 	mu      sync.Mutex
 	streams map[string][]redis.XMessage
 	ttls    map[string]time.Duration
-	nextID  uint64
+	// added counts appends; it makes the next id.
+	added uint64
 	// changed is closed and replaced on every append, waking blocked XREADs.
 	changed chan struct{}
 	// held, while set, keeps XREAD from returning the entries it has found,
@@ -80,9 +84,15 @@ func (v *fakeValkey) XAdd(ctx context.Context, a *redis.XAddArgs) *redis.StringC
 	return cmd
 }
 
+// idsPerMillisecond is how many entries the fake puts in one millisecond.
+// Valkey stamps an id with its clock's millisecond and numbers the entries
+// within it, so the pieces of one flusher pass share a millisecond; four per
+// millisecond, from 5-0, makes ids cross both parts' boundaries in most tests.
+const idsPerMillisecond = 4
+
 func (v *fakeValkey) addLocked(key string, values map[string]any) string {
-	v.nextID++
-	id := fmt.Sprintf("%d-0", v.nextID)
+	id := fmt.Sprintf("%d-%d", 5+v.added/idsPerMillisecond, v.added%idsPerMillisecond)
+	v.added++
 	v.streams[key] = append(v.streams[key], redis.XMessage{ID: id, Values: maps.Clone(values)})
 	close(v.changed)
 	v.changed = make(chan struct{})
@@ -132,6 +142,10 @@ func (v *fakeValkey) XRange(ctx context.Context, stream, start, stop string) *re
 		cmd.SetErr(err)
 		return cmd
 	}
+	if !validBound(start) || !validBound(stop) {
+		cmd.SetErr(errInvalidStreamID)
+		return cmd
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if err := popErr(&v.xrangeErrs); err != nil {
@@ -174,6 +188,10 @@ func (v *fakeValkey) XRead(ctx context.Context, a *redis.XReadArgs) *redis.XStre
 		return cmd
 	}
 	key, after := a.Streams[0], a.Streams[1]
+	if _, _, ok := parseStreamID(after); !ok {
+		cmd.SetErr(errInvalidStreamID)
+		return cmd
+	}
 	timeout := time.After(a.Block)
 	for {
 		v.mu.Lock()
@@ -209,11 +227,29 @@ func (v *fakeValkey) XRead(ctx context.Context, a *redis.XReadArgs) *redis.XStre
 	}
 }
 
-// idLess orders stream ids, milliseconds-sequence, as Valkey does.
+// errInvalidStreamID is Valkey's answer to an XRANGE or XREAD given
+// something that is not a stream id.
+var errInvalidStreamID = errors.New("ERR Invalid stream ID specified as stream command argument")
+
+// parseStreamID reads a full milliseconds-sequence id. Valkey also takes a
+// bare millisecond, which the registry never sends, so the fake refuses it.
+func parseStreamID(id string) (ms, seq uint64, ok bool) {
+	msPart, seqPart, found := strings.Cut(id, "-")
+	ms, msErr := strconv.ParseUint(msPart, 10, 64)
+	seq, seqErr := strconv.ParseUint(seqPart, 10, 64)
+	return ms, seq, found && msErr == nil && seqErr == nil
+}
+
+// validBound reports whether XRANGE takes bound: "-", "+" or an id.
+func validBound(bound string) bool {
+	_, _, ok := parseStreamID(bound)
+	return ok || bound == "-" || bound == "+"
+}
+
+// idLess orders two valid stream ids as Valkey does.
 func idLess(a, b string) bool {
-	var aMS, aSeq, bMS, bSeq uint64
-	_, _ = fmt.Sscanf(a, "%d-%d", &aMS, &aSeq)
-	_, _ = fmt.Sscanf(b, "%d-%d", &bMS, &bSeq)
+	aMS, aSeq, _ := parseStreamID(a)
+	bMS, bSeq, _ := parseStreamID(b)
 	return aMS < bMS || (aMS == bMS && aSeq < bSeq)
 }
 
@@ -265,17 +301,27 @@ func (v *fakeValkey) ttl(key string) (time.Duration, bool) {
 // entries parses the stream at key, without ids, so tests compare content.
 func (v *fakeValkey) entries(t *testing.T, key string) []logsink.Entry {
 	t.Helper()
+	entries, err := v.parse(key)
+	require.NoError(t, err)
+	return entries
+}
+
+// parse is entries for a goroutine other than the test's, where a failed
+// require cannot stop the test.
+func (v *fakeValkey) parse(key string) ([]logsink.Entry, error) {
 	v.mu.Lock()
 	messages := append([]redis.XMessage(nil), v.streams[key]...)
 	v.mu.Unlock()
 	out := make([]logsink.Entry, 0, len(messages))
 	for _, message := range messages {
 		entry, err := logsink.ParseEntry(message)
-		require.NoError(t, err)
+		if err != nil {
+			return nil, err
+		}
 		entry.ID = ""
 		out = append(out, entry)
 	}
-	return out
+	return out, nil
 }
 
 // published is the log content the stream's pieces carry, in stream order.
