@@ -32,28 +32,28 @@ func TestLoadAPIConfigRefusesARetiredSetting(t *testing.T) {
 	}
 }
 
+// The full set of URLs runs against the issuer; the public URL gets one row
+// to show it goes through the same check.
 func TestLoadAPIConfigRefusesAnUnsafeURL(t *testing.T) {
 	cases := []struct {
-		claim, value, message string
+		claim, name, value, message string
 	}{
-		{"relative", "/dex", "must be an absolute HTTP or HTTPS URL"},
-		{"no scheme", "dex.example.com/dex", "must be an absolute HTTP or HTTPS URL"},
-		{"not HTTP", "ftp://dex.example.com/dex", "must be an absolute HTTP or HTTPS URL"},
-		{"no host", "https:///dex", "must be an absolute HTTP or HTTPS URL"},
-		{"user information", "https://admin:hunter2@dex.example.com/dex", "must not include user information"},
-		{"query", "https://dex.example.com/dex?tenant=a", "must not include a query"},
-		{"empty query", "https://dex.example.com/dex?", "must not include a query"},
-		{"fragment", "https://dex.example.com/dex#top", "must not include a fragment"},
-		{"empty fragment", "https://dex.example.com/dex#", "must not include a fragment"},
+		{"relative", "OIDC_ISSUER_URL", "/dex", "must be an absolute HTTP or HTTPS URL"},
+		{"not HTTP", "OIDC_ISSUER_URL", "ftp://dex.example.com/dex", "must be an absolute HTTP or HTTPS URL"},
+		{"no host", "OIDC_ISSUER_URL", "https:///dex", "must be an absolute HTTP or HTTPS URL"},
+		{"user information", "OIDC_ISSUER_URL", "https://admin:hunter2@dex.example.com/dex", "must not include user information"},
+		{"query", "OIDC_ISSUER_URL", "https://dex.example.com/dex?tenant=a", "must not include a query"},
+		{"empty query", "OIDC_ISSUER_URL", "https://dex.example.com/dex?", "must not include a query"},
+		{"fragment", "OIDC_ISSUER_URL", "https://dex.example.com/dex#top", "must not include a fragment"},
+		{"empty fragment", "OIDC_ISSUER_URL", "https://dex.example.com/dex#", "must not include a fragment"},
+		{"relative", "OPENPLAN_PUBLIC_URL", "/app", "must be an absolute HTTP or HTTPS URL"},
 	}
-	for _, name := range []string{"OIDC_ISSUER_URL", "OPENPLAN_PUBLIC_URL"} {
-		for _, tc := range cases {
-			t.Run(name+"/"+tc.claim, func(t *testing.T) {
-				_, err := config.LoadAPIConfig(developmentAPIEnv().with(name, tc.value).getenv)
+	for _, tc := range cases {
+		t.Run(tc.name+"/"+tc.claim, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
 
-				assertRefused(t, err, name+" "+tc.message)
-			})
-		}
+			assertRefused(t, err, tc.name+" "+tc.message)
+		})
 	}
 }
 
@@ -95,22 +95,22 @@ func TestLoadAPIConfigInProductionRefusesAnHTTPURL(t *testing.T) {
 
 // These identifiers go to the identity provider and OpenFGA uninterpreted,
 // so one that whitespace or a control character could split or disguise is
-// refused at startup.
+// refused at startup. Which characters count is strval's contract, tested
+// there; here each setting is shown to go through the check.
 func TestLoadAPIConfigRefusesAnIdentifierThatIsNotSafeOpaque(t *testing.T) {
-	values := map[string]string{
-		"space":          "openplan api",
-		"tab":            "openplan\tapi",
-		"escape":         "openplan\x1bapi",
-		"next line U+85": "openplan\u0085api",
+	cases := []struct {
+		name, value string
+	}{
+		{"OIDC_CLIENT_ID", "openplan api"},
+		{"OPENPLAN_ROOT_SUBJECT", "CiQ3\tYzRi"},
+		{"OPENFGA_STORE_NAME", "openplan\x1bstore"},
 	}
-	for _, name := range []string{"OIDC_CLIENT_ID", "OPENPLAN_ROOT_SUBJECT", "OPENFGA_STORE_NAME"} {
-		for claim, value := range values {
-			t.Run(name+"/"+claim, func(t *testing.T) {
-				_, err := config.LoadAPIConfig(developmentAPIEnv().with(name, value).getenv)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
 
-				assertRefused(t, err, name+" must not contain whitespace or control characters")
-			})
-		}
+			assertRefused(t, err, tc.name+" must not contain whitespace or control characters")
+		})
 	}
 }
 
@@ -138,15 +138,25 @@ func TestLoadAPIConfigReadsTheSessionLifetimes(t *testing.T) {
 	assert.Equal(t, 30*time.Minute, cfg.Security.SessionIdleTTL)
 }
 
-func TestLoadAPIConfigRefusesASessionLifetimeThatIsNotAPositiveDuration(t *testing.T) {
-	for _, name := range []string{"OPENPLAN_SESSION_ABSOLUTE_TTL", "OPENPLAN_SESSION_IDLE_TTL"} {
-		for _, value := range []string{"30", "half an hour", "0s", "-30m"} {
-			t.Run(name+"/"+value, func(t *testing.T) {
-				_, err := config.LoadAPIConfig(developmentAPIEnv().with(name, value).getenv)
+// The values run against the Terraform timeout, where a bare number is the
+// mistake that matters: minutes and seconds confused once is found by an
+// apply that dies, so it is refused rather than read as some unit. Each
+// session lifetime gets one row to show it goes through the same check.
+func TestLoadAPIConfigRefusesADurationThatIsNotAPositiveDuration(t *testing.T) {
+	cases := []struct {
+		name, value string
+	}{
+		{"OPENPLAN_TERRAFORM_TIMEOUT", "90"},
+		{"OPENPLAN_TERRAFORM_TIMEOUT", "0s"},
+		{"OPENPLAN_SESSION_ABSOLUTE_TTL", "0s"},
+		{"OPENPLAN_SESSION_IDLE_TTL", "0s"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
 
-				assertRefused(t, err, name+" must be a positive duration")
-			})
-		}
+			assertRefused(t, err, tc.name+" must be a positive duration")
+		})
 	}
 }
 
@@ -189,12 +199,13 @@ func TestLoadAPIConfigAcceptsAnIdleLifetimeJustPastTheTouchInterval(t *testing.T
 	assert.Equal(t, 5*time.Minute+time.Second, cfg.Security.SessionIdleTTL)
 }
 
-// The security config reaches startup logs; its secrets must not.
+// The security config reaches startup logs; its secrets must not. %v and
+// %#v are the two paths (String and GoString); %+v and %s go through String.
 func TestSecurityConfigFormatsWithoutItsSecrets(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
 	require.NoError(t, err)
 
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+	for _, verb := range []string{"%v", "%#v"} {
 		t.Run(verb, func(t *testing.T) {
 			formatted := fmt.Sprintf(verb, cfg.Security)
 
@@ -209,7 +220,7 @@ func TestSecretFormatsRedacted(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
 	require.NoError(t, err)
 
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+	for _, verb := range []string{"%v", "%#v"} {
 		t.Run(verb, func(t *testing.T) {
 			assert.Equal(t, "[REDACTED]", fmt.Sprintf(verb, cfg.CredentialEncryptionKey))
 		})

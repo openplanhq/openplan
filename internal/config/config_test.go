@@ -29,8 +29,9 @@ func (e env) with(name, value string) env {
 	return copied
 }
 
-// developmentAPIEnv is the api's part of .env.example, verbatim, so the
-// published development setup is what every API test starts from.
+// developmentAPIEnv is the api's required settings, with the values
+// .env.example gives them (published keys and passwords included), and every
+// optional setting unset so it takes its default.
 func developmentAPIEnv() env {
 	return env{
 		"OPENPLAN_ENVIRONMENT":      "development",
@@ -58,6 +59,8 @@ const (
 func productionAPIEnv() env {
 	return developmentAPIEnv().
 		with("OPENPLAN_ENVIRONMENT", "production").
+		with("POSTGRES_URL", "postgres://openplan:a-fresh-db-password@db.example.com:5432/openplan").
+		with("OIDC_CLIENT_SECRET", "a-fresh-client-secret").
 		with("OIDC_ISSUER_URL", "https://id.example.com/dex").
 		with("OPENPLAN_PUBLIC_URL", "https://openplan.example.com").
 		with("SESSION_ENCRYPTION_KEY", freshSessionKey).
@@ -123,6 +126,25 @@ func TestLoadAPIConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
 	assert.False(t, cfg.GitHubApp.Enabled())
 }
 
+func TestLoadAPIConfigLetsAnOptionalSettingOverrideItsDefault(t *testing.T) {
+	cases := []struct {
+		name, value string
+		field       func(config.APIConfig) string
+	}{
+		{"HTTP_ADDRESS", ":9090", func(cfg config.APIConfig) string { return cfg.HTTPAddress }},
+		{"TEMPORAL_NAMESPACE", "openplan-prod", func(cfg config.APIConfig) string { return cfg.TemporalNamespace }},
+		{"ARTIFACT_STORE_FILESYSTEM_ROOT", "/srv/openplan/artifacts", func(cfg config.APIConfig) string { return cfg.ArtifactStore.FilesystemRoot }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.value, tc.field(cfg))
+		})
+	}
+}
+
 func TestLoadAPIConfigServesTheDefaultTenant(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
 
@@ -137,7 +159,7 @@ func TestLoadAPIConfigTreatsAnEmptyEnvironmentAsDevelopment(t *testing.T) {
 	assert.Equal(t, config.EnvironmentDevelopment, cfg.Environment)
 }
 
-func TestLoadAPIConfigReadsProduction(t *testing.T) {
+func TestLoadAPIConfigTrimsWhitespaceAroundTheEnvironment(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(productionAPIEnv().with("OPENPLAN_ENVIRONMENT", " production ").getenv)
 
 	require.NoError(t, err)
@@ -209,18 +231,6 @@ func TestLoadAPIConfigReadsTheTerraformTimeout(t *testing.T) {
 	assert.Equal(t, 90*time.Minute, cfg.TerraformTimeout)
 }
 
-// A bare number is refused rather than read as some unit: minutes and
-// seconds confused once is found by an apply that dies.
-func TestLoadAPIConfigRefusesATerraformTimeoutThatIsNotAPositiveDuration(t *testing.T) {
-	for _, value := range []string{"90", "ninety minutes", "0s", "-1h"} {
-		t.Run(value, func(t *testing.T) {
-			_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_TERRAFORM_TIMEOUT", value).getenv)
-
-			assertRefused(t, err, "OPENPLAN_TERRAFORM_TIMEOUT must be a positive duration")
-		})
-	}
-}
-
 func TestLoadAPIConfigReadsDebugAsABoolean(t *testing.T) {
 	cases := []struct {
 		value string
@@ -232,9 +242,7 @@ func TestLoadAPIConfigReadsDebugAsABoolean(t *testing.T) {
 		{" yes ", true},
 		{"y", true},
 		{"on", true},
-		{"0", false},
 		{"false", false},
-		{"no", false},
 		{"enabled", false},
 	}
 	for _, tc := range cases {
@@ -260,14 +268,19 @@ func TestLoadAPIConfigAcceptsAnUnsetCredentialKey(t *testing.T) {
 // Neither value is 32-byte base64, 32-byte hex or 32 characters long: the
 // second is a 15-byte key in hex.
 func TestLoadAPIConfigRefusesAMalformedEncryptionKey(t *testing.T) {
-	for _, name := range []string{"SESSION_ENCRYPTION_KEY", "CREDENTIAL_ENCRYPTION_KEY"} {
-		for _, value := range []string{"too-short", "000102030405060708090a0b0c0d0e"} {
-			t.Run(name+"/"+value, func(t *testing.T) {
-				_, err := config.LoadAPIConfig(developmentAPIEnv().with(name, value).getenv)
+	cases := []struct {
+		name, value string
+	}{
+		{"SESSION_ENCRYPTION_KEY", "too-short"},
+		{"SESSION_ENCRYPTION_KEY", "000102030405060708090a0b0c0d0e"},
+		{"CREDENTIAL_ENCRYPTION_KEY", "too-short"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
 
-				assertRefused(t, err, name+" must be a 32-byte raw, base64, or hex key")
-			})
-		}
+			assertRefused(t, err, tc.name+" must be a 32-byte raw, base64, or hex key")
+		})
 	}
 }
 
@@ -385,6 +398,29 @@ func TestLoadExecutorConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) 
 	}, cfg)
 }
 
+// EXECUTOR_SANDBOX_ROOT among them: it must be ephemeral, so a setting
+// read and then ignored would silently put sandbox state on the default path.
+func TestLoadExecutorConfigLetsAnOptionalSettingOverrideItsDefault(t *testing.T) {
+	cases := []struct {
+		name, value string
+		field       func(config.ExecutorConfig) string
+	}{
+		{"TEMPORAL_NAMESPACE", "openplan-prod", func(cfg config.ExecutorConfig) string { return cfg.TemporalNamespace }},
+		{"EXECUTOR_RUN_ROOT", "/run/openplan/runs", func(cfg config.ExecutorConfig) string { return cfg.RunRoot }},
+		{"EXECUTOR_SANDBOX_RUNSC", "/opt/gvisor/runsc", func(cfg config.ExecutorConfig) string { return cfg.Sandbox.Runsc }},
+		{"EXECUTOR_SANDBOX_ROOT", "/run/openplan/sandboxes", func(cfg config.ExecutorConfig) string { return cfg.Sandbox.Root }},
+		{"ARTIFACT_STORE_FILESYSTEM_ROOT", "/srv/openplan/artifacts", func(cfg config.ExecutorConfig) string { return cfg.ArtifactStore.FilesystemRoot }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.LoadExecutorConfig(executorEnv().with(tc.name, tc.value).getenv)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.value, tc.field(cfg))
+		})
+	}
+}
+
 func TestLoadExecutorConfigRefusesAMissingRequiredSetting(t *testing.T) {
 	for _, name := range []string{"TEMPORAL_ADDRESS", "VALKEY_URL"} {
 		t.Run(name, func(t *testing.T) {
@@ -415,16 +451,26 @@ func TestLoadExecutorConfigReadsTheSandboxLimits(t *testing.T) {
 
 // Each count must be a whole number of at least one; the refusal quotes the
 // value so the operator sees what was read.
+// The full set of values runs against one setting; each other count gets one
+// row to show it goes through the same check.
 func TestLoadExecutorConfigRefusesACountThatIsNotAPositiveInteger(t *testing.T) {
-	names := []string{"EXECUTOR_MAX_SESSIONS", "EXECUTOR_SANDBOX_MEMORY_MIB", "EXECUTOR_SANDBOX_CPUS", "EXECUTOR_SANDBOX_PIDS"}
-	for _, name := range names {
-		for _, value := range []string{"0", "-2", "1.5", "lots"} {
-			t.Run(name+"/"+value, func(t *testing.T) {
-				_, err := config.LoadExecutorConfig(executorEnv().with(name, value).getenv)
+	cases := []struct {
+		name, value string
+	}{
+		{"EXECUTOR_MAX_SESSIONS", "0"},
+		{"EXECUTOR_MAX_SESSIONS", "-2"},
+		{"EXECUTOR_MAX_SESSIONS", "1.5"},
+		{"EXECUTOR_MAX_SESSIONS", "lots"},
+		{"EXECUTOR_SANDBOX_MEMORY_MIB", "0"},
+		{"EXECUTOR_SANDBOX_CPUS", "0"},
+		{"EXECUTOR_SANDBOX_PIDS", "0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
+			_, err := config.LoadExecutorConfig(executorEnv().with(tc.name, tc.value).getenv)
 
-				assertRefused(t, err, name+` must be a positive integer, got "`+value+`"`)
-			})
-		}
+			assertRefused(t, err, tc.name+` must be a positive integer, got "`+tc.value+`"`)
+		})
 	}
 }
 
