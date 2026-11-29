@@ -483,31 +483,75 @@ func (activities *TemplateRunActivities) startHeartbeat(ctx context.Context) (st
 	}
 }
 
+// redactingWriter replaces credential values in command output before it
+// reaches the log. Output arrives in chunks cut anywhere (pipe reads, the
+// sandbox's 32 KiB frames), so a value can straddle two writes and be whole
+// in neither: the writer holds back the end of a write while it could be the
+// start of a value, until the next write or Close shows whether it was (#696).
 type redactingWriter struct {
 	writer  io.WriteCloser
-	secrets []string
+	secrets [][]byte
+	// held is output that ends like the start of a value. It holds no whole
+	// value: Write replaced those before holding anything back.
+	held []byte
 }
 
-// newRedactingWriter wraps a log destination and replaces exact credential values.
+// newRedactingWriter wraps a log destination and replaces exact credential
+// values, longest first as redactedValues orders them.
 func newRedactingWriter(writer io.WriteCloser, secrets []string) *redactingWriter {
-	return &redactingWriter{writer: writer, secrets: secrets}
+	values := make([][]byte, len(secrets))
+	for i, secret := range secrets {
+		values[i] = []byte(secret)
+	}
+	return &redactingWriter{writer: writer, secrets: values}
 }
 
-// Write redacts configured secrets before forwarding command output to the destination.
+var redactedMark = []byte("******")
+
+// Write redacts configured secrets before forwarding command output to the
+// destination, keeping back only what could still turn into a value. It
+// reports len(body): the stream wrote all of it, whatever is held.
 func (writer *redactingWriter) Write(body []byte) (int, error) {
-	redacted := append([]byte(nil), body...)
+	output := append(slices.Clone(writer.held), body...)
 	for _, secret := range writer.secrets {
-		redacted = bytes.ReplaceAll(redacted, []byte(secret), []byte("******"))
+		output = bytes.ReplaceAll(output, secret, redactedMark)
 	}
-	_, err := writer.writer.Write(redacted)
-	if err != nil {
-		return 0, err
+	ready := len(output) - writer.unfinishedValue(output)
+	if ready > 0 {
+		if _, err := writer.writer.Write(output[:ready]); err != nil {
+			return 0, err
+		}
 	}
+	writer.held = output[ready:]
 	return len(body), nil
 }
 
-// Close releases the wrapped log destination.
-func (writer *redactingWriter) Close() error { return writer.writer.Close() }
+// unfinishedValue is the length of the longest end of output that some value
+// starts with but doesn't finish: the part a later write may complete.
+func (writer *redactingWriter) unfinishedValue(output []byte) int {
+	longest := 0
+	for _, secret := range writer.secrets {
+		for start := max(len(output)-len(secret)+1, 0); len(output)-start > longest; start++ {
+			if bytes.HasPrefix(secret, output[start:]) {
+				longest = len(output) - start
+				break
+			}
+		}
+	}
+	return longest
+}
+
+// Close writes what was held back and releases the wrapped log destination.
+// The held bytes are the start of a value at most, never a whole one, so they
+// go out as the command wrote them.
+func (writer *redactingWriter) Close() error {
+	var flushErr error
+	if len(writer.held) > 0 {
+		_, flushErr = writer.writer.Write(writer.held)
+		writer.held = nil
+	}
+	return errors.Join(flushErr, writer.writer.Close())
+}
 
 // redactedValues lists the values to scrub from Terraform logs, longest first
 // so a value that contains another is replaced whole: every non-empty value
