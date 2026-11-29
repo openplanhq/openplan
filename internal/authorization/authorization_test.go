@@ -1,0 +1,316 @@
+package authorization_test
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/memory"
+	"github.com/openfga/openfga/pkg/tuple"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/authorization"
+)
+
+// These run the real embedded engine over OpenFGA's in-memory datastore, as
+// NewWithDatastore intends: what a permission resolves to comes from the
+// actual model, not from a stub of it.
+
+func TestCanAllowsAPermissionTheSubjectsRoleCarries(t *testing.T) {
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationViewer)
+
+	allowed, err := auth.Can(ctx, "alice", authorization.RelationCanView, stackObject(t, "one"))
+
+	require.NoError(t, err)
+	assert.True(t, allowed)
+}
+
+func TestCanDeniesAPermissionTheSubjectsRoleLacks(t *testing.T) {
+	// viewer is the bottom rung: it does not reach can_operate.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationViewer)
+
+	allowed, err := auth.Can(ctx, "alice", authorization.RelationCanOperate, stackObject(t, "one"))
+
+	require.NoError(t, err)
+	assert.False(t, allowed)
+}
+
+func TestCanDeniesAGrantOnAnotherStack(t *testing.T) {
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+
+	allowed, err := auth.Can(ctx, "alice", authorization.RelationCanView, stackObject(t, "two"))
+
+	require.NoError(t, err)
+	assert.False(t, allowed)
+}
+
+func TestCanRefusesAnUnsafeSubjectAsInvalidInput(t *testing.T) {
+	// "alice#member" would ask about a userset, not about alice.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+
+	_, err := auth.Can(ctx, "alice#member", authorization.RelationCanView, stackObject(t, "one"))
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestCanRefusesAZeroObjectAsInvalidInput(t *testing.T) {
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+
+	_, err := auth.Can(ctx, "alice", authorization.RelationCanView, authorization.Object{})
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestCanRefusesAZeroRelationAsInvalidInput(t *testing.T) {
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+
+	_, err := auth.Can(ctx, "alice", authorization.Relation{}, stackObject(t, "one"))
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestCanAllWithNoChecksAnswersNothing(t *testing.T) {
+	auth, _ := newAuthorization(t)
+
+	answers, err := auth.CanAll(context.Background(), "alice", nil)
+
+	require.NoError(t, err)
+	assert.Nil(t, answers)
+}
+
+func TestCanAllAnswersEachCheckInInputOrderAcrossBatches(t *testing.T) {
+	// 52 checks is two OpenFGA batches (50 + 2). Alternating an allowed and a
+	// denied question means any answer landing at the wrong index -- within a
+	// batch or across the boundary -- flips a value.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationViewer)
+	checks, want := alternatingViewOperateChecks(t, stackObject(t, "one"), 52)
+
+	answers, err := auth.CanAll(ctx, "alice", checks)
+
+	require.NoError(t, err)
+	assert.Equal(t, want, answers)
+}
+
+func TestCanAllRefusesAnUnsafeSubjectAsInvalidInput(t *testing.T) {
+	auth, _ := newAuthorization(t)
+	checks := []authorization.Check{{Relation: authorization.RelationCanView, Object: stackObject(t, "one")}}
+
+	_, err := auth.CanAll(context.Background(), "*", checks)
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestCanAllRefusesABatchHoldingOneInvalidCheck(t *testing.T) {
+	// The bad check sits in the second batch, after a first batch that would
+	// have answered fine: no partial answer may come back.
+	auth, _ := newAuthorization(t)
+	checks, _ := alternatingViewOperateChecks(t, stackObject(t, "one"), 51)
+	checks = append(checks, authorization.Check{Relation: authorization.RelationCanView})
+
+	answers, err := auth.CanAll(context.Background(), "alice", checks)
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+	assert.Nil(t, answers)
+}
+
+func TestListGrantsReturnsGrantsSortedBySubjectThenRelation(t *testing.T) {
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "carol", "one", authorization.RelationViewer)
+	grant(t, auth, "alice", "one", authorization.RelationViewer)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+
+	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"user:alice owner stack:one",
+		"user:alice viewer stack:one",
+		"user:carol viewer stack:one",
+	}, render(grants))
+}
+
+func TestListGrantsSkipsThePlatformParentEdge(t *testing.T) {
+	// Every stack carries {platform:openplan, parent, stack:X}; it is stored
+	// but it is not someone's access.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	parent, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, stackObject(t, "one"), authorization.RelationParent)
+	require.NoError(t, err)
+	require.NoError(t, auth.Grant(ctx, parent))
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+
+	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user:alice owner stack:one"}, render(grants))
+}
+
+func TestListGrantsReadsEveryPage(t *testing.T) {
+	// One page holds 100 tuples, so 101 grants forces a continuation token.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	for index := range 101 {
+		grant(t, auth, fmt.Sprintf("user-%03d", index), "one", authorization.RelationViewer)
+	}
+
+	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
+
+	require.NoError(t, err)
+	require.Len(t, grants, 101)
+	assert.Equal(t, "user:user-000", grants[0].Subject().String())
+	assert.Equal(t, "user:user-100", grants[100].Subject().String())
+}
+
+func TestListGrantsFailsWhenTheStoreHoldsATupleOpenFGAWouldNeverWrite(t *testing.T) {
+	// A stored can_view means a corrupt store or the wrong one. Skipping it
+	// would return a shorter list that looks ordinary, so the call fails. It
+	// is planted straight into the datastore because the server refuses it.
+	ctx := context.Background()
+	auth, datastore := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	require.NoError(t, datastore.Write(ctx, auth.StoreID(), nil, storage.Writes{
+		tuple.NewTupleKey("stack:one", "can_view", "user:mallory"),
+	}))
+
+	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
+
+	require.Error(t, err)
+	assert.Nil(t, grants)
+}
+
+func TestListGrantsRefusesAZeroObjectAsInvalidInput(t *testing.T) {
+	auth, _ := newAuthorization(t)
+
+	_, err := auth.ListGrants(context.Background(), authorization.Object{})
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestGrantWritesEveryGrantInOneCall(t *testing.T) {
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	owner := newGrant(t, "alice", "one", authorization.RelationOwner)
+	viewer := newGrant(t, "bob", "one", authorization.RelationViewer)
+
+	require.NoError(t, auth.Grant(ctx, owner, viewer))
+
+	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user:alice owner stack:one", "user:bob viewer stack:one"}, render(grants))
+}
+
+func TestGrantRefusesAnEmptyMutation(t *testing.T) {
+	auth, _ := newAuthorization(t)
+
+	err := auth.Grant(context.Background())
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestGrantRefusesTheSameGrantTwiceInOneCall(t *testing.T) {
+	// OpenFGA rejects a request carrying a tuple twice; it is caught as
+	// invalid input before the round trip.
+	auth, _ := newAuthorization(t)
+	owner := newGrant(t, "alice", "one", authorization.RelationOwner)
+
+	err := auth.Grant(context.Background(), owner, owner)
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestGrantRefusesAZeroValueGrantAndWritesNothing(t *testing.T) {
+	// A literal Grant{} must not reach the store, and the valid grant beside it
+	// must not land on its own either.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	owner := newGrant(t, "alice", "one", authorization.RelationOwner)
+
+	err := auth.Grant(ctx, owner, authorization.Grant{})
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
+	require.NoError(t, err)
+	assert.Empty(t, grants)
+}
+
+func TestRevokeRemovesTheGrantAndItsAccess(t *testing.T) {
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	owner := newGrant(t, "alice", "one", authorization.RelationOwner)
+	require.NoError(t, auth.Grant(ctx, owner))
+
+	require.NoError(t, auth.Revoke(ctx, owner))
+
+	allowed, err := auth.Can(ctx, "alice", authorization.RelationCanView, stackObject(t, "one"))
+	require.NoError(t, err)
+	assert.False(t, allowed)
+}
+
+func TestRevokeRefusesAnEmptyMutation(t *testing.T) {
+	auth, _ := newAuthorization(t)
+
+	err := auth.Revoke(context.Background())
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+// newAuthorization returns an engine over a fresh in-memory datastore, and
+// that datastore, so a test can plant what the server itself would refuse.
+func newAuthorization(t *testing.T) (*authorization.Authorization, storage.OpenFGADatastore) {
+	t.Helper()
+	datastore := memory.New()
+	auth, err := authorization.NewWithDatastore(context.Background(), datastore, "openplan")
+	require.NoError(t, err)
+	t.Cleanup(auth.Close)
+	return auth, datastore
+}
+
+func newGrant(t *testing.T, sub, stackID string, relation authorization.Relation) authorization.Grant {
+	t.Helper()
+	grant, err := authorization.NewGrant(subject(t, sub), stackObject(t, stackID), relation)
+	require.NoError(t, err)
+	return grant
+}
+
+func grant(t *testing.T, auth *authorization.Authorization, sub, stackID string, relation authorization.Relation) {
+	t.Helper()
+	require.NoError(t, auth.Grant(context.Background(), newGrant(t, sub, stackID, relation)))
+}
+
+// alternatingViewOperateChecks builds count checks on object alternating
+// can_view and can_operate, with the answers a viewer gets: true, false, ...
+func alternatingViewOperateChecks(t *testing.T, object authorization.Object, count int) ([]authorization.Check, []bool) {
+	t.Helper()
+	checks := make([]authorization.Check, count)
+	want := make([]bool, count)
+	for index := range count {
+		checks[index] = authorization.Check{Relation: authorization.RelationCanOperate, Object: object}
+		if index%2 == 0 {
+			checks[index].Relation = authorization.RelationCanView
+			want[index] = true
+		}
+	}
+	return checks, want
+}
+
+func render(grants []authorization.Grant) []string {
+	rendered := make([]string, len(grants))
+	for index, grant := range grants {
+		rendered[index] = grant.Subject().String() + " " + grant.Relation().String() + " " + grant.Object().String()
+	}
+	return rendered
+}

@@ -1,0 +1,93 @@
+package authorization_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/authorization"
+)
+
+func TestNewRelationAdmitsAnyWellFormedNameForChecking(t *testing.T) {
+	// Checking is always safe, so even structural and unknown names pass here;
+	// OpenFGA rejects one the type does not declare.
+	cases := []string{"can_view", "owner", "parent", "nonsense"}
+	for _, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			relation, err := authorization.NewRelation(name)
+
+			require.NoError(t, err)
+			assert.Equal(t, name, relation.String())
+			assert.True(t, relation.Valid())
+		})
+	}
+}
+
+func TestGrantRelationAdmitsEveryRoleAndPlatformTier(t *testing.T) {
+	// The four stack roles and the platform tiers; "viewer" is both.
+	cases := []string{"owner", "operator", "approver", "viewer", "admin", "editor"}
+	for _, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			relation, err := authorization.GrantRelation(name)
+
+			require.NoError(t, err)
+			assert.Equal(t, name, relation.String())
+			assert.True(t, relation.Grantable())
+		})
+	}
+}
+
+func TestGrantRelationRefusesEveryNonGrantableName(t *testing.T) {
+	cases := map[string]string{
+		"structural parent edge": "parent",
+		"structural root marker": "root",
+		"derived permission":     "can_view",
+		"derived capability":     "can_manage_platform_access",
+		"unknown name":           "nonsense",
+		"malformed name":         "can view",
+	}
+	for name, relation := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := authorization.GrantRelation(relation)
+
+			require.ErrorIs(t, err, authorization.ErrInvalidInput)
+		})
+	}
+}
+
+func TestStructuralRelationsAreStoredButNeverGrantable(t *testing.T) {
+	// "parent" and "root" are the edges a who-has-access reader skips; if
+	// either became grantable, a grant endpoint could write it.
+	cases := map[string]authorization.Relation{
+		"parent": authorization.RelationParent,
+		"root":   authorization.RelationRoot,
+	}
+	for name, relation := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.True(t, relation.Structural())
+			assert.False(t, relation.Grantable())
+		})
+	}
+}
+
+func TestRolesAreGrantableAndNotStructural(t *testing.T) {
+	// A reader skips structural relations, so a role that reported structural
+	// would vanish from the who-has-access list.
+	assert.True(t, authorization.RelationOwner.Grantable())
+	assert.False(t, authorization.RelationOwner.Structural())
+}
+
+func TestDerivedRelationsAreNeitherGrantableNorStructural(t *testing.T) {
+	// Neither: OpenFGA never stores one, so a reader handed one must fail
+	// rather than skip it as structural.
+	assert.False(t, authorization.RelationCanView.Grantable())
+	assert.False(t, authorization.RelationCanView.Structural())
+}
+
+func TestZeroValueRelationIsInvalidAndNeitherGrantableNorStructural(t *testing.T) {
+	assert.False(t, authorization.Relation{}.Valid())
+	assert.False(t, authorization.Relation{}.Grantable())
+	assert.False(t, authorization.Relation{}.Structural())
+	assert.Empty(t, authorization.Relation{}.String())
+}
