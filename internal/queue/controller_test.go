@@ -1,0 +1,607 @@
+package queue_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/queue"
+)
+
+// waitFor bounds how long a test waits for work running on other goroutines.
+// It is a failure deadline, never a pause: every wait polls an outcome.
+const waitFor = 5 * time.Second
+
+// handler is a Handler whose delivery each test scripts.
+type handler struct {
+	kind    queue.Kind
+	key     func(json.RawMessage) (string, error)
+	deliver func(context.Context, queue.Item) ([]queue.Request, error)
+}
+
+func (h handler) Spec() queue.Spec {
+	return queue.Spec{Kind: h.kind, Mode: queue.ModeJob, Key: h.key}
+}
+
+func (h handler) Deliver(ctx context.Context, item queue.Item) ([]queue.Request, error) {
+	return h.deliver(ctx, item)
+}
+
+func handlerFor(kind queue.Kind, deliver func(context.Context, queue.Item) ([]queue.Request, error)) handler {
+	return handler{kind: kind, key: keyFromPayload, deliver: deliver}
+}
+
+// timedHandler is a handler that overrides the backoff cap through Timings.
+type timedHandler struct {
+	handler
+	maxBackoff time.Duration
+}
+
+func (h timedHandler) MaxBackoff() time.Duration { return h.maxBackoff }
+
+func succeed(context.Context, queue.Item) ([]queue.Request, error) { return nil, nil }
+
+func failWith(err error) func(context.Context, queue.Item) ([]queue.Request, error) {
+	return func(context.Context, queue.Item) ([]queue.Request, error) { return nil, err }
+}
+
+func followUp(requests ...queue.Request) func(context.Context, queue.Item) ([]queue.Request, error) {
+	return func(context.Context, queue.Item) ([]queue.Request, error) { return requests, nil }
+}
+
+type claim struct {
+	Lease time.Duration
+	Limit int
+	Kinds []queue.Kind
+}
+
+type completion struct {
+	ID       int64
+	Revision int64
+}
+
+type rescheduling struct {
+	ID      int64
+	Delay   time.Duration
+	LastErr string
+}
+
+// backend is an in-memory Backend. Claim hands out one scripted batch per
+// call and then nothing; settling a row is only recorded.
+type backend struct {
+	mu          sync.Mutex
+	batches     [][]queue.Item
+	claimErr    error
+	superseded  bool // Complete reports that a newer intent arrived
+	completeErr error
+	// drained runs when Claim finds no batch left, so a Run test can stop
+	// the loop at the moment the backlog is empty.
+	drained func()
+
+	claims      []claim
+	completions []completion
+	reschedules []rescheduling
+}
+
+func (b *backend) Claim(_ context.Context, lease time.Duration, limit int, kinds []queue.Kind) ([]queue.Item, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.claims = append(b.claims, claim{Lease: lease, Limit: limit, Kinds: kinds})
+	if b.claimErr != nil {
+		return nil, b.claimErr
+	}
+	if len(b.batches) == 0 {
+		if b.drained != nil {
+			b.drained()
+		}
+		return nil, nil
+	}
+	batch := b.batches[0]
+	b.batches = b.batches[1:]
+	return batch, nil
+}
+
+func (b *backend) Complete(_ context.Context, id, revision int64) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.completions = append(b.completions, completion{ID: id, Revision: revision})
+	return !b.superseded, b.completeErr
+}
+
+func (b *backend) Reschedule(_ context.Context, id int64, delay time.Duration, lastErr string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reschedules = append(b.reschedules, rescheduling{ID: id, Delay: delay, LastErr: lastErr})
+	return nil
+}
+
+func (b *backend) Prune(context.Context, time.Duration) (int64, error) { return 0, nil }
+
+func (b *backend) claimCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.claims)
+}
+
+func (b *backend) completedIDs() []int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ids := make([]int64, 0, len(b.completions))
+	for _, completion := range b.completions {
+		ids = append(ids, completion.ID)
+	}
+	return ids
+}
+
+// enqueuer records follow-up work, or fails with err.
+type enqueuer struct {
+	mu       sync.Mutex
+	err      error
+	requests []queue.Request
+}
+
+func (e *enqueuer) Enqueue(_ context.Context, requests ...queue.Request) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.err != nil {
+		return e.err
+	}
+	e.requests = append(e.requests, requests...)
+	return nil
+}
+
+func newController(t *testing.T, b *backend, e queue.Enqueuer, options queue.Options, handlers ...queue.Handler) *queue.Controller {
+	t.Helper()
+	registry, err := queue.NewRegistry(handlers...)
+	require.NoError(t, err)
+	return queue.NewController(b, registry, e, options)
+}
+
+func item(id int64, kind queue.Kind) queue.Item {
+	return queue.Item{ID: id, Kind: kind, Key: "stack/network", Payload: json.RawMessage(`{"name":"network"}`), Revision: 1, Attempts: 1}
+}
+
+// itemTimeout dispatches one item to a handler that reads its deadline and
+// returns the range the controller's item timeout must lie in. The deadline
+// was set between the two clock reads around DispatchOnce, so the timeout is
+// at least deadline-after and at most deadline-before; neither bound depends
+// on how long the dispatch took.
+func itemTimeout(t *testing.T, options queue.Options) (lowest, highest time.Duration) {
+	t.Helper()
+	var deadline time.Time
+	read := func(ctx context.Context, _ queue.Item) ([]queue.Request, error) {
+		deadline, _ = ctx.Deadline()
+		return nil, nil
+	}
+	b := &backend{batches: [][]queue.Item{{item(1, "stack.apply")}}}
+	controller := newController(t, b, nil, options, handlerFor("stack.apply", read))
+
+	before := time.Now()
+	_, err := controller.DispatchOnce(context.Background())
+	after := time.Now()
+
+	require.NoError(t, err)
+	require.False(t, deadline.IsZero(), "delivery ran without a deadline")
+	return deadline.Sub(after), deadline.Sub(before)
+}
+
+func TestDispatchOnceCompletesADeliveredItemAtItsRevision(t *testing.T) {
+	// Complete carries the revision the worker delivered, which is how the
+	// store notices a newer intent that arrived in flight.
+	delivered := item(7, "stack.apply")
+	delivered.Revision = 3
+	b := &backend{batches: [][]queue.Item{{delivered}}}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", succeed))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, []completion{{ID: 7, Revision: 3}}, b.completions)
+	assert.Empty(t, b.reschedules)
+}
+
+func TestDispatchOnceReturnsHowManyItemsItHandled(t *testing.T) {
+	b := &backend{batches: [][]queue.Item{{item(1, "stack.apply"), item(2, "stack.apply"), item(3, "stack.apply")}}}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", succeed))
+
+	handled, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 3, handled)
+}
+
+func TestDispatchOnceDeliversEveryClaimedItemExactlyOnce(t *testing.T) {
+	// Five items over two workers: the pool must neither drop nor repeat an
+	// item when the batch does not divide evenly.
+	b := &backend{batches: [][]queue.Item{{
+		item(1, "stack.apply"), item(2, "stack.apply"), item(3, "stack.apply"), item(4, "stack.apply"), item(5, "stack.apply"),
+	}}}
+	controller := newController(t, b, nil, queue.Options{Workers: 2, BatchSize: 5}, handlerFor("stack.apply", succeed))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{1, 2, 3, 4, 5}, b.completedIDs())
+}
+
+func TestDispatchOnceRunsAsManyDeliveriesAtOnceAsThereAreWorkers(t *testing.T) {
+	// Each delivery waits until all three are in flight together, which only
+	// happens if three workers run them in parallel. A pool that ran fewer
+	// would hold the first delivery until its context expired and fail it.
+	const workers = 3
+	var arrived sync.WaitGroup
+	arrived.Add(workers)
+	allInFlight := make(chan struct{})
+	go func() {
+		arrived.Wait()
+		close(allInFlight)
+	}()
+	waitForTheOthers := func(ctx context.Context, _ queue.Item) ([]queue.Request, error) {
+		arrived.Done()
+		select {
+		case <-allInFlight:
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	b := &backend{batches: [][]queue.Item{{item(1, "stack.apply"), item(2, "stack.apply"), item(3, "stack.apply")}}}
+	controller := newController(t, b, nil, queue.Options{Workers: workers}, handlerFor("stack.apply", waitForTheOthers))
+	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+	defer cancel()
+
+	_, err := controller.DispatchOnce(ctx)
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{1, 2, 3}, b.completedIDs())
+	assert.Empty(t, b.reschedules)
+}
+
+func TestDispatchOnceReturnsAFailedClaimsError(t *testing.T) {
+	claimErr := errors.New("database unavailable")
+	b := &backend{claimErr: claimErr}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", succeed))
+
+	handled, err := controller.DispatchOnce(context.Background())
+
+	assert.ErrorIs(t, err, claimErr)
+	assert.Zero(t, handled)
+}
+
+func TestDispatchOnceWithNothingToClaimHandlesNothing(t *testing.T) {
+	b := &backend{}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", succeed))
+
+	handled, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Zero(t, handled)
+}
+
+func TestClaimLeasesForTheDefaultThirtySecondsAndOneBatchPerWorker(t *testing.T) {
+	// BatchSize defaults to Workers so no claimed row waits out a lease it
+	// never used.
+	b := &backend{}
+	controller := newController(t, b, nil, queue.Options{Workers: 3}, handlerFor("stack.apply", succeed))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, []claim{{Lease: 30 * time.Second, Limit: 3}}, b.claims)
+}
+
+func TestClaimIsRestrictedToTheConfiguredKinds(t *testing.T) {
+	// A hot kind can be sharded onto its own controller only if each
+	// controller claims just its own kinds.
+	b := &backend{}
+	options := queue.Options{Lease: time.Minute, BatchSize: 8, Workers: 2, Kinds: []queue.Kind{"stack.apply"}}
+	controller := newController(t, b, nil, options, handlerFor("stack.apply", succeed))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, []claim{{Lease: time.Minute, Limit: 8, Kinds: []queue.Kind{"stack.apply"}}}, b.claims)
+}
+
+func TestFailedDeliveryIsRescheduledWithItsError(t *testing.T) {
+	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", failWith(errors.New("target unavailable"))))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err, "a per-item failure must not surface as a dispatch error")
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, int64(7), b.reschedules[0].ID)
+	assert.Equal(t, "target unavailable", b.reschedules[0].LastErr)
+	assert.Empty(t, b.completions)
+}
+
+func TestPanickingHandlerIsRescheduledInsteadOfCrashingTheProcess(t *testing.T) {
+	// A handler is another package's code; its panic must cost one retry,
+	// not the worker process.
+	panics := func(context.Context, queue.Item) ([]queue.Request, error) { panic("nil map write") }
+	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", panics))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, "handler panicked: nil map write", b.reschedules[0].LastErr)
+	assert.Empty(t, b.completions)
+}
+
+func TestItemOfAnUnregisteredKindIsRescheduledNotDropped(t *testing.T) {
+	// During a rolling deploy a producer can enqueue a kind this worker does
+	// not know yet; completing or dropping the row would lose that work.
+	b := &backend{batches: [][]queue.Item{{item(7, "stack.import")}}}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", succeed))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, int64(7), b.reschedules[0].ID)
+	assert.Equal(t, "no handler registered for kind stack.import", b.reschedules[0].LastErr)
+	assert.Empty(t, b.completions)
+}
+
+func TestSupersededItemIsRescheduledToRunAgainImmediately(t *testing.T) {
+	// Complete reporting false means a newer intent coalesced onto the row in
+	// flight, so it runs again at once, with no delay and no error recorded.
+	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}, superseded: true}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", succeed))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, []rescheduling{{ID: 7, Delay: 0, LastErr: ""}}, b.reschedules)
+}
+
+func TestFailedCompleteLeavesTheRowToItsLease(t *testing.T) {
+	// The store could not settle the row, so the worker cannot know its
+	// state; the lease expiring is what makes it claimable again.
+	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}, completeErr: errors.New("connection reset")}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", succeed))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Empty(t, b.reschedules)
+}
+
+func TestFollowUpWorkIsEnqueuedAndTheItemCompleted(t *testing.T) {
+	next := queue.Request{Kind: "stack.notify", Payload: json.RawMessage(`{"name":"network"}`)}
+	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}}
+	e := &enqueuer{}
+	controller := newController(t, b, e, queue.Options{}, handlerFor("stack.apply", followUp(next)))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, []queue.Request{next}, e.requests)
+	assert.Equal(t, []int64{7}, b.completedIDs())
+}
+
+func TestFollowUpWorkThatCannotBeEnqueuedRetriesTheItem(t *testing.T) {
+	// Completing the item without its follow-up would lose the chain; the
+	// item is retried so the follow-up is enqueued again.
+	next := queue.Request{Kind: "stack.notify", Payload: json.RawMessage(`{"name":"network"}`)}
+	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}}
+	e := &enqueuer{err: errors.New("enqueue failed")}
+	controller := newController(t, b, e, queue.Options{}, handlerFor("stack.apply", followUp(next)))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, "enqueue failed", b.reschedules[0].LastErr)
+	assert.Empty(t, b.completions)
+}
+
+func TestFollowUpWorkWithoutAnEnqueuerRetriesTheItem(t *testing.T) {
+	next := queue.Request{Kind: "stack.notify", Payload: json.RawMessage(`{"name":"network"}`)}
+	b := &backend{batches: [][]queue.Item{{item(7, "stack.apply")}}}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", followUp(next)))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, "no enqueuer configured for follow-up work", b.reschedules[0].LastErr)
+	assert.Empty(t, b.completions)
+}
+
+// The backoff tests below assert ranges, not points: the controller adds a
+// random jitter of up to a quarter of the delay, and these ranges hold for
+// every value it can draw. Where the delay is capped the result is exact.
+
+func TestFirstRetryWaitsTheBaseBackoffPlusUpToAQuarter(t *testing.T) {
+	// Attempt 1: 100ms × 2^0 = 100ms, plus jitter in [0, 25ms].
+	failing := item(7, "stack.apply")
+	failing.Attempts = 1
+	b := &backend{batches: [][]queue.Item{{failing}}}
+	controller := newController(t, b, nil, queue.Options{BaseBackoff: 100 * time.Millisecond, MaxBackoff: time.Hour},
+		handlerFor("stack.apply", failWith(errors.New("target unavailable"))))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.GreaterOrEqual(t, b.reschedules[0].Delay, 100*time.Millisecond)
+	assert.LessOrEqual(t, b.reschedules[0].Delay, 125*time.Millisecond)
+}
+
+func TestBackoffDoublesWithEachAttempt(t *testing.T) {
+	// Attempt 4: 100ms × 2^3 = 800ms, plus jitter in [0, 200ms].
+	failing := item(7, "stack.apply")
+	failing.Attempts = 4
+	b := &backend{batches: [][]queue.Item{{failing}}}
+	controller := newController(t, b, nil, queue.Options{BaseBackoff: 100 * time.Millisecond, MaxBackoff: time.Hour},
+		handlerFor("stack.apply", failWith(errors.New("target unavailable"))))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.GreaterOrEqual(t, b.reschedules[0].Delay, 800*time.Millisecond)
+	assert.LessOrEqual(t, b.reschedules[0].Delay, time.Second)
+}
+
+func TestItemWithNoRecordedAttemptBacksOffLikeAFirstAttempt(t *testing.T) {
+	// Attempts 0 is treated as 1: 100ms, plus jitter in [0, 25ms], never half
+	// the base.
+	failing := item(7, "stack.apply")
+	failing.Attempts = 0
+	b := &backend{batches: [][]queue.Item{{failing}}}
+	controller := newController(t, b, nil, queue.Options{BaseBackoff: 100 * time.Millisecond, MaxBackoff: time.Hour},
+		handlerFor("stack.apply", failWith(errors.New("target unavailable"))))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.GreaterOrEqual(t, b.reschedules[0].Delay, 100*time.Millisecond)
+	assert.LessOrEqual(t, b.reschedules[0].Delay, 125*time.Millisecond)
+}
+
+func TestBackoffNeverExceedsMaxBackoff(t *testing.T) {
+	// Attempt 40: 1s × 2^32 (the exponent is capped at 32) is far past the
+	// 10s cap, so the delay is the cap exactly, jitter included.
+	failing := item(7, "stack.apply")
+	failing.Attempts = 40
+	b := &backend{batches: [][]queue.Item{{failing}}}
+	controller := newController(t, b, nil, queue.Options{MaxBackoff: 10 * time.Second},
+		handlerFor("stack.apply", failWith(errors.New("target unavailable"))))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, 10*time.Second, b.reschedules[0].Delay)
+}
+
+func TestHandlerTimingsOverrideTheBackoffCap(t *testing.T) {
+	failing := item(7, "stack.apply")
+	failing.Attempts = 40
+	b := &backend{batches: [][]queue.Item{{failing}}}
+	timed := timedHandler{handler: handlerFor("stack.apply", failWith(errors.New("target unavailable"))), maxBackoff: 3 * time.Second}
+	controller := newController(t, b, nil, queue.Options{MaxBackoff: time.Hour}, timed)
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, 3*time.Second, b.reschedules[0].Delay)
+}
+
+func TestHandlerTimingsOfZeroKeepTheControllersCap(t *testing.T) {
+	failing := item(7, "stack.apply")
+	failing.Attempts = 40
+	b := &backend{batches: [][]queue.Item{{failing}}}
+	timed := timedHandler{handler: handlerFor("stack.apply", failWith(errors.New("target unavailable"))), maxBackoff: 0}
+	controller := newController(t, b, nil, queue.Options{MaxBackoff: 10 * time.Second}, timed)
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, b.reschedules, 1)
+	assert.Equal(t, 10*time.Second, b.reschedules[0].Delay)
+}
+
+// The item timeout tests check the invariant on Options:
+// ItemTimeout × ceil(BatchSize / Workers) < Lease, with a sixth of the lease
+// held back for dispatch, settling and clock skew.
+
+func TestDefaultItemTimeoutLeavesASixthOfTheLeaseSpare(t *testing.T) {
+	// Defaults: 30s lease, 4 workers, batch of 4, so one round:
+	// (30s - 30s/6) / 1 = 25s.
+	lowest, highest := itemTimeout(t, queue.Options{})
+
+	assert.LessOrEqual(t, lowest, 25*time.Second)
+	assert.GreaterOrEqual(t, highest, 25*time.Second)
+}
+
+func TestItemTimeoutWithinTheLeaseIsKept(t *testing.T) {
+	lowest, highest := itemTimeout(t, queue.Options{ItemTimeout: 3 * time.Second})
+
+	assert.LessOrEqual(t, lowest, 3*time.Second)
+	assert.GreaterOrEqual(t, highest, 3*time.Second)
+}
+
+func TestItemTimeoutThatWouldOutliveTheLeaseIsClamped(t *testing.T) {
+	// 60s lease, batch of 8 on 2 workers is 4 rounds:
+	// (60s - 10s) / 4 = 12.5s, so 12.5s × 4 = 50s stays inside the lease.
+	lowest, highest := itemTimeout(t, queue.Options{Lease: time.Minute, BatchSize: 8, Workers: 2, ItemTimeout: time.Hour})
+
+	assert.LessOrEqual(t, lowest, 12500*time.Millisecond)
+	assert.GreaterOrEqual(t, highest, 12500*time.Millisecond)
+}
+
+func TestItemTimeoutCountsAPartialLastRoundAsARound(t *testing.T) {
+	// A batch of 5 on 2 workers takes 3 rounds, not 2:
+	// (60s - 10s) / 3 = 16.666666666s (integer nanoseconds).
+	lowest, highest := itemTimeout(t, queue.Options{Lease: time.Minute, BatchSize: 5, Workers: 2, ItemTimeout: time.Hour})
+
+	assert.LessOrEqual(t, lowest, 16666666666*time.Nanosecond)
+	assert.GreaterOrEqual(t, highest, 16666666666*time.Nanosecond)
+}
+
+func TestRunDrainsABacklogWithoutWaitingForThePollInterval(t *testing.T) {
+	// With an hour-long poll interval, Run only gets through three batches in
+	// time if it claims again straight after each non-empty one. The backend
+	// stops the loop once the backlog is empty.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := &backend{
+		batches: [][]queue.Item{{item(1, "stack.apply")}, {item(2, "stack.apply")}, {item(3, "stack.apply")}},
+		drained: cancel,
+	}
+	controller := newController(t, b, nil, queue.Options{PollInterval: time.Hour}, handlerFor("stack.apply", succeed))
+	stopped := make(chan struct{})
+
+	go func() {
+		controller.Run(ctx)
+		close(stopped)
+	}()
+
+	require.Eventually(t, func() bool {
+		select {
+		case <-stopped:
+			return true
+		default:
+			return false
+		}
+	}, waitFor, time.Millisecond)
+	assert.Equal(t, []int64{1, 2, 3}, b.completedIDs())
+}
+
+func TestRunReturnsWhenItsContextIsCancelledWhileIdle(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := &backend{}
+	controller := newController(t, b, nil, queue.Options{PollInterval: time.Hour}, handlerFor("stack.apply", succeed))
+	stopped := make(chan struct{})
+	go func() {
+		controller.Run(ctx)
+		close(stopped)
+	}()
+	require.Eventually(t, func() bool { return b.claimCount() > 0 }, waitFor, time.Millisecond)
+
+	cancel()
+
+	require.Eventually(t, func() bool {
+		select {
+		case <-stopped:
+			return true
+		default:
+			return false
+		}
+	}, waitFor, time.Millisecond)
+}
