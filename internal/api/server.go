@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -1030,21 +1031,81 @@ func writeRunQueued(response http.ResponseWriter, request *http.Request, run dom
 	writeJSON(response, http.StatusAccepted, newTemplateRunResponse(run))
 }
 
-// stackTemplateConfigJSON encodes a request's config for the app. A config the
-// request left out stays nil: an install reads that as {}, while an edit or a
-// revision change decides for itself what a missing config means.
-func stackTemplateConfigJSON(response http.ResponseWriter, config map[string]any) (json.RawMessage, bool) {
-	if config == nil {
+// stackTemplateConfigJSON prepares a request's config for the app. It decodes
+// the config with UseNumber and encodes it again: decoding cleans what
+// Postgres would refuse (invalid UTF-8 and lone surrogates become U+FFFD; a
+// key written twice keeps its last value), and json.Number keeps each number
+// as written, where float64 rounded any past 2^53 before tofu saw it (#694).
+// A config the request left out, or sent as null, stays nil: an install reads
+// that as {}, while an edit or a revision change decides for itself what a
+// missing config means. One that isn't an object, or holds a number out of
+// bounds, is a body the schema refuses.
+func stackTemplateConfigJSON(response http.ResponseWriter, config json.RawMessage) (json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(config)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return nil, true
 	}
-	// config was decoded from JSON into a map, so encoding it again can't
-	// fail on anything the caller sent: a failure is the server's.
-	configJSON, err := json.Marshal(config)
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil || !configNumbersInBounds(object) {
+		writeMalformedBody(response, schemaMismatch)
+		return nil, false
+	}
+	// Encoding what was just decoded can't fail on anything the caller sent:
+	// a failure is the server's.
+	configJSON, err := json.Marshal(object)
 	if err != nil {
 		writeAppError(response, fmt.Errorf("encode stack template config: %w", err))
 		return nil, false
 	}
 	return configJSON, true
+}
+
+// maxConfigNumberLength bounds a config number's text. Checking a value
+// against its variable's type and comparing configs at the apply gate both
+// cost time that grows with a number's digits, and tofu keeps only about 154
+// of them; 1000 characters is far past any real value.
+const maxConfigNumberLength = 1000
+
+// configNumbersInBounds reports whether every number in a decoded config is
+// at most maxConfigNumberLength characters and within float64's range, too
+// large and too small alike. Past it the config was refused (too large) or
+// stored as 0 (too small) when it decoded to float64. A number kept exactly
+// past that range is a hazard: Postgres stores 1e-16383 compactly but writes
+// it out as 16,385 characters, so a list of them runs every read of the stack
+// out of memory, and its numeric overflows not far beyond.
+func configNumbersInBounds(value any) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		for _, item := range value {
+			if !configNumbersInBounds(item) {
+				return false
+			}
+		}
+	case []any:
+		for _, item := range value {
+			if !configNumbersInBounds(item) {
+				return false
+			}
+		}
+	case json.Number:
+		if len(value) > maxConfigNumberLength {
+			return false
+		}
+		// ParseFloat fails only past the largest float64; past the smallest
+		// it rounds to 0, which is only right for a zero.
+		number, err := strconv.ParseFloat(string(value), 64)
+		return err == nil && (number != 0 || isZeroLiteral(value))
+	}
+	return true
+}
+
+// isZeroLiteral reports whether a JSON number is written as zero: no digit of
+// its mantissa is anything but 0, whatever its sign and exponent.
+func isZeroLiteral(number json.Number) bool {
+	mantissa, _, _ := strings.Cut(strings.ToLower(string(number)), "e")
+	return strings.Trim(mantissa, "-0.") == ""
 }
 
 type registerTemplateRequest struct {
@@ -1061,18 +1122,18 @@ type createStackRequest struct {
 }
 
 type addTemplateToStackRequest struct {
-	TemplateRevisionID string         `json:"template_revision_id"`
-	Key                string         `json:"key"`
-	Config             map[string]any `json:"config"`
+	TemplateRevisionID string          `json:"template_revision_id"`
+	Key                string          `json:"key"`
+	Config             json.RawMessage `json:"config"`
 }
 
 type updateStackTemplateConfigRequest struct {
-	Config map[string]any `json:"config"`
+	Config json.RawMessage `json:"config"`
 }
 
 type changeStackTemplateRevisionRequest struct {
-	TargetTemplateRevisionID string         `json:"target_template_revision_id"`
-	Config                   map[string]any `json:"config"`
+	TargetTemplateRevisionID string          `json:"target_template_revision_id"`
+	Config                   json.RawMessage `json:"config"`
 }
 
 type startTemplateRunRequest struct {
@@ -1201,14 +1262,14 @@ type stackTemplateResponse struct {
 	LastAppliedTemplateRevisionID string `json:"last_applied_template_revision_id"`
 	// SourceRef is the desired revision's ref, resolved per request. It is a
 	// label, not stack template state — an installed template does not own a ref.
-	SourceRef        string         `json:"source_ref"`
-	WorkspaceName    string         `json:"workspace_name"`
-	DisplayName      string         `json:"display_name"`
-	Config           map[string]any `json:"config"`
-	LastAppliedRunID string         `json:"last_applied_run_id"`
-	LastAppliedAt    string         `json:"last_applied_at,omitempty"`
-	PendingPlanRunID string         `json:"pending_plan_run_id"`
-	PendingPlanAt    string         `json:"pending_plan_at,omitempty"`
+	SourceRef        string          `json:"source_ref"`
+	WorkspaceName    string          `json:"workspace_name"`
+	DisplayName      string          `json:"display_name"`
+	Config           json.RawMessage `json:"config"`
+	LastAppliedRunID string          `json:"last_applied_run_id"`
+	LastAppliedAt    string          `json:"last_applied_at,omitempty"`
+	PendingPlanRunID string          `json:"pending_plan_run_id"`
+	PendingPlanAt    string          `json:"pending_plan_at,omitempty"`
 	// PlanState and LiveState are the two derived comparisons. The snapshot
 	// configs they are derived from are deliberately not returned: the client
 	// re-deriving the comparison is the mistake this replaced.
@@ -1261,13 +1322,13 @@ func newStackResponse(stack domain.Stack, capabilities app.StackCapabilities) st
 // from the desired revision and are not stack template state.
 func newStackTemplateResponse(view app.StackTemplateView) stackTemplateResponse {
 	stackTemplate := view.StackTemplate
-	var config map[string]any
-	configJSON := stackTemplate.DesiredConfig()
-	if len(configJSON) > 0 {
-		_ = json.Unmarshal(configJSON, &config)
-	}
-	if config == nil {
-		config = map[string]any{}
+	// The stored config goes out as stored, so its numbers keep every digit
+	// (#694). A stored config is a validated object; anything else would be
+	// a corrupt row, answered as no config, as it was when config decoded
+	// into a map.
+	config := stackTemplate.DesiredConfig()
+	if trimmed := bytes.TrimSpace(config); len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		config = json.RawMessage(`{}`)
 	}
 
 	response := stackTemplateResponse{
