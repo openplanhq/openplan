@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/queue"
@@ -24,45 +25,45 @@ const operator = "olly"
 func TestUpdateStackTemplateConfig_RefusedWhileAPlanWaitsForApproval(t *testing.T) {
 	// The apply gate is only the backstop; this is the rule that keeps a
 	// waiting plan describing desired state.
-	w := newWorld(t)
-	w.givenPlanWaitingApproval()
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.UpdateStackTemplateConfig(as(operator), app.UpdateStackTemplateConfigCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID, ConfigJSON: json.RawMessage(`{"size":"l"}`),
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"size":"l"}`),
 	})
 
 	var inFlight *app.RunInFlightError
 	require.ErrorAs(t, err, &inFlight)
-	assert.Equal(t, app.RunInFlightError{RunNumber: runNumber, Status: domain.TemplateRunWaitingApproval}, *inFlight)
-	assert.JSONEq(t, `{"size":"m"}`, string(w.store.StackTemplates[stackTemplateID].DesiredConfigJSON))
+	assert.Equal(t, app.RunInFlightError{RunNumber: apptest.RunNumber, Status: domain.TemplateRunWaitingApproval}, *inFlight)
+	assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
 }
 
 func TestChangeStackTemplateRevision_RefusedWhileAPlanWaitsForApproval(t *testing.T) {
-	w := newWorld(t)
-	w.givenPlanWaitingApproval()
-	w.givenRevision("rev-3", sizeVariable)
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GivenRevision("rev-3", apptest.SizeVariable)
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.ChangeStackTemplateRevision(as(operator), app.ChangeStackTemplateRevisionCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID, TargetTemplateRevisionID: "rev-3",
+	_, err := w.Service.ChangeStackTemplateRevision(apptest.As(operator), app.ChangeStackTemplateRevisionCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: "rev-3",
 	})
 
 	require.ErrorIs(t, err, app.ErrTemplateRunInFlight)
-	assert.Equal(t, revisionID, w.store.StackTemplates[stackTemplateID].DesiredTemplateRevisionID)
+	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
 }
 
 func TestUpdateStackTemplateConfig_StoresAValidConfigAsDesired(t *testing.T) {
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.UpdateStackTemplateConfig(as(operator), app.UpdateStackTemplateConfigCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID, ConfigJSON: json.RawMessage(`{"size":"l"}`),
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"size":"l"}`),
 	})
 
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"size":"l"}`, string(w.store.StackTemplates[stackTemplateID].DesiredConfigJSON))
+	assert.JSONEq(t, `{"size":"l"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
 }
 
 // fieldProblem is a FieldError reduced to where it is and what it is.
@@ -82,18 +83,18 @@ func fieldProblems(err error) []fieldProblem {
 func TestUpdateStackTemplateConfig_ReportsEveryBadVariableUnderItsOwnField(t *testing.T) {
 	// One answer marks every field: each sent value's problem in name order,
 	// then missing required variables in declared order.
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.givenRevision(revisionID,
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision(apptest.RevisionID,
 		domain.TemplateVariable{Name: "region", TypeExpression: "string", Required: true},
 		domain.TemplateVariable{Name: "size", TypeExpression: "string"},
 		domain.TemplateVariable{Name: "password", TypeExpression: "string", Sensitive: true},
 		domain.TemplateVariable{Name: "count", TypeExpression: "number"},
 	)
-	w.grantStack(operator, authorization.RelationOperator)
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.UpdateStackTemplateConfig(as(operator), app.UpdateStackTemplateConfigCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID,
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID,
 		ConfigJSON: json.RawMessage(`{"zzz":1,"password":"hunter2","count":"many","size":null}`),
 	})
 
@@ -105,33 +106,33 @@ func TestUpdateStackTemplateConfig_ReportsEveryBadVariableUnderItsOwnField(t *te
 		{Path: []string{"config", "zzz"}, Issue: app.IssueUnknown},
 		{Path: []string{"config", "region"}, Issue: app.IssueRequired},
 	}, fieldProblems(err))
-	assert.JSONEq(t, `{"size":"m"}`, string(w.store.StackTemplates[stackTemplateID].DesiredConfigJSON))
+	assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
 }
 
 func TestUpdateStackTemplateConfig_SensitiveValueIsNeverStored(t *testing.T) {
 	// Config is stored in the clear and shown to every viewer of the stack.
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.givenRevision(revisionID, domain.TemplateVariable{Name: "password", TypeExpression: "string", Sensitive: true})
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision(apptest.RevisionID, domain.TemplateVariable{Name: "password", TypeExpression: "string", Sensitive: true})
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.UpdateStackTemplateConfig(as(operator), app.UpdateStackTemplateConfigCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID, ConfigJSON: json.RawMessage(`{"password":"hunter2"}`),
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"password":"hunter2"}`),
 	})
 
 	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
-	assert.NotContains(t, string(w.store.StackTemplates[stackTemplateID].DesiredConfigJSON), "hunter2")
+	assert.NotContains(t, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON), "hunter2")
 }
 
 func TestUpdateStackTemplateConfig_WrongValueDeepInsideIsNamedByItsPath(t *testing.T) {
 	// The second subnet is the bad one, so the message points at index 1.
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.givenRevision(revisionID, domain.TemplateVariable{Name: "subnets", TypeExpression: "list(number)"})
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision(apptest.RevisionID, domain.TemplateVariable{Name: "subnets", TypeExpression: "list(number)"})
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.UpdateStackTemplateConfig(as(operator), app.UpdateStackTemplateConfigCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID, ConfigJSON: json.RawMessage(`{"subnets":[1,"a"]}`),
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"subnets":[1,"a"]}`),
 	})
 
 	problems := app.FieldErrors(err)
@@ -142,13 +143,13 @@ func TestUpdateStackTemplateConfig_WrongValueDeepInsideIsNamedByItsPath(t *testi
 func TestUpdateStackTemplateConfig_ValueTerraformWouldConvertIsAccepted(t *testing.T) {
 	// Terraform reads "3" as a number in a .tfvars.json, so refusing it
 	// would refuse a value tofu runs with.
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.givenRevision(revisionID, domain.TemplateVariable{Name: "count", TypeExpression: "number"})
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision(apptest.RevisionID, domain.TemplateVariable{Name: "count", TypeExpression: "number"})
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.UpdateStackTemplateConfig(as(operator), app.UpdateStackTemplateConfigCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID, ConfigJSON: json.RawMessage(`{"count":"3"}`),
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"count":"3"}`),
 	})
 
 	require.NoError(t, err)
@@ -157,51 +158,51 @@ func TestUpdateStackTemplateConfig_ValueTerraformWouldConvertIsAccepted(t *testi
 func TestChangeStackTemplateRevision_CarriesOnlyValuesTheTargetStillTakesInTheClear(t *testing.T) {
 	// rev-3 keeps size, drops gone, and makes token sensitive: token's old
 	// plaintext must not survive into a config everyone can read.
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	stackTemplate := w.store.StackTemplates[stackTemplateID]
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	stackTemplate := w.Store.StackTemplates[apptest.StackTemplateID]
 	stackTemplate.DesiredConfigJSON = json.RawMessage(`{"size":"m","token":"abc","gone":"x"}`)
-	w.store.StackTemplates[stackTemplateID] = stackTemplate
-	w.givenRevision("rev-3", sizeVariable, domain.TemplateVariable{Name: "token", TypeExpression: "string", Sensitive: true})
-	w.grantStack(operator, authorization.RelationOperator)
+	w.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
+	w.GivenRevision("rev-3", apptest.SizeVariable, domain.TemplateVariable{Name: "token", TypeExpression: "string", Sensitive: true})
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.ChangeStackTemplateRevision(as(operator), app.ChangeStackTemplateRevisionCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID, TargetTemplateRevisionID: "rev-3",
+	_, err := w.Service.ChangeStackTemplateRevision(apptest.As(operator), app.ChangeStackTemplateRevisionCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: "rev-3",
 	})
 
 	require.NoError(t, err)
-	changed := w.store.StackTemplates[stackTemplateID]
+	changed := w.Store.StackTemplates[apptest.StackTemplateID]
 	assert.Equal(t, domain.TemplateRevisionID("rev-3"), changed.DesiredTemplateRevisionID)
 	assert.JSONEq(t, `{"size":"m"}`, string(changed.DesiredConfigJSON))
 }
 
 func TestChangeStackTemplateRevision_RevisionOfAnotherTemplateIsRefused(t *testing.T) {
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.givenRevision("rev-other", sizeVariable)
-	other := w.store.revisions["rev-other"]
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision("rev-other", apptest.SizeVariable)
+	other := w.Store.Revisions["rev-other"]
 	other.TemplateID = "tpl-other"
-	w.store.revisions["rev-other"] = other
-	w.grantStack(operator, authorization.RelationOperator)
+	w.Store.Revisions["rev-other"] = other
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.ChangeStackTemplateRevision(as(operator), app.ChangeStackTemplateRevisionCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID, TargetTemplateRevisionID: "rev-other",
+	_, err := w.Service.ChangeStackTemplateRevision(apptest.As(operator), app.ChangeStackTemplateRevisionCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: "rev-other",
 	})
 
 	require.ErrorIs(t, err, app.ErrStackTemplateRevisionNotChangeable)
-	assert.Equal(t, revisionID, w.store.StackTemplates[stackTemplateID].DesiredTemplateRevisionID)
+	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
 }
 
 func TestStartTemplateRun_RunSnapshotsDesiredState(t *testing.T) {
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	started, err := w.service.StartTemplateRun(as(operator), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationPlan})
+	started, err := w.Service.StartTemplateRun(apptest.As(operator), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
 
 	require.NoError(t, err)
-	stored := w.store.Runs[started.ID]
-	assert.Equal(t, revisionID, stored.TemplateRevisionID)
+	stored := w.Store.Runs[started.ID]
+	assert.Equal(t, apptest.RevisionID, stored.TemplateRevisionID)
 	assert.JSONEq(t, `{"size":"m"}`, string(stored.ConfigJSON))
 	assert.Equal(t, "abc123", stored.ResolvedCommitSHA)
 	assert.Equal(t, domain.TemplateRunQueued, stored.Status)
@@ -209,43 +210,43 @@ func TestStartTemplateRun_RunSnapshotsDesiredState(t *testing.T) {
 }
 
 func TestStartTemplateRun_QueuesThePlanOfTheNewRun(t *testing.T) {
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	started, err := w.service.StartTemplateRun(as(operator), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationPlan})
+	started, err := w.Service.StartTemplateRun(apptest.As(operator), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
 
 	require.NoError(t, err)
-	require.Len(t, w.store.Enqueued, 1)
-	assert.Equal(t, app.KindStartTemplatePlan, w.store.Enqueued[0].Kind)
-	assert.Equal(t, started.ID, decodeRunID(t, w.store.Enqueued[0]))
+	require.Len(t, w.Store.Enqueued, 1)
+	assert.Equal(t, app.KindStartTemplatePlan, w.Store.Enqueued[0].Kind)
+	assert.Equal(t, started.ID, decodeRunID(t, w.Store.Enqueued[0]))
 }
 
 func TestStartTemplateRun_AutoApprovedApplyQueuesTheApplyWithNoPlan(t *testing.T) {
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.grantStack(approver, authorization.RelationApprover)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(approver, authorization.RelationApprover)
 
-	started, err := w.service.StartTemplateRun(as(approver), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationApply, AutoApprove: true})
+	started, err := w.Service.StartTemplateRun(apptest.As(approver), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationApply, AutoApprove: true})
 
 	require.NoError(t, err)
-	require.Len(t, w.store.Enqueued, 1)
-	assert.Equal(t, app.KindStartTemplateApply, w.store.Enqueued[0].Kind)
-	assert.Equal(t, started.ID, decodeRunID(t, w.store.Enqueued[0]))
+	require.Len(t, w.Store.Enqueued, 1)
+	assert.Equal(t, app.KindStartTemplateApply, w.Store.Enqueued[0].Kind)
+	assert.Equal(t, started.ID, decodeRunID(t, w.Store.Enqueued[0]))
 }
 
 func TestStartTemplateRun_AutoApprovedApplyIsAuditedAsAnApproval(t *testing.T) {
 	// The approval is given at start, so its record is written at start.
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.grantStack(approver, authorization.RelationApprover)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(approver, authorization.RelationApprover)
 
-	_, err := w.service.StartTemplateRun(as(approver), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationApply, AutoApprove: true})
+	_, err := w.Service.StartTemplateRun(apptest.As(approver), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationApply, AutoApprove: true})
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.SecurityAuditEvent{{
-		ActorSubject: approver, Action: domain.AuditActionApprovalGranted, TenantID: tenant, Outcome: domain.AuditOutcomeSuccess,
-	}}, w.store.Audit)
+		ActorSubject: approver, Action: domain.AuditActionApprovalGranted, TenantID: apptest.Tenant, Outcome: domain.AuditOutcomeSuccess,
+	}}, w.Store.Audit)
 }
 
 // Only an apply can be auto-approved. Without that rule an auto-approved
@@ -256,11 +257,11 @@ var notAutoApprovable = []domain.OperationType{domain.OperationDestroy, domain.O
 func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyIsRefused(t *testing.T) {
 	for _, operation := range notAutoApprovable {
 		t.Run(string(operation), func(t *testing.T) {
-			w := newWorld(t)
-			w.givenIdleStackTemplate()
-			w.grantStack(approver, authorization.RelationApprover)
+			w := apptest.NewWorld(t)
+			w.GivenIdleStackTemplate()
+			w.GrantStack(approver, authorization.RelationApprover)
 
-			_, err := w.service.StartTemplateRun(as(approver), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: operation, AutoApprove: true})
+			_, err := w.Service.StartTemplateRun(apptest.As(approver), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: operation, AutoApprove: true})
 
 			require.ErrorIs(t, err, app.ErrInvalidCommand)
 			assert.Equal(t, []fieldProblem{{Path: []string{"auto_approve"}, Issue: app.IssueApplyOnly}}, fieldProblems(err))
@@ -271,62 +272,62 @@ func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyIsRefused(t *testing.T)
 func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyQueuesNothing(t *testing.T) {
 	for _, operation := range notAutoApprovable {
 		t.Run(string(operation), func(t *testing.T) {
-			w := newWorld(t)
-			w.givenIdleStackTemplate()
-			w.grantStack(approver, authorization.RelationApprover)
+			w := apptest.NewWorld(t)
+			w.GivenIdleStackTemplate()
+			w.GrantStack(approver, authorization.RelationApprover)
 
-			_, err := w.service.StartTemplateRun(as(approver), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: operation, AutoApprove: true})
+			_, err := w.Service.StartTemplateRun(apptest.As(approver), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: operation, AutoApprove: true})
 
 			require.Error(t, err)
-			assert.Empty(t, w.store.Runs)
-			assert.Empty(t, w.store.Enqueued)
+			assert.Empty(t, w.Store.Runs)
+			assert.Empty(t, w.Store.Enqueued)
 		})
 	}
 }
 
 func TestChangeStackTemplateRevision_RevisionThatIsNotActiveIsRefused(t *testing.T) {
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	w.givenRevision("rev-3", sizeVariable)
-	w.givenRevisionStatus("rev-3", domain.TemplateRevisionInvalid)
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision("rev-3", apptest.SizeVariable)
+	w.GivenRevisionStatus("rev-3", domain.TemplateRevisionInvalid)
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.ChangeStackTemplateRevision(as(operator), app.ChangeStackTemplateRevisionCommand{
-		TenantID: tenant, StackTemplateID: stackTemplateID, TargetTemplateRevisionID: "rev-3",
+	_, err := w.Service.ChangeStackTemplateRevision(apptest.As(operator), app.ChangeStackTemplateRevisionCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: "rev-3",
 	})
 
 	require.ErrorIs(t, err, app.ErrRevisionNotInstallable)
-	assert.Equal(t, revisionID, w.store.StackTemplates[stackTemplateID].DesiredTemplateRevisionID)
+	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
 }
 
 func TestAddTemplateToStack_RevisionThatIsNotActiveIsRefused(t *testing.T) {
-	w := newWorld(t)
-	w.givenStack()
-	w.givenRevision(revisionID, sizeVariable)
-	w.givenRevisionStatus(revisionID, domain.TemplateRevisionValidating)
-	w.grantStack(operator, authorization.RelationOperator)
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.GivenRevision(apptest.RevisionID, apptest.SizeVariable)
+	w.GivenRevisionStatus(apptest.RevisionID, domain.TemplateRevisionValidating)
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.AddTemplateToStack(as(operator), app.AddTemplateToStackCommand{
-		TenantID: tenant, StackID: stackID, TemplateRevisionID: revisionID, ConfigJSON: json.RawMessage(`{"size":"m"}`),
+	_, err := w.Service.AddTemplateToStack(apptest.As(operator), app.AddTemplateToStackCommand{
+		TenantID: apptest.Tenant, StackID: apptest.StackID, TemplateRevisionID: apptest.RevisionID, ConfigJSON: json.RawMessage(`{"size":"m"}`),
 	})
 
 	require.ErrorIs(t, err, app.ErrRevisionNotInstallable)
-	assert.Empty(t, w.store.StackTemplates)
+	assert.Empty(t, w.Store.StackTemplates)
 }
 
 func TestStartTemplateRun_TemplateThatIsNotActiveIsNotRunnable(t *testing.T) {
-	w := newWorld(t)
-	w.givenIdleStackTemplate()
-	stackTemplate := w.store.StackTemplates[stackTemplateID]
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	stackTemplate := w.Store.StackTemplates[apptest.StackTemplateID]
 	stackTemplate.Lifecycle = domain.StackTemplateDestroyed
-	w.store.StackTemplates[stackTemplateID] = stackTemplate
-	w.grantStack(operator, authorization.RelationOperator)
+	w.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
+	w.GrantStack(operator, authorization.RelationOperator)
 
-	_, err := w.service.StartTemplateRun(as(operator), app.StartTemplateRunCommand{TenantID: tenant, StackTemplateID: stackTemplateID, Operation: domain.OperationPlan})
+	_, err := w.Service.StartTemplateRun(apptest.As(operator), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
 
 	require.ErrorIs(t, err, app.ErrStackTemplateNotRunnable)
-	assert.Empty(t, w.store.Runs)
-	assert.Empty(t, w.store.Enqueued)
+	assert.Empty(t, w.Store.Runs)
+	assert.Empty(t, w.Store.Enqueued)
 }
 
 func decodeRunID(t *testing.T, request queue.Request) domain.TemplateRunID {

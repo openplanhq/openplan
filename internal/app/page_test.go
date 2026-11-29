@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/domain"
 )
 
@@ -21,7 +22,7 @@ func templatesCreatedAt(minutes ...int) []domain.Template {
 	for _, minute := range minutes {
 		templates = append(templates, domain.Template{
 			ID:        domain.TemplateID(fmt.Sprintf("tpl-%d", minute)),
-			CreatedAt: now.Add(-time.Duration(minute) * time.Minute),
+			CreatedAt: apptest.Now.Add(-time.Duration(minute) * time.Minute),
 		})
 	}
 	return templates
@@ -68,7 +69,7 @@ func TestDecodeCursor_EmptyCursorIsTheFirstPage(t *testing.T) {
 }
 
 func TestDecodeCursor_CursorOfAnotherListIsRefused(t *testing.T) {
-	stacksCursor := app.EncodeCursor("stacks", app.TemplateCursor{CreatedAt: now, ID: "tpl-1"})
+	stacksCursor := app.EncodeCursor("stacks", app.TemplateCursor{CreatedAt: apptest.Now, ID: "tpl-1"})
 
 	_, err := app.DecodeCursor[app.TemplateCursor]("templates", stacksCursor)
 
