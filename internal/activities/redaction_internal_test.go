@@ -7,6 +7,8 @@ package activities
 
 import (
 	"bytes"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -131,4 +133,86 @@ func TestAValueWhoseEndStartsAnotherIsReplacedWhole(t *testing.T) {
 	log := redactedLog(t, credentials, "tok-abcd", " done\n")
 
 	assert.Equal(t, "****** done\n", log)
+}
+
+// A value that contains another is replaced whole, even when the cut falls
+// after the inner value: the outer one's start must be held back unreplaced,
+// or replacing the inner value first hides it and the rest goes out in clear.
+func TestRedactionReplacesAValueContainingAnotherSplitAfterTheInnerOne(t *testing.T) {
+	credentials := domain.RunCredentials{Environment: map[string]string{
+		"GOOGLE_PROJECT":     "my-proj",
+		"GOOGLE_CREDENTIALS": `{"project_id":"my-proj","private_key":"MIIEvQIBADAN"}`,
+	}}
+
+	log := redactedLog(t, credentials, `creds {"project_id":"my-proj","priv`, `ate_key":"MIIEvQIBADAN"}`+"\n")
+
+	assert.Equal(t, "creds ******\n", log)
+}
+
+// A PEM key is the common long value, and it starts with dashes that
+// ordinary output also prints: a cut anywhere in it, the dashes included,
+// must still redact it whole.
+func TestRedactionReplacesAPEMKeyCutAtAnyPoint(t *testing.T) {
+	pem := domain.RunCredentials{Environment: map[string]string{"TLS_KEY": "-----BEGIN KEY-----MIIEvQ-----END KEY-----"}}
+	for name, writes := range splitsOf("key: -----BEGIN KEY-----MIIEvQ-----END KEY-----\n") {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, "key: ******\n", redactedLog(t, pem, writes[0], writes[1]))
+		})
+	}
+}
+
+// fullLog refuses every write and records whether it was closed.
+type fullLog struct{ closed bool }
+
+var errLogFull = errors.New("disk full")
+
+func (*fullLog) Write([]byte) (int, error) { return 0, errLogFull }
+func (log *fullLog) Close() error          { log.closed = true; return nil }
+
+// A failed write is reported as one, not as the whole body written.
+func TestRedactingWriterReportsAFailedWrite(t *testing.T) {
+	writer := newRedactingWriter(&fullLog{}, redactedValues(awsSecret))
+
+	n, err := writer.Write([]byte("Plan: 1 to add\n"))
+
+	assert.ErrorIs(t, err, errLogFull)
+	assert.Zero(t, n)
+}
+
+// Close reports a held tail it couldn't write, and still releases the log.
+func TestCloseReportsAFailedFlushAndStillClosesTheLog(t *testing.T) {
+	log := &fullLog{}
+	writer := newRedactingWriter(log, redactedValues(awsSecret))
+	writer.held = []byte("wJalrX")
+
+	err := writer.Close()
+
+	assert.ErrorIs(t, err, errLogFull)
+	assert.True(t, log.closed)
+}
+
+// A short value whose own text overlaps, printed over and over, could keep
+// every byte in doubt: past a bound the writer lets it go redacted rather
+// than hold the command's output without limit.
+func TestRepeatedOverlappingValueIsNotHeldWithoutBound(t *testing.T) {
+	log := &logBuffer{}
+	writer := newRedactingWriter(log, redactedValues(domain.RunCredentials{Environment: map[string]string{"PIN": "aa"}}))
+	chunk := []byte(strings.Repeat("a", 64<<10))
+
+	for range 20 {
+		_, err := writer.Write(chunk)
+		require.NoError(t, err)
+	}
+
+	assert.NotZero(t, log.Len(), "1.25 MiB of output held back")
+}
+
+// A whole value can be held at the end, because its end also starts another
+// value; Close redacts it like any other output.
+func TestCloseRedactsAWholeValueHeldAtTheEnd(t *testing.T) {
+	credentials := domain.RunCredentials{Environment: map[string]string{"A": "tok-abcd", "B": "abcd-xyz9"}}
+
+	log := redactedLog(t, credentials, "token tok-abcd")
+
+	assert.Equal(t, "token ******", log)
 }

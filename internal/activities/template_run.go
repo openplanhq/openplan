@@ -486,13 +486,13 @@ func (activities *TemplateRunActivities) startHeartbeat(ctx context.Context) (st
 // redactingWriter replaces credential values in command output before it
 // reaches the log. Output arrives in chunks cut anywhere (pipe reads, the
 // sandbox's 32 KiB frames), so a value can straddle two writes and be whole
-// in neither: the writer holds back the end of a write while it could be the
-// start of a value, until the next write or Close shows whether it was (#696).
+// in neither: the writer holds back the end of the output while a value may
+// still be running through it, until a later write or Close settles it (#696).
 type redactingWriter struct {
 	writer  io.WriteCloser
 	secrets [][]byte
-	// held is output that ends like the start of a value. It holds no whole
-	// value: Write replaced those before holding anything back.
+	// held is raw output not yet redacted: what a value may still be running
+	// through. It is redacted when it is let go, with whatever follows it.
 	held []byte
 }
 
@@ -508,22 +508,61 @@ func newRedactingWriter(writer io.WriteCloser, secrets []string) *redactingWrite
 
 var redactedMark = []byte("******")
 
+// maxHeldBytes bounds what Write keeps back. Only output that repeats a
+// value's own overlapping text (a short value printed over and over) can
+// reach it; past it the output is redacted and let go whole.
+const maxHeldBytes = 1 << 20
+
 // Write redacts configured secrets before forwarding command output to the
-// destination, keeping back only what could still turn into a value. It
-// reports len(body): the stream wrote all of it, whatever is held.
+// destination, keeping back only what a value may still be running through.
+// It reports len(body): the stream wrote all of it, whatever is held.
 func (writer *redactingWriter) Write(body []byte) (int, error) {
-	output := append(slices.Clone(writer.held), body...)
-	for _, secret := range writer.secrets {
-		output = bytes.ReplaceAll(output, secret, redactedMark)
-	}
-	ready := len(output) - writer.unfinishedValue(output)
-	if ready > 0 {
-		if _, err := writer.writer.Write(output[:ready]); err != nil {
+	output := append(writer.held, body...)
+	release := writer.settled(output)
+	if release > 0 {
+		if _, err := writer.writer.Write(writer.redact(output[:release])); err != nil {
 			return 0, err
 		}
 	}
-	writer.held = output[ready:]
+	writer.held = slices.Clone(output[release:])
 	return len(body), nil
+}
+
+// settled is how much of output can be redacted and let go now. It is decided
+// on the raw bytes, before any replacement: replacing a value inside a longer
+// one first would hide the longer one's start and let the rest of it out.
+// Nothing let go may end inside a value, finished or not: the cut starts
+// before any end of output that a value starts with, then moves back past any
+// whole value it would split.
+func (writer *redactingWriter) settled(output []byte) int {
+	cut := len(output) - writer.unfinishedValue(output)
+	for moved := true; moved && cut > 0; {
+		moved = false
+		for _, secret := range writer.secrets {
+			if start, ok := spanning(output, secret, cut); ok {
+				cut, moved = start, true
+			}
+		}
+	}
+	if len(output)-cut > maxHeldBytes {
+		return len(output)
+	}
+	return cut
+}
+
+// spanning finds an occurrence of secret in output that starts before cut
+// and ends after it.
+func spanning(output []byte, secret []byte, cut int) (int, bool) {
+	from := max(cut-len(secret)+1, 0)
+	to := min(cut+len(secret)-1, len(output))
+	if to-from < len(secret) {
+		return 0, false
+	}
+	index := bytes.Index(output[from:to], secret)
+	if index < 0 {
+		return 0, false
+	}
+	return from + index, true
 }
 
 // unfinishedValue is the length of the longest end of output that some value
@@ -541,13 +580,23 @@ func (writer *redactingWriter) unfinishedValue(output []byte) int {
 	return longest
 }
 
-// Close writes what was held back and releases the wrapped log destination.
-// The held bytes are the start of a value at most, never a whole one, so they
-// go out as the command wrote them.
+// redact replaces every whole value in output, longest first.
+func (writer *redactingWriter) redact(output []byte) []byte {
+	redacted := slices.Clone(output)
+	for _, secret := range writer.secrets {
+		redacted = bytes.ReplaceAll(redacted, secret, redactedMark)
+	}
+	return redacted
+}
+
+// Close writes what was held back, redacted, and releases the wrapped log
+// destination. An unfinished value at the very end goes out as the command
+// wrote it: it was never whole, and text that merely starts like a value must
+// not be masked.
 func (writer *redactingWriter) Close() error {
 	var flushErr error
 	if len(writer.held) > 0 {
-		_, flushErr = writer.writer.Write(writer.held)
+		_, flushErr = writer.writer.Write(writer.redact(writer.held))
 		writer.held = nil
 	}
 	return errors.Join(flushErr, writer.writer.Close())
