@@ -51,6 +51,15 @@ func succeed() step {
 	return func(io.Writer, io.Writer, []string) error { return nil }
 }
 
+// succeedTimes scripts n calls that all succeed.
+func succeedTimes(n int) []step {
+	steps := make([]step, n)
+	for i := range steps {
+		steps[i] = succeed()
+	}
+	return steps
+}
+
 func fail(err error) step {
 	return func(io.Writer, io.Writer, []string) error { return err }
 }

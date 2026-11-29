@@ -203,7 +203,8 @@ func TestResolveHeadFailureReportsBothStreams(t *testing.T) {
 func TestCancellingTheCallerStopsEveryGitCommand(t *testing.T) {
 	// A cancelled sync or fetch must stop git, not leave it fetching.
 	ctx := cancelled()
-	executor := newFakeExecutor(succeed(), succeed(), succeed(), succeed(), printing(commitSHA+"\nfix: pin the aws provider\n", "", nil))
+	// Clone, then CheckoutCommit's init, fetch and checkout, then ResolveHead.
+	executor := newFakeExecutor(append(succeedTimes(4), printing(commitSHA+"\nfix: pin the aws provider\n", "", nil))...)
 	git := runner.NewLocalGitRunnerWithExecutor(executor)
 
 	errClone := git.Clone(ctx, repoURL, "main", dest, runner.NewGitCredential(token))
