@@ -46,6 +46,59 @@ func commandFailed(said string) error {
 		domain.TerraformCommandFailure{Message: said})
 }
 
+// The stub builders below fail one activity for one input and answer every
+// other the way healthyActivities does.
+
+// failStepRecord fails recording step.
+func failStepRecord(step domain.TemplateRunStep, err error) func(context.Context, domain.TemplateRunStepActivityInput) error {
+	return func(_ context.Context, input domain.TemplateRunStepActivityInput) error {
+		if input.Step == step {
+			return err
+		}
+		return nil
+	}
+}
+
+// failStatusWrite fails recording status.
+func failStatusWrite(status domain.TemplateRunStatus, err error) func(context.Context, domain.TemplateRunStatusActivityInput) error {
+	return func(_ context.Context, input domain.TemplateRunStatusActivityInput) error {
+		if input.Status == status {
+			return err
+		}
+		return nil
+	}
+}
+
+// failEvent fails recording event.
+func failEvent(event domain.TemplateRunEvent, err error) func(context.Context, domain.TemplateRunEventActivityInput) error {
+	return func(_ context.Context, input domain.TemplateRunEventActivityInput) error {
+		if input.Event == event {
+			return err
+		}
+		return nil
+	}
+}
+
+// failUploadOf fails uploading the log named name.
+func failUploadOf(name string, err error) func(context.Context, domain.UploadLogActivityInput) (domain.TemplateRunLog, error) {
+	return func(_ context.Context, input domain.UploadLogActivityInput) (domain.TemplateRunLog, error) {
+		if input.LogName == name {
+			return domain.TemplateRunLog{}, err
+		}
+		return domain.TemplateRunLog{ContentType: "text/plain", SizeBytes: 42, UploadedAt: uploadedAt}, nil
+	}
+}
+
+// failFirstUploadAttempt fails every log's first upload attempt.
+func failFirstUploadAttempt(err error) func(context.Context, domain.UploadLogActivityInput) (domain.TemplateRunLog, error) {
+	return func(ctx context.Context, _ domain.UploadLogActivityInput) (domain.TemplateRunLog, error) {
+		if activity.GetInfo(ctx).Attempt == 1 {
+			return domain.TemplateRunLog{}, err
+		}
+		return domain.TemplateRunLog{ContentType: "text/plain", SizeBytes: 42, UploadedAt: uploadedAt}, nil
+	}
+}
+
 var executorWork = []string{
 	domain.PrepareWorkspaceActivityName,
 	domain.FetchSourceActivityName,
@@ -223,7 +276,7 @@ func TestPlanWorkflowStatusWritesCarryThePlanPhaseAndItsWorkflowID(t *testing.T)
 	err := h.runAs("template-run/tenant-1/run-1", domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
 
 	require.NoError(t, err)
-	running := inputsOf[domain.TemplateRunStatusActivityInput](h, domain.RecordTemplateRunStatusActivityName)[0]
+	running := h.statusWrite(domain.TemplateRunRunning)
 	assert.Equal(t, domain.RunPhasePlan, running.Phase)
 	assert.Equal(t, "template-run/tenant-1/run-1", running.WorkflowID)
 }
@@ -380,8 +433,7 @@ func TestFailedCommandFailsTheRunWithWhatTheCommandSaid(t *testing.T) {
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
 
 	require.Error(t, err)
-	failed := inputsOf[domain.TemplateRunStatusActivityInput](h, domain.RecordTemplateRunStatusActivityName)[1]
-	assert.Equal(t, domain.TemplateRunFailed, failed.Status)
+	failed := h.statusWrite(domain.TemplateRunFailed)
 	assert.Equal(t, "Error: Unsupported argument", failed.CommandError)
 	assert.Contains(t, failed.ErrorSummary, "template run activity failed:")
 	assert.Contains(t, failed.ErrorSummary, "terraform exited 1")
@@ -389,16 +441,18 @@ func TestFailedCommandFailsTheRunWithWhatTheCommandSaid(t *testing.T) {
 }
 
 func TestFailureThatIsNotACommandsLeavesTheCommandErrorEmpty(t *testing.T) {
-	// Only a Terraform command's failure has command output to show.
+	// Only a Terraform command's failure has command output to show. This
+	// failure carries a detail shaped like a command's, so only its error
+	// type says it is not one.
 	h := newHarness(t)
 	h.env.OnActivity(domain.FetchSourceActivityName, mock.Anything, mock.Anything).Return(
-		domain.FetchSourceActivityOutput{}, temporal.NewNonRetryableApplicationError("repository gone", "RepositoryNotFound", nil))
+		domain.FetchSourceActivityOutput{}, temporal.NewNonRetryableApplicationError("repository gone", "RepositoryNotFound", nil,
+			struct{ Message string }{Message: "fatal: repository not found"}))
 
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
 
 	require.Error(t, err)
-	failed := inputsOf[domain.TemplateRunStatusActivityInput](h, domain.RecordTemplateRunStatusActivityName)[1]
-	assert.Equal(t, domain.TemplateRunFailed, failed.Status)
+	failed := h.statusWrite(domain.TemplateRunFailed)
 	assert.Empty(t, failed.CommandError)
 	assert.Contains(t, failed.ErrorSummary, "repository gone")
 }
@@ -459,12 +513,7 @@ func TestFailedStepRecordFailsTheStepWithoutRunningItsActivity(t *testing.T) {
 	// step before it; the step fails instead.
 	h := newHarness(t)
 	h.env.OnActivity(domain.RecordTemplateRunStepActivityName, mock.Anything, mock.Anything).Return(
-		func(_ context.Context, input domain.TemplateRunStepActivityInput) error {
-			if input.Step == domain.TemplateRunStepFetchingSource {
-				return errors.New("database unavailable")
-			}
-			return nil
-		})
+		failStepRecord(domain.TemplateRunStepFetchingSource, errors.New("database unavailable")))
 
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
 
@@ -479,12 +528,7 @@ func TestRunWhoseFailureCannotBeRecordedSurfacesBothErrors(t *testing.T) {
 	h := newHarness(t)
 	h.failCommand(domain.TerraformCommandPlan, commandFailed("Error: bad config"))
 	h.env.OnActivity(domain.RecordTemplateRunStatusActivityName, mock.Anything, mock.Anything).Return(
-		func(_ context.Context, input domain.TemplateRunStatusActivityInput) error {
-			if input.Status == domain.TemplateRunFailed {
-				return errors.New("database unavailable")
-			}
-			return nil
-		})
+		failStatusWrite(domain.TemplateRunFailed, errors.New("database unavailable")))
 
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
 
@@ -492,6 +536,114 @@ func TestRunWhoseFailureCannotBeRecordedSurfacesBothErrors(t *testing.T) {
 	assert.ErrorContains(t, err, "terraform exited 1")
 	assert.ErrorContains(t, err, "also failed to persist failure status")
 	assert.ErrorContains(t, err, "database unavailable")
+}
+
+// --- Failures at the approval gate and on the stack template ---
+
+func TestApplyWhoseSavedPlanCannotBeRestoredRunsNoCommandAndFails(t *testing.T) {
+	// Without the reviewed plan, any apply would apply something nobody
+	// approved.
+	h := newHarness(t)
+	h.env.OnActivity(domain.DownloadPlanActivityName, mock.Anything, mock.Anything).Return(errors.New("plan object missing"))
+
+	err := h.run(domain.TemplateApplyWorkflowName, runInput(domain.OperationApply))
+
+	require.ErrorContains(t, err, "plan object missing")
+	assert.Empty(t, h.commands())
+	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunFailed}, h.statuses())
+}
+
+func TestPlanWhosePlanCannotBeSavedFailsInsteadOfWaitingForApproval(t *testing.T) {
+	// A run left waiting on a plan that was never saved could be approved
+	// and then have nothing to apply.
+	h := newHarness(t)
+	h.planOutcome(domain.PlanOutcomeWaiting)
+	h.env.OnActivity(domain.UploadPlanActivityName, mock.Anything, mock.Anything).Return(errors.New("object store unavailable"))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
+
+	require.ErrorContains(t, err, "object store unavailable")
+	assert.Zero(t, h.attempts(domain.FinishPlanActivityName))
+	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunRunning, domain.TemplateRunFailed}, h.statuses())
+}
+
+func TestPlanWhosePlanKeyCannotBeSealedSavesNothingAndFails(t *testing.T) {
+	// An upload without a sealed key would store a plan nobody can open.
+	h := newHarness(t)
+	h.planOutcome(domain.PlanOutcomeWaiting)
+	h.env.OnActivity(domain.SealPlanKeyActivityName, mock.Anything, mock.Anything).Return(
+		domain.SealPlanKeyActivityOutput{}, errors.New("key store unavailable"))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
+
+	require.ErrorContains(t, err, "key store unavailable")
+	assert.Zero(t, h.attempts(domain.UploadPlanActivityName))
+	assert.Zero(t, h.attempts(domain.FinishPlanActivityName))
+	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunRunning, domain.TemplateRunFailed}, h.statuses())
+}
+
+func TestApplyWhoseClaimCannotBeMadeFailsTheRunWithoutRunningAnything(t *testing.T) {
+	// A swallowed claim error would leave the run approved with nothing
+	// carrying it.
+	h := newHarness(t)
+	h.env.OnActivity(domain.BeginApplyActivityName, mock.Anything, mock.Anything).Return(
+		domain.BeginApplyActivityOutput{}, errors.New("database unavailable"))
+
+	err := h.run(domain.TemplateApplyWorkflowName, runInput(domain.OperationApply))
+
+	require.ErrorContains(t, err, "database unavailable")
+	assert.Zero(t, h.attempts(domain.PrepareWorkspaceActivityName))
+	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunFailed}, h.statuses())
+}
+
+func TestApplyWhoseAppliedEventCannotBeRecordedFailsTheRun(t *testing.T) {
+	// The event is what moves the stack template's status; a run that
+	// completed without it would leave the template showing the old state.
+	h := newHarness(t)
+	h.env.OnActivity(domain.RecordTemplateRunEventActivityName, mock.Anything, mock.Anything).Return(
+		failEvent(domain.TemplateRunApplied, errors.New("database unavailable")))
+
+	err := h.run(domain.TemplateApplyWorkflowName, runInput(domain.OperationApply))
+
+	require.ErrorContains(t, err, "database unavailable")
+	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunFailed}, h.statuses())
+}
+
+func TestDestroyWhoseTemplateCannotBeMarkedDestroyingNeverRunsTheDestroy(t *testing.T) {
+	// The template must show it is being destroyed before anything is.
+	h := newHarness(t)
+	h.env.OnActivity(domain.RecordTemplateRunEventActivityName, mock.Anything, mock.Anything).Return(
+		failEvent(domain.TemplateRunDestroying, errors.New("database unavailable")))
+
+	err := h.run(domain.TemplateApplyWorkflowName, runInput(domain.OperationDestroy))
+
+	require.ErrorContains(t, err, "database unavailable")
+	assert.NotContains(t, h.commands(), domain.TerraformCommandDestroy)
+	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunFailed}, h.statuses())
+}
+
+func TestDestroyWhoseTemplateCannotBeMarkedDestroyedFailsTheRun(t *testing.T) {
+	h := newHarness(t)
+	h.env.OnActivity(domain.RecordTemplateRunEventActivityName, mock.Anything, mock.Anything).Return(
+		failEvent(domain.TemplateRunDestroyed, errors.New("database unavailable")))
+
+	err := h.run(domain.TemplateApplyWorkflowName, runInput(domain.OperationDestroy))
+
+	require.ErrorContains(t, err, "database unavailable")
+	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunFailed}, h.statuses())
+}
+
+func TestDestroyWithNothingLeftWhoseTemplateCannotBeMarkedDestroyedFailsTheRun(t *testing.T) {
+	h := newHarness(t)
+	h.terraformAnswers(domain.RunTerraformActivityOutput{HasChanges: false})
+	h.planOutcome(domain.PlanOutcomeNoChanges)
+	h.env.OnActivity(domain.RecordTemplateRunEventActivityName, mock.Anything, mock.Anything).Return(
+		failEvent(domain.TemplateRunDestroyed, errors.New("database unavailable")))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationDestroy))
+
+	require.ErrorContains(t, err, "database unavailable")
+	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunRunning, domain.TemplateRunFailed}, h.statuses())
 }
 
 // --- Logs ---
@@ -526,7 +678,7 @@ func TestFailedCommandsLogIsStillSavedComplete(t *testing.T) {
 		TenantID: "tenant-1", RunID: "run-1", Name: "apply-3",
 		RunPhase: domain.RunPhaseApply, Seq: 3, Command: domain.TerraformCommandApply,
 		State: domain.TemplateRunLogComplete, ContentType: "text/plain", SizeBytes: 42, UploadedAt: uploadedAt,
-	}, h.finalLogRows()[2])
+	}, h.finalLogRow("apply-3"))
 }
 
 func TestLogRowsIdentityComesFromTheWorkflowNotTheExecutor(t *testing.T) {
@@ -547,7 +699,7 @@ func TestLogRowsIdentityComesFromTheWorkflowNotTheExecutor(t *testing.T) {
 		TenantID: "tenant-1", RunID: "run-1", Name: "plan-1",
 		RunPhase: domain.RunPhasePlan, Seq: 1, Command: domain.TerraformCommandInit,
 		State: domain.TemplateRunLogComplete, ContentType: "text/plain", SizeBytes: 42, UploadedAt: uploadedAt,
-	}, h.finalLogRows()[0])
+	}, h.finalLogRow("plan-1"))
 }
 
 func TestLogWhoseUploadFailsIsRecordedLostAndTheRunGoesOn(t *testing.T) {
@@ -563,7 +715,7 @@ func TestLogWhoseUploadFailsIsRecordedLostAndTheRunGoesOn(t *testing.T) {
 		TenantID: "tenant-1", RunID: "run-1", Name: "plan-1",
 		RunPhase: domain.RunPhasePlan, Seq: 1, Command: domain.TerraformCommandInit,
 		State: domain.TemplateRunLogLost, LostReason: domain.LogLostUploadFailed,
-	}, h.finalLogRows()[0])
+	}, h.finalLogRow("plan-1"))
 	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunRunning, domain.TemplateRunCompleted}, h.statuses())
 }
 
@@ -578,8 +730,22 @@ func TestUploadThatDescribesNoObjectIsRecordedLost(t *testing.T) {
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
 
 	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateRunLogLost, h.finalLogRows()[0].State)
-	assert.Equal(t, domain.LogLostUploadFailed, h.finalLogRows()[0].LostReason)
+	assert.Equal(t, domain.TemplateRunLogLost, h.finalLogRow("plan-1").State)
+	assert.Equal(t, domain.LogLostUploadFailed, h.finalLogRow("plan-1").LostReason)
+}
+
+func TestUploadThatSaysNotWhenItLandedIsRecordedLost(t *testing.T) {
+	// A complete row needs its upload time as much as its content type.
+	h := newHarness(t)
+	h.env.OnActivity(domain.UploadLogActivityName, mock.Anything, mock.Anything).Return(
+		domain.TemplateRunLog{ContentType: "text/plain", SizeBytes: 42}, nil)
+	h.planOutcome(domain.PlanOutcomePlanned)
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateRunLogLost, h.finalLogRow("plan-1").State)
+	assert.Equal(t, domain.LogLostUploadFailed, h.finalLogRow("plan-1").LostReason)
 }
 
 func TestLogOfACommandWhoseHeartbeatStoppedIsLostBecauseTheExecutorIsGone(t *testing.T) {
@@ -588,17 +754,12 @@ func TestLogOfACommandWhoseHeartbeatStoppedIsLostBecauseTheExecutorIsGone(t *tes
 	h := newHarness(t)
 	h.failCommand(domain.TerraformCommandPlan, temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_HEARTBEAT, nil))
 	h.env.OnActivity(domain.UploadLogActivityName, mock.Anything, mock.Anything).Return(
-		func(_ context.Context, input domain.UploadLogActivityInput) (domain.TemplateRunLog, error) {
-			if input.LogName == "plan-3" {
-				return domain.TemplateRunLog{}, temporal.NewNonRetryableApplicationError("no such spool", "UploadFailed", nil)
-			}
-			return domain.TemplateRunLog{ContentType: "text/plain", SizeBytes: 42, UploadedAt: uploadedAt}, nil
-		})
+		failUploadOf("plan-3", temporal.NewNonRetryableApplicationError("no such spool", "UploadFailed", nil)))
 
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
 
 	require.Error(t, err)
-	assert.Equal(t, domain.LogLostExecutorGone, h.finalLogRows()[2].LostReason)
+	assert.Equal(t, domain.LogLostExecutorGone, h.finalLogRow("plan-3").LostReason)
 }
 
 func TestLiveLogRowIsWrittenBeforeItsCommandStarts(t *testing.T) {
@@ -610,13 +771,10 @@ func TestLiveLogRowIsWrittenBeforeItsCommandStarts(t *testing.T) {
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
 
 	require.NoError(t, err)
-	step, row := domain.RecordTemplateRunStepActivityName, domain.RecordTemplateRunLogActivityName
-	assert.Equal(t, []string{
-		step, step, step, // waiting for an executor, preparing the workspace, fetching the source
-		row, step, "terraform init", row,
-		row, step, "terraform select_workspace", row,
-		row, step, "terraform plan", row,
-	}, h.sequence(row, step, domain.RunTerraformActivityName))
+	rowThenStep := []string{domain.RecordTemplateRunLogActivityName, domain.RecordTemplateRunStepActivityName}
+	assert.Equal(t, rowThenStep, h.recordsBefore(domain.TerraformCommandInit))
+	assert.Equal(t, rowThenStep, h.recordsBefore(domain.TerraformCommandSelectWorkspace))
+	assert.Equal(t, rowThenStep, h.recordsBefore(domain.TerraformCommandPlan))
 }
 
 func TestLogRowThatCannotBeWrittenDoesNotStopTheRun(t *testing.T) {
@@ -677,18 +835,13 @@ func TestLogUploadIsRetriedUpToFiveAttempts(t *testing.T) {
 func TestLogUploadThatSucceedsOnRetryIsRecordedComplete(t *testing.T) {
 	h := newHarness(t)
 	h.env.OnActivity(domain.UploadLogActivityName, mock.Anything, mock.Anything).Return(
-		func(ctx context.Context, _ domain.UploadLogActivityInput) (domain.TemplateRunLog, error) {
-			if activity.GetInfo(ctx).Attempt == 1 {
-				return domain.TemplateRunLog{}, errors.New("connection reset")
-			}
-			return domain.TemplateRunLog{ContentType: "text/plain", SizeBytes: 42, UploadedAt: uploadedAt}, nil
-		})
+		failFirstUploadAttempt(errors.New("connection reset")))
 	h.planOutcome(domain.PlanOutcomePlanned)
 
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
 
 	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateRunLogComplete, h.finalLogRows()[0].State)
+	assert.Equal(t, domain.TemplateRunLogComplete, h.finalLogRow("plan-1").State)
 }
 
 func TestLogRowWriteIsRetriedUpToThreeAttempts(t *testing.T) {
@@ -718,7 +871,7 @@ func TestTerraformCommandsRunWithinTheRunsConfiguredBudgetAndHeartbeat(t *testin
 	err := h.run(domain.TemplatePlanWorkflowName, input)
 
 	require.NoError(t, err)
-	init := h.callsOf(domain.RunTerraformActivityName)[0].info
+	init := h.terraformCall(domain.TerraformCommandInit).info
 	assert.Equal(t, 2*time.Minute, init.HeartbeatTimeout)
 	// The deadline is taken from the real clock as the attempt starts, a
 	// moment after StartedTime; a minute's slack still tells 2h from 45m.
@@ -732,7 +885,7 @@ func TestTerraformCommandsGetTheDefaultBudgetWhenNoneWasConfigured(t *testing.T)
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
 
 	require.NoError(t, err)
-	plan := h.callsOf(domain.RunTerraformActivityName)[2].info
+	plan := h.terraformCall(domain.TerraformCommandPlan).info
 	assert.WithinDuration(t, plan.StartedTime.Add(45*time.Minute), plan.Deadline, time.Minute)
 }
 
@@ -759,13 +912,13 @@ func TestEveryExecutorActivityOfAPhaseRunsOnItsSessionsHost(t *testing.T) {
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
 
 	require.NoError(t, err)
-	host := h.callsOf(domain.PrepareWorkspaceActivityName)[0].info.TaskQueue
+	host := h.first(domain.PrepareWorkspaceActivityName).info.TaskQueue
 	assert.NotEqual(t, domain.ControlTaskQueue, host)
-	assert.Equal(t, host, h.callsOf(domain.FetchSourceActivityName)[0].info.TaskQueue)
-	assert.Equal(t, host, h.callsOf(domain.RunTerraformActivityName)[2].info.TaskQueue)
-	assert.Equal(t, host, h.callsOf(domain.UploadLogActivityName)[2].info.TaskQueue)
-	assert.Equal(t, host, h.callsOf(domain.UploadPlanActivityName)[0].info.TaskQueue)
-	assert.Equal(t, host, h.callsOf(domain.CleanupWorkspaceActivityName)[0].info.TaskQueue)
+	assert.Equal(t, host, h.first(domain.FetchSourceActivityName).info.TaskQueue)
+	assert.Equal(t, host, h.terraformCall(domain.TerraformCommandPlan).info.TaskQueue)
+	assert.Equal(t, host, h.logUpload("plan-3").info.TaskQueue)
+	assert.Equal(t, host, h.first(domain.UploadPlanActivityName).info.TaskQueue)
+	assert.Equal(t, host, h.first(domain.CleanupWorkspaceActivityName).info.TaskQueue)
 }
 
 func TestControlPlaneWorkRunsOnTheControlQueue(t *testing.T) {
@@ -777,12 +930,12 @@ func TestControlPlaneWorkRunsOnTheControlQueue(t *testing.T) {
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
 
 	require.NoError(t, err)
-	assert.Equal(t, domain.ControlTaskQueue, h.callsOf(domain.SealSourceTokenActivityName)[0].info.TaskQueue)
-	assert.Equal(t, domain.ControlTaskQueue, h.callsOf(domain.SealRunCredentialsActivityName)[0].info.TaskQueue)
-	assert.Equal(t, domain.ControlTaskQueue, h.callsOf(domain.SealPlanKeyActivityName)[0].info.TaskQueue)
-	assert.Equal(t, domain.ControlTaskQueue, h.callsOf(domain.RecordTemplateRunLogActivityName)[0].info.TaskQueue)
-	// The fourth step, initializing, is recorded from inside the session:
-	// the Recorder holds the control context, not the session's.
-	assert.Equal(t, domain.ControlTaskQueue, h.callsOf(domain.RecordTemplateRunStepActivityName)[3].info.TaskQueue)
-	assert.Equal(t, domain.ControlTaskQueue, h.callsOf(domain.FinishPlanActivityName)[0].info.TaskQueue)
+	assert.Equal(t, domain.ControlTaskQueue, h.first(domain.SealSourceTokenActivityName).info.TaskQueue)
+	assert.Equal(t, domain.ControlTaskQueue, h.first(domain.SealRunCredentialsActivityName).info.TaskQueue)
+	assert.Equal(t, domain.ControlTaskQueue, h.first(domain.SealPlanKeyActivityName).info.TaskQueue)
+	assert.Equal(t, domain.ControlTaskQueue, h.first(domain.RecordTemplateRunLogActivityName).info.TaskQueue)
+	// Initializing is recorded from inside the session: the Recorder holds
+	// the control context, not the session's.
+	assert.Equal(t, domain.ControlTaskQueue, h.stepRecord(domain.TemplateRunStepInitializing).info.TaskQueue)
+	assert.Equal(t, domain.ControlTaskQueue, h.first(domain.FinishPlanActivityName).info.TaskQueue)
 }

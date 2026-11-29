@@ -267,3 +267,101 @@ func autoApproved(input domain.TemplateRunWorkflowInput) domain.TemplateRunWorkf
 	input.AutoApprove = true
 	return input
 }
+
+// The lookups below pick one recorded call or write by what it is, not by
+// where it fell, and fail the test cleanly when there is none.
+
+// first is the first attempt at activity name.
+func (h *harness) first(name string) activityCall {
+	h.t.Helper()
+	calls := h.callsOf(name)
+	require.NotEmpty(h.t, calls, "no %s was scheduled", name)
+	return calls[0]
+}
+
+// firstWith is the first attempt at activity name whose input matches.
+func firstWith[T any](h *harness, name string, matches func(T) bool) activityCall {
+	h.t.Helper()
+	for _, call := range h.callsOf(name) {
+		var input T
+		require.NoError(h.t, call.args.Get(&input))
+		if matches(input) {
+			return call
+		}
+	}
+	require.FailNow(h.t, "no matching call", "no %s with the input sought was scheduled", name)
+	return activityCall{}
+}
+
+// terraformCall is the first attempt at running command.
+func (h *harness) terraformCall(command domain.TerraformCommandType) activityCall {
+	h.t.Helper()
+	return firstWith(h, domain.RunTerraformActivityName, func(input domain.RunTerraformActivityInput) bool { return input.Command == command })
+}
+
+// stepRecord is the first attempt at recording step.
+func (h *harness) stepRecord(step domain.TemplateRunStep) activityCall {
+	h.t.Helper()
+	return firstWith(h, domain.RecordTemplateRunStepActivityName, func(input domain.TemplateRunStepActivityInput) bool { return input.Step == step })
+}
+
+// logUpload is the first attempt at uploading the log named name.
+func (h *harness) logUpload(name string) activityCall {
+	h.t.Helper()
+	return firstWith(h, domain.UploadLogActivityName, func(input domain.UploadLogActivityInput) bool { return input.LogName == name })
+}
+
+// statusWrite is the run status write that recorded status.
+func (h *harness) statusWrite(status domain.TemplateRunStatus) domain.TemplateRunStatusActivityInput {
+	h.t.Helper()
+	for _, input := range inputsOf[domain.TemplateRunStatusActivityInput](h, domain.RecordTemplateRunStatusActivityName) {
+		if input.Status == status {
+			return input
+		}
+	}
+	require.FailNow(h.t, "no status write", "the run was never recorded %s", status)
+	return domain.TemplateRunStatusActivityInput{}
+}
+
+// syncStatusWrite is the sync status write that recorded state.
+func (h *harness) syncStatusWrite(state domain.TemplateSyncState) domain.TemplateSyncStatusActivityInput {
+	h.t.Helper()
+	for _, input := range h.syncStatuses() {
+		if input.Status == state {
+			return input
+		}
+	}
+	require.FailNow(h.t, "no status write", "the sync was never recorded %s", state)
+	return domain.TemplateSyncStatusActivityInput{}
+}
+
+// finalLogRow is the row written for the log named name once its command
+// ended.
+func (h *harness) finalLogRow(name string) domain.TemplateRunLog {
+	h.t.Helper()
+	for _, row := range h.finalLogRows() {
+		if row.Name == name {
+			return row
+		}
+	}
+	require.FailNow(h.t, "no final log row", "no final row was written for %s", name)
+	return domain.TemplateRunLog{}
+}
+
+// recordsBefore is the last two run records, log rows and step records,
+// made before command ran.
+func (h *harness) recordsBefore(command domain.TerraformCommandType) []string {
+	h.t.Helper()
+	var records []string
+	for _, entry := range h.sequence(domain.RecordTemplateRunLogActivityName, domain.RecordTemplateRunStepActivityName, domain.RunTerraformActivityName) {
+		if entry == "terraform "+string(command) {
+			require.GreaterOrEqual(h.t, len(records), 2, "fewer than two records before %s", command)
+			return records[len(records)-2:]
+		}
+		if entry == domain.RecordTemplateRunLogActivityName || entry == domain.RecordTemplateRunStepActivityName {
+			records = append(records, entry)
+		}
+	}
+	require.FailNow(h.t, "command never ran", "%s never ran", command)
+	return nil
+}

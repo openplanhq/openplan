@@ -1,6 +1,7 @@
 package workflows_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -105,7 +106,7 @@ func TestSyncOfAnInvalidTemplateRecordsWhyAndSucceeds(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, domain.TemplateSyncStatusActivityInput{
 		SyncID: "sync-1", TenantID: "tenant-1", Status: domain.TemplateSyncStateInvalid, ErrorSummary: "no Terraform files under network",
-	}, h.syncStatuses()[1])
+	}, h.syncStatusWrite(domain.TemplateSyncStateInvalid))
 }
 
 func TestSyncWhoseActivityFailsIsMarkedFailedWithTheReason(t *testing.T) {
@@ -115,8 +116,7 @@ func TestSyncWhoseActivityFailsIsMarkedFailedWithTheReason(t *testing.T) {
 	err := h.run(domain.TemplateSyncWorkflowName, syncInput())
 
 	require.ErrorContains(t, err, "repository not found")
-	failed := h.syncStatuses()[1]
-	assert.Equal(t, domain.TemplateSyncStateFailed, failed.Status)
+	failed := h.syncStatusWrite(domain.TemplateSyncStateFailed)
 	assert.Contains(t, failed.ErrorSummary, "repository not found")
 }
 
@@ -161,4 +161,28 @@ func TestSyncThatCannotMarkItselfRunningFailsWithoutSyncing(t *testing.T) {
 
 	require.ErrorContains(t, err, "database unavailable")
 	assert.Zero(t, h.attempts(domain.SyncTemplateActivityName))
+}
+
+// failSyncStatusWrite fails recording state.
+func failSyncStatusWrite(state domain.TemplateSyncState, err error) func(context.Context, domain.TemplateSyncStatusActivityInput) error {
+	return func(_ context.Context, input domain.TemplateSyncStatusActivityInput) error {
+		if input.Status == state {
+			return err
+		}
+		return nil
+	}
+}
+
+func TestSyncWhoseOutcomeCannotBeRecordedFailsAndIsMarkedFailed(t *testing.T) {
+	// A swallowed write would leave the sync running for good while the
+	// workflow reported success.
+	h := newHarness(t)
+	h.syncAnswers(domain.TemplateSyncActivityOutput{TemplateRevisionID: "revision-1"}, nil)
+	h.env.OnActivity(domain.RecordTemplateSyncStatusActivityName, mock.Anything, mock.Anything).Return(
+		failSyncStatusWrite(domain.TemplateSyncStateCompleted, temporal.NewNonRetryableApplicationError("database unavailable", "Unavailable", nil)))
+
+	err := h.run(domain.TemplateSyncWorkflowName, syncInput())
+
+	require.ErrorContains(t, err, "database unavailable")
+	assert.Contains(t, h.syncStatusWrite(domain.TemplateSyncStateFailed).ErrorSummary, "database unavailable")
 }
