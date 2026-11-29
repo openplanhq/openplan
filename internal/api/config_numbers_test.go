@@ -28,6 +28,7 @@ var (
 	replicasVariable = domain.TemplateVariable{Name: "replicas", TypeExpression: "number"}
 	tagsVariable     = domain.TemplateVariable{Name: "tags", TypeExpression: "map(string)"}
 	portsVariable    = domain.TemplateVariable{Name: "ports", TypeExpression: "list(number)"}
+	limitsVariable   = domain.TemplateVariable{Name: "limits", TypeExpression: "map(number)"}
 )
 
 // configHarness is the fixture's idle template, its revision declaring
@@ -36,7 +37,7 @@ func configHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.world.GivenIdleStackTemplate()
-	h.world.GivenRevision(apptest.RevisionID, replicasVariable, tagsVariable, portsVariable)
+	h.world.GivenRevision(apptest.RevisionID, replicasVariable, tagsVariable, portsVariable, limitsVariable)
 	h.world.GrantStack("olive", authorization.RelationOwner)
 	return h
 }
@@ -134,6 +135,49 @@ func TestUpdateConfig_NumberPastFloat64RangeInAListIsMalformed(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, response.Code)
 	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
+}
+
+func TestUpdateConfig_NumberPastFloat64RangeInANestedObjectIsMalformed(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"limits":{"cpu":2,"memory":1e400}}}`)
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
+}
+
+// A number too small for float64 is refused too, the mirror of too large:
+// Postgres stores 1e-16383 compactly but writes it out as 16,385 characters,
+// so a list of them made every read of the stack run Postgres out of memory,
+// and past 1e-16383 its numeric overflows into a server error.
+func TestUpdateConfig_NumberTooSmallForFloat64IsMalformed(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"ports":[1e-400]}}`)
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
+	assert.Equal(t, `{"size":"m"}`, desiredConfig(h))
+}
+
+// Zero written any way is zero, not a number too small.
+func TestUpdateConfig_ZeroWrittenWithAnExponentIsStoredAsWritten(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"replicas":-0.000e-5}}`)
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, `{"replicas":-0.000e-5}`, desiredConfig(h))
+}
+
+// The smallest float64 is still a number float64 holds.
+func TestUpdateConfig_SmallestFloat64IsStoredAsWritten(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"replicas":5e-324}}`)
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, `{"replicas":5e-324}`, desiredConfig(h))
 }
 
 // A number's text is bounded: checking and comparing it costs time that

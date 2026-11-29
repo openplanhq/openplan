@@ -10,10 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -1069,9 +1069,12 @@ func stackTemplateConfigJSON(response http.ResponseWriter, config json.RawMessag
 const maxConfigNumberLength = 1000
 
 // configNumbersInBounds reports whether every number in a decoded config is
-// at most maxConfigNumberLength characters and within float64's range: past
-// it the config was refused when it decoded to float64, and Postgres's numeric
-// overflows not far beyond.
+// at most maxConfigNumberLength characters and within float64's range, too
+// large and too small alike. Past it the config was refused (too large) or
+// stored as 0 (too small) when it decoded to float64. A number kept exactly
+// past that range is a hazard: Postgres stores 1e-16383 compactly but writes
+// it out as 16,385 characters, so a list of them runs every read of the stack
+// out of memory, and its numeric overflows not far beyond.
 func configNumbersInBounds(value any) bool {
 	switch value := value.(type) {
 	case map[string]any:
@@ -1090,10 +1093,19 @@ func configNumbersInBounds(value any) bool {
 		if len(value) > maxConfigNumberLength {
 			return false
 		}
+		// ParseFloat fails only past the largest float64; past the smallest
+		// it rounds to 0, which is only right for a zero.
 		number, err := strconv.ParseFloat(string(value), 64)
-		return err == nil || !math.IsInf(number, 0)
+		return err == nil && (number != 0 || isZeroLiteral(value))
 	}
 	return true
+}
+
+// isZeroLiteral reports whether a JSON number is written as zero: no digit of
+// its mantissa is anything but 0, whatever its sign and exponent.
+func isZeroLiteral(number json.Number) bool {
+	mantissa, _, _ := strings.Cut(strings.ToLower(string(number)), "e")
+	return strings.Trim(mantissa, "-0.") == ""
 }
 
 type registerTemplateRequest struct {
