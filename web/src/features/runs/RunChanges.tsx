@@ -189,6 +189,9 @@ function FilterButton({
     <button
       type="button"
       aria-pressed={pressed}
+      // The count sits beside the label with only a gap between them, so the
+      // button's text reads "Create2"; the name says it the way it looks.
+      aria-label={`${label}, ${count}`}
       onClick={onClick}
       className={cn(
         "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-meta font-medium transition-colors duration-150",
