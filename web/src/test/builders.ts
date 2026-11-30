@@ -1,5 +1,5 @@
 import { ApiRequestError } from "../api/client";
-import type { ApiProblem, AttentionItem, ProblemFieldError, StackTemplate, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
+import type { ApiProblem, AttentionItem, PlanResourceChange, ProblemFieldError, StackTemplate, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
 
 // Builders for API shapes. Each fills every field with a neutral value, so a
 // test names only the fields its claim depends on.
@@ -100,4 +100,25 @@ export function buildProblem(overrides: Partial<ApiProblem> = {}): ApiRequestErr
 
 export function buildFieldError(pointer: string, detail: string): ProblemFieldError {
   return { pointer, issue: "invalid", detail };
+}
+
+export function buildPlanChange(overrides: Partial<PlanResourceChange> = {}): PlanResourceChange {
+  return {
+    address: "aws_instance.web",
+    previous_address: "",
+    module_address: "",
+    mode: "managed",
+    type: "aws_instance",
+    name: "web",
+    provider_name: "registry.opentofu.org/hashicorp/aws",
+    deposed: "",
+    action: "update",
+    create_before_destroy: false,
+    action_reason: "",
+    importing_id: "",
+    replace_paths: null,
+    before: {},
+    after: {},
+    ...overrides
+  };
 }
