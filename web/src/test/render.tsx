@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AuthContext } from "../auth/AuthContext";
 import type { Me } from "../auth/types";
@@ -35,4 +35,13 @@ export function renderPage(ui: ReactElement, { url = "/", path = "*", me = build
   const page =
     me === null ? routed : <AuthContext.Provider value={{ me, status: "authenticated", login: () => {}, logout: () => {} }}>{routed}</AuthContext.Provider>;
   return { queryClient, ...render(<QueryClientProvider client={queryClient}>{page}</QueryClientProvider>) };
+}
+
+/** A wrapper for renderHook: a query client and a loaded session. */
+export function sessionWrapper(queryClient: QueryClient = testQueryClient(), me: Me = buildMe()) {
+  return ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>
+      <AuthContext.Provider value={{ me, status: "authenticated", login: () => {}, logout: () => {} }}>{children}</AuthContext.Provider>
+    </QueryClientProvider>
+  );
 }
