@@ -1,0 +1,68 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen } from "@testing-library/react";
+import { RouterProvider } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import { buildMe } from "../test/builders";
+import { json, stubRoutes } from "../test/fetch";
+import { testQueryClient } from "../test/render";
+import { router } from "./router";
+
+const emptyPage = () => json({ items: [], next_cursor: null });
+
+// The app at url, signed in as me, against a server with no stacks.
+async function openApp(url: string, me = buildMe()) {
+  const requests = stubRoutes({
+    "/v1/me": json(me),
+    "/v1/tenants/tenant-1/stacks": emptyPage(),
+    "/v1/tenants/tenant-1/attention": emptyPage(),
+    "/v1/tenants/tenant-1/templates": emptyPage()
+  });
+  await act(() => router.navigate(url));
+  render(
+    <QueryClientProvider client={testQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  );
+  return requests;
+}
+
+describe("router", () => {
+  it("sends the root to the stacks", async () => {
+    await openApp("/");
+
+    expect(await screen.findByRole("link", { name: "Stacks", current: "page" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/stacks");
+  });
+
+  it("says not found for a path it doesn't know", async () => {
+    await openApp("/nowhere");
+
+    expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
+  });
+
+  it("shows sign-in without asking for a session", async () => {
+    const requests = await openApp("/signin");
+
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(requests).toEqual([]);
+  });
+
+  it("refuses New stack to someone who may not create stacks", async () => {
+    await openApp("/stacks/new");
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
+  it("refuses platform access to someone who doesn't manage it", async () => {
+    await openApp("/access");
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
+  it("sends an old template link to its Variables tab", async () => {
+    await openApp("/templates/tpl-1");
+
+    await screen.findByRole("link", { name: "Templates", current: "page" });
+    expect(router.state.location.pathname).toBe("/templates/tpl-1/variables");
+  });
+});
