@@ -14,9 +14,20 @@ export interface RecordedRequest {
 
 type Answer = Response | (() => Response | Promise<Response>);
 
+/** Answers each request with the next answer, in order. */
 export function stubFetch(...answers: Answer[]): RecordedRequest[] {
-  const requests: RecordedRequest[] = [];
   const queue = [...answers];
+  return stubServer(() => queue.shift());
+}
+
+/** Answers each request by its path, query left off, for reads whose order
+    the code does not fix. A path is answered the same every time. */
+export function stubRoutes(routes: Record<string, Answer>): RecordedRequest[] {
+  return stubServer((url) => routes[url.split("?")[0]]);
+}
+
+function stubServer(answerFor: (url: string) => Answer | undefined): RecordedRequest[] {
+  const requests: RecordedRequest[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -27,7 +38,7 @@ export function stubFetch(...answers: Answer[]): RecordedRequest[] {
         credentials: init.credentials,
         body: typeof init.body === "string" ? JSON.parse(init.body) : init.body
       });
-      const answer = queue.shift();
+      const answer = answerFor(url);
       if (answer === undefined) {
         throw new Error(`unexpected request: ${init.method ?? "GET"} ${url}`);
       }
