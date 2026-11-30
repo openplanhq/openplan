@@ -119,8 +119,7 @@ export function syncTemplate(tenantID: string, templateID: string): Promise<Temp
 
 // Points the template at another ref of its repository. Answers with the
 // template on its new ref, whose latest_sync is the sync of that ref just
-// queued. Refused with duplicate-template-source when another template
-// already follows the ref.
+// queued.
 export function changeTemplateRef(tenantID: string, templateID: string, sourceRef: string): Promise<Template> {
   return requestJSON(tenantPath(tenantID, "templates", templateID), {
     method: "PATCH",

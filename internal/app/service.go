@@ -53,9 +53,6 @@ var (
 	// ErrTemplateInUse refuses deleting a template while a stack has an
 	// install of it that isn't destroyed.
 	ErrTemplateInUse = errors.New("template is installed in a stack")
-	// ErrDuplicateTemplateSource refuses pointing a template at a ref that
-	// another template of the same repository and path already follows.
-	ErrDuplicateTemplateSource = errors.New("another template follows this source")
 	// ErrTemplateRunLogLive and ErrTemplateRunLogLost refuse a log body that
 	// is not in the object store: one still being written, or one that
 	// never will be.
@@ -97,8 +94,7 @@ type TxRepo interface {
 	CreateTemplate(ctx context.Context, template domain.Template) (domain.Template, error)
 	// ChangeTemplateRef points the template at another ref of its
 	// repository and returns it as stored. It is ErrNotFound when the tenant
-	// has no such template, and ErrDuplicateTemplateSource when another
-	// template already follows that ref.
+	// has no such template.
 	ChangeTemplateRef(ctx context.Context, tenantID domain.TenantID, id domain.TemplateID, sourceRef string) (domain.Template, error)
 	AppendAuditEvent(ctx context.Context, event domain.SecurityAuditEvent) error
 	CreateTemplateRun(ctx context.Context, run domain.TemplateRun) (int, error)
