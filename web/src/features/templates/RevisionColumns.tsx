@@ -18,7 +18,7 @@ export default function RevisionColumns({ revision, latest, className }: { revis
         <span className="min-w-0 truncate">{revision.source_ref}</span>
       </span>
       <span className="w-16 shrink-0 font-mono">{shortCommitSHA(revision.resolved_commit_sha)}</span>
-      <span className="w-24 shrink-0 whitespace-nowrap">{formatTimestamp(revision.created_at)}</span>
+      <span className="w-24 shrink-0 font-sans whitespace-nowrap">{formatTimestamp(revision.created_at)}</span>
       {latest && <Tag>latest</Tag>}
     </span>
   );
