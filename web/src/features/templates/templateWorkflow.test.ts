@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { buildRevision, buildTemplate } from "../../test/builders";
 import {
   activeRevisions,
-  latestActiveRevision,
+  defaultRevision,
+  templateLatest,
   matchesTemplateFilter,
   revisionSourceLabel,
   searchTemplates,
@@ -60,15 +61,61 @@ describe("activeRevisions", () => {
   });
 });
 
-describe("latestActiveRevision", () => {
-  it("is the newest revision that passed validation, past a newer failed one", () => {
-    const revisions = [buildRevision({ id: "r2", status: "invalid" }), buildRevision({ id: "r1", status: "active" })];
+describe("defaultRevision", () => {
+  // eks follows main, and its latest is main's newest commit. Revisions come
+  // newest first, as the API lists them.
+  const template = buildTemplate({ source_ref: "main", latest_template_revision_id: "main-2" });
 
-    expect(latestActiveRevision(revisions)?.id).toBe("r1");
+  it("is the template's latest, past a newer commit from another branch", () => {
+    const revisions = [buildRevision({ id: "feat-1", source_ref: "feat/x" }), buildRevision({ id: "main-2" })];
+
+    expect(defaultRevision(template, revisions)?.id).toBe("main-2");
   });
 
-  it("is null when no revision is active", () => {
-    expect(latestActiveRevision([buildRevision({ status: "pending_validation" })])).toBeNull();
+  it("is the template's latest even when that commit was first synced from another branch", () => {
+    // main fast-forwarded onto a commit feat/x's sync had already recorded.
+    const revisions = [buildRevision({ id: "main-2", source_ref: "feat/x" })];
+
+    expect(defaultRevision(template, revisions)?.id).toBe("main-2");
+  });
+
+  it("is the newest active revision on the template's own ref when its latest failed validation", () => {
+    const revisions = [
+      buildRevision({ id: "feat-1", source_ref: "feat/x" }),
+      buildRevision({ id: "main-2", status: "invalid" }),
+      buildRevision({ id: "main-1" })
+    ];
+
+    expect(defaultRevision(template, revisions)?.id).toBe("main-1");
+  });
+
+  it("is null when only another branch has an active revision", () => {
+    const revisions = [buildRevision({ id: "feat-1", source_ref: "feat/x" }), buildRevision({ id: "main-2", status: "invalid" })];
+
+    expect(defaultRevision(template, revisions)).toBeNull();
+  });
+});
+
+describe("templateLatest", () => {
+  const template = buildTemplate({ source_ref: "main", latest_template_revision_id: "main-2" });
+
+  it("is the revision the template names latest, whatever its state", () => {
+    const revisions = [buildRevision({ id: "feat-1", source_ref: "feat/x" }), buildRevision({ id: "main-2", status: "invalid" })];
+
+    expect(templateLatest(template, revisions)?.id).toBe("main-2");
+  });
+
+  it("is the newest revision on the template's own ref before it names one", () => {
+    const unnamed = buildTemplate({ source_ref: "main", latest_template_revision_id: "" });
+    const revisions = [buildRevision({ id: "feat-1", source_ref: "feat/x" }), buildRevision({ id: "main-1" })];
+
+    expect(templateLatest(unnamed, revisions)?.id).toBe("main-1");
+  });
+
+  it("is null when only another branch has a revision", () => {
+    const unnamed = buildTemplate({ source_ref: "main", latest_template_revision_id: "" });
+
+    expect(templateLatest(unnamed, [buildRevision({ id: "feat-1", source_ref: "feat/x" })])).toBeNull();
   });
 });
 

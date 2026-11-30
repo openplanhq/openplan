@@ -91,6 +91,7 @@ export default function TemplateSync({
   const syncing = syncTemplateMutation.isPending || (following && !settled && pollError === "");
   const completed = status === "synced" || status === "up_to_date";
   const somethingNew = status === "synced";
+  const otherRef = sync && sync.source_ref !== template.source_ref ? sync.source_ref : null;
   // Stalled is a failure too: the sync did not finish, and pressing Sync
   // again is the way on.
   const failed = settled && !completed;
@@ -185,9 +186,21 @@ export default function TemplateSync({
               {/* One run of text, so the time follows the words at a space,
                   not at the label's wider icon gap. */}
               <span>
+                {/* A sync of another branch registered into the template
+                    (#747) names it, so it never reads as the template's own. */}
                 {somethingNew ? (
                   <>
                     synced commit <span className="font-mono text-foreground">{shortCommitSHA(sync?.resolved_commit_sha ?? "")}</span>
+                    {otherRef && (
+                      <>
+                        {" "}
+                        from <span className="font-mono text-foreground">{otherRef}</span>
+                      </>
+                    )}
+                  </>
+                ) : otherRef ? (
+                  <>
+                    <span className="font-mono text-foreground">{otherRef}</span> up to date
                   </>
                 ) : (
                   "up to date"
@@ -213,7 +226,8 @@ export default function TemplateSync({
               "Could not check on this sync"
             ) : (
               <>
-                {stalled ? "Sync stalled" : "Sync failed"}
+                {/* Another branch's sync names it, so it never reads as the template's own. */}
+                {otherRef ? `Sync of ${otherRef} ${stalled ? "stalled" : "failed"}` : stalled ? "Sync stalled" : "Sync failed"}
                 <When at={when} />
               </>
             )

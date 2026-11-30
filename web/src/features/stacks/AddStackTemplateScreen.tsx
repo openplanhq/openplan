@@ -15,9 +15,9 @@ import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorLine from "../../shared/ErrorLine";
 import { fieldLabelClass, selectTriggerClass } from "../../shared/fieldClass";
-import { formatTimestamp } from "../../shared/formatTimestamp";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
-import { activeRevisions, latestActiveRevision, shortCommitSHA, templateDisplayName, templatesWithRevision } from "../templates/templateWorkflow";
+import { activeRevisions, defaultRevision, templateDisplayName, templatesWithRevision } from "../templates/templateWorkflow";
+import RevisionColumns from "../templates/RevisionColumns";
 import { configFromVariableValues } from "./stackWorkflow";
 import { stackTemplatePath } from "./templateSelection";
 import TemplateSearch, { TemplateChoiceState, TemplateSource } from "./TemplateSearch";
@@ -36,17 +36,17 @@ import { cn } from "@/lib/utils";
 // stack page's panel, under a header of its own in place of a template's.
 // The registry can hold hundreds of templates, so they are searched rather
 // than listed (TemplateSearch). A pick closes the search, shows the template
-// in its place with Change, reads its revisions and resolves to the newest
-// *active* one; the Revision select offers the rest. Installing almost always
-// wants the newest validated commit; moving between commits afterwards is
-// Change revision's job.
+// in its place with Change, reads its revisions and resolves to the
+// template's latest (defaultRevision), never a newer commit from another
+// branch synced into it (#747); the Revision select offers the rest, every
+// branch's. Moving between commits afterwards is Change revision's job.
 export default function AddStackTemplateScreen() {
   const tenantID = useTenantID();
   const { stackId = "" } = useParams<{ stackId: string }>();
   const canSetSecrets = useStackCapabilities(stackId)?.can_manage_access === true;
   const navigate = useNavigate();
   const [chosenTemplateID, setChosenTemplateID] = useState("");
-  // "" until someone picks a revision in the select: the newest active one.
+  // "" until someone picks a revision in the select: the template's latest.
   const [chosenRevisionID, setChosenRevisionID] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [errorMessage, setErrorMessage] = useState("");
@@ -68,11 +68,14 @@ export default function AddStackTemplateScreen() {
   const chosenRevisions = chosenRevisionsQuery.data ?? [];
   const revisionsLoading = chosenTemplate !== null && chosenRevisionsQuery.isPending;
   const revisionsFailed = chosenTemplate !== null && chosenRevisionsQuery.status === "error";
-  // Newest registered first, in the API's order (see activeRevisions), so the
-  // select's first option is the one a pick resolves to.
+  // Newest registered first, in the API's order (see activeRevisions), from
+  // every branch synced into the template. Until one is picked, the install
+  // defaults to latest, never simply the newest (#747); with no latest to
+  // offer, nothing is chosen and the person picks.
   const chosenTemplateRevisions = activeRevisions(chosenRevisions);
+  const latestRevision = chosenTemplate ? defaultRevision(chosenTemplate, chosenRevisions) : null;
   const chosenRevision =
-    chosenTemplateRevisions.find((revision) => revision.id === chosenRevisionID) ?? (chosenRevisionID === "" ? latestActiveRevision(chosenRevisions) : null);
+    chosenTemplateRevisions.find((revision) => revision.id === chosenRevisionID) ?? (chosenRevisionID === "" ? latestRevision : null);
 
   const variablesQuery = useTemplateRevisionVariablesQuery(tenantID, chosenRevision?.id ?? "");
   const variables = variablesQuery.data ?? [];
@@ -168,13 +171,6 @@ export default function AddStackTemplateScreen() {
     return <>{boundary}</>;
   }
 
-  // The select's options: the commit and when it was registered. The name and
-  // ref are the template's, already on its row.
-  const revisionItems = chosenTemplateRevisions.map((candidate, index) => ({
-    value: candidate.id,
-    label: `${shortCommitSHA(candidate.resolved_commit_sha)} · ${formatTimestamp(candidate.created_at)}${index === 0 ? " · latest" : ""}`
-  }));
-
   let content: ReactNode;
   if (templatesQuery.status === "pending") {
     content = (
@@ -215,7 +211,7 @@ export default function AddStackTemplateScreen() {
                   <TemplateSource template={chosenTemplate} className="wrap-anywhere" />
                 </span>
                 <span className="flex shrink-0 items-center gap-3">
-                  <TemplateChoiceState revisions={chosenRevisions} />
+                  <TemplateChoiceState template={chosenTemplate} revisions={chosenRevisions} />
                   <button
                     ref={changeButtonRef}
                     type="button"
@@ -249,7 +245,7 @@ export default function AddStackTemplateScreen() {
             Could not load this template's revisions.
           </LoadError>
         )}
-        {chosenRevision && chosenTemplate && (
+        {chosenTemplate && chosenTemplateRevisions.length > 0 && (
           <section aria-labelledby={configureHeadingId} className="flex max-w-140 flex-col gap-4">
             <h3 id={configureHeadingId} className="text-section-title wrap-anywhere">
               Configure {templateDisplayName(chosenTemplate)}
@@ -259,62 +255,73 @@ export default function AddStackTemplateScreen() {
                 Revision
               </Label>
               <Select
-                items={revisionItems}
-                value={chosenRevision.id}
+                value={chosenRevision?.id ?? null}
                 onValueChange={(revisionID) => {
-                  // Base UI types the value as nullable; a revision is always chosen.
+                  // Base UI types the value as nullable; picking can't unchoose a revision.
                   if (revisionID !== null) handleChoose(chosenTemplate.id, revisionID);
                 }}
               >
                 <SelectTrigger id="add-template-revision" className={selectTriggerClass}>
-                  <SelectValue />
+                  {/* SelectValue's children, so closed it draws the same columns as each option. */}
+                  <SelectValue className="min-w-0">
+                    {chosenRevision ? (
+                      <RevisionColumns revision={chosenRevision} latest={chosenRevision.id === latestRevision?.id} className="text-meta text-foreground" />
+                    ) : (
+                      <span className="text-muted-foreground">Choose a revision</span>
+                    )}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {revisionItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value} className="font-mono text-meta pointer-coarse:min-h-11">
-                      {item.label}
+                  {chosenTemplateRevisions.map((candidate) => (
+                    <SelectItem key={candidate.id} value={candidate.id} className="pointer-coarse:min-h-11">
+                      <RevisionColumns revision={candidate} latest={candidate.id === latestRevision?.id} className="text-meta text-foreground" />
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
-            {variablesLoading ? (
-              <LoadingLine>Loading variables…</LoadingLine>
-            ) : variablesFailed ? (
-              // Not the empty message: a fetch that failed must never read as
-              // "this template declares no variables". Inline, so the picker
-              // stays usable.
-              <LoadError live error={variablesQuery.error} onRetry={() => void variablesQuery.refetch()}>
-                Could not load this template's variables.
-              </LoadError>
-            ) : (
-              <div ref={variableFieldsRef}>
-                <VariableFields
-                  variables={variables}
-                  variableValues={values}
-                  onVariableValueChange={(name, value) => {
-                    setValues((current) => ({ ...current, [name]: value }));
-                    variableErrors.clear(name);
-                  }}
-                  emptyMessage="This template declares no variables."
-                  errors={variableErrors.errors}
-                  // Not installed yet, so no Environment to link to: the row
-                  // points at the template's own, once it's added.
-                  secrets={{ canSet: canSetSecrets }}
-                />
-              </div>
+            {/* The rest waits for a revision: with no latest to default to, the person picks one first. */}
+            {chosenRevision && (
+              <>
+                {variablesLoading ? (
+                  <LoadingLine>Loading variables…</LoadingLine>
+                ) : variablesFailed ? (
+                  // Not the empty message: a fetch that failed must never read as
+                  // "this template declares no variables". Inline, so the picker
+                  // stays usable.
+                  <LoadError live error={variablesQuery.error} onRetry={() => void variablesQuery.refetch()}>
+                    Could not load this template's variables.
+                  </LoadError>
+                ) : (
+                  <div ref={variableFieldsRef}>
+                    <VariableFields
+                      variables={variables}
+                      variableValues={values}
+                      onVariableValueChange={(name, value) => {
+                        setValues((current) => ({ ...current, [name]: value }));
+                        variableErrors.clear(name);
+                      }}
+                      emptyMessage="This template declares no variables."
+                      errors={variableErrors.errors}
+                      // Not installed yet, so no Environment to link to: the row
+                      // points at the template's own, once it's added.
+                      secrets={{ canSet: canSetSecrets }}
+                    />
+                  </div>
+                )}
+                {errorMessage && <ErrorLine>{errorMessage}</ErrorLine>}
+                <button
+                  ref={installButtonRef}
+                  type="button"
+                  className={cn(buttonClass("primary"), "self-start pointer-coarse:h-11")}
+                  disabled={variablesLoading || variablesFailed || addTemplateToStackMutation.isPending}
+                  onClick={() => void handleInstall()}
+                >
+                  <BusyIcon busy={addTemplateToStackMutation.isPending} icon={Plus} />
+                  Add template
+                </button>
+              </>
             )}
-            {errorMessage && <ErrorLine>{errorMessage}</ErrorLine>}
-            <button
-              ref={installButtonRef}
-              type="button"
-              className={cn(buttonClass("primary"), "self-start pointer-coarse:h-11")}
-              disabled={variablesLoading || variablesFailed || addTemplateToStackMutation.isPending}
-              onClick={() => void handleInstall()}
-            >
-              <BusyIcon busy={addTemplateToStackMutation.isPending} icon={Plus} />
-              Add template
-            </button>
           </section>
         )}
       </>
