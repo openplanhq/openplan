@@ -1,4 +1,5 @@
-import type { AttentionItem, StackTemplate, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
+import { ApiRequestError } from "../api/client";
+import type { ApiProblem, AttentionItem, ProblemFieldError, StackTemplate, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
 
 // Builders for API shapes. Each fills every field with a neutral value, so a
 // test names only the fields its claim depends on.
@@ -91,4 +92,12 @@ export function buildAttention(kind: AttentionItem["kind"], overrides: Partial<A
     run: null,
     ...overrides
   };
+}
+
+export function buildProblem(overrides: Partial<ApiProblem> = {}): ApiRequestError {
+  return new ApiRequestError({ type: "about:blank", title: "Bad Request", status: 400, ...overrides });
+}
+
+export function buildFieldError(pointer: string, detail: string): ProblemFieldError {
+  return { pointer, issue: "invalid", detail };
 }
