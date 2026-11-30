@@ -144,9 +144,11 @@ func TestRegisteringAnotherRefOfARegisteredPathReturnsThatTemplate(t *testing.T)
 	t.Parallel()
 	// A template is its repository and root path (#747): another ref of the
 	// same path finds it, keeping the ref it follows.
+	// main's first sync is still running, so main stays the template's ref.
 	f := newFixture(t)
 	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
 	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStatePending)
 
 	again, err := f.store.CreateTemplate(t.Context(), source("tmpl-2", "feat/x"))
 	require.NoError(t, err)
@@ -154,6 +156,35 @@ func TestRegisteringAnotherRefOfARegisteredPathReturnsThatTemplate(t *testing.T)
 	assert.Equal(t, domain.TemplateID("tmpl-1"), again.ID)
 	assert.Equal(t, "main", again.SourceRef)
 	assert.Equal(t, 1, f.count(`select count(*) from templates`))
+}
+
+func TestRegisteringAnotherRefOfATemplateWithALatestKeepsItsRef(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.exec(`update templates set latest_template_revision_id = 'rev-1' where id = 'tmpl-1'`)
+
+	again, err := f.store.CreateTemplate(t.Context(), source("tmpl-2", "feat/x"))
+	require.NoError(t, err)
+
+	assert.Equal(t, "main", again.SourceRef)
+}
+
+func TestRegisteringAnotherRefOfATemplateThatNeverSyncedFollowsThatRef(t *testing.T) {
+	t.Parallel()
+	// A register on a mistyped ref whose sync failed: registering again with
+	// the right ref is the retry the UI asks for, so it takes that ref.
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "mian"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "mian", domain.TemplateSyncStateFailed)
+
+	again, err := f.store.CreateTemplate(t.Context(), source("tmpl-2", "main"))
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.TemplateID("tmpl-1"), again.ID)
+	assert.Equal(t, "main", again.SourceRef)
 }
 
 func credential(id domain.CredentialID, name string) domain.Credential {

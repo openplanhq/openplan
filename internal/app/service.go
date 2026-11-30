@@ -88,9 +88,9 @@ type (
 // appears; every other repository method keeps opening its own transaction.
 type TxRepo interface {
 	CreateStack(ctx context.Context, stack domain.Stack) error
-	// CreateTemplate stores the template unless one with its source
-	// already exists, and returns whichever is stored, so registering a
-	// source twice lands on one template.
+	// CreateTemplate stores the template unless one of its repository and
+	// root path already exists, and returns whichever is stored, so
+	// registering a path twice, on any refs, lands on one template.
 	CreateTemplate(ctx context.Context, template domain.Template) (domain.Template, error)
 	// ChangeTemplateRef points the template at another ref of its
 	// repository and returns it as stored. It is ErrNotFound when the tenant
@@ -798,14 +798,13 @@ func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTem
 	return started, nil
 }
 
-// queueTemplateSync records a pending sync of the template and queues the
-// workflow that runs it, inside the caller's transaction. The sync takes its
-// source from the stored template, not the request, so it clones exactly
-// what the template names. The template comes back with this sync as its
-// latest, which a read after the commit would also find, so the answer never
-// shows the sync it replaced.
-// queueTemplateSync queues a sync of ref into template. ref is the
-// template's own except when a register names another ref of its path.
+// queueTemplateSync records a pending sync of ref into the template and
+// queues the workflow that runs it, inside the caller's transaction. The sync
+// takes its repository and path from the stored template, not the request, so
+// it clones exactly what the template names; ref is the template's own except
+// when a register names another ref of its path (#747). The template comes
+// back with this sync as its latest, which a read after the commit would also
+// find, so the answer never shows the sync it replaced.
 func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer, template domain.Template, ref string, actor domain.UserID) (StartedTemplateSync, error) {
 	templateSync := domain.TemplateSync{
 		ID:          service.SyncIDs.NewTemplateSyncID(),
@@ -837,7 +836,7 @@ func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo
 	if err := enqueuer.Enqueue(ctx, request); err != nil {
 		return StartedTemplateSync{}, err
 	}
-	template.LatestSync = &domain.LatestTemplateSync{Status: templateSync.Status, RequestedAt: templateSync.RequestedAt}
+	template.LatestSync = &domain.LatestTemplateSync{Status: templateSync.Status, SourceRef: ref, RequestedAt: templateSync.RequestedAt}
 	return StartedTemplateSync{Template: template, Sync: templateSync}, nil
 }
 
