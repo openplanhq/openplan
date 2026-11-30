@@ -35,10 +35,11 @@ export default function CreateStackScreen() {
       const result = await mutation.mutateAsync({ name: trimmed, slug: "", tags: {} });
       navigate(`/stacks/${result.id}`);
     } catch (err) {
-      // The name's own problems show under it, including a clash on the slug
-      // the server made from it; the line under the button says anything else.
+      // The name's own problems show under it, and so does a clash on the
+      // slug the server made from it (#/slug): the form has no slug field, and
+      // the name is what changes it. The line under the button says anything else.
       nameErrors.show(err);
-      setErrorMessage(apiErrorMessage(err, "Failed to create stack", fieldsShown("#/", ["name"])));
+      setErrorMessage(apiErrorMessage(err, "Failed to create stack", fieldsShown("#/", ["name", "slug"])));
     }
   };
 
@@ -62,14 +63,14 @@ export default function CreateStackScreen() {
         className="flex flex-col items-start gap-5 rounded-panel border bg-card px-7 pt-6 pb-7"
         onSubmit={handleSubmit}
       >
-        <Field id="create-stack-name" label="Name" error={nameErrors.errors.name} className="self-stretch">
+        <Field id="create-stack-name" label="Name" error={nameErrors.errors.name ?? nameErrors.errors.slug} className="self-stretch">
           {(control) => (
             <Input
               {...control}
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
-                nameErrors.clear("name");
+                nameErrors.clear();
               }}
               placeholder="prod"
               autoComplete="off"

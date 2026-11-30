@@ -35,6 +35,18 @@ const nameTooLong = problem(
   400
 );
 
+// What the API answers when the slug made from the name is another stack's.
+const slugTaken = problem(
+  {
+    type: "https://openplan.run/problems/duplicate-slug",
+    title: "The slug is taken",
+    status: 409,
+    detail: "Another stack already uses this slug.",
+    errors: [{ pointer: "#/slug", issue: "duplicate", detail: "Another stack already uses this slug." }]
+  },
+  409
+);
+
 describe("CreateStackScreen", () => {
   it("cannot be submitted without a name", () => {
     renderCreateStack();
@@ -115,25 +127,37 @@ describe("CreateStackScreen", () => {
     expect(screen.queryByText("name must be at most 64 characters")).not.toBeInTheDocument();
   });
 
-  it("says when the slug made from the name is taken", async () => {
-    stubFetch(
-      problem(
-        {
-          type: "https://openplan.run/problems/duplicate-slug",
-          title: "The slug is taken",
-          status: 409,
-          detail: "Another stack already uses this slug.",
-          errors: [{ pointer: "#/slug", issue: "duplicate", detail: "Another stack already uses this slug." }]
-        },
-        409
-      )
-    );
+  it("puts a clash on the slug made from the name on the Name field, since the name is what changes it", async () => {
+    stubFetch(slugTaken);
     renderCreateStack();
 
     typeName("prod");
     submit();
 
-    expect(await screen.findByText("Another stack already uses this slug.")).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Name", description: "Another stack already uses this slug." })).toBeInvalid();
+  });
+
+  it("does not repeat the slug clash under the button", async () => {
+    stubFetch(slugTaken);
+    renderCreateStack();
+
+    typeName("prod");
+    submit();
+
+    await screen.findByText("Another stack already uses this slug.");
+    expect(screen.getAllByText("Another stack already uses this slug.")).toHaveLength(1);
+  });
+
+  it("clears the slug clash once the name is edited", async () => {
+    stubFetch(slugTaken);
+    renderCreateStack();
+    typeName("prod");
+    submit();
+    await screen.findByText("Another stack already uses this slug.");
+
+    typeName("prod-eu");
+
+    expect(screen.queryByText("Another stack already uses this slug.")).not.toBeInTheDocument();
   });
 
   it("quotes the request ID when the server fails", async () => {
