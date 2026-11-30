@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { json, noContent, problem, stubFetch } from "../test/fetch";
+import { ExactNumber } from "./exactJSON";
 import {
   ApiRequestError,
   apiRequestsMade,
@@ -7,6 +8,7 @@ import {
   deleteTemplate,
   getMe,
   getStack,
+  updateStackTemplateConfig,
   getTemplateRunLog,
   goToSignIn,
   listAttention,
@@ -299,5 +301,28 @@ describe("navigation", () => {
     logout();
 
     expect([submitted?.method, new URL(submitted?.action ?? "").pathname]).toEqual(["post", "/v1/auth/logout"]);
+  });
+});
+
+// 2^53 + 1, which a float64 rounds to 9007199254740992 (#734).
+describe("template config numbers", () => {
+  it("are read exactly from the stack", async () => {
+    stubFetch(
+      new Response('{"stack": {"id": "s1"}, "templates": [{"id": "st-1", "config": {"count": 9007199254740993}}]}', {
+        headers: { "content-type": "application/json" }
+      })
+    );
+
+    const view = await getStack("t1", "s1");
+
+    expect(view.templates[0].config).toEqual({ count: new ExactNumber("9007199254740993") });
+  });
+
+  it("are sent exactly", async () => {
+    const requests = stubFetch(json({}));
+
+    await updateStackTemplateConfig("t1", "st-1", { config: { count: new ExactNumber("9007199254740993") } });
+
+    expect(requests[0].rawBody).toBe('{"config":{"count":9007199254740993}}');
   });
 });

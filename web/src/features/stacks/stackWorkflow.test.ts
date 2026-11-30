@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ExactNumber } from "../../api/exactJSON";
 import { buildRevision, buildStackTemplate, buildVariable } from "../../test/builders";
 import {
   canSaveInstalledTemplateConfig,
@@ -87,6 +88,13 @@ describe("isStructuredVariable", () => {
 });
 
 describe("variableValuesFromConfig", () => {
+  it("shows a stored number exactly, in a simple field and in structured text", () => {
+    const variables = [buildVariable("count", { type_expression: "number" }), buildVariable("ids", { type_expression: "list(number)" })];
+    const config = { count: new ExactNumber(PAST_2_53), ids: [new ExactNumber(PAST_2_53)] };
+
+    expect(variableValuesFromConfig(config, variables)).toEqual({ count: PAST_2_53, ids: `[\n  ${PAST_2_53}\n]` });
+  });
+
   it("shows an unset variable as empty text", () => {
     expect(variableValuesFromConfig({}, [buildVariable("region")])).toEqual({ region: "" });
   });
@@ -112,7 +120,16 @@ describe("variableValuesFromConfig", () => {
   });
 });
 
+// 2^53 + 1, which a float64 rounds to 9007199254740992 (#734).
+const PAST_2_53 = "9007199254740993";
+
 describe("configFromVariableValues", () => {
+  it("keeps a number in structured text as typed", () => {
+    const result = configFromVariableValues([buildVariable("ids", { type_expression: "list(number)" })], { ids: `[${PAST_2_53}]` });
+
+    expect(result.config).toEqual({ ids: [new ExactNumber(PAST_2_53)] });
+  });
+
   it("leaves out a variable whose text is blank, so its default applies", () => {
     const result = configFromVariableValues([buildVariable("region")], { region: "   " });
 
@@ -156,6 +173,21 @@ describe("configFromVariableValues", () => {
 
 describe("canSaveInstalledTemplateConfig", () => {
   const region = buildVariable("region");
+
+  it("is false for a stored number float64 cannot hold, left as it was", () => {
+    const ids = buildVariable("ids", { type_expression: "list(number)" });
+    const stored = buildStackTemplate({ config: { ids: [new ExactNumber(PAST_2_53)] } });
+
+    expect(canSaveInstalledTemplateConfig(stored, [ids], { ids: `[${PAST_2_53}]` })).toBe(false);
+  });
+
+  it("is true when such a number is changed by one", () => {
+    const ids = buildVariable("ids", { type_expression: "list(number)" });
+    const stored = buildStackTemplate({ config: { ids: [new ExactNumber(PAST_2_53)] } });
+
+    // 9007199254740992 and 9007199254740993 are the same float64.
+    expect(canSaveInstalledTemplateConfig(stored, [ids], { ids: "[9007199254740992]" })).toBe(true);
+  });
   const zones = buildVariable("zones", { type_expression: "list(string)" });
 
   it("is false without a stack template", () => {

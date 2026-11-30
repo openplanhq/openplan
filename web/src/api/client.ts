@@ -1,4 +1,5 @@
 import { loginLoopDetected } from "../auth/loginAttempts";
+import { parseExact, stringifyExact } from "./exactJSON";
 import type { Me } from "../auth/types";
 import type {
   ApiProblem,
@@ -212,8 +213,10 @@ export function listAttention(tenantID: string): Promise<AttentionItem[]> {
   return listItems(tenantPath(tenantID, "attention"));
 }
 
-export function getStack(tenantID: string, stackID: string): Promise<StackView> {
-  return requestJSON(tenantPath(tenantID, "stacks", stackID));
+// Each template's config keeps its numbers exact (#734): the screens show it
+// and send it back, so a number float64 cannot hold would change unasked.
+export async function getStack(tenantID: string, stackID: string): Promise<StackView> {
+  return parseExact(await requestText(tenantPath(tenantID, "stacks", stackID)), "config") as StackView;
 }
 
 function credentialsPath(tenantID: string, owner: CredentialOwner, ...segments: string[]): string {
@@ -237,21 +240,21 @@ export function deleteCredential(tenantID: string, owner: CredentialOwner, crede
 export function addTemplateToStack(tenantID: string, stackID: string, body: AddTemplateToStackRequest): Promise<StackTemplate> {
   return requestJSON(tenantPath(tenantID, "stacks", stackID, "templates"), {
     method: "POST",
-    body: JSON.stringify(body)
+    body: stringifyExact(body)
   });
 }
 
 export function updateStackTemplateConfig(tenantID: string, stackTemplateID: string, body: UpdateStackTemplateConfigRequest): Promise<StackTemplate> {
   return requestJSON(tenantPath(tenantID, "stack-templates", stackTemplateID, "config"), {
     method: "PUT",
-    body: JSON.stringify(body)
+    body: stringifyExact(body)
   });
 }
 
 export function changeStackTemplateRevision(tenantID: string, stackTemplateID: string, body: ChangeStackTemplateRevisionRequest): Promise<StackTemplate> {
   return requestJSON(tenantPath(tenantID, "stack-templates", stackTemplateID, "change-revision"), {
     method: "POST",
-    body: JSON.stringify(body)
+    body: stringifyExact(body)
   });
 }
 

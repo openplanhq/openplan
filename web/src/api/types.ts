@@ -199,6 +199,7 @@ export interface StackTemplate {
   source_ref: string;
   workspace_name: string;
   display_name: string;
+  // Numbers in it are ExactNumbers (api/exactJSON.ts), as getStack reads them.
   config: Record<string, unknown>;
   last_applied_run_id: string;
   last_applied_at?: string;
