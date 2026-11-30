@@ -47,7 +47,10 @@ export default function ChangeRevisionScreen() {
   const variableErrors = useFieldErrors("#/config/");
 
   const templateRevisionsQuery = useTemplateRevisionsQuery(tenantID, stackTemplate.template_id);
-  const template = useTemplateQuery(tenantID, stackTemplate.template_id).data;
+  // The template names latest; waited on with the revisions, or the form would
+  // draw with nothing chosen and then jump to latest.
+  const templateQuery = useTemplateQuery(tenantID, stackTemplate.template_id);
+  const template = templateQuery.data;
   const candidates = revisionChangeCandidates(templateRevisionsQuery.data ?? [], stackTemplate);
   // Latest, as the template's other screens mark it: never simply the newest
   // revision, which can be another branch's commit (#747).
@@ -66,7 +69,7 @@ export default function ChangeRevisionScreen() {
   // data undefined, which the partition above reads as "that revision declares
   // no variables": a confident and wrong diff. Only treating it as an error
   // stops that.
-  const boundary = useQueryErrorBoundary(templateRevisionsQuery.error ?? currentVariablesQuery.error ?? targetVariablesQuery.error);
+  const boundary = useQueryErrorBoundary(templateRevisionsQuery.error ?? templateQuery.error ?? currentVariablesQuery.error ?? targetVariablesQuery.error);
 
   // useTemplateRevisionVariablesQuery keeps the previous data while it fetches
   // a new key, so after the target changes, status reads "success" while data
@@ -131,7 +134,7 @@ export default function ChangeRevisionScreen() {
   const waitingOnCurrentVariables = currentVariablesQuery.status === "pending";
   const waitingOnTargetVariables = targetRevision !== null && targetVariablesQuery.status === "pending";
 
-  if (templateRevisionsQuery.status === "pending" || waitingOnCurrentVariables || waitingOnTargetVariables) {
+  if (templateRevisionsQuery.status === "pending" || templateQuery.status === "pending" || waitingOnCurrentVariables || waitingOnTargetVariables) {
     return (
       <section className="flex min-w-0 flex-col gap-5">
         {trail}
@@ -140,7 +143,12 @@ export default function ChangeRevisionScreen() {
     );
   }
 
-  if (templateRevisionsQuery.status === "error" || currentVariablesQuery.status === "error" || targetVariablesQuery.status === "error") {
+  if (
+    templateRevisionsQuery.status === "error" ||
+    templateQuery.status === "error" ||
+    currentVariablesQuery.status === "error" ||
+    targetVariablesQuery.status === "error"
+  ) {
     if (boundary !== null) {
       return <>{boundary}</>;
     }
@@ -149,9 +157,10 @@ export default function ChangeRevisionScreen() {
         as="section"
         className="min-w-0 gap-5"
         lead={trail}
-        error={templateRevisionsQuery.error ?? currentVariablesQuery.error ?? targetVariablesQuery.error}
+        error={templateRevisionsQuery.error ?? templateQuery.error ?? currentVariablesQuery.error ?? targetVariablesQuery.error}
         onRetry={() => {
           void templateRevisionsQuery.refetch();
+          void templateQuery.refetch();
           void currentVariablesQuery.refetch();
           void targetVariablesQuery.refetch();
         }}
@@ -194,7 +203,7 @@ export default function ChangeRevisionScreen() {
               <Select
                 value={targetRevision?.id ?? null}
                 onValueChange={(revisionID) => {
-                  // Base UI types the value as nullable; a target is always chosen.
+                  // Base UI types the value as nullable; picking can't unchoose a target.
                   if (revisionID === null) return;
                   setChosenTargetID(revisionID);
                   setEditedValues({});

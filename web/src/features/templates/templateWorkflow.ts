@@ -25,13 +25,30 @@ export function templatesByName(templates: Template[]): Template[] {
  * The revisions of a template that can actually be installed.
  *
  * Order is the order received, which is the API's `created_at desc, id desc` —
- * most recently registered first. Callers rely on that (the install picker
- * offers them in this order and defaults to the first), so this filters and
+ * most recently registered first. Callers rely on that (the revision pickers
+ * offer them in this order), so this filters and
  * never sorts: sorting on `created_at` alone would drop the id tiebreaker and
  * let revisions registered in the same tick shuffle between renders.
  */
 export function activeRevisions(templateRevisions: TemplateRevision[]): TemplateRevision[] {
   return templateRevisions.filter((templateRevision) => templateRevision.status === "active");
+}
+
+/**
+ * The template's latest revision, whatever its state: the one the server
+ * names, or before it names one, the newest on the template's own ref. Never
+ * simply the newest revision, which can be another branch's (#747). Null when
+ * only other branches have revisions. It names and describes the template.
+ */
+export function templateLatest(
+  template: Pick<Template, "latest_template_revision_id" | "source_ref">,
+  templateRevisions: TemplateRevision[]
+): TemplateRevision | null {
+  return (
+    templateRevisions.find((revision) => revision.id === template.latest_template_revision_id) ??
+    templateRevisions.find((revision) => revision.source_ref === template.source_ref) ??
+    null
+  );
 }
 
 /**

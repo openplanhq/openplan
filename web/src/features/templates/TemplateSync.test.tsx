@@ -41,4 +41,10 @@ describe("TemplateSync", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent(/^feat\/karpenter up to date/);
   });
+
+  it("names the branch whose sync failed, so it never reads as the template's own", () => {
+    renderSync({ status: "failed", source_ref: "feat/typo", error_summary: "clone failed", completed_at: "2026-10-06T11:02:00Z" });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/Sync of feat\/typo failed/);
+  });
 });

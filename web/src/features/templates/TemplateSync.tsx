@@ -226,7 +226,8 @@ export default function TemplateSync({
               "Could not check on this sync"
             ) : (
               <>
-                {stalled ? "Sync stalled" : "Sync failed"}
+                {/* Another branch's sync names it, so it never reads as the template's own. */}
+                {otherRef ? `Sync of ${otherRef} ${stalled ? "stalled" : "failed"}` : stalled ? "Sync stalled" : "Sync failed"}
                 <When at={when} />
               </>
             )

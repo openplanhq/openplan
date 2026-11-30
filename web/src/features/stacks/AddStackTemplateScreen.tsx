@@ -36,17 +36,17 @@ import { cn } from "@/lib/utils";
 // stack page's panel, under a header of its own in place of a template's.
 // The registry can hold hundreds of templates, so they are searched rather
 // than listed (TemplateSearch). A pick closes the search, shows the template
-// in its place with Change, reads its revisions and resolves to the newest
-// *active* one; the Revision select offers the rest. Installing almost always
-// wants the newest validated commit; moving between commits afterwards is
-// Change revision's job.
+// in its place with Change, reads its revisions and resolves to the
+// template's latest (defaultRevision), never a newer commit from another
+// branch synced into it (#747); the Revision select offers the rest, every
+// branch's. Moving between commits afterwards is Change revision's job.
 export default function AddStackTemplateScreen() {
   const tenantID = useTenantID();
   const { stackId = "" } = useParams<{ stackId: string }>();
   const canSetSecrets = useStackCapabilities(stackId)?.can_manage_access === true;
   const navigate = useNavigate();
   const [chosenTemplateID, setChosenTemplateID] = useState("");
-  // "" until someone picks a revision in the select: the newest active one.
+  // "" until someone picks a revision in the select: the template's latest.
   const [chosenRevisionID, setChosenRevisionID] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [errorMessage, setErrorMessage] = useState("");
@@ -211,7 +211,7 @@ export default function AddStackTemplateScreen() {
                   <TemplateSource template={chosenTemplate} className="wrap-anywhere" />
                 </span>
                 <span className="flex shrink-0 items-center gap-3">
-                  <TemplateChoiceState revisions={chosenRevisions} />
+                  <TemplateChoiceState template={chosenTemplate} revisions={chosenRevisions} />
                   <button
                     ref={changeButtonRef}
                     type="button"
@@ -257,7 +257,7 @@ export default function AddStackTemplateScreen() {
               <Select
                 value={chosenRevision?.id ?? null}
                 onValueChange={(revisionID) => {
-                  // Base UI types the value as nullable; a revision is always chosen.
+                  // Base UI types the value as nullable; picking can't unchoose a revision.
                   if (revisionID !== null) handleChoose(chosenTemplate.id, revisionID);
                 }}
               >

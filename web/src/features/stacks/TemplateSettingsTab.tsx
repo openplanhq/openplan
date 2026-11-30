@@ -18,9 +18,9 @@ export default function TemplateSettingsTab() {
   const tenantID = useTenantID();
   const { stackId, stackTemplate } = useStackTemplate();
   const reason = revisionLockReason(useLockState(stackId, stackTemplate));
-  // Read only to name the commit and where it comes from. Every revision of a
-  // template shares its ref, so the commit is what tells them apart. The
-  // sentence stands without it while the template's revisions load.
+  // Read only to name the commit and where it comes from, beside the ref the
+  // installed revision was synced from. The sentence stands without it while
+  // the template's revisions load.
   const revision =
     useTemplateRevisionsQuery(tenantID, stackTemplate.template_id).data?.find((candidate) => candidate.id === stackTemplate.desired_template_revision_id) ?? null;
   const commit = revision ? shortCommitSHA(revision.resolved_commit_sha) : "";

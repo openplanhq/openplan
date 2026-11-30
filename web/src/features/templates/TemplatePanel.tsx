@@ -21,7 +21,7 @@ import { TemplateRefStep, useTemplateRefChange } from "./TemplateRefStep";
 import { templatePath, templateTabOf } from "./templateRoutes";
 import type { TemplatesLocationState } from "./templatesPageOutlet";
 import TemplateSync from "./TemplateSync";
-import { shortCommitSHA, templateDisplayName } from "./templateWorkflow";
+import { shortCommitSHA, templateDisplayName, templateLatest } from "./templateWorkflow";
 import { useInlineStep } from "./useInlineStep";
 import LoadError from "../../shared/LoadError";
 import Tag from "../../shared/Tag";
@@ -64,7 +64,7 @@ export default function TemplatePanel({ templateId, children }: { templateId?: s
   const template = useTemplatesQuery(tenantID).data?.find((candidate) => candidate.id === id) ?? null;
   const revisionsQuery = useTemplateRevisionsQuery(tenantID, template?.id ?? "");
   const revisions = revisionsQuery.data ?? [];
-  const latest = revisions.find((revision) => revision.id === template?.latest_template_revision_id) ?? revisions[0];
+  const latest = (template && templateLatest(template, revisions)) ?? undefined;
   const tab = templateTabOf(useLocation().pathname);
   const remove = useTemplateDelete(id);
   const refChange = useTemplateRefChange(id);
