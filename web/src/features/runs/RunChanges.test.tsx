@@ -197,12 +197,16 @@ describe("RunChanges: no list", () => {
 });
 
 describe("RunChanges: filter", () => {
-  it("offers each kind of action, removals first, with its count", async () => {
+  it("offers each kind of action, removals first, named with its count", async () => {
     renderChanges([oldBucket, web, db]);
 
     const group = await filter();
 
-    expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["All3", "−Destroy1", "+Create2"]);
+    expect(within(group).getAllByRole("button")).toEqual([
+      within(group).getByRole("button", { name: "All, 3" }),
+      within(group).getByRole("button", { name: "Destroy, 1" }),
+      within(group).getByRole("button", { name: "Create, 2" })
+    ]);
   });
 
   it("starts on All", async () => {
@@ -210,13 +214,13 @@ describe("RunChanges: filter", () => {
 
     const group = await filter();
 
-    expect(within(group).getByRole("button", { name: /^All/ })).toHaveAttribute("aria-pressed", "true");
+    expect(within(group).getByRole("button", { name: "All, 3" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("shows only the changes of the action chosen", async () => {
     renderChanges([oldBucket, web, db]);
 
-    fireEvent.click(within(await filter()).getByRole("button", { name: /^Create/ }));
+    fireEvent.click(within(await filter()).getByRole("button", { name: "Create, 2" }));
 
     expect(addresses()).toEqual(["aws_instance.web", "aws_instance.db"]);
   });
@@ -224,16 +228,16 @@ describe("RunChanges: filter", () => {
   it("marks the action chosen", async () => {
     renderChanges([oldBucket, web, db]);
 
-    fireEvent.click(within(await filter()).getByRole("button", { name: /^Create/ }));
+    fireEvent.click(within(await filter()).getByRole("button", { name: "Create, 2" }));
 
-    expect(within(await filter()).getByRole("button", { name: /^Create/ })).toHaveAttribute("aria-pressed", "true");
+    expect(within(await filter()).getByRole("button", { name: "Create, 2" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("shows every change again on All", async () => {
     renderChanges([oldBucket, web, db]);
-    fireEvent.click(within(await filter()).getByRole("button", { name: /^Create/ }));
+    fireEvent.click(within(await filter()).getByRole("button", { name: "Create, 2" }));
 
-    fireEvent.click(within(await filter()).getByRole("button", { name: /^All/ }));
+    fireEvent.click(within(await filter()).getByRole("button", { name: "All, 3" }));
 
     expect(addresses()).toEqual(["aws_s3_bucket.old", "aws_instance.web", "aws_instance.db"]);
   });
@@ -241,7 +245,7 @@ describe("RunChanges: filter", () => {
   it("names an applied plan's actions in the past", async () => {
     renderChanges([oldBucket, web, db], appliedWith(3));
 
-    expect(within(await filter()).getByRole("button", { name: /^Created/ })).toBeInTheDocument();
+    expect(within(await filter()).getByRole("button", { name: "Created, 2" })).toBeInTheDocument();
   });
 
   it("starts a chosen action on its first 50 changes, whatever was shown before", async () => {
@@ -249,7 +253,7 @@ describe("RunChanges: filter", () => {
     renderChanges([oldBucket, ...creates(51)]);
     fireEvent.click(await screen.findByRole("button", { name: "Show 2 more" }));
 
-    fireEvent.click(within(await filter()).getByRole("button", { name: /^Create/ }));
+    fireEvent.click(within(await filter()).getByRole("button", { name: "Create, 51" }));
 
     expect(await screen.findByRole("button", { name: "Show 1 more" })).toBeInTheDocument();
   });
