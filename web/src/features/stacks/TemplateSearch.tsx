@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import StatusLabel from "../../shared/StatusLabel";
 import { revisionIndicator } from "../templates/revisionIndicator";
 import type { Template, TemplateRevision } from "../../api/types";
-import { activeRevisions, searchTemplates, templateDisplayName, templateRootPathLabel } from "../templates/templateWorkflow";
+import { activeRevisions, searchTemplates, templateDisplayName, templateRootPathLabel, templateLatest } from "../templates/templateWorkflow";
 import type { TemplateSearchMatch } from "../templates/templateWorkflow";
 import Separator from "../../shared/Separator";
 import { matchCountLabel } from "../../shared/matchCountLabel";
@@ -135,10 +135,11 @@ export function TemplateSource({
 }
 
 /** The picked ChoiceRow's right side, from the template's revisions, newest
-    first: a StatusLabel when the newest is not active, and how many can be
-    installed. */
-export function TemplateChoiceState({ revisions }: { revisions: TemplateRevision[] }) {
-  const latestState = revisions.length > 0 ? revisionIndicator(revisions[0].status) : null;
+    first: a StatusLabel when the template's latest is not active (never a
+    newer branch's commit, #747), and how many can be installed. */
+export function TemplateChoiceState({ template, revisions }: { template: Template; revisions: TemplateRevision[] }) {
+  const latest = templateLatest(template, revisions);
+  const latestState = latest ? revisionIndicator(latest.status) : null;
   const installableCount = activeRevisions(revisions).length;
   return (
     <span className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">

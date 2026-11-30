@@ -179,6 +179,7 @@ type templateResponse struct {
 // the stored state.
 type latestSyncResponse struct {
 	Status            string    `json:"status"`
+	SourceRef         string    `json:"source_ref"`
 	ErrorSummary      string    `json:"error_summary"`
 	ResolvedCommitSHA string    `json:"resolved_commit_sha"`
 	RequestedAt       time.Time `json:"requested_at"`
@@ -317,6 +318,7 @@ func newLatestSyncResponse(sync *domain.LatestTemplateSync, now time.Time) *late
 	}
 	return &latestSyncResponse{
 		Status:            string(sync.StatusAt(now)),
+		SourceRef:         sync.SourceRef,
 		ErrorSummary:      sync.ErrorSummary,
 		ResolvedCommitSHA: sync.ResolvedCommitSHA,
 		RequestedAt:       sync.RequestedAt,

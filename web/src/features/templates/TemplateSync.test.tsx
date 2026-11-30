@@ -16,7 +16,8 @@ const vpcRevision = buildRevision({ id: "rev-1", template_id: "tpl-1", resolved_
 // Requested at 09:13 UTC on 14 March; any outcome ends at 09:14.
 function sync(status: TemplateLatestSync["status"], overrides: Partial<TemplateLatestSync> = {}): TemplateLatestSync {
   const ended = status === "syncing" || status === "stalled" ? {} : { completed_at: "2026-03-14T09:14:00Z" };
-  return { status, error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...ended, ...overrides };
+  // Of vpc's own ref unless an override names another branch.
+  return { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...ended, ...overrides };
 }
 
 const withSync = (template: Template, latest: TemplateLatestSync): Template => ({ ...template, latest_sync: latest });
@@ -266,6 +267,34 @@ describe("TemplateSync", () => {
       await advance(1400);
 
       expect(screen.getByText("syncing")).toBeInTheDocument();
+    });
+  });
+
+  // A register of another branch syncs it into the template (#747), and that
+  // sync is then the template's latest: it names the branch.
+  describe("a sync of another branch", () => {
+    it("names the branch it synced a commit from", async () => {
+      routesWith({ templates: page([withSync(vpc, sync("synced", { source_ref: "feat/karpenter", resolved_commit_sha: "c41f8a0000000000000000000000000000000000" }))]) });
+
+      openVpc();
+
+      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0 from feat/karpenter · 14 Mar, 09:14");
+    });
+
+    it("names the branch it found nothing new on", async () => {
+      routesWith({ templates: page([withSync(vpc, sync("up_to_date", { source_ref: "feat/karpenter" }))]) });
+
+      openVpc();
+
+      expect(await screen.findByText(/up to date/)).toHaveTextContent("feat/karpenter up to date · 14 Mar, 09:14");
+    });
+
+    it("names the branch whose sync failed, so it never reads as the template's own", async () => {
+      routesWith({ templates: page([withSync(vpc, sync("failed", { source_ref: "feat/typo", error_summary: "git clone: ref not found" }))]) });
+
+      openVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Sync of feat/typo failed · 14 Mar, 09:14");
     });
   });
 

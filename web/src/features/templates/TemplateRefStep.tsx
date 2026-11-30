@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { GitBranch } from "lucide-react";
-import { apiErrorMessage, isProblem } from "../../api/problems";
+import { apiErrorMessage } from "../../api/problems";
 import { useChangeTemplateRefMutation } from "../../api/queries";
-import { problemTypes } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import Field from "../../shared/Field";
@@ -121,8 +120,7 @@ export function useTemplateRefChange(id: string) {
         }
       } catch (error) {
         if (step.stillOpen()) {
-          const taken = isProblem(error, problemTypes.duplicateTemplateSource);
-          step.refuse(taken ? `Another template already follows ${sourceRef}.` : apiErrorMessage(error, "Request failed"));
+          step.refuse(apiErrorMessage(error, "Request failed"));
         }
       }
     }

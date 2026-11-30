@@ -69,6 +69,28 @@ func TestMigrateAgainAppliesNothing(t *testing.T) {
 	assert.Equal(t, migrationFiles(t), appliedVersions(t, pool))
 }
 
+func TestMigrationRefusesTemplatesThatShareARepositoryAndPath(t *testing.T) {
+	t.Parallel()
+	// An install from before #747, where a ref made its own template: put the
+	// schema back to that, with acme/infra's web path registered on two refs.
+	pool := postgrestest.MigratedPool(t)
+	_, err := pool.Exec(t.Context(), `
+		delete from schema_migrations where version = '0052_template_identity_without_ref';
+		drop index templates_identity_idx;
+		create unique index templates_identity_idx on templates (tenant_id, repo_owner, repo_name, root_path, source_ref);
+		insert into templates (id, tenant_id, repo_owner, repo_name, source_ref, root_path)
+		values ('tmpl-1', 'tenant-a', 'acme', 'infra', 'main', 'web'),
+			('tmpl-2', 'tenant-a', 'acme', 'infra', 'feat/x', 'web');
+	`)
+	require.NoError(t, err)
+
+	err = postgres.Migrate(t.Context(), pool)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "acme/infra:web")
+	assert.NotContains(t, appliedVersions(t, pool), "0052_template_identity_without_ref")
+}
+
 // poolOnSchema opens another pool on the schema config connects to.
 func poolOnSchema(t *testing.T, config *pgx.ConnConfig) *pgxpool.Pool {
 	t.Helper()

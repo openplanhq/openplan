@@ -25,8 +25,10 @@ const dns = buildTemplate({ id: "tpl-2", name: "dns", repo_owner: "acme", repo_n
 const vpcRevision = buildRevision({ id: "rev-1", template_id: "tpl-1", resolved_commit_sha: "4f2a9c1e0000000000000000000000000000000b" });
 
 const inUse = () => problem({ type: problemTypes.templateInUse, title: "Template in use", status: 409 }, 409);
-const refTaken = () =>
-  problem({ type: problemTypes.duplicateTemplateSource, title: "Duplicate template source", status: 409, errors: [{ pointer: "#/source_ref", issue: "duplicate", detail: "source_ref is taken" }] }, 409);
+// The server refuses the ref. No other template can follow it any more (#747),
+// so the refusal is a plain invalid field.
+const refRefused = () =>
+  problem({ type: "about:blank", title: "Unprocessable Entity", status: 422, errors: [{ pointer: "#/source_ref", issue: "invalid", detail: "source_ref is not a ref" }] }, 422);
 
 type Answer = Response | (() => Response | Promise<Response>);
 
@@ -528,17 +530,8 @@ describe("TemplatePanel", () => {
       expect(await screen.findByText("syncing")).toBeInTheDocument();
     });
 
-    it("says on the field when another template already follows the ref", async () => {
-      routesWith({ change: refTaken() });
-      openVpc();
-
-      await changeRefTo("release/2");
-
-      await waitFor(() => expect(refBox()).toHaveAccessibleDescription("Another template already follows release/2."));
-    });
-
-    it("marks the field invalid when another template already follows the ref", async () => {
-      routesWith({ change: refTaken() });
+    it("marks the field invalid when the server refuses the ref", async () => {
+      routesWith({ change: refRefused() });
       openVpc();
 
       await changeRefTo("release/2");
@@ -547,7 +540,7 @@ describe("TemplatePanel", () => {
     });
 
     it("keeps the ref as typed when the change is refused", async () => {
-      routesWith({ change: refTaken() });
+      routesWith({ change: refRefused() });
       openVpc();
 
       await changeRefTo("release/2");

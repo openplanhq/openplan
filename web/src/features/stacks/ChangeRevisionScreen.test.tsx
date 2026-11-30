@@ -3,13 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { StackTemplate, TemplateRevision, TemplateVariable } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
-import { buildRevision, buildStackTemplate, buildStackView, buildVariable } from "../../test/builders";
+import { buildRevision, buildStackTemplate, buildStackView, buildTemplate, buildVariable } from "../../test/builders";
 import { inTurn, invalidFields, json, jsonText, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
 import { renderTemplateSection } from "../../test/render";
 import ChangeRevisionScreen from "./ChangeRevisionScreen";
 
 const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
+const TEMPLATE = "/v1/tenants/tenant-1/templates/tpl-1";
 const REVISIONS = "/v1/tenants/tenant-1/templates/tpl-1/revisions";
 const CHANGE = "/v1/tenants/tenant-1/stack-templates/st-1/change-revision";
 const variablesOf = (revisionID: string) => `/v1/tenants/tenant-1/template-revisions/${revisionID}/variables`;
@@ -23,6 +24,8 @@ const rev3 = buildRevision({ id: "rev-3", resolved_commit_sha: "3333333aaaaaaaaa
 const rev2 = buildRevision({ id: "rev-2", resolved_commit_sha: "2222222aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", commit_subject: "Drop legacy" });
 const rev1 = buildRevision({ id: "rev-1", resolved_commit_sha: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", commit_subject: "First" });
 const rev0 = buildRevision({ id: "rev-0", status: "invalid", resolved_commit_sha: "0000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", commit_subject: "Broken" });
+// A feature branch synced into the template (#747), newer than main's latest.
+const feature = buildRevision({ id: "feat-1", source_ref: "feat/karpenter", resolved_commit_sha: "fffffffaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", commit_subject: "Try Karpenter" });
 
 const region = buildVariable("region");
 // A structured variable, edited as JSON.
@@ -45,6 +48,8 @@ type Answer = Response | (() => Response | Promise<Response>);
 
 interface Server {
   stack?: Answer;
+  /** The template, which names its latest revision: rev-3 by default. */
+  template?: Answer;
   revisions?: Answer;
   /** Each revision's variables, by id. */
   variables?: Record<string, Answer>;
@@ -56,12 +61,14 @@ interface Server {
     keeps only region. */
 function routesWith({
   stack = stackRead(INSTALLED),
+  template = json(buildTemplate({ latest_template_revision_id: "rev-3" })),
   revisions = page([rev3, rev2, rev1, rev0]),
   variables = { "rev-1": page([region, ids, legacy]), "rev-3": page([region, ids, zone]), "rev-2": page([region]) },
   change = json(buildStackTemplate())
 }: Server = {}) {
   return stubRoutes({
     [STACK]: stack,
+    [TEMPLATE]: template,
     "/v1/tenants/tenant-1/attention": page([]),
     "/v1/tenants/tenant-1/stack-templates/st-1/runs": page([]),
     [REVISIONS]: revisions,
@@ -109,12 +116,30 @@ describe("ChangeRevisionScreen", () => {
     expect(within(trail).getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/settings");
   });
 
-  it("proposes the newest other active revision", async () => {
+  it("proposes the template's latest revision", async () => {
     routesWith();
 
     renderChangeRevision();
 
-    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent("Add a zone3333333");
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/Add a zone.*main.*3333333/);
+  });
+
+  it("proposes the template's latest, past a newer commit from another branch", async () => {
+    routesWith({ revisions: page([feature, rev3, rev2, rev1, rev0]) });
+
+    renderChangeRevision();
+
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/^Add a zone/);
+  });
+
+  it("chooses nothing when the only other revision is another branch's", async () => {
+    // The stack already runs the template's latest, rev-1.
+    routesWith({ template: json(buildTemplate({ latest_template_revision_id: "rev-1" })), revisions: page([feature, rev1]) });
+
+    renderChangeRevision();
+
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent("Choose a revision");
+    expect(await changeButton()).toBeDisabled();
   });
 
   it("says there is nothing to change to when the installed revision is the only active one", async () => {
@@ -289,6 +314,14 @@ describe("ChangeRevisionScreen", () => {
     await screen.findByText("Destroy in progress.");
 
     expect(screen.queryByRole("button", { name: "Change revision" })).not.toBeInTheDocument();
+  });
+
+  it("says when the template naming its latest fails to load", async () => {
+    routesWith({ template: serverError() });
+
+    renderChangeRevision();
+
+    expect(await screen.findByText("Something went wrong while loading revisions.")).toBeInTheDocument();
   });
 
   it("says when the revisions fail to load", async () => {

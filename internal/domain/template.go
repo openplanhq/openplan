@@ -166,7 +166,10 @@ const TemplateSyncStallsAfter = 30 * time.Minute
 
 // LatestTemplateSync is the newest sync of a template, as stored.
 type LatestTemplateSync struct {
-	Status            TemplateSyncState
+	Status TemplateSyncState
+	// SourceRef is the ref synced: the template's own, or another ref of
+	// its path a register named, whose commit never becomes latest (#747).
+	SourceRef         string
 	ErrorSummary      string
 	ResolvedCommitSHA string
 	RequestedAt       time.Time

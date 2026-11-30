@@ -22,7 +22,8 @@ const variablesOf = (revisionID: string) => `/v1/tenants/tenant-1/template-revis
 const page = <T,>(items: T[]) => json({ items, next_cursor: null });
 const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500);
 
-const network = buildTemplate({ id: "tpl-1", name: "network", repo_owner: "acme", repo_name: "infra" });
+// It names rev-c its latest, which failed validation.
+const network = buildTemplate({ id: "tpl-1", name: "network", repo_owner: "acme", repo_name: "infra", latest_template_revision_id: "rev-c" });
 // In the same repository as network.
 const dns = buildTemplate({ id: "tpl-2", name: "dns", repo_owner: "acme", repo_name: "infra", root_path: "dns" });
 // Registered, but no revision yet: nothing to install.
@@ -33,6 +34,8 @@ const unsynced = buildTemplate({ id: "tpl-3", name: "cache", latest_template_rev
 const revBroken = buildRevision({ id: "rev-c", status: "invalid", resolved_commit_sha: "ccccccc000000000000000000000000000000000" });
 const revB = buildRevision({ id: "rev-b", resolved_commit_sha: "bbbbbbb000000000000000000000000000000000" });
 const revA = buildRevision({ id: "rev-a", resolved_commit_sha: "aaaaaaa000000000000000000000000000000000" });
+// A feature branch synced into network (#747), newer than main's commits.
+const revFeature = buildRevision({ id: "rev-f", source_ref: "feat/karpenter", resolved_commit_sha: "fffffff000000000000000000000000000000000" });
 
 const region = buildVariable("region", { required: true });
 // A structured variable, edited as JSON.
@@ -228,14 +231,33 @@ describe("AddStackTemplateScreen", () => {
     expect(await screen.findByRole("heading", { name: "Configure network" })).toBeInTheDocument();
   });
 
-  it("defaults to the newest revision that passed validation, marked latest", async () => {
+  it("defaults to the newest revision on the template's ref that passed validation, marked latest", async () => {
     routesWith();
     renderAddTemplate();
 
     await pick("network");
 
-    // rev-c is newer but invalid, so rev-b leads.
-    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent("bbbbbbb · 14 Mar 2026 · latest");
+    // rev-c is the template's latest but invalid, so rev-b leads.
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/^main.*bbbbbbb.*14 Mar 2026.*latest/);
+  });
+
+  it("defaults past a newer commit from another branch", async () => {
+    routesWith({ revisions: page([revFeature, revBroken, revB, revA]), variables: { "rev-f": page([]), "rev-b": page([region, ids]), "rev-a": page([region]) } });
+    renderAddTemplate();
+
+    await pick("network");
+
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/^main.*bbbbbbb/);
+  });
+
+  it("offers no install until a revision is chosen, when only another branch's is valid", async () => {
+    routesWith({ revisions: page([revFeature, revBroken]), variables: { "rev-f": page([]) } });
+    renderAddTemplate();
+
+    await pick("network");
+
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent("Choose a revision");
+    expect(screen.queryByRole("button", { name: "Add template" })).not.toBeInTheDocument();
   });
 
   it("adds the default revision with the typed config, numbers exact", async () => {
@@ -267,7 +289,7 @@ describe("AddStackTemplateScreen", () => {
     renderAddTemplate();
     await pick("network");
     await user.click(await screen.findByRole("combobox", { name: "Revision" }));
-    await user.click(await screen.findByRole("option", { name: /^aaaaaaa/ }));
+    await user.click(await screen.findByRole("option", { name: /aaaaaaa/ }));
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "ids" })).not.toBeInTheDocument());
 
     await add();

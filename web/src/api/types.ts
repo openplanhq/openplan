@@ -65,7 +65,6 @@ export const problemTypes = {
   stackTemplateRevisionNotChangeable: `${problemBase}stack-template-revision-not-changeable`,
   revisionNotInstallable: `${problemBase}revision-not-installable`,
   templateInUse: `${problemBase}template-in-use`,
-  duplicateTemplateSource: `${problemBase}duplicate-template-source`,
   duplicateSlug: `${problemBase}duplicate-slug`,
   duplicateStackTemplateKey: `${problemBase}duplicate-stack-template-key`,
   duplicateCredentialName: `${problemBase}duplicate-credential-name`,
@@ -112,13 +111,16 @@ export interface ApiProblem {
 // A template's newest sync. completed_at is left out until it ends.
 export interface TemplateLatestSync {
   status: TemplateSyncStatus;
+  // The ref synced: the template's own, or another ref of its path a
+  // register named, whose commit never becomes latest.
+  source_ref: string;
   error_summary: string;
   resolved_commit_sha: string;
   requested_at: string;
   completed_at?: string;
 }
 
-// A registered source: one repository, ref and root path. Name, description
+// A registered source: one repository and root path, following one ref. Name, description
 // and tags are its latest revision's; before a sync records one, the name is
 // the server's fallback and latest_template_revision_id is "".
 export interface Template {

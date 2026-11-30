@@ -41,7 +41,7 @@ function hook<R>(use: () => R, queryClient: QueryClient = testQueryClient()) {
 
 function syncing(status: TemplateSyncStatus, overrides: Partial<Template> = {}): Template {
   return buildTemplate({
-    latest_sync: { status, error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T05:00:00Z" },
+    latest_sync: { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T05:00:00Z" },
     ...overrides
   });
 }

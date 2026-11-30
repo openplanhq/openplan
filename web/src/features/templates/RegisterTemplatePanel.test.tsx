@@ -14,7 +14,7 @@ const dns = buildTemplate({ id: "tpl-1", name: "dns", repo_owner: "acme", repo_n
 
 // Requested at 09:13 UTC on 14 March.
 function sync(status: TemplateLatestSync["status"], overrides: Partial<TemplateLatestSync> = {}): TemplateLatestSync {
-  return { status, error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...overrides };
+  return { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...overrides };
 }
 
 // The template registering creates: no revision until its first sync records one.
