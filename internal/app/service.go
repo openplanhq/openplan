@@ -699,11 +699,13 @@ type GetTemplateRevisionVariablesCommand struct {
 }
 
 // RegisterTemplate stores the template a source names, or finds the one
-// already stored for it, and queues a sync of it. A new template gets a
-// minted id, not one derived from its source: a template's ref can change,
-// so the source is what the store matches on. Every register syncs, so
-// registering a source again retries a sync that failed (owner decision,
-// 2026-10-21). The template, its sync and the sync's intent commit together:
+// already stored for its repository and root path, and queues a sync of the
+// ref it names. A new template gets a minted id, not one derived from its
+// source: a template's ref can change, so the path is what the store matches
+// on. Registering a stored template on another ref syncs that ref into it as
+// revisions, never its latest, and leaves the ref it follows alone (#747).
+// Every register syncs, so registering a source again retries a sync that
+// failed (owner decision, 2026-10-21). The template, its sync and the sync's intent commit together:
 // a sync never runs for a template that was not stored.
 func (service *Service) RegisterTemplate(ctx context.Context, command RegisterTemplateCommand) (StartedTemplateSync, error) {
 	principal, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationRegisterTemplate, TenantID: command.TenantID}, authorization.RelationCanManageTemplates)
@@ -731,7 +733,7 @@ func (service *Service) RegisterTemplate(ctx context.Context, command RegisterTe
 		if err != nil {
 			return err
 		}
-		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, actor)
+		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, source.SourceRef, actor)
 		return err
 	}); err != nil {
 		return StartedTemplateSync{}, fmt.Errorf("register template: %w", err)
@@ -757,7 +759,7 @@ func (service *Service) StartTemplateSync(ctx context.Context, command StartTemp
 	}
 	var started StartedTemplateSync
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer) error {
-		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, actor)
+		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor)
 		return err
 	}); err != nil {
 		return StartedTemplateSync{}, fmt.Errorf("start template sync: %w", err)
@@ -792,7 +794,7 @@ func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTem
 		if err != nil {
 			return err
 		}
-		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, actor)
+		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor)
 		return err
 	}); err != nil {
 		return StartedTemplateSync{}, fmt.Errorf("change template ref: %w", err)
@@ -806,14 +808,16 @@ func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTem
 // what the template names. The template comes back with this sync as its
 // latest, which a read after the commit would also find, so the answer never
 // shows the sync it replaced.
-func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer, template domain.Template, actor domain.UserID) (StartedTemplateSync, error) {
+// queueTemplateSync queues a sync of ref into template. ref is the
+// template's own except when a register names another ref of its path.
+func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer, template domain.Template, ref string, actor domain.UserID) (StartedTemplateSync, error) {
 	templateSync := domain.TemplateSync{
 		ID:          service.SyncIDs.NewTemplateSyncID(),
 		TenantID:    template.TenantID,
 		TemplateID:  template.ID,
 		RepoOwner:   template.RepoOwner,
 		RepoName:    template.RepoName,
-		SourceRef:   template.SourceRef,
+		SourceRef:   ref,
 		RootPath:    template.RootPath,
 		Status:      domain.TemplateSyncStatePending,
 		RequestedBy: actor,
