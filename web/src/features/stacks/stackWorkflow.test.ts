@@ -1,0 +1,246 @@
+import { describe, expect, it } from "vitest";
+import { buildRevision, buildStackTemplate, buildVariable } from "../../test/builders";
+import {
+  canSaveInstalledTemplateConfig,
+  configFromVariableValues,
+  isStructuredVariable,
+  partitionRevisionChangeVariables,
+  revisionChangeCandidates,
+  stackTemplateLabel,
+  stackTemplateStatus,
+  variableValuesFromConfig
+} from "./stackWorkflow";
+
+describe("stackTemplateLabel", () => {
+  it("is the display name when one is set", () => {
+    expect(stackTemplateLabel({ display_name: "Core network", workspace_name: "network" })).toBe("Core network");
+  });
+
+  it("falls back to the workspace name when the display name is empty", () => {
+    expect(stackTemplateLabel({ display_name: "", workspace_name: "network" })).toBe("network");
+  });
+});
+
+describe("revisionChangeCandidates", () => {
+  // Installed on tpl-1 at rev-1.
+  const installed = buildStackTemplate({ template_id: "tpl-1", desired_template_revision_id: "rev-1" });
+
+  it("is empty without a stack template", () => {
+    expect(revisionChangeCandidates([buildRevision({ id: "rev-2" })], null)).toEqual([]);
+  });
+
+  it("offers active revisions of the same template in the API's order", () => {
+    const later = buildRevision({ id: "rev-3" });
+    const earlier = buildRevision({ id: "rev-2" });
+
+    expect(revisionChangeCandidates([later, earlier], installed).map((r) => r.id)).toEqual(["rev-3", "rev-2"]);
+  });
+
+  it("leaves out the revision already desired", () => {
+    expect(revisionChangeCandidates([buildRevision({ id: "rev-1" })], installed)).toEqual([]);
+  });
+
+  it("leaves out revisions of another template", () => {
+    expect(revisionChangeCandidates([buildRevision({ id: "rev-9", template_id: "tpl-2" })], installed)).toEqual([]);
+  });
+
+  it.each(["pending_validation", "validating", "invalid"] as const)("leaves out a revision that is %s", (status) => {
+    expect(revisionChangeCandidates([buildRevision({ id: "rev-2", status })], installed)).toEqual([]);
+  });
+});
+
+describe("partitionRevisionChangeVariables", () => {
+  it("lists a variable only the target has as added", () => {
+    const result = partitionRevisionChangeVariables([], [buildVariable("region")]);
+
+    expect(result.added.map((v) => v.name)).toEqual(["region"]);
+  });
+
+  it("lists a variable only the installed revision has as removed", () => {
+    const result = partitionRevisionChangeVariables([buildVariable("zone")], []);
+
+    expect(result.removed.map((v) => v.name)).toEqual(["zone"]);
+  });
+
+  it("carries a variable both have with the target's definition", () => {
+    const installedVariable = buildVariable("size", { type_expression: "string", required: false });
+    const targetVariable = buildVariable("size", { type_expression: "number", required: true, template_revision_id: "rev-2" });
+
+    const result = partitionRevisionChangeVariables([installedVariable], [targetVariable]);
+
+    expect(result.carried).toEqual([targetVariable]);
+  });
+});
+
+describe("isStructuredVariable", () => {
+  it.each(["string", "number", "bool", "  number  "])("edits %j as plain text", (type_expression) => {
+    expect(isStructuredVariable({ type_expression })).toBe(false);
+  });
+
+  it.each(["list(string)", "map(number)", "object({ name = string })", "any"])("edits %j as JSON", (type_expression) => {
+    expect(isStructuredVariable({ type_expression })).toBe(true);
+  });
+
+  it("edits an untyped variable as JSON, since Terraform reads it as any", () => {
+    expect(isStructuredVariable({ type_expression: "" })).toBe(true);
+  });
+});
+
+describe("variableValuesFromConfig", () => {
+  it("shows an unset variable as empty text", () => {
+    expect(variableValuesFromConfig({}, [buildVariable("region")])).toEqual({ region: "" });
+  });
+
+  it("shows a null value as empty text", () => {
+    expect(variableValuesFromConfig({ region: null }, [buildVariable("region")])).toEqual({ region: "" });
+  });
+
+  it("shows a simple value as its plain text", () => {
+    const variables = [buildVariable("count", { type_expression: "number" }), buildVariable("public", { type_expression: "bool" })];
+
+    expect(variableValuesFromConfig({ count: 3, public: true }, variables)).toEqual({ count: "3", public: "true" });
+  });
+
+  it("shows a structured value as two-space indented JSON", () => {
+    const variables = [buildVariable("zones", { type_expression: "list(string)" })];
+
+    expect(variableValuesFromConfig({ zones: ["a", "b"] }, variables)).toEqual({ zones: '[\n  "a",\n  "b"\n]' });
+  });
+
+  it("ignores config keys no variable declares", () => {
+    expect(variableValuesFromConfig({ stale: "x" }, [])).toEqual({});
+  });
+});
+
+describe("configFromVariableValues", () => {
+  it("leaves out a variable whose text is blank, so its default applies", () => {
+    const result = configFromVariableValues([buildVariable("region")], { region: "   " });
+
+    expect(result).toEqual({ config: {}, errors: {} });
+  });
+
+  it("leaves out a variable with no text slot at all", () => {
+    expect(configFromVariableValues([buildVariable("region")], {})).toEqual({ config: {}, errors: {} });
+  });
+
+  it("sends a simple variable's text trimmed and as a string, for the server to convert", () => {
+    const result = configFromVariableValues([buildVariable("count", { type_expression: "number" })], { count: " 3 " });
+
+    expect(result.config).toEqual({ count: "3" });
+  });
+
+  it("sends a structured variable's text parsed as JSON", () => {
+    const result = configFromVariableValues([buildVariable("tags", { type_expression: "map(string)" })], { tags: '{"team": "core"}' });
+
+    expect(result.config).toEqual({ tags: { team: "core" } });
+  });
+
+  it("reports text that isn't JSON by name and leaves the variable out of config", () => {
+    const result = configFromVariableValues([buildVariable("tags", { type_expression: "map(string)" })], { tags: "{team: core}" });
+
+    expect(result).toEqual({ config: {}, errors: { tags: "tags is not valid JSON" } });
+  });
+
+  it("refuses a bare word for an untyped variable, which must be quoted JSON", () => {
+    const result = configFromVariableValues([buildVariable("name", { type_expression: "" })], { name: "hello" });
+
+    expect(result.errors).toEqual({ name: "name is not valid JSON" });
+  });
+
+  it("never sends a sensitive variable, whatever its slot holds", () => {
+    const result = configFromVariableValues([buildVariable("token", { sensitive: true })], { token: "s3cret" });
+
+    expect(result).toEqual({ config: {}, errors: {} });
+  });
+});
+
+describe("canSaveInstalledTemplateConfig", () => {
+  const region = buildVariable("region");
+  const zones = buildVariable("zones", { type_expression: "list(string)" });
+
+  it("is false without a stack template", () => {
+    expect(canSaveInstalledTemplateConfig(null, [region], { region: "eu" })).toBe(false);
+  });
+
+  it("is false when the fields hold what is stored", () => {
+    const stored = buildStackTemplate({ config: { region: "eu" } });
+
+    expect(canSaveInstalledTemplateConfig(stored, [region], { region: "eu" })).toBe(false);
+  });
+
+  it("is true when a value is edited", () => {
+    const stored = buildStackTemplate({ config: { region: "eu" } });
+
+    expect(canSaveInstalledTemplateConfig(stored, [region], { region: "us" })).toBe(true);
+  });
+
+  it("is true when a stored value is cleared", () => {
+    const stored = buildStackTemplate({ config: { region: "eu" } });
+
+    expect(canSaveInstalledTemplateConfig(stored, [region], { region: "" })).toBe(true);
+  });
+
+  it("is true when an unset value is filled in", () => {
+    const stored = buildStackTemplate({ config: {} });
+
+    expect(canSaveInstalledTemplateConfig(stored, [region], { region: "eu" })).toBe(true);
+  });
+
+  it("is false when structured JSON is only reformatted", () => {
+    const stored = buildStackTemplate({ config: { zones: ["a", "b"] } });
+
+    expect(canSaveInstalledTemplateConfig(stored, [zones], { zones: '["a","b"]' })).toBe(false);
+  });
+
+  it("is false for a number stored as a number and shown as its text", () => {
+    const count = buildVariable("count", { type_expression: "number" });
+    const stored = buildStackTemplate({ config: { count: 3 } });
+
+    expect(canSaveInstalledTemplateConfig(stored, [count], { count: "3" })).toBe(false);
+  });
+
+  it("is true while a field holds text that isn't JSON, so the click can show the error", () => {
+    const stored = buildStackTemplate({ config: { zones: ["a"] } });
+
+    expect(canSaveInstalledTemplateConfig(stored, [zones], { zones: "[a" })).toBe(true);
+  });
+
+  it("is false when only a sensitive variable's slot is typed in, since it is never sent", () => {
+    const token = buildVariable("token", { sensitive: true });
+    const stored = buildStackTemplate({ config: {} });
+
+    expect(canSaveInstalledTemplateConfig(stored, [token], { token: "s3cret" })).toBe(false);
+  });
+});
+
+describe("stackTemplateStatus", () => {
+  it("reads destroying while a destroy runs, even though the last apply is still live", () => {
+    const status = stackTemplateStatus(buildStackTemplate({ lifecycle: "destroying", live_state: "matches" }));
+
+    expect(status).toMatchObject({ label: "destroying", tone: "progress" });
+  });
+
+  it("reads destroy failed for the failed lifecycle, which only an interrupted destroy sets", () => {
+    const status = stackTemplateStatus(buildStackTemplate({ lifecycle: "failed", live_state: "matches" }));
+
+    expect(status).toMatchObject({ label: "destroy failed", tone: "failed" });
+  });
+
+  it("reads applied when the last apply matches desired state", () => {
+    expect(stackTemplateStatus(buildStackTemplate({ live_state: "matches" }))).toMatchObject({ label: "applied", tone: "settled" });
+  });
+
+  it("reads changed when desired state moved on after the last apply", () => {
+    expect(stackTemplateStatus(buildStackTemplate({ live_state: "differs" }))).toMatchObject({ label: "changed", tone: "waiting" });
+  });
+
+  it("reads not applied when nothing has been applied", () => {
+    expect(stackTemplateStatus(buildStackTemplate({ live_state: "never" }))).toMatchObject({ label: "not applied", tone: "unapplied" });
+  });
+
+  it("ignores the pending plan: a stale plan does not unsettle an applied template", () => {
+    const status = stackTemplateStatus(buildStackTemplate({ live_state: "matches", plan_state: "stale" }));
+
+    expect(status).toMatchObject({ label: "applied", tone: "settled" });
+  });
+});

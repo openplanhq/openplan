@@ -40,7 +40,7 @@ Backend, from the repository root:
 
 Frontend, from web/:
 
-    npm ci && npm run build
+    npm ci && npm run build && npm test
 
 Lint, from the repository root:
 

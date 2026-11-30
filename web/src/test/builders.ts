@@ -1,0 +1,94 @@
+import type { AttentionItem, StackTemplate, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
+
+// Builders for API shapes. Each fills every field with a neutral value, so a
+// test names only the fields its claim depends on.
+
+export function buildStackTemplate(overrides: Partial<StackTemplate> = {}): StackTemplate {
+  return {
+    id: "st-1",
+    stack_id: "stack-1",
+    key: "network",
+    template_id: "tpl-1",
+    desired_template_revision_id: "rev-1",
+    last_applied_template_revision_id: "",
+    source_ref: "main",
+    workspace_name: "network",
+    display_name: "",
+    config: {},
+    last_applied_run_id: "",
+    pending_plan_run_id: "",
+    plan_state: "none",
+    live_state: "never",
+    created_by: "user-1",
+    lifecycle: "active",
+    ...overrides
+  };
+}
+
+export function buildRevision(overrides: Partial<TemplateRevision> = {}): TemplateRevision {
+  return {
+    id: "rev-1",
+    tenant_id: "tenant-1",
+    template_id: "tpl-1",
+    repo_owner: "acme",
+    repo_name: "infra",
+    source_ref: "main",
+    resolved_commit_sha: "0000000000000000000000000000000000000000",
+    commit_subject: "",
+    root_path: ".",
+    name: "network",
+    description: "",
+    tags: [],
+    status: "active",
+    created_at: "2026-03-14T05:21:00Z",
+    ...overrides
+  };
+}
+
+export function buildVariable(name: string, overrides: Partial<TemplateVariable> = {}): TemplateVariable {
+  return {
+    template_revision_id: "rev-1",
+    name,
+    type_expression: "string",
+    description: "",
+    required: false,
+    has_default: false,
+    sensitive: false,
+    has_validation: false,
+    ...overrides
+  };
+}
+
+export function buildRun(overrides: Partial<TemplateRun> = {}): TemplateRun {
+  return {
+    id: "run-1",
+    tenant_id: "tenant-1",
+    stack_template_id: "st-1",
+    template_revision_id: "rev-1",
+    operation: "plan",
+    source_ref: "main",
+    resolved_commit_sha: "0000000000000000000000000000000000000000",
+    status: "completed",
+    step: "",
+    trigger_actor: "user-1",
+    trigger_actor_display_name: "Ada",
+    created_at: "2026-03-14T05:21:00Z",
+    error_summary: "",
+    command_error: "",
+    run_number: 1,
+    auto_approve: false,
+    plan_summary: null,
+    plan_changes: null,
+    ...overrides
+  };
+}
+
+export function buildAttention(kind: AttentionItem["kind"], overrides: Partial<AttentionItem> = {}): AttentionItem {
+  return {
+    kind,
+    stack: { id: "stack-1", name: "Payments", slug: "payments" },
+    stack_template: { id: "st-1", workspace_name: "network", display_name: "" },
+    run: null,
+    ...overrides
+  };
+}
