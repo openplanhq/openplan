@@ -23,9 +23,14 @@ export function stubFetch(...answers: Answer[]): RecordedRequest[] {
 }
 
 /** Answers each request by its path, query left off, for reads whose order
-    the code does not fix. A path is answered the same every time. */
+    the code does not fix. A path is answered the same every time. A key
+    "POST /path" answers only that method there, ahead of the bare path, for
+    a write sent to the path a read lists. */
 export function stubRoutes(routes: Record<string, Answer>): RecordedRequest[] {
-  return stubServer((url) => routes[url.split("?")[0]]);
+  return stubServer((url, method) => {
+    const path = url.split("?")[0];
+    return routes[`${method} ${path}`] ?? routes[path];
+  });
 }
 
 /** A route's answers for stubRoutes, one per request in turn, the last
@@ -35,7 +40,7 @@ export function inTurn(...answers: Response[]): () => Response {
   return () => answers[Math.min(next++, answers.length - 1)].clone();
 }
 
-function stubServer(answerFor: (url: string) => Answer | undefined): RecordedRequest[] {
+function stubServer(answerFor: (url: string, method: string) => Answer | undefined): RecordedRequest[] {
   const requests: RecordedRequest[] = [];
   vi.stubGlobal(
     "fetch",
@@ -48,7 +53,7 @@ function stubServer(answerFor: (url: string) => Answer | undefined): RecordedReq
         body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
         rawBody: typeof init.body === "string" ? init.body : undefined
       });
-      const answer = answerFor(url);
+      const answer = answerFor(url, init.method ?? "GET");
       if (answer === undefined) {
         throw new Error(`unexpected request: ${init.method ?? "GET"} ${url}`);
       }

@@ -50,8 +50,9 @@ export function sessionWrapper(queryClient: QueryClient = testQueryClient(), me:
 /** Renders ui as one section of a template's panel, the way the stack's page
     mounts it: under TemplatePanel, which reads the template from the stack,
     at /stacks/stack-1/templates/st-1/<section>. Every other section of the
-    template is a line naming it, so a test can see a link or a redirect land. */
-export function renderTemplateSection(section: string, ui: ReactElement, options: Omit<RenderOptions, "url" | "path"> = {}) {
+    template is a line naming it, so a test can see a link or a redirect land.
+    A section given as a pattern ("runs/:runNumber") is opened at at ("runs/2"). */
+export function renderTemplateSection(section: string, ui: ReactElement, { at = section, ...options }: Omit<RenderOptions, "url" | "path"> & { at?: string } = {}) {
   return renderPage(
     <Routes>
       <Route path="/stacks/:stackId/templates/:stackTemplateId" element={<TemplatePanel />}>
@@ -59,7 +60,7 @@ export function renderTemplateSection(section: string, ui: ReactElement, options
         <Route path=":section" element={<OtherSection />} />
       </Route>
     </Routes>,
-    { ...options, url: `/stacks/stack-1/templates/st-1/${section}` }
+    { ...options, url: `/stacks/stack-1/templates/st-1/${at}` }
   );
 }
 

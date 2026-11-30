@@ -1,6 +1,6 @@
 import { ApiRequestError } from "../api/client";
 import type { Me, StackCapabilities } from "../auth/types";
-import type { ApiProblem, AttentionItem, CredentialMetadata, PlanResourceChange, ProblemFieldError, StackTemplate, StackView, Template, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
+import type { ApiProblem, AttentionItem, CredentialMetadata, PlanResourceChange, ProblemFieldError, StackTemplate, StackView, Template, TemplateRevision, TemplateRun, TemplateRunLog, TemplateVariable } from "../api/types";
 
 // Builders for API shapes. Each fills every field with a neutral value, so a
 // test names only the fields its claim depends on.
@@ -81,6 +81,21 @@ export function buildRun(overrides: Partial<TemplateRun> = {}): TemplateRun {
     auto_approve: false,
     plan_summary: null,
     plan_changes: null,
+    ...overrides
+  };
+}
+
+/** One command's log in run-1's log list: a stored plan log unless overridden. */
+export function buildRunLog(name: string, overrides: Partial<TemplateRunLog> = {}): TemplateRunLog {
+  return {
+    tenant_id: "tenant-1",
+    run_id: "run-1",
+    name,
+    run_phase: "plan",
+    seq: 1,
+    command: "plan",
+    command_line: "tofu plan",
+    state: "complete",
     ...overrides
   };
 }
