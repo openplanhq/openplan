@@ -215,10 +215,12 @@ func TestEndRun_PlanWaitingForApprovalIsRunNotEndable(t *testing.T) {
 
 // A read of one run fills executions, empty for a run no workflow has
 // carried yet; the trigger actor hasn't signed in, so their sub labels them.
-func TestGetRun_IsTheRunWithItsExecutions(t *testing.T) {
+// A viewer is the lowest role that may read it.
+func TestGetRun_ViewerGetsTheRunWithItsExecutions(t *testing.T) {
 	h := waitingPlanHarness(t)
+	h.world.GrantStack("vic", authorization.RelationViewer)
 
-	response := h.call("ann", http.MethodGet, tenantRoot+"/template-runs/run-7", "")
+	response := h.call("vic", http.MethodGet, tenantRoot+"/template-runs/run-7", "")
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+

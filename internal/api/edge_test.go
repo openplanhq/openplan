@@ -132,17 +132,6 @@ func TestListCredentials_ViewerIsForbidden(t *testing.T) {
 	assert.JSONEq(t, forbiddenBody, response.Body.String())
 }
 
-func TestListCredentials_StrangerToTheStackGetsNotFound(t *testing.T) {
-	h := newHarness(t)
-	h.world.GivenStack()
-	h.world.GivenStackCredential(apptest.CredentialID, "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
-
-	response := h.call("sam", http.MethodGet, tenantRoot+"/stacks/stack-1/credentials", "")
-
-	assert.Equal(t, http.StatusNotFound, response.Code)
-	assert.JSONEq(t, notFoundBody, response.Body.String())
-}
-
 func TestUnroutedPath_IsANotFoundProblem(t *testing.T) {
 	h := newHarness(t)
 

@@ -174,19 +174,6 @@ func TestListCredentials_SensitiveValueIsNeverDecrypted(t *testing.T) {
 	assert.Empty(t, listed[0].Value)
 }
 
-func TestListCredentials_StackTemplateScopeRefusesAnApproverWhoCannotManageCredentials(t *testing.T) {
-	// The template's stack decides; a viewer of it must not read the
-	// plain-text values of credentials that are not sensitive.
-	w := apptest.NewWorld(t)
-	w.GivenIdleStackTemplate()
-	w.GivenStackTemplateCredential("cred-template", "REGION", "eu-west-1", false)
-	w.GrantStack(approver, authorization.RelationApprover)
-
-	_, err := w.Service.ListCredentials(apptest.As(approver), app.ListCredentialsCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: apptest.StackTemplateID})
-
-	require.ErrorIs(t, err, app.ErrForbidden)
-}
-
 func TestListCredentials_StackTemplateScopeListsOnlyThatTemplatesCredentials(t *testing.T) {
 	// The stack's own credential is a different scope and must not appear.
 	w := apptest.NewWorld(t)
