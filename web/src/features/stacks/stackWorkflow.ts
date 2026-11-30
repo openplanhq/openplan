@@ -1,3 +1,4 @@
+import { parseExact, stringifyExact } from "../../api/exactJSON";
 import type { StackTemplate, TemplateRevision, TemplateVariable } from "../../api/types";
 
 // No ref suffix: source_ref is part of a template's identity, so it read
@@ -61,8 +62,9 @@ export function partitionRevisionChangeVariables(
  * Save is available when the edited values differ from what is stored on the
  * stack template. It takes no revision: the template screen always renders the
  * installed template's desired revision, so there is no selection that could
- * disagree with it. Encoded values are compared, so reformatting JSON alone is
- * not a change. Text that doesn't parse counts as one: Save stays enabled and
+ * disagree with it. Encoded values are compared, so re-spacing JSON alone is
+ * not a change; a number spelled differently (1.50 for 1.5) is, since numbers
+ * are kept as written (#734), though the server reads both as one value. Text that doesn't parse counts as one: Save stays enabled and
  * the click is what shows the error.
  */
 export function canSaveInstalledTemplateConfig(
@@ -82,7 +84,7 @@ export function canSaveInstalledTemplateConfig(
   if (currentNames.length !== Object.keys(saved).length) {
     return true;
   }
-  return currentNames.some((name) => !(name in saved) || JSON.stringify(current.config[name]) !== JSON.stringify(saved[name]));
+  return currentNames.some((name) => !(name in saved) || stringifyExact(current.config[name]) !== stringifyExact(saved[name]));
 }
 
 // Terraform's simple types keep a plain input and are sent as typed: the
@@ -103,7 +105,7 @@ export function variableValuesFromConfig(config: Record<string, unknown>, variab
     if (value == null) {
       values[variable.name] = "";
     } else {
-      values[variable.name] = isStructuredVariable(variable) ? JSON.stringify(value, null, 2) : String(value);
+      values[variable.name] = isStructuredVariable(variable) ? stringifyExact(value, 2) : String(value);
     }
   }
   return values;
@@ -120,7 +122,8 @@ interface EncodedConfig {
 // Empty text means "not set", so the variable is left out and its default
 // applies. The shape against the type is the server's check, not this one's.
 // A sensitive variable is never sent, whatever text its slot holds: config is
-// stored in the clear, and its value comes from a TF_VAR_ secret.
+// stored in the clear, and its value comes from a TF_VAR_ secret. Numbers are
+// kept as typed (#734), so the client must send config with stringifyExact.
 export function configFromVariableValues(variables: TemplateVariable[], values: Record<string, string>): EncodedConfig {
   const config: Record<string, unknown> = {};
   const errors: Record<string, string> = {};
@@ -137,7 +140,7 @@ export function configFromVariableValues(variables: TemplateVariable[], values: 
       continue;
     }
     try {
-      config[variable.name] = JSON.parse(text);
+      config[variable.name] = parseExact(text);
     } catch {
       errors[variable.name] = `${variable.name} is not valid JSON`;
     }

@@ -10,6 +10,8 @@ export interface RecordedRequest {
   headers: Headers;
   credentials: RequestCredentials | undefined;
   body: unknown;
+  /** The body as sent, for a claim about its exact text. */
+  rawBody: string | undefined;
 }
 
 type Answer = Response | (() => Response | Promise<Response>);
@@ -43,7 +45,8 @@ function stubServer(answerFor: (url: string) => Answer | undefined): RecordedReq
         method: init.method ?? "GET",
         headers: new Headers(init.headers),
         credentials: init.credentials,
-        body: typeof init.body === "string" ? JSON.parse(init.body) : init.body
+        body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
+        rawBody: typeof init.body === "string" ? init.body : undefined
       });
       const answer = answerFor(url);
       if (answer === undefined) {
