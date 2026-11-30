@@ -1,0 +1,354 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Template, TemplateLatestSync } from "../../api/types";
+import { buildRevision, buildTemplate } from "../../test/builders";
+import { inTurn, json, stubRoutes } from "../../test/fetch";
+import type { RecordedRequest } from "../../test/fetch";
+import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, syncsOf, templateAt, variablesOf, viewer } from "./templatesPageTesting";
+
+// Sync, on a template's panel (TemplateSync): pressing it, following the sync
+// it queues, and every way that sync ends; and, before anyone presses it, the
+// latest sync the list reports.
+
+const vpc = buildTemplate({ id: "tpl-1", name: "vpc", repo_owner: "acme", repo_name: "network", latest_template_revision_id: "rev-1" });
+const vpcRevision = buildRevision({ id: "rev-1", template_id: "tpl-1", resolved_commit_sha: "1111111000000000000000000000000000000000" });
+
+// Requested at 09:13 UTC on 14 March; any outcome ends at 09:14.
+function sync(status: TemplateLatestSync["status"], overrides: Partial<TemplateLatestSync> = {}): TemplateLatestSync {
+  const ended = status === "syncing" || status === "stalled" ? {} : { completed_at: "2026-03-14T09:14:00Z" };
+  return { status, error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...ended, ...overrides };
+}
+
+const withSync = (template: Template, latest: TemplateLatestSync): Template => ({ ...template, latest_sync: latest });
+
+type Answer = Response | (() => Response | Promise<Response>);
+
+interface Server {
+  templates?: Answer;
+  revisions?: Answer;
+  /** The answer to Sync. */
+  press?: Answer;
+  /** The template as the panel follows it. */
+  follow?: Answer;
+}
+
+/** By default: vpc, with one revision taking no variables; Sync queues a sync, and following it gets no answer. */
+function routesWith({
+  templates = page<Template>([vpc]),
+  revisions = page([vpcRevision]),
+  press = json(withSync(vpc, sync("syncing"))),
+  follow = never
+}: Server = {}) {
+  return stubRoutes({
+    [TEMPLATES]: templates,
+    [revisionsOf("tpl-1")]: revisions,
+    [variablesOf("rev-1")]: page([]),
+    [variablesOf("rev-2")]: page([]),
+    [`POST ${syncsOf("tpl-1")}`]: press,
+    [templateAt("tpl-1")]: follow
+  });
+}
+
+function openVpc(me = publisher) {
+  return renderTemplatesPage("/templates/tpl-1/variables", me);
+}
+
+async function pressSync() {
+  fireEvent.click(await screen.findByRole("button", { name: "Sync" }));
+}
+
+function sent(requests: RecordedRequest[]) {
+  return waitFor(() => {
+    const request = requests.find((candidate) => candidate.method === "POST");
+    expect(request).toBeDefined();
+    return request as RecordedRequest;
+  });
+}
+
+function latestCommit() {
+  return within(screen.getByRole("list", { name: "Source on GitHub" })).getByRole("link", { name: /^Latest commit:/ });
+}
+
+describe("TemplateSync", () => {
+  it("asks the server to sync the template", async () => {
+    const requests = routesWith();
+    openVpc();
+
+    await pressSync();
+
+    expect((await sent(requests)).url).toBe(syncsOf("tpl-1"));
+  });
+
+  it("says the sync is running, and since when, while it runs", async () => {
+    routesWith();
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByText("syncing")).toHaveTextContent("syncing · started 14 Mar, 09:13");
+  });
+
+  it("marks Sync unavailable while the sync runs", async () => {
+    routesWith();
+    openVpc();
+
+    await pressSync();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sync" })).toHaveAttribute("aria-disabled", "true"));
+  });
+
+  it("sends one sync however often Sync is pressed while it runs", async () => {
+    const requests = routesWith();
+    openVpc();
+    await pressSync();
+    await screen.findByText("syncing");
+
+    // The press, then a turn of the event loop for a request it sends to go out.
+    fireEvent.click(screen.getByRole("button", { name: "Sync" }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(requests.filter((request) => request.method === "POST")).toHaveLength(1);
+  });
+
+  it("says which commit a sync that found a new one synced, and when", async () => {
+    routesWith({ follow: json(withSync(vpc, sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" }))) });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · 14 Mar, 09:14");
+  });
+
+  it("shows the commit a sync found as the template's latest commit", async () => {
+    // The server records rev-2 once the sync it follows has synced: the list
+    // and the revisions read after that hold it.
+    let recorded = false;
+    routesWith({
+      templates: () => page([recorded ? { ...vpc, latest_template_revision_id: "rev-2" } : vpc]),
+      revisions: () => page(recorded ? [buildRevision({ id: "rev-2", resolved_commit_sha: "2222222000000000000000000000000000000000" }), vpcRevision] : [vpcRevision]),
+      follow: () => {
+        recorded = true;
+        return json(withSync(vpc, sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" })));
+      }
+    });
+    openVpc();
+
+    await pressSync();
+
+    await waitFor(() => expect(latestCommit()).toHaveTextContent("2222222"));
+  });
+
+  it("says a sync that found no new commit left the template up to date", async () => {
+    routesWith({ follow: json(withSync(vpc, sync("up_to_date"))) });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date · 14 Mar, 09:14");
+  });
+
+  it("says a sync failed, and when", async () => {
+    routesWith({ follow: json(withSync(vpc, sync("failed", { error_summary: "git clone: repository not found" }))) });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sync failed · 14 Mar, 09:14");
+  });
+
+  it("gives the reason a sync failed", async () => {
+    routesWith({ follow: json(withSync(vpc, sync("failed", { error_summary: "git clone: repository not found" }))) });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("git clone: repository not found");
+  });
+
+  it("counts a sync that read an invalid module as failed", async () => {
+    routesWith({ follow: json(withSync(vpc, sync("invalid", { error_summary: "variables.tf: unexpected token" }))) });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sync failed");
+  });
+
+  it("says a sync stalled, and when it started", async () => {
+    routesWith({ follow: json(withSync(vpc, sync("stalled"))) });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sync stalled · started 14 Mar, 09:13");
+  });
+
+  it("tells someone who can sync to sync again after a stall", async () => {
+    routesWith({ follow: json(withSync(vpc, sync("stalled"))) });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("It didn't finish. Sync again.");
+  });
+
+  it("lets Sync be pressed again once a sync has ended", async () => {
+    routesWith({ follow: json(withSync(vpc, sync("stalled"))) });
+    openVpc();
+
+    await pressSync();
+
+    await screen.findByRole("alert");
+    expect(screen.getByRole("button", { name: "Sync" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("gives the server's reason when it refuses the sync", async () => {
+    routesWith({ press: serverError() });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
+  });
+
+  it("says it could not check on a sync whose progress fails to load", async () => {
+    routesWith({ follow: serverError() });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not check on this sync");
+  });
+
+  it("says a sync it lost track of may still finish", async () => {
+    routesWith({ follow: serverError() });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("It may still finish. Reload the page to see what it registered.");
+  });
+
+  describe("following a sync", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function advance(ms: number) {
+      await act(() => vi.advanceTimersByTimeAsync(ms));
+    }
+
+    // The panel loads on real timers; the clock is faked from the press on.
+    async function pressSyncOnAFakeClock() {
+      const button = await screen.findByRole("button", { name: "Sync" });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+      fireEvent.click(button);
+      await advance(0);
+    }
+
+    // The second read is due 1.5s after the first answered, which the clock
+    // reaches a few ticks after the press: 1.6s is past it, 1.4s short of it.
+    it("reads the template again 1.5s after it last answered syncing", async () => {
+      routesWith({ follow: inTurn(json(withSync(vpc, sync("syncing"))), json(withSync(vpc, sync("up_to_date")))) });
+      openVpc();
+      await pressSyncOnAFakeClock();
+
+      await advance(1600);
+
+      expect(screen.getByText(/^up to date/)).toBeInTheDocument();
+    });
+
+    it("still says syncing before the second read is due", async () => {
+      routesWith({ follow: inTurn(json(withSync(vpc, sync("syncing"))), json(withSync(vpc, sync("up_to_date")))) });
+      openVpc();
+      await pressSyncOnAFakeClock();
+
+      await advance(1400);
+
+      expect(screen.getByText("syncing")).toBeInTheDocument();
+    });
+  });
+
+  describe("before Sync is pressed", () => {
+    it("shows a sync the list reports as ended", async () => {
+      routesWith({ templates: page([withSync(vpc, sync("up_to_date"))]) });
+
+      openVpc();
+
+      expect(await screen.findByText(/^up to date/)).toBeInTheDocument();
+    });
+
+    it("follows a sync the list reports as running to its end", async () => {
+      routesWith({ templates: page([withSync(vpc, sync("syncing"))]), follow: json(withSync(vpc, sync("up_to_date"))) });
+
+      openVpc();
+
+      expect(await screen.findByText(/^up to date/)).toBeInTheDocument();
+    });
+
+    it("shows a failed sync to someone who cannot sync", async () => {
+      routesWith({ templates: page([withSync(vpc, sync("failed", { error_summary: "git clone: repository not found" }))]) });
+
+      openVpc(viewer);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("git clone: repository not found");
+    });
+
+    it("does not tell someone who cannot sync to sync again after a stall", async () => {
+      routesWith({ templates: page([withSync(vpc, sync("stalled"))]) });
+
+      openVpc(viewer);
+
+      expect(await screen.findByRole("alert")).not.toHaveTextContent("Sync again.");
+    });
+
+    it("hides Sync from someone who cannot sync", async () => {
+      routesWith();
+      openVpc(viewer);
+
+      await screen.findByRole("heading", { level: 2, name: "vpc" });
+
+      expect(screen.queryByRole("button", { name: "Sync" })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("for a template with no revision yet", () => {
+    const unsynced = { ...vpc, latest_template_revision_id: "" };
+
+    it("says it has no revision", async () => {
+      routesWith({ templates: page([unsynced]), revisions: page([]) });
+
+      openVpc();
+
+      expect(await screen.findByText("no revision")).toBeInTheDocument();
+    });
+
+    it("says its first sync is running", async () => {
+      routesWith({ templates: page([withSync(unsynced, sync("syncing"))]), revisions: page([]) });
+
+      openVpc();
+
+      expect(await screen.findByText("syncing")).toBeInTheDocument();
+    });
+
+    it("says stacks can't add it when its first sync failed", async () => {
+      routesWith({ templates: page([withSync(unsynced, sync("failed", { error_summary: "ref not found: mian" }))]), revisions: page([]) });
+
+      openVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("No revision yet, so stacks can't add this template.");
+    });
+
+    it("keeps a first sync's outcome in view once it lands a revision", async () => {
+      routesWith({
+        templates: inTurn(page([withSync(unsynced, sync("syncing"))]), page([withSync(vpc, sync("synced", { resolved_commit_sha: "1111111000000000000000000000000000000000" }))])),
+        revisions: inTurn(page([]), page([vpcRevision])),
+        follow: json(withSync(vpc, sync("synced", { resolved_commit_sha: "1111111000000000000000000000000000000000" })))
+      });
+
+      openVpc();
+
+      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 1111111");
+    });
+  });
+});

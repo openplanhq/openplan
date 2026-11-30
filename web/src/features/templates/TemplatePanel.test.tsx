@@ -1,0 +1,613 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { problemTypes } from "../../api/types";
+import type { Template } from "../../api/types";
+import { buildRevision, buildTemplate } from "../../test/builders";
+import { inTurn, json, noContent, problem, stubRoutes } from "../../test/fetch";
+import type { RecordedRequest } from "../../test/fetch";
+import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf, viewer } from "./templatesPageTesting";
+
+// A template's panel (TemplatePanel): its header and source line, its tabs,
+// and Delete and Change ref (TemplateRefStep). Sync has its own tests.
+
+const vpc = buildTemplate({
+  id: "tpl-1",
+  name: "vpc",
+  repo_owner: "acme",
+  repo_name: "network",
+  source_ref: "main",
+  root_path: "modules/vpc",
+  latest_template_revision_id: "rev-1",
+  description: "A VPC with public and private subnets",
+  tags: ["aws", "network"]
+});
+const dns = buildTemplate({ id: "tpl-2", name: "dns", repo_owner: "acme", repo_name: "edge", latest_template_revision_id: "rev-2" });
+const vpcRevision = buildRevision({ id: "rev-1", template_id: "tpl-1", resolved_commit_sha: "4f2a9c1e0000000000000000000000000000000b" });
+
+const inUse = () => problem({ type: problemTypes.templateInUse, title: "Template in use", status: 409 }, 409);
+const refTaken = () =>
+  problem({ type: problemTypes.duplicateTemplateSource, title: "Duplicate template source", status: 409, errors: [{ pointer: "#/source_ref", issue: "duplicate", detail: "source_ref is taken" }] }, 409);
+
+type Answer = Response | (() => Response | Promise<Response>);
+
+interface Server {
+  templates?: Answer;
+  revisions?: Answer;
+  remove?: Answer;
+  change?: Answer;
+}
+
+/** By default: vpc and dns, each with one revision taking no variables. */
+function routesWith({ templates = page<Template>([vpc, dns]), revisions = page([vpcRevision]), remove = noContent(), change = never }: Server = {}) {
+  return stubRoutes({
+    [TEMPLATES]: templates,
+    [revisionsOf("tpl-1")]: revisions,
+    [revisionsOf("tpl-2")]: page([buildRevision({ id: "rev-2", template_id: "tpl-2" })]),
+    [variablesOf("rev-1")]: page([]),
+    [variablesOf("rev-2")]: page([]),
+    [`DELETE ${templateAt("tpl-1")}`]: remove,
+    [`PATCH ${templateAt("tpl-1")}`]: change,
+    // The sync a changed ref queues, followed until it settles: here it never does.
+    [templateAt("tpl-1")]: never
+  });
+}
+
+function openVpc(me = publisher) {
+  return renderTemplatesPage("/templates/tpl-1/variables", me);
+}
+
+function heading() {
+  return screen.findByRole("heading", { level: 2, name: "vpc" });
+}
+
+function sourceLink(term: string) {
+  return within(screen.getByRole("list", { name: "Source on GitHub" })).getByRole("link", { name: new RegExp(`^${term}:`) });
+}
+
+function sent(requests: RecordedRequest[], method: string) {
+  return waitFor(() => {
+    const request = requests.find((candidate) => candidate.method === method);
+    expect(request).toBeDefined();
+    return request as RecordedRequest;
+  });
+}
+
+async function askToDelete() {
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+}
+
+async function confirmDelete() {
+  await askToDelete();
+  fireEvent.click(screen.getByRole("button", { name: "Delete template" }));
+}
+
+function refBox() {
+  return within(screen.getByRole("form", { name: "Change ref" })).getByRole("textbox", { name: "Ref" });
+}
+
+async function openChangeRef() {
+  fireEvent.click(await screen.findByRole("button", { name: "Change ref" }));
+}
+
+/** Opens Change ref, types ref and presses Enter. */
+async function changeRefTo(ref: string) {
+  await openChangeRef();
+  fireEvent.change(refBox(), { target: { value: ref } });
+  fireEvent.submit(screen.getByRole("form", { name: "Change ref" }));
+}
+
+describe("TemplatePanel", () => {
+  it("says it is loading the template until its revisions arrive", async () => {
+    routesWith({ revisions: never });
+
+    openVpc();
+
+    expect(await screen.findByText("Loading template…")).toBeInTheDocument();
+  });
+
+  it("says the template could not load when its revisions fail to", async () => {
+    routesWith({ revisions: serverError() });
+
+    openVpc();
+
+    expect(await screen.findByText("Something went wrong while loading this template.")).toBeInTheDocument();
+  });
+
+  it("loads the revisions again on Retry", async () => {
+    routesWith({ revisions: inTurn(serverError(), page([vpcRevision])) });
+    openVpc();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await heading()).toBeInTheDocument();
+  });
+
+  it("names the template", async () => {
+    routesWith();
+
+    openVpc();
+
+    expect(await heading()).toBeInTheDocument();
+  });
+
+  it("names a template with no name after its root path", async () => {
+    routesWith({ templates: page([{ ...vpc, name: "" }]) });
+
+    openVpc();
+
+    expect(await screen.findByRole("heading", { level: 2, name: "modules/vpc" })).toBeInTheDocument();
+  });
+
+  it("says what the template is for", async () => {
+    routesWith();
+
+    openVpc();
+
+    expect(await screen.findByText("A VPC with public and private subnets")).toBeInTheDocument();
+  });
+
+  it("shows the template's tags", async () => {
+    routesWith();
+    openVpc();
+
+    await heading();
+
+    expect(screen.getByText("aws")).toBeInTheDocument();
+  });
+
+  it("tells someone who can publish that a template has no description", async () => {
+    routesWith({ templates: page([{ ...vpc, description: "" }]) });
+
+    openVpc(publisher);
+
+    expect(await screen.findByText("No description")).toBeInTheDocument();
+  });
+
+  it("says nothing about a missing description to someone who cannot publish", async () => {
+    routesWith({ templates: page([{ ...vpc, description: "" }]) });
+    openVpc(viewer);
+
+    await heading();
+
+    expect(screen.queryByText("No description")).not.toBeInTheDocument();
+  });
+
+  describe("source line", () => {
+    it("links the repository to GitHub", async () => {
+      routesWith();
+      openVpc();
+
+      await heading();
+
+      expect(sourceLink("Repository")).toHaveAttribute("href", "https://github.com/acme/network");
+    });
+
+    it("links the root path to its folder at the ref", async () => {
+      routesWith();
+      openVpc();
+
+      await heading();
+
+      expect(sourceLink("Root path")).toHaveAttribute("href", "https://github.com/acme/network/tree/main/modules/vpc");
+    });
+
+    it("says a module at the root of its repository is at the repository root", async () => {
+      routesWith({ templates: page([{ ...vpc, root_path: "." }]) });
+      openVpc();
+
+      await heading();
+
+      expect(sourceLink("Root path")).toHaveTextContent("repository root");
+    });
+
+    it("links the ref to GitHub", async () => {
+      routesWith();
+      openVpc();
+
+      await heading();
+
+      expect(sourceLink("Ref")).toHaveAttribute("href", "https://github.com/acme/network/tree/main");
+    });
+
+    it("shows the latest revision's commit, short", async () => {
+      routesWith();
+      openVpc();
+
+      await heading();
+
+      expect(sourceLink("Latest commit")).toHaveTextContent("4f2a9c1");
+    });
+
+    it("links the latest commit to GitHub", async () => {
+      routesWith();
+      openVpc();
+
+      await heading();
+
+      expect(sourceLink("Latest commit")).toHaveAttribute("href", "https://github.com/acme/network/commit/4f2a9c1e0000000000000000000000000000000b");
+    });
+
+    it("takes the latest commit from the revision the template names, not the newest listed", async () => {
+      // rev-0 is newer but vpc's latest is still rev-1.
+      routesWith({ revisions: page([buildRevision({ id: "rev-0", resolved_commit_sha: "9999999000000000000000000000000000000000" }), vpcRevision]) });
+      openVpc();
+
+      await heading();
+
+      expect(sourceLink("Latest commit")).toHaveTextContent("4f2a9c1");
+    });
+  });
+
+  it("offers the Variables and Revisions tabs", async () => {
+    routesWith();
+    openVpc();
+
+    await heading();
+
+    expect(within(screen.getByRole("navigation", { name: "Template sections" })).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "/templates/tpl-1/variables",
+      "/templates/tpl-1/revisions"
+    ]);
+  });
+
+  it("marks the tab the page is on", async () => {
+    routesWith();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    await heading();
+
+    expect(screen.getByRole("link", { name: "Revisions" })).toHaveAttribute("aria-current", "page");
+  });
+
+  describe("for a template with no revision yet", () => {
+    const unsynced = { ...vpc, latest_template_revision_id: "" };
+
+    it("offers no tabs", async () => {
+      routesWith({ templates: page([unsynced]), revisions: page([]) });
+      openVpc();
+
+      await heading();
+
+      expect(screen.queryByRole("navigation", { name: "Template sections" })).not.toBeInTheDocument();
+    });
+
+    it("shows no latest commit", async () => {
+      routesWith({ templates: page([unsynced]), revisions: page([]) });
+      openVpc();
+
+      await heading();
+
+      expect(within(screen.getByRole("list", { name: "Source on GitHub" })).queryByRole("link", { name: /^Latest commit:/ })).not.toBeInTheDocument();
+    });
+  });
+
+  it("offers Delete, Change ref and Sync to someone who can publish", async () => {
+    routesWith();
+    openVpc(publisher);
+
+    await heading();
+
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Delete", "Change ref", "Sync"]);
+  });
+
+  it("offers neither Delete, Change ref nor Sync to someone who cannot publish", async () => {
+    routesWith();
+    openVpc(viewer);
+
+    await heading();
+
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+
+  describe("Delete", () => {
+    it("asks first, naming the template", async () => {
+      routesWith();
+      openVpc();
+
+      await askToDelete();
+
+      expect(screen.getByRole("group", { name: "Confirm" })).toHaveTextContent("Delete vpc?");
+    });
+
+    it("says the revisions go with the template", async () => {
+      routesWith();
+      openVpc();
+
+      await askToDelete();
+
+      expect(screen.getByRole("group", { name: "Confirm" })).toHaveTextContent("Stacks can no longer add it, and its revisions go with it.");
+    });
+
+    it("sends nothing until the delete is confirmed", async () => {
+      const requests = routesWith();
+      openVpc();
+
+      await askToDelete();
+
+      expect(requests.filter((request) => request.method === "DELETE")).toEqual([]);
+    });
+
+    it("deletes the template once confirmed", async () => {
+      const requests = routesWith();
+      openVpc();
+
+      await confirmDelete();
+
+      expect((await sent(requests, "DELETE")).url).toBe(templateAt("tpl-1"));
+    });
+
+    it("puts the question away on Cancel", async () => {
+      routesWith();
+      openVpc();
+      await askToDelete();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(screen.queryByRole("group", { name: "Confirm" })).not.toBeInTheDocument();
+    });
+
+    it("returns focus to Delete on Cancel", async () => {
+      routesWith();
+      openVpc();
+      await askToDelete();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+    });
+
+    it("goes back to /templates once the template is deleted", async () => {
+      const router = openVpcAfterDelete();
+
+      await confirmDelete();
+
+      await waitFor(() => expect(router.state.location.pathname).toBe("/templates"));
+    });
+
+    it("says which template was deleted", async () => {
+      openVpcAfterDelete();
+
+      await confirmDelete();
+
+      expect(await screen.findByText("Deleted vpc.")).toBeInTheDocument();
+    });
+
+    it("moves focus to the line saying the template was deleted", async () => {
+      openVpcAfterDelete();
+
+      await confirmDelete();
+
+      await waitFor(() => expect(screen.getByText("Deleted vpc.").closest("p")).toHaveFocus());
+    });
+
+    it("shows the first template left once the template is deleted", async () => {
+      openVpcAfterDelete();
+
+      await confirmDelete();
+
+      expect(await screen.findByRole("heading", { level: 2, name: "dns" })).toBeInTheDocument();
+    });
+
+    it("leaves the list without the deleted template", async () => {
+      openVpcAfterDelete();
+
+      await confirmDelete();
+
+      await screen.findByText("Deleted vpc.");
+      expect(within(screen.getByRole("list", { name: "Templates" })).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+        "/templates/tpl-2/variables"
+      ]);
+    });
+
+    it("ends where a delete does when someone else deleted the template first", async () => {
+      openVpcAfterDelete(problem({ type: "about:blank", title: "Not Found", status: 404 }, 404));
+
+      await confirmDelete();
+
+      expect(await screen.findByText("Deleted vpc.")).toBeInTheDocument();
+    });
+
+    it("says a template a stack still has installed can't be deleted", async () => {
+      routesWith({ remove: inUse() });
+      openVpc();
+
+      await confirmDelete();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Can't delete this template");
+    });
+
+    it("says what to do about a template a stack still has installed", async () => {
+      routesWith({ remove: inUse() });
+      openVpc();
+
+      await confirmDelete();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("A stack still has it installed. Destroy it on that stack, then delete the template.");
+    });
+
+    it("stays on the template a stack still has installed", async () => {
+      routesWith({ remove: inUse() });
+      openVpc();
+
+      await confirmDelete();
+
+      await screen.findByRole("alert");
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("vpc");
+    });
+
+    it("returns focus to Delete when the delete is refused", async () => {
+      routesWith({ remove: inUse() });
+      openVpc();
+
+      await confirmDelete();
+
+      await screen.findByRole("alert");
+      expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+    });
+
+    it("gives the server's reason when a delete fails otherwise", async () => {
+      routesWith({ remove: serverError() });
+      openVpc();
+
+      await confirmDelete();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
+    });
+  });
+
+  describe("Change ref", () => {
+    it("opens on the ref the template follows", async () => {
+      routesWith();
+      openVpc();
+
+      await openChangeRef();
+
+      expect(refBox()).toHaveValue("main");
+    });
+
+    it("says stacks stay on their revision", async () => {
+      routesWith();
+      openVpc();
+
+      await openChangeRef();
+
+      expect(refBox()).toHaveAccessibleDescription("Stacks stay on their revision until someone changes it.");
+    });
+
+    it("holds Change ref back until the ref differs", async () => {
+      routesWith();
+      openVpc();
+
+      await openChangeRef();
+
+      expect(within(screen.getByRole("form", { name: "Change ref" })).getByRole("button", { name: "Change ref" })).toHaveAttribute("aria-disabled", "true");
+    });
+
+    it("sends nothing for the ref the template already follows", async () => {
+      const requests = routesWith();
+      openVpc();
+
+      await changeRefTo(" main ");
+
+      expect(requests.filter((request) => request.method === "PATCH")).toEqual([]);
+    });
+
+    it("sends the new ref, trimmed", async () => {
+      const requests = routesWith();
+      openVpc();
+
+      await changeRefTo(" release/2 ");
+
+      expect((await sent(requests, "PATCH")).body).toEqual({ source_ref: "release/2" });
+    });
+
+    it("closes once the ref is changed", async () => {
+      routesWith({ change: json({ ...vpc, source_ref: "release/2", latest_sync: { status: "syncing", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z" } }) });
+      openVpc();
+
+      await changeRefTo("release/2");
+
+      await waitFor(() => expect(screen.queryByRole("form", { name: "Change ref" })).not.toBeInTheDocument());
+    });
+
+    it("shows the new ref on the source line once it is changed", async () => {
+      routesWith({ change: json({ ...vpc, source_ref: "release/2", latest_sync: { status: "syncing", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z" } }) });
+      openVpc();
+
+      await changeRefTo("release/2");
+
+      await waitFor(() => expect(sourceLink("Ref")).toHaveTextContent("release/2"));
+    });
+
+    it("follows the sync the new ref queued", async () => {
+      routesWith({ change: json({ ...vpc, source_ref: "release/2", latest_sync: { status: "syncing", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z" } }) });
+      openVpc();
+
+      await changeRefTo("release/2");
+
+      expect(await screen.findByText("syncing")).toBeInTheDocument();
+    });
+
+    it("says on the field when another template already follows the ref", async () => {
+      routesWith({ change: refTaken() });
+      openVpc();
+
+      await changeRefTo("release/2");
+
+      await waitFor(() => expect(refBox()).toHaveAccessibleDescription("Another template already follows release/2."));
+    });
+
+    it("marks the field invalid when another template already follows the ref", async () => {
+      routesWith({ change: refTaken() });
+      openVpc();
+
+      await changeRefTo("release/2");
+
+      await waitFor(() => expect(refBox()).toBeInvalid());
+    });
+
+    it("keeps the ref as typed when the change is refused", async () => {
+      routesWith({ change: refTaken() });
+      openVpc();
+
+      await changeRefTo("release/2");
+
+      await screen.findByRole("alert");
+      expect(refBox()).toHaveValue("release/2");
+    });
+
+    it("gives the server's reason on the field when a change fails otherwise", async () => {
+      routesWith({ change: serverError() });
+      openVpc();
+
+      await changeRefTo("release/2");
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
+    });
+
+    it("puts the step away on Escape", async () => {
+      routesWith();
+      openVpc();
+      await openChangeRef();
+
+      fireEvent.keyDown(refBox(), { key: "Escape" });
+
+      expect(screen.queryByRole("form", { name: "Change ref" })).not.toBeInTheDocument();
+    });
+
+    it("puts Delete's question away when it opens", async () => {
+      routesWith();
+      openVpc();
+      await askToDelete();
+
+      await openChangeRef();
+
+      expect(screen.queryByRole("group", { name: "Confirm" })).not.toBeInTheDocument();
+    });
+
+    it("is closed on another template", async () => {
+      routesWith();
+      openVpc();
+      await openChangeRef();
+
+      fireEvent.click(within(screen.getByRole("list", { name: "Templates" })).getByRole("link", { name: /^dns/ }));
+
+      await screen.findByRole("heading", { level: 2, name: "dns" });
+      expect(screen.queryByRole("form", { name: "Change ref" })).not.toBeInTheDocument();
+    });
+  });
+});
+
+/** vpc's panel, against a server that deletes vpc when asked (answering
+    remove): every list read after it holds only dns. */
+function openVpcAfterDelete(remove: Response = noContent()) {
+  let deleted = false;
+  routesWith({
+    templates: () => page(deleted ? [dns] : [vpc, dns]),
+    remove: () => {
+      deleted = true;
+      return remove;
+    }
+  });
+  return openVpc();
+}
