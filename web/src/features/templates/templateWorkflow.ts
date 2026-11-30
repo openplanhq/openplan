@@ -35,16 +35,28 @@ export function activeRevisions(templateRevisions: TemplateRevision[]): Template
 }
 
 /**
- * The revision an install should default to: the most recently registered
- * *active* one, or null when the template has none.
+ * The revision an install or a revision change should default to, and the one
+ * marked latest: the template's latest when it passed validation, otherwise
+ * the newest active revision on the template's own ref, otherwise none.
  *
- * Deliberately not simply the latest revision. A template whose newest revision
- * failed validation must stay installable at the last one that passed — which
- * is what the old per-revision picker achieved by accident, by disabling the
- * inactive rows and leaving the older active ones selectable.
+ * Not simply the newest active revision: a template holds commits from every
+ * branch synced into it (#747), and a feature branch's newer commit must never
+ * be the default. The template's latest comes first, not a filter on ref,
+ * because the server makes a commit latest by the ref its sync ran on, and a
+ * commit first synced from a feature branch keeps that branch's name. Its
+ * fallback keeps a template whose newest commit failed validation installable
+ * at the last one that passed.
  */
-export function latestActiveRevision(templateRevisions: TemplateRevision[]): TemplateRevision | null {
-  return activeRevisions(templateRevisions)[0] ?? null;
+export function defaultRevision(
+  template: Pick<Template, "latest_template_revision_id" | "source_ref">,
+  templateRevisions: TemplateRevision[]
+): TemplateRevision | null {
+  const active = activeRevisions(templateRevisions);
+  return (
+    active.find((revision) => revision.id === template.latest_template_revision_id) ??
+    active.find((revision) => revision.source_ref === template.source_ref) ??
+    null
+  );
 }
 
 /**
