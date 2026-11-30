@@ -7,6 +7,8 @@ import {
   createStack,
   deleteTemplate,
   getMe,
+  addTemplateToStack,
+  changeStackTemplateRevision,
   getStack,
   updateStackTemplateConfig,
   getTemplateRunLog,
@@ -318,11 +320,27 @@ describe("template config numbers", () => {
     expect(view.templates[0].config).toEqual({ count: new ExactNumber("9007199254740993") });
   });
 
-  it("are sent exactly", async () => {
+  it("are sent exactly when a config is updated", async () => {
     const requests = stubFetch(json({}));
 
     await updateStackTemplateConfig("t1", "st-1", { config: { count: new ExactNumber("9007199254740993") } });
 
     expect(requests[0].rawBody).toBe('{"config":{"count":9007199254740993}}');
+  });
+
+  it("are sent exactly when a template is added", async () => {
+    const requests = stubFetch(json({}, { status: 201 }));
+
+    await addTemplateToStack("t1", "s1", { template_revision_id: "rev-1", config: { ids: [new ExactNumber("9007199254740993")] } });
+
+    expect(requests[0].rawBody).toBe('{"template_revision_id":"rev-1","config":{"ids":[9007199254740993]}}');
+  });
+
+  it("are sent exactly when the revision changes", async () => {
+    const requests = stubFetch(json({}));
+
+    await changeStackTemplateRevision("t1", "st-1", { target_template_revision_id: "rev-2", config: { count: new ExactNumber("9007199254740993") } });
+
+    expect(requests[0].rawBody).toBe('{"target_template_revision_id":"rev-2","config":{"count":9007199254740993}}');
   });
 });

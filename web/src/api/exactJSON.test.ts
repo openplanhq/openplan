@@ -5,6 +5,17 @@ import { ExactNumber, parseExact, stringifyExact } from "./exactJSON";
 // as 9007199254740992.
 const PAST_2_53 = "9007199254740993";
 
+// How many arrays deep the first item goes, and what is at the bottom.
+function depthOf(value: unknown): { depth: number; innermost: unknown } {
+  let depth = 0;
+  let current = value;
+  while (Array.isArray(current)) {
+    depth++;
+    current = current[0];
+  }
+  return { depth, innermost: current };
+}
+
 describe("parseExact", () => {
   it("keeps a number float64 cannot hold as written", () => {
     expect(parseExact(PAST_2_53)).toEqual(new ExactNumber(PAST_2_53));
@@ -32,6 +43,14 @@ describe("parseExact", () => {
     expect([Object.keys(parsed), Object.getPrototypeOf(parsed)]).toEqual([["__proto__"], Object.prototype]);
   });
 
+  it("reads nesting far deeper than recursion could, as JSON.parse does", () => {
+    // 10,000 levels: the server's decoder allows that many, and a recursive
+    // reader overflows V8's stack at about 2,400.
+    const parsed = parseExact(`{"config": ${"[".repeat(10_000)}1${"]".repeat(10_000)}}`, "config") as { config: unknown };
+
+    expect(depthOf(parsed.config)).toEqual({ depth: 10_000, innermost: new ExactNumber("1") });
+  });
+
   it.each([
     ["an unquoted word", "{team: core}"],
     ["a trailing comma", "[1,]"],
@@ -42,6 +61,12 @@ describe("parseExact", () => {
     ["nothing at all", "  "]
   ])("refuses %s", (_, text) => {
     expect(() => parseExact(text)).toThrow(SyntaxError);
+  });
+});
+
+describe("ExactNumber", () => {
+  it("refuses to be written by JSON.stringify, which would send it as an object", () => {
+    expect(() => JSON.stringify({ count: new ExactNumber("1") })).toThrow("an ExactNumber must be written with stringifyExact");
   });
 });
 

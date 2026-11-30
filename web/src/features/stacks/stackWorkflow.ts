@@ -62,8 +62,9 @@ export function partitionRevisionChangeVariables(
  * Save is available when the edited values differ from what is stored on the
  * stack template. It takes no revision: the template screen always renders the
  * installed template's desired revision, so there is no selection that could
- * disagree with it. Encoded values are compared, so reformatting JSON alone is
- * not a change. Text that doesn't parse counts as one: Save stays enabled and
+ * disagree with it. Encoded values are compared, so re-spacing JSON alone is
+ * not a change; a number spelled differently (1.50 for 1.5) is, since numbers
+ * are kept as written (#734), though the server reads both as one value. Text that doesn't parse counts as one: Save stays enabled and
  * the click is what shows the error.
  */
 export function canSaveInstalledTemplateConfig(

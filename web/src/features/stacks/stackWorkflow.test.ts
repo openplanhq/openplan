@@ -181,6 +181,13 @@ describe("canSaveInstalledTemplateConfig", () => {
     expect(canSaveInstalledTemplateConfig(stored, [ids], { ids: `[${PAST_2_53}]` })).toBe(false);
   });
 
+  it("is true when only a number's spelling changes, since numbers are kept as written", () => {
+    const ids = buildVariable("ids", { type_expression: "list(number)" });
+    const stored = buildStackTemplate({ config: { ids: [new ExactNumber("1.50")] } });
+
+    expect(canSaveInstalledTemplateConfig(stored, [ids], { ids: "[1.5]" })).toBe(true);
+  });
+
   it("is true when such a number is changed by one", () => {
     const ids = buildVariable("ids", { type_expression: "list(number)" });
     const stored = buildStackTemplate({ config: { ids: [new ExactNumber(PAST_2_53)] } });
