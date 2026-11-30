@@ -353,8 +353,11 @@ paths:
         and queues a sync that resolves the ref to a commit, fetches the
         source, and records a revision with its input variables.
 
-        A source names one template, so registering a source that is already
-        registered returns the same template, and syncs it again. The answer's
+        A template is a repository and root path, so registering one that is
+        already registered returns that template. On the template's own ref it
+        syncs it again; on another ref it syncs that ref into the template: the
+        commit becomes a revision with that `source_ref`, and never the
+        template's latest. The template keeps the ref it follows. The answer's
         `latest_sync` is the sync just queued; read the template while
         `latest_sync.status` is `syncing` to follow it.
       operationId: createTemplate
@@ -463,14 +466,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: |
-            Another template of the same repository and root path already
-            follows that ref (`duplicate-template-source`), reported on
-            `source_ref`.
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
         "413": { $ref: "#/components/responses/RequestTooLarge" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
         "500": { $ref: "#/components/responses/InternalError" }
@@ -2376,9 +2371,11 @@ components:
         source_ref:
           type: string
           description: |
-            The ref every sync resolves to a commit. It can change
-            (`PATCH` the template); each revision keeps the ref it was synced
-            from.
+            The ref the template follows: Sync resolves it, and only its
+            commits become the template's latest. A register of the same
+            repository and root path on another ref syncs that ref into the
+            template as revisions. It can change (`PATCH` the template); each
+            revision keeps the ref it was synced from.
         root_path: { type: string }
         name:
           type: string
@@ -2404,6 +2401,12 @@ components:
             first sync is requested.
           properties:
             status: { $ref: "#/components/schemas/TemplateSyncStatus" }
+            source_ref:
+              type: string
+              description: |
+                The ref synced: the template's own `source_ref`, or another
+                ref of its repository and root path a register named, whose
+                commit never becomes the template's latest.
             error_summary:
               type: string
               description: |
@@ -2417,7 +2420,7 @@ components:
               type: string
               format: date-time
               description: Absent until the sync ends.
-          required: [status, error_summary, resolved_commit_sha, requested_at]
+          required: [status, source_ref, error_summary, resolved_commit_sha, requested_at]
         created_at: { type: string, format: date-time }
       required:
         [id, tenant_id, repo_owner, repo_name, source_ref, root_path, name,
@@ -2436,7 +2439,8 @@ components:
           requested. Its retries are exhausted by then, so it will not finish
           on its own; sync again.
         - `up_to_date`: finished, and the commit it resolved to was already
-          a revision, so nothing new was recorded.
+          a revision, and already the latest when the sync is of the
+          template's own ref, so nothing changed.
         - `synced`: finished, and recorded a new revision.
         - `invalid`: the source was rejected, for example a root path that
           does not exist; `error_summary` says why.

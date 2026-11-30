@@ -262,7 +262,8 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 		if err != nil {
 			return err
 		}
-		if err := recordLatestTemplateRevision(ctx, tx, stored, revision.SourceRef); err != nil {
+		latestMoved, err := recordLatestTemplateRevision(ctx, tx, stored, revision.SourceRef)
+		if err != nil {
 			return err
 		}
 		if insertedNew {
@@ -290,7 +291,7 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 			domain.TemplateSyncStateCompleted,
 			stored.ID,
 			stored.ResolvedCommitSHA,
-			!insertedNew,
+			!insertedNew && !latestMoved,
 			revision.TenantID,
 			syncID,
 		)
@@ -388,17 +389,20 @@ func (store *Store) ListTemplateRevisions(ctx context.Context, tenantID domain.T
 	`, tenantID)
 }
 
-// CreateTemplate stores the template unless its source already has
-// one, and returns the stored template.
+// CreateTemplate stores the template unless its repository and root path
+// already have one, and returns the stored template.
 func (store *Store) CreateTemplate(ctx context.Context, template domain.Template) (domain.Template, error) {
 	return createTemplate(ctx, store.pool, template)
 }
 
-// createTemplate inserts, or finds, the template by its source rather
-// than its id: ids are minted, not derived from the source, so the source is
-// what makes two registrations one template. A concurrent register of the
-// same source waits on this insert's unique index entry, then finds the row
-// once it commits.
+// createTemplate inserts, or finds, the template by its repository and root
+// path rather than its id: ids are minted, not derived from the source, so the
+// path is what makes two registrations one template, whatever ref each names.
+// The template found keeps the ref it follows, unless it has no revision yet
+// and no sync under way: then its ref never synced (a mistyped branch, say),
+// and registering it again on another ref is the retry, so it takes that ref.
+// A concurrent register of the same path waits on this insert's unique index
+// entry, then finds the row once it commits.
 func createTemplate(ctx context.Context, exec pgxExecutor, template domain.Template) (domain.Template, error) {
 	if template.ID == "" {
 		return domain.Template{}, errors.New("create template: id is required")
@@ -406,7 +410,15 @@ func createTemplate(ctx context.Context, exec pgxExecutor, template domain.Templ
 	if _, err := exec.Exec(ctx, `
 		insert into templates (id, tenant_id, repo_owner, repo_name, source_ref, root_path, created_at, updated_at)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), coalesce($7::timestamptz, now()))
-		on conflict do nothing
+		on conflict (tenant_id, repo_owner, repo_name, root_path) do update
+		set source_ref = excluded.source_ref, updated_at = now()
+		where templates.latest_template_revision_id = ''
+			and not exists (
+				select 1 from template_syncs s
+				where s.tenant_id = templates.tenant_id
+					and s.template_id = templates.id
+					and s.status in ('pending', 'running')
+			)
 	`,
 		template.ID,
 		template.TenantID,
@@ -424,8 +436,7 @@ func createTemplate(ctx context.Context, exec pgxExecutor, template domain.Templ
 			and st.repo_owner = $2
 			and st.repo_name = $3
 			and st.root_path = $4
-			and st.source_ref = $5
-	`, template.TenantID, template.RepoOwner, template.RepoName, template.RootPath, template.SourceRef))
+	`, template.TenantID, template.RepoOwner, template.RepoName, template.RootPath))
 	if err != nil {
 		return domain.Template{}, fmt.Errorf("read created template: %w", err)
 	}
@@ -438,17 +449,14 @@ func (store *Store) ChangeTemplateRef(ctx context.Context, tenantID domain.Tenan
 }
 
 // changeTemplateRef moves only the ref: the template keeps its id, its
-// revisions and every stack that installed it. The source's unique index
-// refuses a ref another template of the same repository and path follows.
+// revisions and every stack that installed it. No other template can follow
+// the new ref: a repository and path is one template.
 func changeTemplateRef(ctx context.Context, exec pgxExecutor, tenantID domain.TenantID, id domain.TemplateID, sourceRef string) (domain.Template, error) {
 	result, err := exec.Exec(ctx, `
 		update templates
 		set source_ref = $3, updated_at = now()
 		where tenant_id = $1 and id = $2
 	`, tenantID, id, sourceRef)
-	if duplicateConstraint(err, "templates_identity_idx") {
-		return domain.Template{}, app.ErrDuplicateTemplateSource
-	}
 	if err != nil {
 		return domain.Template{}, fmt.Errorf("change template ref: %w", err)
 	}
@@ -547,6 +555,7 @@ const selectTemplatesSQL = `
 		st.created_at,
 		st.updated_at,
 		ls.status,
+		ls.source_ref,
 		ls.error_summary,
 		ls.resolved_commit_sha,
 		ls.requested_at,
@@ -559,6 +568,7 @@ const selectTemplatesSQL = `
 	left join lateral (
 		select
 			r.status,
+			r.source_ref,
 			r.error_summary,
 			r.resolved_commit_sha,
 			r.requested_at,
@@ -591,6 +601,7 @@ func scanTemplate(row pgx.Row) (domain.Template, error) {
 		&template.CreatedAt,
 		&template.UpdatedAt,
 		&sync.status,
+		&sync.sourceRef,
 		&sync.errorSummary,
 		&sync.resolvedCommitSHA,
 		&sync.requestedAt,
@@ -616,6 +627,7 @@ func scanTemplate(row pgx.Row) (domain.Template, error) {
 // null when no sync has been requested for it.
 type latestTemplateSyncColumns struct {
 	status            sql.NullString
+	sourceRef         sql.NullString
 	errorSummary      sql.NullString
 	resolvedCommitSHA sql.NullString
 	requestedAt       sql.NullTime
@@ -629,6 +641,7 @@ func (columns latestTemplateSyncColumns) latestSync() *domain.LatestTemplateSync
 	}
 	return &domain.LatestTemplateSync{
 		Status:            domain.TemplateSyncState(columns.status.String),
+		SourceRef:         columns.sourceRef.String,
 		ErrorSummary:      columns.errorSummary.String,
 		ResolvedCommitSHA: columns.resolvedCommitSHA.String,
 		RequestedAt:       columns.requestedAt.Time,
@@ -1878,30 +1891,43 @@ func foreignKeyViolation(err error, constraint string) bool {
 // decides what is latest. syncRef is the ref the sync ran with, not the
 // revision's stored one, since a ref that fast-forwarded onto a commit the
 // template already has reuses a revision recorded under the old ref.
-func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision domain.TemplateRevision, syncRef string) error {
-	commandTag, err := tx.Exec(ctx, `
+//
+// It reports whether latest moved: a sync of a commit already recorded still
+// found something new when it made that commit latest, as when the template's
+// ref fast-forwards onto a commit a feature branch's sync recorded (#747).
+func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision domain.TemplateRevision, syncRef string) (bool, error) {
+	var moved bool
+	err := tx.QueryRow(ctx, `
+		with prior as (
+			select latest_template_revision_id
+			from templates
+			where tenant_id = $2
+				and id = $3
+			for update
+		)
 		update templates
 		set
-			latest_template_revision_id = case when source_ref = $4 then $1 else latest_template_revision_id end,
+			latest_template_revision_id = case when source_ref = $4 then $1 else templates.latest_template_revision_id end,
 			updated_at = case when source_ref = $4 then now() else updated_at end
+		from prior
 		where tenant_id = $2
 			and id = $3
+		returning templates.latest_template_revision_id <> prior.latest_template_revision_id
 	`,
 		templateRevision.ID,
 		templateRevision.TenantID,
 		templateRevision.TemplateID,
 		syncRef,
-	)
-	if err != nil {
-		return fmt.Errorf("record latest template revision: %w", err)
-	}
+	).Scan(&moved)
 	// A reused revision takes no lock on its template, so a delete can commit
 	// between the insert and this update.
-	if commandTag.RowsAffected() == 0 {
-		return templateGone(templateRevision.TemplateID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, templateGone(templateRevision.TemplateID)
 	}
-
-	return nil
+	if err != nil {
+		return false, fmt.Errorf("record latest template revision: %w", err)
+	}
+	return moved, nil
 }
 
 // templateGone is the error for a revision whose template no longer

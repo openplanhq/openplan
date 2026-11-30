@@ -60,7 +60,6 @@ var documentedProblems = map[error]problemOf{
 	app.ErrTemplateInUse:                      {http.StatusConflict, "https://openplan.run/problems/template-in-use"},
 	app.ErrDuplicateStackSlug:                 {http.StatusConflict, "https://openplan.run/problems/duplicate-slug"},
 	app.ErrDuplicateStackTemplateKey:          {http.StatusConflict, "https://openplan.run/problems/duplicate-stack-template-key"},
-	app.ErrDuplicateTemplateSource:            {http.StatusConflict, "https://openplan.run/problems/duplicate-template-source"},
 	app.ErrDuplicateCredentialName:            {http.StatusConflict, "https://openplan.run/problems/duplicate-credential-name"},
 	app.ErrLastOwner:                          {http.StatusConflict, "https://openplan.run/problems/last-owner"},
 	app.ErrTemplateRunLogLive:                 {http.StatusConflict, "https://openplan.run/problems/log-live"},

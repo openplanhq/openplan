@@ -479,7 +479,15 @@ func (s *Store) EndTemplateRun(_ context.Context, end domain.TemplateRunEnd) (bo
 
 // Templates and revisions.
 
+// CreateTemplate finds the template of the same repository and root path, as
+// the store's identity index does, whatever ref it follows.
 func (s *Store) CreateTemplate(_ context.Context, template domain.Template) (domain.Template, error) {
+	for _, stored := range s.Templates {
+		if stored.TenantID == template.TenantID && stored.RepoOwner == template.RepoOwner &&
+			stored.RepoName == template.RepoName && stored.RootPath == template.RootPath {
+			return stored, nil
+		}
+	}
 	s.Templates[template.ID] = template
 	return template, nil
 }
