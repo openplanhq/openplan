@@ -1,0 +1,159 @@
+import { fireEvent, screen } from "@testing-library/react";
+import { Route, Routes } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import { json, problem, stubFetch } from "../../test/fetch";
+import { renderPage } from "../../test/render";
+import CreateStackScreen from "./CreateStackScreen";
+
+// The form at /stacks/new, and the page a created stack is sent to.
+function renderCreateStack() {
+  return renderPage(
+    <Routes>
+      <Route path="/stacks/new" element={<CreateStackScreen />} />
+      <Route path="/stacks/stack-9" element={<p>the new stack's page</p>} />
+    </Routes>,
+    { url: "/stacks/new" }
+  );
+}
+
+function typeName(value: string) {
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value } });
+}
+
+function submit() {
+  fireEvent.click(screen.getByRole("button", { name: "Create stack" }));
+}
+
+// What the API answers to a name it refuses.
+const nameTooLong = problem(
+  {
+    type: "https://openplan.run/problems/validation",
+    title: "Invalid request",
+    status: 400,
+    errors: [{ pointer: "#/name", issue: "invalid", detail: "name must be at most 64 characters" }]
+  },
+  400
+);
+
+describe("CreateStackScreen", () => {
+  it("cannot be submitted without a name", () => {
+    renderCreateStack();
+
+    expect(screen.getByRole("button", { name: "Create stack" })).toBeDisabled();
+  });
+
+  it("cannot be submitted with a name of spaces only", () => {
+    renderCreateStack();
+
+    typeName("   ");
+
+    expect(screen.getByRole("button", { name: "Create stack" })).toBeDisabled();
+  });
+
+  it("creates the stack under the typed name, trimmed, with no slug or tags", async () => {
+    const requests = stubFetch(json({ id: "stack-9", name: "prod" }));
+    renderCreateStack();
+
+    typeName("  prod  ");
+    submit();
+
+    await screen.findByText("the new stack's page");
+    expect(requests[0]).toMatchObject({ method: "POST", url: "/v1/tenants/tenant-1/stacks", body: { name: "prod", slug: "", tags: {} } });
+  });
+
+  it("opens the new stack's page once it is created", async () => {
+    stubFetch(json({ id: "stack-9", name: "prod" }));
+    renderCreateStack();
+
+    typeName("prod");
+    submit();
+
+    expect(await screen.findByText("the new stack's page")).toBeInTheDocument();
+  });
+
+  it("says it is creating while the request is out", async () => {
+    stubFetch(() => new Promise<Response>(() => {}));
+    renderCreateStack();
+
+    typeName("prod");
+    submit();
+
+    expect(await screen.findByRole("button", { name: "Creating…" })).toBeDisabled();
+  });
+
+  it("puts a refused name's reason on the Name field", async () => {
+    stubFetch(nameTooLong);
+    renderCreateStack();
+
+    typeName("prod");
+    submit();
+
+    expect(await screen.findByRole("textbox", { name: "Name", description: "name must be at most 64 characters" })).toBeInvalid();
+  });
+
+  it("does not repeat the name's reason under the button", async () => {
+    stubFetch(nameTooLong);
+    renderCreateStack();
+
+    typeName("prod");
+    submit();
+
+    // Once, under the field: every error was drawn inline, so the summary line stays empty.
+    await screen.findByText("name must be at most 64 characters");
+    expect(screen.getAllByText("name must be at most 64 characters")).toHaveLength(1);
+  });
+
+  it("clears the name's reason once the name is edited", async () => {
+    stubFetch(nameTooLong);
+    renderCreateStack();
+    typeName("prod");
+    submit();
+    await screen.findByText("name must be at most 64 characters");
+
+    typeName("prod-eu");
+
+    expect(screen.queryByText("name must be at most 64 characters")).not.toBeInTheDocument();
+  });
+
+  it("says when the slug made from the name is taken", async () => {
+    stubFetch(
+      problem(
+        {
+          type: "https://openplan.run/problems/duplicate-slug",
+          title: "The slug is taken",
+          status: 409,
+          detail: "Another stack already uses this slug.",
+          errors: [{ pointer: "#/slug", issue: "duplicate", detail: "Another stack already uses this slug." }]
+        },
+        409
+      )
+    );
+    renderCreateStack();
+
+    typeName("prod");
+    submit();
+
+    expect(await screen.findByText("Another stack already uses this slug.")).toBeInTheDocument();
+  });
+
+  it("quotes the request ID when the server fails", async () => {
+    stubFetch(problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500));
+    renderCreateStack();
+
+    typeName("prod");
+    submit();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
+  });
+
+  it("keeps the typed name after a refusal, so it can be fixed and sent again", async () => {
+    stubFetch(nameTooLong);
+    renderCreateStack();
+
+    typeName("prod");
+    submit();
+
+    await screen.findByText("name must be at most 64 characters");
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("prod");
+  });
+});

@@ -26,6 +26,13 @@ export function stubRoutes(routes: Record<string, Answer>): RecordedRequest[] {
   return stubServer((url) => routes[url.split("?")[0]]);
 }
 
+/** A route's answers for stubRoutes, one per request in turn, the last
+    repeating: a read that changes between one request and the next. */
+export function inTurn(...answers: Response[]): () => Response {
+  let next = 0;
+  return () => answers[Math.min(next++, answers.length - 1)].clone();
+}
+
 function stubServer(answerFor: (url: string) => Answer | undefined): RecordedRequest[] {
   const requests: RecordedRequest[] = [];
   vi.stubGlobal(
