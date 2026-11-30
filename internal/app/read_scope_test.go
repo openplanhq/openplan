@@ -1,0 +1,495 @@
+package app_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/app/apptest"
+	"github.com/vishu42/openplan/internal/authorization"
+	"github.com/vishu42/openplan/internal/domain"
+)
+
+// What a read returns, beyond whether it is allowed: a list holds only what
+// the caller may see, never another stack's items or another tenant's, and
+// the reads that name people hand out emails only to those who manage access.
+//
+// OpenFGA's tuples carry no tenant (there is one platform per deployment), so
+// a role on a stack reaches it whatever tenant a request names. Tenant
+// isolation rests on the repository reads, which every list and get here is
+// scoped by.
+
+const otherTenant domain.TenantID = "tenant-2"
+
+// givenThreeStacks is the fixture's stack-1, stack-2 beside it in the same
+// tenant, and stack-3 in another tenant, newest last to oldest first.
+func givenThreeStacks(w *apptest.World) {
+	w.GivenStack()
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
+	w.GivenStackIn(otherTenant, "stack-3", "Ledger", apptest.Now.Add(-12*time.Hour))
+}
+
+func stackIDs(stacks []domain.Stack) []domain.StackID {
+	ids := []domain.StackID{}
+	for _, stack := range stacks {
+		ids = append(ids, stack.ID)
+	}
+	return ids
+}
+
+func TestListStacks_ListsOnlyTheStacksTheCallerCanView(t *testing.T) {
+	// reader owns stack-3, but it is another tenant's.
+	w := apptest.NewWorld(t)
+	givenThreeStacks(w)
+	w.GrantStack(reader, authorization.RelationViewer)
+	w.GrantOn(reader, "stack-3", authorization.RelationOwner)
+
+	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: firstPage})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
+}
+
+func TestListStacks_PlatformViewerSeesEveryStackOfTheTenantAndNoOther(t *testing.T) {
+	// Newest first: stack-2 was created a day after stack-1.
+	w := apptest.NewWorld(t)
+	givenThreeStacks(w)
+	w.GrantPlatform(reader, authorization.RelationViewer)
+
+	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: firstPage})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.StackID{"stack-2", "stack-1"}, stackIDs(page.Items))
+}
+
+// An administrator's list skips the per-stack checks, so the tenant filter is
+// all that stands between them and another tenant's stacks.
+func TestListStacks_PlatformAdminSeesEveryStackOfTheTenantAndNoOther(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenThreeStacks(w)
+	w.GrantPlatform(admin, authorization.RelationAdmin)
+
+	page, err := w.Service.ListStacks(apptest.As(admin), app.ListStacksCommand{TenantID: apptest.Tenant, Page: firstPage})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.StackID{"stack-2", "stack-1"}, stackIDs(page.Items))
+}
+
+func TestGetStack_AnotherTenantsStackIsNotFoundEvenToItsOwner(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenThreeStacks(w)
+	w.GrantOn(reader, "stack-3", authorization.RelationOwner)
+
+	_, err := w.Service.GetStack(apptest.As(reader), app.GetStackCommand{TenantID: apptest.Tenant, StackID: "stack-3"})
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+}
+
+// givenAnotherStacksRun is givenEveryReadTarget with stack-2 beside it, whose
+// st-2's run #3, run-other, has a plan-1 and an apply-1 log of its own.
+func givenAnotherStacksRun(w *apptest.World) {
+	givenEveryReadTarget(w)
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
+	w.Store.StackTemplates["st-2"] = domain.StackTemplate{ID: "st-2", TenantID: apptest.Tenant, StackID: "stack-2", TemplateID: apptest.TemplateID, Lifecycle: domain.StackTemplateActive}
+	w.Store.Runs["run-other"] = domain.TemplateRun{ID: "run-other", TenantID: apptest.Tenant, StackTemplateID: "st-2", Status: domain.TemplateRunCompleted, RunNumber: 3}
+	w.Store.Logs = append(w.Store.Logs, plan1Log("run-other"), domain.TemplateRunLog{
+		TenantID: apptest.Tenant, RunID: "run-other", Name: "apply-1", RunPhase: domain.RunPhaseApply, Seq: 1,
+		Command: domain.TerraformCommandApply, State: domain.TemplateRunLogComplete, ObjectKey: "logs/run-other/apply-1",
+	})
+	w.Store.LogBodies["logs/run-other/apply-1"] = []byte("Apply complete!\n")
+}
+
+func TestListTemplateRuns_ListsOnlyThatTemplatesRuns(t *testing.T) {
+	// reader views both stacks, so only the template and the tenant can
+	// keep run-other and run-elsewhere out; run-elsewhere is another tenant's
+	// filed under the same template id.
+	w := apptest.NewWorld(t)
+	givenAnotherStacksRun(w)
+	w.Store.Runs["run-elsewhere"] = domain.TemplateRun{ID: "run-elsewhere", TenantID: otherTenant, StackTemplateID: apptest.StackTemplateID, RunNumber: 6}
+	w.GrantStack(reader, authorization.RelationViewer)
+	w.GrantOn(reader, "stack-2", authorization.RelationViewer)
+
+	page, err := w.Service.ListTemplateRuns(apptest.As(reader), app.ListTemplateRunsCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Page: firstPage})
+
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, apptest.RunID, page.Items[0].ID)
+}
+
+func TestGetTemplateRunByNumber_NumberOnlyAnotherTemplateHasIsNotFound(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenAnotherStacksRun(w)
+	w.GrantStack(reader, authorization.RelationViewer)
+	w.GrantOn(reader, "stack-2", authorization.RelationViewer)
+
+	_, err := w.Service.GetTemplateRunByNumber(apptest.As(reader), app.GetTemplateRunByNumberCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, RunNumber: 3})
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+}
+
+// The log is looked up under the run the caller was authorized on, so a run
+// they can view is no way into the logs of one they can't.
+func TestGetTemplateRunLog_LogOfARunTheCallerCannotViewIsNotFoundThroughOneTheyCan(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenAnotherStacksRun(w)
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	_, err := w.Service.GetTemplateRunLog(apptest.As(reader), app.GetTemplateRunLogCommand{TenantID: apptest.Tenant, RunID: apptest.RunID, Name: "apply-1"})
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+}
+
+func TestListTemplateRunLogs_ListsOnlyThatRunsLogs(t *testing.T) {
+	// run-other's plan-1 shares a name with run-7's; the other tenant's row
+	// shares run-7's id.
+	w := apptest.NewWorld(t)
+	givenAnotherStacksRun(w)
+	elsewhere := plan1Log(apptest.RunID)
+	elsewhere.TenantID = otherTenant
+	elsewhere.Name = "apply-1"
+	w.Store.Logs = append(w.Store.Logs, elsewhere)
+	w.GrantStack(reader, authorization.RelationViewer)
+	w.GrantOn(reader, "stack-2", authorization.RelationViewer)
+
+	logs, err := w.Service.ListTemplateRunLogs(apptest.As(reader), app.ListTemplateRunLogsCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+	assert.Equal(t, apptest.RunID, logs[0].RunID)
+	assert.Equal(t, "plan-1", logs[0].Name)
+}
+
+func TestListTemplates_ListsOnlyTheTenantsTemplates(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.Store.Templates["tpl-elsewhere"] = domain.Template{ID: "tpl-elsewhere", TenantID: otherTenant, RepoOwner: "rival", RepoName: "infra"}
+	w.GrantPlatform(reader, authorization.RelationViewer)
+
+	page, err := w.Service.ListTemplates(apptest.As(reader), app.ListTemplatesCommand{TenantID: apptest.Tenant, Page: firstPage})
+
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, apptest.TemplateID, page.Items[0].ID)
+}
+
+func TestListTemplateRevisionsForTemplate_ListsOnlyThatTemplatesRevisions(t *testing.T) {
+	// rev-other is another template's; rev-elsewhere is another tenant's,
+	// filed under the same template id.
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.Store.Revisions["rev-other"] = domain.TemplateRevision{ID: "rev-other", TenantID: apptest.Tenant, TemplateID: "tpl-other"}
+	w.Store.Revisions["rev-elsewhere"] = domain.TemplateRevision{ID: "rev-elsewhere", TenantID: otherTenant, TemplateID: apptest.TemplateID}
+	w.GrantPlatform(reader, authorization.RelationViewer)
+
+	page, err := w.Service.ListTemplateRevisionsForTemplate(apptest.As(reader), app.ListTemplateRevisionsForTemplateCommand{TenantID: apptest.Tenant, TemplateID: apptest.TemplateID, Page: firstPage})
+
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, apptest.RevisionID, page.Items[0].ID)
+}
+
+func TestListCredentials_StackScopeListsOnlyThatStacksCredentials(t *testing.T) {
+	// The stack template's credential is a different scope, and stack-2's a
+	// different stack.
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.Store.Credentials = append(w.Store.Credentials, domain.Credential{ID: "cred-other", TenantID: apptest.Tenant, StackID: "stack-2", Name: "TOKEN", Ciphertext: "x", Sensitive: true})
+	w.GrantStack(owner, authorization.RelationOwner)
+
+	listed, err := w.Service.ListCredentials(apptest.As(owner), app.ListCredentialsCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStack, StackID: apptest.StackID})
+
+	require.NoError(t, err)
+	assert.Equal(t, []app.CredentialMetadata{{
+		ID: apptest.CredentialID, Name: "AWS_REGION", Scope: domain.CredentialScopeStack, StackID: apptest.StackID,
+		Sensitive: false, Value: "eu-west-1", CreatedAt: apptest.Now,
+	}}, listed)
+}
+
+// signedIn projects sub with an email, as the sign-in callback does.
+func signedIn(w *apptest.World, sub, name, email string) {
+	w.Store.Users[sub] = app.UserProfile{Sub: sub, DisplayName: name, Email: email}
+}
+
+// people is a stack-1 owner and viewer, stack-2's owner, and a platform
+// administrator and editor, each signed in with an email.
+func givenPeople(w *apptest.World) {
+	w.GivenStack()
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
+	signedIn(w, owner, "Olive", "olive@example.com")
+	signedIn(w, "pat", "Pat", "pat@example.com")
+	signedIn(w, "sid", "Sid", "sid@example.com")
+	signedIn(w, admin, "Ada", "ada@example.com")
+	signedIn(w, "ed", "Ed", "ed@example.com")
+	w.GrantStack(owner, authorization.RelationOwner)
+	w.GrantStack("pat", authorization.RelationViewer)
+	w.GrantOn("sid", "stack-2", authorization.RelationOwner)
+	w.GrantPlatform(admin, authorization.RelationAdmin)
+	w.GrantPlatform("ed", authorization.RelationEditor)
+}
+
+// Who holds a role on the platform reaches the stack through it, but holds no
+// grant on it, so isn't listed.
+func TestListStackGrants_IsThatStacksGrantsWithTheirEmailsAndNoOthers(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenPeople(w)
+
+	result, err := w.Service.ListStackGrants(apptest.As(owner), app.ListStackGrantsCommand{TenantID: apptest.Tenant, StackID: apptest.StackID})
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []app.GrantView{
+		{UserSub: owner, Role: "owner", DisplayName: "Olive", Email: "olive@example.com"},
+		{UserSub: "pat", Role: "viewer", DisplayName: "Pat", Email: "pat@example.com"},
+	}, result.Grants)
+}
+
+func TestListPlatformGrants_IsThePlatformsGrantsWithTheirEmailsAndNoStacks(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenPeople(w)
+
+	result, err := w.Service.ListPlatformGrants(apptest.As(admin), app.ListPlatformGrantsCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []app.GrantView{
+		{UserSub: admin, Role: "admin", DisplayName: "Ada", Email: "ada@example.com"},
+		{UserSub: "ed", Role: "editor", DisplayName: "Ed", Email: "ed@example.com"},
+	}, result.Grants)
+}
+
+// The search is a directory of everyone who has signed in, not of the
+// stack's members (docs/openapi.yaml): an operator of one stack finds people
+// who hold no role on it, emails included. Pinned so that narrowing or
+// widening it is a decision.
+func TestSearchUsers_StackOperatorFindsEveryoneSignedInWithTheirEmails(t *testing.T) {
+	// "example" is in every email; the answer is ordered by display name.
+	w := apptest.NewWorld(t)
+	givenPeople(w)
+	w.GrantStack("otis", authorization.RelationOperator)
+
+	page, err := w.Service.SearchUsers(apptest.As("otis"), app.SearchUsersCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, Query: "example", Page: firstPage})
+
+	require.NoError(t, err)
+	assert.Equal(t, []app.UserProfile{
+		{Sub: admin, DisplayName: "Ada", Email: "ada@example.com"},
+		{Sub: "ed", DisplayName: "Ed", Email: "ed@example.com"},
+		{Sub: owner, DisplayName: "Olive", Email: "olive@example.com"},
+		{Sub: "pat", DisplayName: "Pat", Email: "pat@example.com"},
+		{Sub: "sid", DisplayName: "Sid", Email: "sid@example.com"},
+	}, page.Items)
+}
+
+// givenStacksByAge is stack-1, then stack-2, then stack-4, each a day
+// newer than the last; reader views stack-1 and stack-4, not stack-2.
+func givenStacksByAge(w *apptest.World, names ...string) {
+	w.GivenStackIn(apptest.Tenant, "stack-1", names[0], apptest.Now.Add(-48*time.Hour))
+	w.GivenStackIn(apptest.Tenant, "stack-2", names[1], apptest.Now.Add(-24*time.Hour))
+	w.GivenStackIn(apptest.Tenant, "stack-4", names[2], apptest.Now)
+	w.GrantOn(reader, "stack-1", authorization.RelationViewer)
+	w.GrantOn(reader, "stack-4", authorization.RelationViewer)
+}
+
+// The walk resumes after the last stack handed out and keeps checking: the
+// stack between the two pages is skipped, not handed out.
+func TestListStacks_NextPageHoldsOnlyStacksTheCallerCanView(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenStacksByAge(w, "Payments", "Billing", "Ledger")
+	first, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 1}})
+	require.NoError(t, err)
+	require.Equal(t, []domain.StackID{"stack-4"}, stackIDs(first.Items))
+
+	next, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 1, Cursor: first.NextCursor}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(next.Items))
+}
+
+// q matches name or slug whatever the case, and a match the caller can't
+// view is still left out.
+func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenStacksByAge(w, "Payments", "Payroll", "Billing")
+
+	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Query: "PAY", Page: firstPage})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
+}
+
+// anotherTenantsTargets are reads of another tenant's rows filed under ids a
+// platform administrator of this one can reach: OpenFGA can't tell the
+// tenants apart, so the repository read must.
+var anotherTenantsTargets = []struct {
+	name  string
+	given func(*apptest.World)
+	read  read
+}{
+	{
+		name:  "run",
+		given: givenAnotherTenantsRunOfST1,
+		read:  getRun("run-x"),
+	},
+	{
+		name:  "run by number",
+		given: givenAnotherTenantsRunOfST1,
+		read:  getRunByNumber(3),
+	},
+	{
+		name:  "stack template's runs",
+		given: givenAnotherTenantsStackTemplateOnStack1,
+		read:  listRuns("st-x"),
+	},
+	{
+		name:  "stack template's credentials",
+		given: givenAnotherTenantsStackTemplateOnStack1,
+		read:  listCredentials(domain.CredentialScopeStackTemplate, "", "st-x"),
+	},
+	{
+		name: "log of a run",
+		given: func(w *apptest.World) {
+			elsewhere := plan1Log(apptest.RunID)
+			elsewhere.TenantID = otherTenant
+			elsewhere.Name = "apply-1"
+			w.Store.Logs = append(w.Store.Logs, elsewhere)
+		},
+		read: readLog(apptest.RunID, "apply-1"),
+	},
+	{
+		name: "revision's variables",
+		given: func(w *apptest.World) {
+			w.Store.Revisions["rev-x"] = domain.TemplateRevision{ID: "rev-x", TenantID: otherTenant, TemplateID: apptest.TemplateID}
+		},
+		read: getVariables("rev-x"),
+	},
+}
+
+// givenAnotherTenantsRunOfST1 is run #3, run-x, of another tenant, filed
+// under st-1.
+func givenAnotherTenantsRunOfST1(w *apptest.World) {
+	w.Store.Runs["run-x"] = domain.TemplateRun{ID: "run-x", TenantID: otherTenant, StackTemplateID: apptest.StackTemplateID, RunNumber: 3}
+}
+
+// givenAnotherTenantsStackTemplateOnStack1 is another tenant's st-x, filed
+// under stack-1.
+func givenAnotherTenantsStackTemplateOnStack1(w *apptest.World) {
+	w.Store.StackTemplates["st-x"] = domain.StackTemplate{ID: "st-x", TenantID: otherTenant, StackID: apptest.StackID, Lifecycle: domain.StackTemplateActive}
+}
+
+func TestRead_AnotherTenantsRowIsNotFoundEvenToAPlatformAdmin(t *testing.T) {
+	for _, tc := range anotherTenantsTargets {
+		t.Run(tc.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenEveryReadTarget(w)
+			tc.given(w)
+			w.GrantPlatform(admin, authorization.RelationAdmin)
+
+			err := tc.read(apptest.As(admin), w.Service)
+
+			require.ErrorIs(t, err, app.ErrNotFound)
+		})
+	}
+}
+
+func TestGetStack_ListsOnlyTheTenantsTemplatesOnIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	givenAnotherTenantsStackTemplateOnStack1(w)
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	view, err := w.Service.GetStack(apptest.As(reader), app.GetStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID})
+
+	require.NoError(t, err)
+	require.Len(t, view.Templates, 1)
+	assert.Equal(t, apptest.StackTemplateID, view.Templates[0].ID)
+}
+
+// st-y, on stack-1, names rev-x, which only another tenant has, so it is left
+// unlabelled rather than named after that tenant's revision.
+func TestGetStack_TemplateIsNotLabelledFromAnotherTenantsRevision(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.Store.Revisions["rev-x"] = domain.TemplateRevision{ID: "rev-x", TenantID: otherTenant, TemplateID: apptest.TemplateID, Name: "rival", SourceRef: "main"}
+	w.Store.StackTemplates["st-y"] = domain.StackTemplate{ID: "st-y", TenantID: apptest.Tenant, StackID: apptest.StackID, DesiredTemplateRevisionID: "rev-x", Lifecycle: domain.StackTemplateActive}
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	view, err := w.Service.GetStack(apptest.As(reader), app.GetStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID})
+
+	require.NoError(t, err)
+	require.Len(t, view.Templates, 1)
+	assert.Empty(t, view.Templates[0].DisplayName)
+}
+
+func TestListCredentials_StackTemplateScopeLeavesOutAnotherTenantsCredential(t *testing.T) {
+	// cred-x is another tenant's, filed under st-1.
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.Store.Credentials = append(w.Store.Credentials, domain.Credential{ID: "cred-x", TenantID: otherTenant, StackTemplateID: apptest.StackTemplateID, Name: "X", Ciphertext: "x", Sensitive: true})
+	w.GrantStack(owner, authorization.RelationOwner)
+
+	listed, err := w.Service.ListCredentials(apptest.As(owner), app.ListCredentialsCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: apptest.StackTemplateID})
+
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, domain.CredentialID("cred-template"), listed[0].ID)
+}
+
+// givenAttention is two stacks with something needing a person on each: on
+// stack-1, run #7's plan waits (since 11:00) and st-1b's apply failed at
+// 09:00; on stack-2, run-2's plan waits (since 10:30) and st-2b's apply failed
+// at 09:00. stack-1's st-1c failed a plan at 08:00, but a later run
+// completed, which clears it. Another tenant's run-x waits under st-1b's id.
+func givenAttention(w *apptest.World) {
+	w.GivenPlanWaitingApproval()
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
+	at := func(hour, minute int) time.Time { return time.Date(2026, 11, 29, hour, minute, 0, 0, time.UTC) }
+	install := func(id domain.StackTemplateID, stackID domain.StackID) {
+		w.Store.StackTemplates[id] = domain.StackTemplate{ID: id, TenantID: apptest.Tenant, StackID: stackID, TemplateID: apptest.TemplateID, DesiredTemplateRevisionID: apptest.RevisionID, Lifecycle: domain.StackTemplateActive}
+	}
+	run := func(id domain.TemplateRunID, stackTemplateID domain.StackTemplateID, operation domain.OperationType, status domain.TemplateRunStatus, createdAt time.Time) {
+		w.Store.Runs[id] = domain.TemplateRun{ID: id, TenantID: apptest.Tenant, StackTemplateID: stackTemplateID, Operation: operation, Status: status, CreatedAt: createdAt}
+	}
+	install("st-1b", apptest.StackID)
+	install("st-1c", apptest.StackID)
+	install("st-2", "stack-2")
+	install("st-2b", "stack-2")
+	run("run-1b", "st-1b", domain.OperationApply, domain.TemplateRunFailed, at(9, 0))
+	run("run-1c-old", "st-1c", domain.OperationPlan, domain.TemplateRunFailed, at(8, 0))
+	run("run-1c-new", "st-1c", domain.OperationPlan, domain.TemplateRunCompleted, at(8, 30))
+	run("run-2", "st-2", domain.OperationApply, domain.TemplateRunWaitingApproval, at(10, 30))
+	run("run-2b", "st-2b", domain.OperationApply, domain.TemplateRunFailed, at(9, 0))
+	w.Store.Runs["run-x"] = domain.TemplateRun{ID: "run-x", TenantID: otherTenant, StackTemplateID: "st-1b", Status: domain.TemplateRunWaitingApproval, CreatedAt: at(11, 30)}
+}
+
+// attentionRuns is each item as "kind run".
+func attentionRuns(items []app.AttentionItem) []string {
+	runs := []string{}
+	for _, item := range items {
+		runs = append(runs, string(item.Kind)+" "+string(item.Run.ID))
+	}
+	return runs
+}
+
+// Waiting plans first, then failures, each newest first.
+func TestListAttention_ListsOnlyWhatIsOnStacksTheCallerCanView(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenAttention(w)
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"waiting_approval run-7", "run_failed run-1b"}, attentionRuns(items))
+}
+
+// The failures tie at 09:00, so they go by stack template id.
+func TestListAttention_PlatformViewerSeesEveryStacksItems(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenAttention(w)
+	w.GrantPlatform(reader, authorization.RelationViewer)
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"waiting_approval run-7", "waiting_approval run-2", "run_failed run-1b", "run_failed run-2b"}, attentionRuns(items))
+}

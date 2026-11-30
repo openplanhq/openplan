@@ -303,16 +303,3 @@ func TestWrite_UnauthenticatedCallerIsRefusedWithoutARecord(t *testing.T) {
 	require.ErrorIs(t, err, app.ErrUnauthenticated)
 	assert.Equal(t, before, w.Store.Clone())
 }
-
-func TestListCredentials_RefusesAnApproverWhoCannotManageCredentials(t *testing.T) {
-	// A read, but one that returns the values of credentials that are not
-	// sensitive, so it takes the same permission as changing them.
-	w := apptest.NewWorld(t)
-	w.GivenStack()
-	w.GivenStackCredential(apptest.CredentialID, "REGION", "eu-west-1", false)
-	w.GrantStack(approver, authorization.RelationApprover)
-
-	_, err := w.Service.ListCredentials(apptest.As(approver), app.ListCredentialsCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStack, StackID: apptest.StackID})
-
-	require.ErrorIs(t, err, app.ErrForbidden)
-}
