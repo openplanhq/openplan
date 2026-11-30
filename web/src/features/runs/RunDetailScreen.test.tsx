@@ -1,0 +1,595 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Route, Routes } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import { problemTypes } from "../../api/types";
+import { buildPlanChange, buildRun, buildRunLog } from "../../test/builders";
+import { inTurn, json, problem } from "../../test/fetch";
+import type { RecordedRequest } from "../../test/fetch";
+import { renderPage } from "../../test/render";
+import { TEMPLATE_RUNS, page, renderRunPage, runPath, serveRun } from "../../test/runPage";
+import TemplatePanel from "../stacks/TemplatePanel";
+import TemplateRunsTab from "../stacks/TemplateRunsTab";
+import RunDetailScreen from "./RunDetailScreen";
+
+// A run's page: its header and facts, the actions on it, which view it opens
+// on, and how it is found. The Changes and Logs views have their own tests.
+
+const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500);
+const never = () => new Promise<Response>(() => {});
+
+// An apply whose plan waits for approval: +1 ~2 -0, its changes listed.
+const waitingApply = buildRun({
+  operation: "apply",
+  status: "waiting_approval",
+  plan_summary: { add: 1, change: 2, destroy: 0 },
+  plan_changes: { state: "complete", total: 1 }
+});
+// A destroy plan waiting for approval, removing three resources.
+const waitingDestroy = buildRun({ operation: "destroy", status: "waiting_approval", plan_summary: { add: 0, change: 0, destroy: 3 } });
+const runningApply = buildRun({ operation: "apply", status: "running", step: "applying" });
+const runningPlan = buildRun({ operation: "plan", status: "running", step: "planning" });
+
+function button(name: string) {
+  return screen.findByRole("button", { name });
+}
+
+async function click(name: string) {
+  fireEvent.click(await button(name));
+}
+
+function sent(requests: RecordedRequest[], path: string) {
+  return waitFor(() => {
+    const request = requests.find((candidate) => candidate.method === "POST" && candidate.url === path);
+    expect(request).toBeDefined();
+    return request as RecordedRequest;
+  });
+}
+
+function posts(requests: RecordedRequest[]) {
+  return requests.filter((request) => request.method === "POST");
+}
+
+/** The value of one of the run's facts, under its term. */
+async function fact(term: string) {
+  return (await screen.findByText(term, { selector: "dt" })).nextElementSibling;
+}
+
+/** Runs, in the trail above the run (the template's tabs have a Runs too). */
+async function trailToRuns() {
+  return within(await screen.findByRole("navigation", { name: "Run" })).getByRole("link", { name: "Runs" });
+}
+
+function confirmation() {
+  return screen.findByRole("group", { name: "Confirm" });
+}
+
+function viewButton(name: "Changes" | "Logs") {
+  return within(screen.getByRole("group", { name: "Run views" })).getByRole("button", { name });
+}
+
+describe("RunDetailScreen: the run", () => {
+  it("says it is loading the run until it arrives", async () => {
+    serveRun(buildRun(), { read: never });
+
+    renderRunPage();
+
+    expect(await screen.findByText("Loading run…")).toBeInTheDocument();
+  });
+
+  it("titles the page with the run's number", async () => {
+    serveRun(buildRun({ run_number: 7 }));
+
+    renderRunPage(7);
+
+    expect(await screen.findByRole("heading", { name: "Run #7" })).toBeInTheDocument();
+  });
+
+  it("says where the run is", async () => {
+    serveRun(waitingDestroy);
+
+    renderRunPage();
+
+    expect(await screen.findByText("destroy waiting for approval")).toBeInTheDocument();
+  });
+
+  it("dates when the run started", async () => {
+    // buildRun's 2026-03-14T05:21Z, in UTC.
+    serveRun(buildRun());
+
+    renderRunPage();
+
+    expect(await fact("Started")).toHaveTextContent("14 Mar, 05:21");
+  });
+
+  it("says a run still waiting has not finished", async () => {
+    serveRun(waitingApply);
+
+    renderRunPage();
+
+    expect(await fact("Finished")).toHaveTextContent("Not finished");
+  });
+
+  it("dates when a finished run finished", async () => {
+    serveRun(buildRun({ completed_at: "2026-03-14T06:05:00Z" }));
+
+    renderRunPage();
+
+    expect(await fact("Finished")).toHaveTextContent("14 Mar, 06:05");
+  });
+
+  it("shows what the run's plan changes", async () => {
+    serveRun(waitingApply);
+    renderRunPage();
+
+    const changes = await fact("Changes");
+
+    expect(within(changes as HTMLElement).getByRole("img")).toHaveAccessibleName("1 to add, 2 to change, 0 to destroy");
+  });
+
+  it("names who started the run", async () => {
+    serveRun(buildRun({ trigger_actor_display_name: "Grace" }));
+
+    renderRunPage();
+
+    expect(await fact("Started by")).toHaveTextContent("Grace");
+  });
+
+  it("names the ref and short commit the run ran", async () => {
+    serveRun(buildRun({ source_ref: "release", resolved_commit_sha: "4f2a9c1e0000000000000000000000000000000b" }));
+
+    renderRunPage();
+
+    expect(await fact("Source")).toHaveTextContent("release @ 4f2a9c1");
+  });
+
+  it("finds a run beyond the loaded runs by its number", async () => {
+    serveRun(buildRun({ run_number: 40 }), { listed: [], also: { [`${TEMPLATE_RUNS}/40`]: json(buildRun({ run_number: 40 })) } });
+
+    renderRunPage(40);
+
+    expect(await screen.findByRole("heading", { name: "Run #40" })).toBeInTheDocument();
+  });
+
+  it("says the template has no run by that number", async () => {
+    serveRun(buildRun(), { listed: [], also: { [`${TEMPLATE_RUNS}/40`]: problem({ type: "about:blank", title: "Not Found", status: 404 }, 404) } });
+
+    renderRunPage(40);
+
+    expect(await screen.findByText("This template has no run #40.")).toBeInTheDocument();
+  });
+
+  it("says when the run fails to load", async () => {
+    serveRun(buildRun(), { read: serverError() });
+
+    renderRunPage();
+
+    expect(await screen.findByText("Something went wrong while loading the run.")).toBeInTheDocument();
+  });
+
+  it("loads the run again on Retry", async () => {
+    serveRun(buildRun(), { read: inTurn(serverError(), json(buildRun())) });
+    renderRunPage();
+
+    await click("Retry");
+
+    expect(await screen.findByRole("heading", { name: "Run #1" })).toBeInTheDocument();
+  });
+
+  it("leads back to the template's runs in its trail", async () => {
+    serveRun(buildRun());
+    renderRunPage();
+
+    fireEvent.click(await trailToRuns());
+
+    expect(await screen.findByText("the template's runs section")).toBeInTheDocument();
+  });
+
+  it("opens from its number in the Runs tab's history", async () => {
+    const second = buildRun({ id: "run-2", run_number: 2 });
+    serveRun(buildRun(), {
+      listed: [second, buildRun()],
+      also: { "/v1/tenants/tenant-1/template-runs/run-2": json(second), "/v1/tenants/tenant-1/template-runs/run-2/logs": page([]) }
+    });
+    renderPage(
+      <Routes>
+        <Route path="/stacks/:stackId/templates/:stackTemplateId" element={<TemplatePanel />}>
+          <Route path="runs" element={<TemplateRunsTab />} />
+          <Route path="runs/:runNumber" element={<RunDetailScreen />} />
+        </Route>
+      </Routes>,
+      { url: "/stacks/stack-1/templates/st-1/runs" }
+    );
+
+    fireEvent.click(await screen.findByRole("link", { name: "#2" }));
+
+    expect(await screen.findByRole("heading", { name: "Run #2" })).toBeInTheDocument();
+  });
+});
+
+describe("RunDetailScreen: a failed run", () => {
+  const failedPlan = buildRun({
+    status: "failed",
+    command_error: "Error: Invalid region \"mars-1\"",
+    error_summary: "activity RunTerraform failed: exit status 1"
+  });
+  const logs = page([buildRunLog("init-1", { command: "init", command_line: "tofu init" }), buildRunLog("plan-1", { command_line: "tofu plan -out plan.tfplan" })]);
+
+  it("names the command that failed", async () => {
+    serveRun(failedPlan, { logs });
+
+    renderRunPage();
+
+    expect(await screen.findByText("tofu plan -out plan.tfplan failed")).toBeInTheDocument();
+  });
+
+  it("shows what the failed command printed", async () => {
+    serveRun(failedPlan, { logs });
+
+    renderRunPage();
+
+    expect(await screen.findByText("Error: Invalid region \"mars-1\"")).toBeInTheDocument();
+  });
+
+  it("keeps the workflow's error behind Show details", async () => {
+    serveRun(failedPlan, { logs });
+    renderRunPage();
+
+    await button("Show details");
+
+    expect(screen.queryByText("activity RunTerraform failed: exit status 1")).not.toBeInTheDocument();
+  });
+
+  it("shows the workflow's error on Show details", async () => {
+    serveRun(failedPlan, { logs });
+    renderRunPage();
+
+    await click("Show details");
+
+    expect(screen.getByText("activity RunTerraform failed: exit status 1")).toBeInTheDocument();
+  });
+
+  it("shows the error of a run that failed outside any command", async () => {
+    serveRun(buildRun({ status: "failed", error_summary: "the executor stopped answering" }));
+
+    renderRunPage();
+
+    expect(await screen.findByText("the executor stopped answering")).toBeInTheDocument();
+  });
+});
+
+describe("RunDetailScreen: approving a plan", () => {
+  it("approves the plan with Approve", async () => {
+    const requests = serveRun(waitingApply);
+    renderRunPage();
+
+    await click("Approve");
+
+    expect((await sent(requests, runPath("approve"))).body).toEqual({});
+  });
+
+  it("shows the run approved once the server takes the approval", async () => {
+    serveRun(waitingApply);
+    renderRunPage();
+
+    await click("Approve");
+
+    expect(await screen.findByText("approved")).toBeInTheDocument();
+  });
+
+  it("takes Approve away once the plan is approved", async () => {
+    serveRun(waitingApply);
+    renderRunPage();
+
+    await click("Approve");
+
+    await screen.findByText("approved");
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+
+  it("turns to the logs once approved, where the apply's output comes next", async () => {
+    serveRun(waitingApply, { changes: page([buildPlanChange()]) });
+    renderRunPage();
+
+    await click("Approve");
+
+    await waitFor(() => expect(viewButton("Logs")).toHaveAttribute("aria-pressed", "true"));
+  });
+
+  it("says why the server refused the approval", async () => {
+    serveRun(waitingApply, {
+      approve: problem({ type: problemTypes.planStale, title: "Conflict", status: 409, detail: "The config changed since this plan; plan again." }, 409)
+    });
+    renderRunPage();
+
+    await click("Approve");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The config changed since this plan; plan again.");
+  });
+
+  it("offers no Approve to someone who may not approve", async () => {
+    serveRun(waitingApply, { capabilities: { can_operate: true } });
+    renderRunPage();
+
+    await button("Discard");
+
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+
+  it("offers no Approve on a run that is not waiting for approval", async () => {
+    serveRun(buildRun({ operation: "apply", status: "completed", plan_summary: { add: 1, change: 0, destroy: 0 } }));
+    renderRunPage();
+
+    await screen.findByRole("heading", { name: "Run #1" });
+
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+
+  it("discards the plan with Discard", async () => {
+    const requests = serveRun(waitingApply);
+    renderRunPage();
+
+    await click("Discard");
+
+    expect((await sent(requests, runPath("discard"))).body).toEqual({ reason: "discarded from run detail" });
+  });
+
+  it("says why the server refused the discard", async () => {
+    serveRun(waitingApply, {
+      discard: problem({ type: problemTypes.runNotDiscardable, title: "Conflict", status: 409, detail: "Only a plan waiting for approval can be discarded." }, 409)
+    });
+    renderRunPage();
+
+    await click("Discard");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only a plan waiting for approval can be discarded.");
+  });
+
+  it("offers no Discard to someone who may not operate the stack", async () => {
+    serveRun(waitingApply, { capabilities: { can_approve: true } });
+    renderRunPage();
+
+    await button("Approve");
+
+    expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
+  });
+});
+
+describe("RunDetailScreen: approving a destroy", () => {
+  it("offers Destroy, not Approve, on a destroy plan", async () => {
+    serveRun(waitingDestroy);
+    renderRunPage();
+
+    await button("Destroy");
+
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+
+  it("asks before destroying, naming how many resources go", async () => {
+    serveRun(waitingDestroy);
+    renderRunPage();
+
+    await click("Destroy");
+
+    expect(await confirmation()).toHaveTextContent("Destroy 3 resources?");
+  });
+
+  it("names a single resource in the singular", async () => {
+    serveRun(buildRun({ ...waitingDestroy, plan_summary: { add: 0, change: 0, destroy: 1 } }));
+    renderRunPage();
+
+    await click("Destroy");
+
+    expect(await confirmation()).toHaveTextContent("Destroy 1 resource?");
+  });
+
+  it("warns that the destroy cannot be undone", async () => {
+    serveRun(waitingDestroy);
+    renderRunPage();
+
+    await click("Destroy");
+
+    expect(await confirmation()).toHaveTextContent("Approving this plan destroys these resources. This action cannot be undone.");
+  });
+
+  it("sends nothing until the destroy is confirmed", async () => {
+    const requests = serveRun(waitingDestroy);
+    renderRunPage();
+
+    await click("Destroy");
+
+    await confirmation();
+    expect(posts(requests)).toEqual([]);
+  });
+
+  it("approves the destroy plan on Confirm destroy", async () => {
+    const requests = serveRun(waitingDestroy);
+    renderRunPage();
+    await click("Destroy");
+
+    await click("Confirm destroy");
+
+    expect((await sent(requests, runPath("approve"))).url).toBe(runPath("approve"));
+  });
+
+  it("puts the question away on Cancel", async () => {
+    serveRun(waitingDestroy);
+    renderRunPage();
+    await click("Destroy");
+
+    await click("Cancel");
+
+    expect(screen.queryByRole("group", { name: "Confirm" })).not.toBeInTheDocument();
+  });
+
+  it("approves nothing on Cancel", async () => {
+    const requests = serveRun(waitingDestroy);
+    renderRunPage();
+    await click("Destroy");
+
+    await click("Cancel");
+
+    expect(posts(requests)).toEqual([]);
+  });
+
+  it("says why the server refused the destroy", async () => {
+    serveRun(waitingDestroy, {
+      approve: problem({ type: problemTypes.runNotApprovable, title: "Conflict", status: 409, detail: "This plan was already discarded." }, 409)
+    });
+    renderRunPage();
+    await click("Destroy");
+
+    await click("Confirm destroy");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("This plan was already discarded.");
+  });
+
+  it("puts the question away once the destroy is refused", async () => {
+    serveRun(waitingDestroy, {
+      approve: problem({ type: problemTypes.runNotApprovable, title: "Conflict", status: 409, detail: "This plan was already discarded." }, 409)
+    });
+    renderRunPage();
+    await click("Destroy");
+
+    await click("Confirm destroy");
+
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("group", { name: "Confirm" })).not.toBeInTheDocument();
+  });
+
+  it("offers no Destroy to someone who may not approve", async () => {
+    serveRun(waitingDestroy, { capabilities: { can_operate: true } });
+    renderRunPage();
+
+    await button("Discard");
+
+    expect(screen.queryByRole("button", { name: "Destroy" })).not.toBeInTheDocument();
+  });
+});
+
+describe("RunDetailScreen: ending a run", () => {
+  it("asks before ending a run", async () => {
+    serveRun(runningApply);
+    renderRunPage();
+
+    await click("End run");
+
+    expect(await confirmation()).toHaveTextContent("End run #1?");
+  });
+
+  it("tells someone ending a plan that a run still working is refused", async () => {
+    serveRun(runningPlan);
+    renderRunPage();
+
+    await click("End run");
+
+    expect(await confirmation()).toHaveTextContent("Only for a run whose workflow is gone; a run still working is refused.");
+  });
+
+  it("tells someone ending an apply to plan again before relying on the stack", async () => {
+    serveRun(runningApply);
+    renderRunPage();
+
+    await click("End run");
+
+    expect(await confirmation()).toHaveTextContent(
+      "Only for a run whose workflow is gone. If its apply had started, the infrastructure may have changed: plan again before relying on this stack."
+    );
+  });
+
+  it("sends nothing until the end is confirmed", async () => {
+    const requests = serveRun(runningApply);
+    renderRunPage();
+
+    await click("End run");
+
+    await confirmation();
+    expect(posts(requests)).toEqual([]);
+  });
+
+  it("ends the run once confirmed", async () => {
+    const requests = serveRun(runningApply);
+    renderRunPage();
+    await click("End run");
+
+    fireEvent.click(within(await confirmation()).getByRole("button", { name: "End run" }));
+
+    expect((await sent(requests, runPath("end"))).body).toEqual({ reason: "ended from run detail" });
+  });
+
+  it("says why the server refused to end a run still working", async () => {
+    serveRun(runningApply, { end: problem({ type: "about:blank", title: "Conflict", status: 409, detail: "The run's workflow is still running." }, 409) });
+    renderRunPage();
+    await click("End run");
+
+    fireEvent.click(within(await confirmation()).getByRole("button", { name: "End run" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The run's workflow is still running.");
+  });
+
+  it("offers no End run to someone who may not operate the stack", async () => {
+    serveRun(runningApply, { capabilities: { can_approve: true } });
+    renderRunPage();
+
+    await screen.findByRole("heading", { name: "Run #1" });
+
+    expect(screen.queryByRole("button", { name: "End run" })).not.toBeInTheDocument();
+  });
+
+  it("offers no End run on a finished run", async () => {
+    serveRun(buildRun({ status: "completed" }));
+    renderRunPage();
+
+    await screen.findByRole("heading", { name: "Run #1" });
+
+    expect(screen.queryByRole("button", { name: "End run" })).not.toBeInTheDocument();
+  });
+});
+
+describe("RunDetailScreen: views", () => {
+  it("opens a plan whose changes are listed on its changes", async () => {
+    serveRun(waitingApply, { changes: page([buildPlanChange()]) });
+    renderRunPage();
+
+    await screen.findByRole("group", { name: "Run views" });
+
+    expect(viewButton("Changes")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("opens a run still applying on its logs, though its changes are listed", async () => {
+    serveRun(buildRun({ ...runningApply, plan_summary: { add: 1, change: 0, destroy: 0 }, plan_changes: { state: "complete", total: 1 } }));
+    renderRunPage();
+
+    await screen.findByRole("group", { name: "Run views" });
+
+    expect(viewButton("Logs")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("opens a failed run on its logs", async () => {
+    serveRun(buildRun({ operation: "apply", status: "failed", plan_summary: { add: 1, change: 0, destroy: 0 }, plan_changes: { state: "complete", total: 1 } }));
+    renderRunPage();
+
+    await screen.findByRole("group", { name: "Run views" });
+
+    expect(viewButton("Logs")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("turns to the logs on Logs", async () => {
+    serveRun(waitingApply, { changes: page([buildPlanChange()]) });
+    renderRunPage();
+    await screen.findByRole("group", { name: "Run views" });
+
+    fireEvent.click(viewButton("Logs"));
+
+    expect(await screen.findByRole("region", { name: "Logs" })).toBeInTheDocument();
+  });
+
+  it("turns to the changes on Changes", async () => {
+    serveRun(buildRun({ status: "completed" }));
+    renderRunPage();
+    await screen.findByRole("group", { name: "Run views" });
+
+    fireEvent.click(viewButton("Changes"));
+
+    expect(await screen.findByText("This plan changes nothing.")).toBeInTheDocument();
+  });
+});
