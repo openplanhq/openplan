@@ -942,18 +942,13 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 
 // AddTemplateToStack validates one template install and persists the tenant-owned stack template.
 func (service *Service) AddTemplateToStack(ctx context.Context, command AddTemplateToStackCommand) (StackTemplateView, error) {
-	principal, err := service.guardStackWrite(ctx, writeAttempt{Operation: domain.AuditOperationAddTemplateToStack, TenantID: command.TenantID}, command.StackID, authorization.RelationCanOperate)
+	principal, stack, err := service.guardStackWrite(ctx, writeAttempt{Operation: domain.AuditOperationAddTemplateToStack, TenantID: command.TenantID}, command.StackID, authorization.RelationCanOperate)
 	if err != nil {
 		return StackTemplateView{}, err
 	}
 	actor := domain.UserID(principal.Subject)
 	if err := validateAddTemplateToStackCommand(command); err != nil {
 		return StackTemplateView{}, err
-	}
-
-	stack, err := service.Stacks.GetStack(ctx, command.TenantID, command.StackID)
-	if err != nil {
-		return StackTemplateView{}, fmt.Errorf("get stack: %w", err)
 	}
 
 	templateRevision, err := service.TemplateRevisionMetadata.GetTemplateRevision(ctx, command.TenantID, command.TemplateRevisionID)
@@ -1010,7 +1005,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 	// Auto-approve is an approval given in advance, so it takes the same
 	// access as approving a plan: operate alone is not enough.
 	if command.AutoApprove {
-		if _, err := service.guardStackWrite(ctx, attempt, stackTemplate.StackID, authorization.RelationCanApprove); err != nil {
+		if _, _, err := service.guardStackWrite(ctx, attempt, stackTemplate.StackID, authorization.RelationCanApprove); err != nil {
 			return domain.TemplateRun{}, fmt.Errorf("auto-approve: %w", err)
 		}
 	}
@@ -1110,7 +1105,7 @@ func (service *Service) CreateCredential(ctx context.Context, command CreateCred
 	switch command.Scope {
 	case domain.CredentialScopeStack:
 		stackID = command.StackID
-		if _, err := service.guardStackWrite(ctx, attempt, stackID, authorization.RelationCanManageCredentials); err != nil {
+		if _, _, err := service.guardStackWrite(ctx, attempt, stackID, authorization.RelationCanManageCredentials); err != nil {
 			return CredentialMetadata{}, err
 		}
 	case domain.CredentialScopeStackTemplate:
@@ -1176,7 +1171,7 @@ func (service *Service) ListCredentials(ctx context.Context, command ListCredent
 		if err := authorizeStack(ctx, service.Authorization, stackTemplate.StackID, authorization.RelationCanManageCredentials); err != nil {
 			return nil, err
 		}
-	} else if err := authorizeStack(ctx, service.Authorization, command.StackID, authorization.RelationCanManageCredentials); err != nil {
+	} else if _, err := service.authorizeTenantStack(ctx, command.TenantID, command.StackID, authorization.RelationCanManageCredentials); err != nil {
 		return nil, err
 	}
 	credentials, err := service.Credentials.ListCredentials(ctx, command.TenantID, command.Scope, ownerID)
@@ -1202,7 +1197,7 @@ func (service *Service) DeleteCredential(ctx context.Context, command DeleteCred
 	attempt := writeAttempt{Operation: domain.AuditOperationDeleteCredential, TenantID: command.TenantID, TargetID: string(command.CredentialID)}
 	switch {
 	case command.StackID != "":
-		if _, err := service.guardStackWrite(ctx, attempt, command.StackID, authorization.RelationCanManageCredentials); err != nil {
+		if _, _, err := service.guardStackWrite(ctx, attempt, command.StackID, authorization.RelationCanManageCredentials); err != nil {
 			return err
 		}
 	case command.StackTemplateID != "":
@@ -1379,13 +1374,17 @@ func (service *Service) GetStack(ctx context.Context, command GetStackCommand) (
 	if err := validateGetStackCommand(command); err != nil {
 		return StackView{}, err
 	}
-	if err := authorizeStack(ctx, service.Authorization, command.StackID, authorization.RelationCanView); err != nil {
+	// The stack is read in the tenant before the check, as authorizeTenantStack
+	// does, so another tenant's stack costs what a missing one does (#741).
+	if _, err := requirePrincipalAndAuthorizer(ctx, service.Authorization); err != nil {
 		return StackView{}, err
 	}
-
 	view, err := service.Stacks.GetStackWithTemplates(ctx, command.TenantID, command.StackID)
 	if err != nil {
 		return StackView{}, fmt.Errorf("get stack: %w", err)
+	}
+	if err := authorizeStack(ctx, service.Authorization, command.StackID, authorization.RelationCanView); err != nil {
+		return StackView{}, err
 	}
 	if view.Templates == nil {
 		view.Templates = []StackTemplateView{}
@@ -1593,7 +1592,7 @@ func (service *Service) SearchUsers(ctx context.Context, command SearchUsersComm
 	if err != nil {
 		return Page[UserProfile]{}, err
 	}
-	if err := service.authorizeUserSearch(ctx, command.StackID); err != nil {
+	if err := service.authorizeUserSearch(ctx, command.TenantID, command.StackID); err != nil {
 		return Page[UserProfile]{}, err
 	}
 	if err := service.requireUserRepository(); err != nil {
@@ -1612,13 +1611,14 @@ func (service *Service) SearchUsers(ctx context.Context, command SearchUsersComm
 // The list is a directory, so a viewer, who can change nothing, has no use for
 // it: searching takes operator access or higher on the stack it is for, or
 // platform administration for a search not tied to a stack. The stack check
-// goes through authorizeStack, so a stack the caller can't see is ErrNotFound
-// as everywhere else.
-func (service *Service) authorizeUserSearch(ctx context.Context, stackID domain.StackID) error {
+// goes through authorizeTenantStack, so a stack the caller can't see, or one
+// in another tenant, is ErrNotFound as everywhere else.
+func (service *Service) authorizeUserSearch(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) error {
 	if stackID == "" {
 		return authorizePlatform(ctx, service.Authorization, authorization.RelationCanManagePlatformAccess)
 	}
-	return authorizeStack(ctx, service.Authorization, stackID, authorization.RelationCanOperate)
+	_, err := service.authorizeTenantStack(ctx, tenantID, stackID, authorization.RelationCanOperate)
+	return err
 }
 
 // maxSearchQueryLength bounds q, which goes into a LIKE pattern.
@@ -1668,7 +1668,7 @@ func (service *Service) ListStackGrants(ctx context.Context, command ListStackGr
 	if _, err := requirePrincipalAndAuthorizer(ctx, service.Authorization); err != nil {
 		return ListStackGrantsResult{}, err
 	}
-	if err := authorizeStack(ctx, service.Authorization, command.StackID, authorization.RelationCanManageAccess); err != nil {
+	if _, err := service.authorizeTenantStack(ctx, command.TenantID, command.StackID, authorization.RelationCanManageAccess); err != nil {
 		return ListStackGrantsResult{}, err
 	}
 	if err := service.requireUserRepository(); err != nil {
@@ -1775,7 +1775,7 @@ func (service *Service) convergeGrant(ctx context.Context, object authorization.
 
 //nolint:gocognit // Authorization logic; split it only as a reviewed refactor.
 func (service *Service) AssignStackRole(ctx context.Context, command AssignStackRoleCommand) (AssignRoleResult, error) {
-	principal, err := service.guardStackWrite(ctx, writeAttempt{Operation: domain.AuditOperationAssignStackRole, TenantID: command.TenantID, TargetID: command.UserSub}, command.StackID, authorization.RelationCanManageAccess)
+	principal, _, err := service.guardStackWrite(ctx, writeAttempt{Operation: domain.AuditOperationAssignStackRole, TenantID: command.TenantID, TargetID: command.UserSub}, command.StackID, authorization.RelationCanManageAccess)
 	if err != nil {
 		return AssignRoleResult{}, err
 	}
@@ -1890,7 +1890,7 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 }
 
 func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStackRoleCommand) error {
-	principal, err := service.guardStackWrite(ctx, writeAttempt{Operation: domain.AuditOperationRevokeStackRole, TenantID: command.TenantID, TargetID: command.UserSub}, command.StackID, authorization.RelationCanManageAccess)
+	principal, _, err := service.guardStackWrite(ctx, writeAttempt{Operation: domain.AuditOperationRevokeStackRole, TenantID: command.TenantID, TargetID: command.UserSub}, command.StackID, authorization.RelationCanManageAccess)
 	if err != nil {
 		return err
 	}

@@ -283,16 +283,37 @@ func (service *Service) guardPlatformWrite(ctx context.Context, attempt writeAtt
 	return principal, nil
 }
 
-func (service *Service) guardStackWrite(ctx context.Context, attempt writeAttempt, stackID domain.StackID, relation authorization.Relation) (authentication.Principal, error) {
+func (service *Service) guardStackWrite(ctx context.Context, attempt writeAttempt, stackID domain.StackID, relation authorization.Relation) (authentication.Principal, domain.Stack, error) {
 	principal, err := requirePrincipalAndAuthorizer(ctx, service.Authorization)
 	if err != nil {
-		return authentication.Principal{}, err
+		return authentication.Principal{}, domain.Stack{}, err
+	}
+	stack, err := service.authorizeTenantStack(ctx, attempt.TenantID, stackID, relation)
+	if err != nil {
+		service.auditRefusal(ctx, principal, attempt, stackID, err)
+		return authentication.Principal{}, domain.Stack{}, err
+	}
+	return principal, stack, nil
+}
+
+// authorizeTenantStack authorizes relation on a stack the caller named by ID.
+// OpenFGA's tuples carry no tenant, and a platform role reaches every stack
+// through the parent link, so the stack is first looked up in the request's
+// tenant: one that isn't there is ErrNotFound before any check is made. The
+// order matters: checking first would answer ErrForbidden for another
+// tenant's stack the caller can view, telling them it exists (#741).
+func (service *Service) authorizeTenantStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID, relation authorization.Relation) (domain.Stack, error) {
+	if _, err := requirePrincipalAndAuthorizer(ctx, service.Authorization); err != nil {
+		return domain.Stack{}, err
+	}
+	stack, err := service.Stacks.GetStack(ctx, tenantID, stackID)
+	if err != nil {
+		return domain.Stack{}, err
 	}
 	if err := authorizeStack(ctx, service.Authorization, stackID, relation); err != nil {
-		service.auditRefusal(ctx, principal, attempt, stackID, err)
-		return authentication.Principal{}, err
+		return domain.Stack{}, err
 	}
-	return principal, nil
+	return stack, nil
 }
 
 func (service *Service) guardStackTemplateWrite(ctx context.Context, attempt writeAttempt, stackTemplateID domain.StackTemplateID, relation authorization.Relation) (authentication.Principal, domain.StackTemplate, error) {
