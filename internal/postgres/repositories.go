@@ -394,11 +394,12 @@ func (store *Store) CreateTemplate(ctx context.Context, template domain.Template
 	return createTemplate(ctx, store.pool, template)
 }
 
-// createTemplate inserts, or finds, the template by its source rather
-// than its id: ids are minted, not derived from the source, so the source is
-// what makes two registrations one template. A concurrent register of the
-// same source waits on this insert's unique index entry, then finds the row
-// once it commits.
+// createTemplate inserts, or finds, the template by its repository and root
+// path rather than its id: ids are minted, not derived from the source, so the
+// path is what makes two registrations one template, whatever ref each names.
+// The template found keeps the ref it follows. A concurrent register of the
+// same path waits on this insert's unique index entry, then finds the row once
+// it commits.
 func createTemplate(ctx context.Context, exec pgxExecutor, template domain.Template) (domain.Template, error) {
 	if template.ID == "" {
 		return domain.Template{}, errors.New("create template: id is required")
@@ -424,8 +425,7 @@ func createTemplate(ctx context.Context, exec pgxExecutor, template domain.Templ
 			and st.repo_owner = $2
 			and st.repo_name = $3
 			and st.root_path = $4
-			and st.source_ref = $5
-	`, template.TenantID, template.RepoOwner, template.RepoName, template.RootPath, template.SourceRef))
+	`, template.TenantID, template.RepoOwner, template.RepoName, template.RootPath))
 	if err != nil {
 		return domain.Template{}, fmt.Errorf("read created template: %w", err)
 	}
@@ -438,17 +438,14 @@ func (store *Store) ChangeTemplateRef(ctx context.Context, tenantID domain.Tenan
 }
 
 // changeTemplateRef moves only the ref: the template keeps its id, its
-// revisions and every stack that installed it. The source's unique index
-// refuses a ref another template of the same repository and path follows.
+// revisions and every stack that installed it. No other template can follow
+// the new ref: a repository and path is one template.
 func changeTemplateRef(ctx context.Context, exec pgxExecutor, tenantID domain.TenantID, id domain.TemplateID, sourceRef string) (domain.Template, error) {
 	result, err := exec.Exec(ctx, `
 		update templates
 		set source_ref = $3, updated_at = now()
 		where tenant_id = $1 and id = $2
 	`, tenantID, id, sourceRef)
-	if duplicateConstraint(err, "templates_identity_idx") {
-		return domain.Template{}, app.ErrDuplicateTemplateSource
-	}
 	if err != nil {
 		return domain.Template{}, fmt.Errorf("change template ref: %w", err)
 	}

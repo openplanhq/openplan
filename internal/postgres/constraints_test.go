@@ -140,18 +140,20 @@ func TestRegisteringASourceAgainReturnsTheTemplateAlreadyRegistered(t *testing.T
 	assert.Equal(t, 1, f.count(`select count(*) from templates`))
 }
 
-func TestMovingATemplateOntoARefAnotherTemplateFollowsIsADuplicate(t *testing.T) {
+func TestRegisteringAnotherRefOfARegisteredPathReturnsThatTemplate(t *testing.T) {
 	t.Parallel()
+	// A template is its repository and root path (#747): another ref of the
+	// same path finds it, keeping the ref it follows.
 	f := newFixture(t)
 	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
 	require.NoError(t, err)
-	_, err = f.store.CreateTemplate(t.Context(), source("tmpl-2", "release"))
+
+	again, err := f.store.CreateTemplate(t.Context(), source("tmpl-2", "feat/x"))
 	require.NoError(t, err)
 
-	_, err = f.store.ChangeTemplateRef(t.Context(), tenantA, "tmpl-2", "main")
-
-	require.ErrorIs(t, err, app.ErrDuplicateTemplateSource)
-	assert.Equal(t, 1, f.count(`select count(*) from templates where id = 'tmpl-2' and source_ref = 'release'`))
+	assert.Equal(t, domain.TemplateID("tmpl-1"), again.ID)
+	assert.Equal(t, "main", again.SourceRef)
+	assert.Equal(t, 1, f.count(`select count(*) from templates`))
 }
 
 func credential(id domain.CredentialID, name string) domain.Credential {
