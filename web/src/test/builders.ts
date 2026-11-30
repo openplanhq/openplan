@@ -1,6 +1,6 @@
 import { ApiRequestError } from "../api/client";
 import type { Me, StackCapabilities } from "../auth/types";
-import type { ApiProblem, AttentionItem, PlanResourceChange, ProblemFieldError, StackTemplate, StackView, Template, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
+import type { ApiProblem, AttentionItem, CredentialMetadata, PlanResourceChange, ProblemFieldError, StackTemplate, StackView, Template, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
 
 // Builders for API shapes. Each fills every field with a neutral value, so a
 // test names only the fields its claim depends on.
@@ -137,6 +137,19 @@ export function buildTemplate(overrides: Partial<Template> = {}): Template {
     tags: [],
     latest_template_revision_id: "rev-1",
     latest_sync: null,
+    created_at: "2026-03-14T05:21:00Z",
+    ...overrides
+  };
+}
+
+/** A plain (not sensitive) entry unless sensitive is set; a secret comes back without its value. */
+export function buildCredential(name: string, overrides: Partial<CredentialMetadata> = {}): CredentialMetadata {
+  return {
+    id: `cred-${name}`,
+    name,
+    scope: "stack",
+    sensitive: false,
+    value: "",
     created_at: "2026-03-14T05:21:00Z",
     ...overrides
   };
