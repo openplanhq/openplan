@@ -201,6 +201,9 @@ export interface StackTemplate {
   source_ref: string;
   workspace_name: string;
   display_name: string;
+  // As getStack reads it, its numbers are ExactNumbers (api/exactJSON.ts).
+  // The config writes answer with a stack template too, but parsed plainly:
+  // read config from the stack, never from those answers.
   config: Record<string, unknown>;
   last_applied_run_id: string;
   last_applied_at?: string;

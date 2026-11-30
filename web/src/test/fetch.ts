@@ -10,6 +10,8 @@ export interface RecordedRequest {
   headers: Headers;
   credentials: RequestCredentials | undefined;
   body: unknown;
+  /** The body as sent, for a claim about its exact text. */
+  rawBody: string | undefined;
 }
 
 type Answer = Response | (() => Response | Promise<Response>);
@@ -21,9 +23,14 @@ export function stubFetch(...answers: Answer[]): RecordedRequest[] {
 }
 
 /** Answers each request by its path, query left off, for reads whose order
-    the code does not fix. A path is answered the same every time. */
+    the code does not fix. A path is answered the same every time. A key
+    "POST /path" answers only that method there, ahead of the bare path, for
+    a write sent to the path a read lists. */
 export function stubRoutes(routes: Record<string, Answer>): RecordedRequest[] {
-  return stubServer((url) => routes[url.split("?")[0]]);
+  return stubServer((url, method) => {
+    const path = url.split("?")[0];
+    return routes[`${method} ${path}`] ?? routes[path];
+  });
 }
 
 /** A route's answers for stubRoutes, one per request in turn, the last
@@ -33,7 +40,7 @@ export function inTurn(...answers: Response[]): () => Response {
   return () => answers[Math.min(next++, answers.length - 1)].clone();
 }
 
-function stubServer(answerFor: (url: string) => Answer | undefined): RecordedRequest[] {
+function stubServer(answerFor: (url: string, method: string) => Answer | undefined): RecordedRequest[] {
   const requests: RecordedRequest[] = [];
   vi.stubGlobal(
     "fetch",
@@ -43,9 +50,10 @@ function stubServer(answerFor: (url: string) => Answer | undefined): RecordedReq
         method: init.method ?? "GET",
         headers: new Headers(init.headers),
         credentials: init.credentials,
-        body: typeof init.body === "string" ? JSON.parse(init.body) : init.body
+        body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
+        rawBody: typeof init.body === "string" ? init.body : undefined
       });
-      const answer = answerFor(url);
+      const answer = answerFor(url, init.method ?? "GET");
       if (answer === undefined) {
         throw new Error(`unexpected request: ${init.method ?? "GET"} ${url}`);
       }
@@ -59,8 +67,22 @@ export function json(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" }, ...init });
 }
 
+/** A JSON answer given as its exact text, for a number past 2^53 that
+    JSON.stringify would round on the way in. */
+export function jsonText(text: string): Response {
+  return new Response(text, { status: 200, headers: { "content-type": "application/json" } });
+}
+
 export function problem(body: Record<string, unknown>, status: number): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/problem+json" } });
+}
+
+/** The API's refusal of a request's fields, each pointer with its reason. */
+export function invalidFields(...errors: { pointer: string; detail: string }[]): Response {
+  return problem(
+    { type: "https://openplan.run/problems/validation", title: "Invalid request", status: 400, errors: errors.map((error) => ({ ...error, issue: "invalid" })) },
+    400
+  );
 }
 
 export function noContent(): Response {

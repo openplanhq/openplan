@@ -1,0 +1,325 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { PlanResourceChange, TemplateRun } from "../../api/types";
+import { buildPlanChange, buildRun } from "../../test/builders";
+import { inTurn, problem } from "../../test/fetch";
+import { page, renderRunPage, runPath, serveRun } from "../../test/runPage";
+
+// A run's Changes view, on the run's page: every resource its plan changes,
+// filtered by action, each row opening on what changes in it; or, with no
+// list, a line saying why.
+
+const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500);
+
+// A plan waiting for approval, its changes listed: it opens on Changes.
+function waitingWith(total: number): TemplateRun {
+  return buildRun({ operation: "apply", status: "waiting_approval", plan_summary: { add: total, change: 0, destroy: 0 }, plan_changes: { state: "complete", total } });
+}
+
+// The same plan once applied.
+function appliedWith(total: number): TemplateRun {
+  return buildRun({ ...waitingWith(total), status: "completed" });
+}
+
+const oldBucket = buildPlanChange({ address: "aws_s3_bucket.old", action: "destroy", action_reason: "delete_because_no_resource_config", before: { bucket: "old" }, after: null });
+const web = buildPlanChange({ address: "aws_instance.web", action: "create", before: null, after: { ami: "ami-1" } });
+const db = buildPlanChange({ address: "aws_instance.db", action: "create", before: null, after: { ami: "ami-2" } });
+// One attribute changes, two stay as they are.
+const resized = buildPlanChange({
+  address: "aws_instance.app",
+  action: "update",
+  before: { size: "small", ami: "ami-1", zone: "a" },
+  after: { size: "large", ami: "ami-1", zone: "a" }
+});
+
+/** count creates, aws_instance.n1 to aws_instance.n<count>. */
+function creates(count: number): PlanResourceChange[] {
+  return Array.from({ length: count }, (_, index) => buildPlanChange({ address: `aws_instance.n${index + 1}`, action: "create" }));
+}
+
+/** Opens run #1 with changes listed, waiting for approval unless run says otherwise. */
+function renderChanges(changes: PlanResourceChange[], run: TemplateRun = waitingWith(changes.length)) {
+  const requests = serveRun(run, { changes: page(changes) });
+  renderRunPage();
+  return requests;
+}
+
+/** The button on a change's row: its address. */
+function resource(address: string) {
+  return screen.findByRole("button", { name: address });
+}
+
+function addresses() {
+  return within(screen.getByRole("table")).getAllByRole("button", { expanded: false }).map((button) => button.textContent);
+}
+
+function filter() {
+  return screen.findByRole("group", { name: "Show changes by action" });
+}
+
+async function openChanges() {
+  fireEvent.click(within(await screen.findByRole("group", { name: "Run views" })).getByRole("button", { name: "Changes" }));
+}
+
+describe("RunChanges: the list", () => {
+  it("lists each resource the plan changes", async () => {
+    renderChanges([web]);
+
+    expect(await resource("aws_instance.web")).toBeInTheDocument();
+  });
+
+  it("says what a plan waiting for approval would do to each resource", async () => {
+    renderChanges([oldBucket]);
+
+    expect(await screen.findByRole("row", { name: /aws_s3_bucket\.old/ })).toHaveTextContent(/^−destroy/);
+  });
+
+  it("says what an applied plan did to each resource", async () => {
+    renderChanges([oldBucket], appliedWith(1));
+
+    expect(await screen.findByRole("row", { name: /aws_s3_bucket\.old/ })).toHaveTextContent(/^−destroyed/);
+  });
+
+  it("says why a resource changes", async () => {
+    renderChanges([oldBucket]);
+
+    expect(await screen.findByRole("row", { name: /aws_s3_bucket\.old/ })).toHaveTextContent("no longer in the configuration");
+  });
+
+  it("says when the plan changes no resource, only its outputs", async () => {
+    renderChanges([], waitingWith(0));
+
+    expect(await screen.findByText("This plan changes no resources.")).toBeInTheDocument();
+  });
+
+  it("says the list is the first part of a longer plan", async () => {
+    serveRun(buildRun({ ...waitingWith(1200), plan_changes: { state: "truncated", total: 1200 } }), { changes: page([web, db]) });
+
+    renderRunPage();
+
+    expect(await screen.findByText("Showing the first 2 of 1200 changes; the plan log has them all.")).toBeInTheDocument();
+  });
+
+  it("shows the first 50 changes", async () => {
+    renderChanges(creates(51));
+
+    await resource("aws_instance.n50");
+
+    expect(screen.queryByRole("button", { name: "aws_instance.n51" })).not.toBeInTheDocument();
+  });
+
+  it("offers the rest past the first 50", async () => {
+    renderChanges(creates(51));
+
+    expect(await screen.findByRole("button", { name: "Show 1 more" })).toBeInTheDocument();
+  });
+
+  it("shows the rest on Show more", async () => {
+    renderChanges(creates(51));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show 1 more" }));
+
+    expect(await resource("aws_instance.n51")).toBeInTheDocument();
+  });
+});
+
+describe("RunChanges: no list", () => {
+  it("says it is loading the changes until they arrive", async () => {
+    serveRun(waitingWith(1), { changes: () => new Promise<Response>(() => {}) });
+
+    renderRunPage();
+
+    expect(await screen.findByText("Loading changes…")).toBeInTheDocument();
+  });
+
+  it("says when the changes fail to load", async () => {
+    serveRun(waitingWith(1), { changes: serverError() });
+
+    renderRunPage();
+
+    expect(await screen.findByText("Something went wrong while loading this plan's changes.")).toBeInTheDocument();
+  });
+
+  it("loads the changes again on Retry", async () => {
+    serveRun(waitingWith(1), { changes: inTurn(serverError(), page([web])) });
+    renderRunPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await resource("aws_instance.web")).toBeInTheDocument();
+  });
+
+  it("points to the plan log when openplan can't list the changes", async () => {
+    serveRun(buildRun({ ...waitingWith(3), plan_changes: { state: "unavailable", total: null } }));
+    renderRunPage();
+
+    await openChanges();
+
+    expect(await screen.findByText("openplan can't list this plan's changes; the plan log has them all.")).toBeInTheDocument();
+  });
+
+  it("asks for no list the server could not make", async () => {
+    const requests = serveRun(buildRun({ ...waitingWith(3), plan_changes: { state: "unavailable", total: null } }));
+    renderRunPage();
+
+    await openChanges();
+
+    await screen.findByText("openplan can't list this plan's changes; the plan log has them all.");
+    expect(requests.map((request) => request.url.split("?")[0])).not.toContain(runPath("changes"));
+  });
+
+  it("points an auto-approved apply to its log", async () => {
+    serveRun(buildRun({ operation: "apply", auto_approve: true, status: "completed", plan_summary: { add: 1, change: 0, destroy: 0 } }));
+    renderRunPage();
+
+    await openChanges();
+
+    expect(await screen.findByText("An auto-approved apply saves no plan to list; its log says what it changed.")).toBeInTheDocument();
+  });
+
+  it("says the changes come once a plan in flight finishes", async () => {
+    serveRun(buildRun({ status: "running", step: "planning" }));
+    renderRunPage();
+
+    await openChanges();
+
+    expect(await screen.findByText("Changes appear here when the plan finishes.")).toBeInTheDocument();
+  });
+
+  it("says a failed plan changes nothing", async () => {
+    serveRun(buildRun({ status: "failed" }));
+    renderRunPage();
+
+    await openChanges();
+
+    expect(await screen.findByText("The plan failed, so this run changes nothing.")).toBeInTheDocument();
+  });
+});
+
+describe("RunChanges: filter", () => {
+  it("offers each kind of action, removals first, with its count", async () => {
+    renderChanges([oldBucket, web, db]);
+
+    const group = await filter();
+
+    expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["All3", "−Destroy1", "+Create2"]);
+  });
+
+  it("starts on All", async () => {
+    renderChanges([oldBucket, web, db]);
+
+    const group = await filter();
+
+    expect(within(group).getByRole("button", { name: /^All/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows only the changes of the action chosen", async () => {
+    renderChanges([oldBucket, web, db]);
+
+    fireEvent.click(within(await filter()).getByRole("button", { name: /^Create/ }));
+
+    expect(addresses()).toEqual(["aws_instance.web", "aws_instance.db"]);
+  });
+
+  it("marks the action chosen", async () => {
+    renderChanges([oldBucket, web, db]);
+
+    fireEvent.click(within(await filter()).getByRole("button", { name: /^Create/ }));
+
+    expect(within(await filter()).getByRole("button", { name: /^Create/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows every change again on All", async () => {
+    renderChanges([oldBucket, web, db]);
+    fireEvent.click(within(await filter()).getByRole("button", { name: /^Create/ }));
+
+    fireEvent.click(within(await filter()).getByRole("button", { name: /^All/ }));
+
+    expect(addresses()).toEqual(["aws_s3_bucket.old", "aws_instance.web", "aws_instance.db"]);
+  });
+
+  it("names an applied plan's actions in the past", async () => {
+    renderChanges([oldBucket, web, db], appliedWith(3));
+
+    expect(within(await filter()).getByRole("button", { name: /^Created/ })).toBeInTheDocument();
+  });
+
+  it("starts a chosen action on its first 50 changes, whatever was shown before", async () => {
+    // 52 changes: All shows them all after Show more; Create's 51 start at 50 again.
+    renderChanges([oldBucket, ...creates(51)]);
+    fireEvent.click(await screen.findByRole("button", { name: "Show 2 more" }));
+
+    fireEvent.click(within(await filter()).getByRole("button", { name: /^Create/ }));
+
+    expect(await screen.findByRole("button", { name: "Show 1 more" })).toBeInTheDocument();
+  });
+
+  it("offers no filter when every change is one kind", async () => {
+    renderChanges([web, db]);
+
+    await resource("aws_instance.web");
+
+    expect(screen.queryByRole("group", { name: "Show changes by action" })).not.toBeInTheDocument();
+  });
+});
+
+describe("RunChanges: a change opened", () => {
+  it("opens a row onto what changes in it", async () => {
+    renderChanges([resized]);
+
+    fireEvent.click(await resource("aws_instance.app"));
+
+    expect(screen.getByText('size = "small" -> "large"')).toBeInTheDocument();
+  });
+
+  it("marks an opened row expanded", async () => {
+    renderChanges([resized]);
+
+    fireEvent.click(await resource("aws_instance.app"));
+
+    expect(await resource("aws_instance.app")).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("opens a row clicked anywhere along it", async () => {
+    renderChanges([resized]);
+
+    fireEvent.click(await screen.findByRole("row", { name: /aws_instance\.app/ }));
+
+    expect(screen.getByText('size = "small" -> "large"')).toBeInTheDocument();
+  });
+
+  it("closes an opened row on a second press", async () => {
+    renderChanges([resized]);
+    fireEvent.click(await resource("aws_instance.app"));
+
+    fireEvent.click(await resource("aws_instance.app"));
+
+    expect(screen.queryByText('size = "small" -> "large"')).not.toBeInTheDocument();
+  });
+
+  it("counts the attributes that do not change", async () => {
+    // ami and zone are the same on both sides.
+    renderChanges([resized]);
+
+    fireEvent.click(await resource("aws_instance.app"));
+
+    expect(screen.getByText("# (2 unchanged attributes hidden)")).toBeInTheDocument();
+  });
+
+  it("marks the attribute that forces a replacement", async () => {
+    const replaced = buildPlanChange({ address: "aws_instance.web", action: "replace", before: { ami: "ami-1" }, after: { ami: "ami-2" }, replace_paths: [["ami"]] });
+    renderChanges([replaced]);
+
+    fireEvent.click(await resource("aws_instance.web"));
+
+    expect(screen.getByText("# forces replacement")).toBeInTheDocument();
+  });
+
+  it("says when a resource has no attributes to show", async () => {
+    renderChanges([buildPlanChange({ address: "aws_instance.web", action: "update", before: {}, after: {} })]);
+
+    fireEvent.click(await resource("aws_instance.web"));
+
+    await waitFor(() => expect(screen.getByText("No attributes to show.")).toBeInTheDocument());
+  });
+});
