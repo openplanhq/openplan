@@ -26,9 +26,11 @@ Run frontend checks from `web/`:
 ```bash
 npm install
 npm run build
+npm test
 ```
 
-`npm run build` type-checks and builds the Vite app.
+`npm run build` type-checks and builds the Vite app, tests included; `npm test`
+runs them (Node 22, as CI does).
 For local integration work, copy `.env.example` to `.env`, start the
 dependencies as described in `README.md`, then run `go run ./cmd/api`. The
 executor runs only in its Linux image, so keep it in Compose. Start the UI with
@@ -58,6 +60,12 @@ we don't own (clock, network, filesystem, Temporal, exec); use real
 collaborators otherwise. No real time, network or sleeps. Failure paths are
 tested too. When a behaviour change makes a test wrong, change the test with
 the code instead of adding new code beside the old.
+
+The web app (`web/`) follows the same rules with Vitest and Testing Library
+(`npm test`; issue #737 tracks adding them). Components are tested through
+what a user sees and does (roles, labels, text), never through props, state or
+class names; `fetch`, the clock and `EventSource` are the boundaries to fake,
+and the router, query client and components stay real.
 
 **Guard tests** check behaviour that would otherwise fail silently, in
 production: the authorization model matrix and the differential test

@@ -163,7 +163,7 @@ jobs:
         run: make sandbox-test
 
   web:
-    name: web (build)
+    name: web (build, test)
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.web == 'true'
@@ -189,6 +189,9 @@ jobs:
       # shipping.
       - name: build
         run: npm run build
+
+      - name: test
+        run: npm test
 
   site:
     name: site (build)
