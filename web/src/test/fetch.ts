@@ -62,8 +62,22 @@ export function json(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" }, ...init });
 }
 
+/** A JSON answer given as its exact text, for a number past 2^53 that
+    JSON.stringify would round on the way in. */
+export function jsonText(text: string): Response {
+  return new Response(text, { status: 200, headers: { "content-type": "application/json" } });
+}
+
 export function problem(body: Record<string, unknown>, status: number): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/problem+json" } });
+}
+
+/** The API's refusal of a request's fields, each pointer with its reason. */
+export function invalidFields(...errors: { pointer: string; detail: string }[]): Response {
+  return problem(
+    { type: "https://openplan.run/problems/validation", title: "Invalid request", status: 400, errors: errors.map((error) => ({ ...error, issue: "invalid" })) },
+    400
+  );
 }
 
 export function noContent(): Response {

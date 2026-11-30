@@ -1,0 +1,403 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { CredentialMetadata } from "../../api/types";
+import { buildCredential, buildStackView } from "../../test/builders";
+import { inTurn, invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
+import { renderPage } from "../../test/render";
+import EnvironmentScreen from "./EnvironmentScreen";
+
+// The stack's Environment page, and through it the Secrets and Variables
+// tabs (EnvironmentTabs) and the panel each tab draws (CredentialsPanel).
+
+const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
+const CREDENTIALS = `${STACK}/credentials`;
+
+const page = (items: CredentialMetadata[]) => json({ items, next_cursor: null });
+const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500);
+
+const awsKey = buildCredential("AWS_SECRET_ACCESS_KEY", { sensitive: true, value: undefined });
+const awsRegion = buildCredential("AWS_REGION", { value: "us-east-1" });
+
+/** The list, then no answer to what comes next on its path: an add left in flight. */
+function listThenNoAnswer(items: CredentialMetadata[]) {
+  let listed = false;
+  return () => {
+    if (listed) return new Promise<Response>(() => {});
+    listed = true;
+    return page(items);
+  };
+}
+
+type Answer = Response | (() => Response | Promise<Response>);
+
+/** The stack Payments, its credentials, and whatever else a test answers. */
+function routesWith(credentials: Answer, more: Record<string, Answer> = {}) {
+  return stubRoutes({ [STACK]: json(buildStackView({ can_manage_access: true })), [CREDENTIALS]: credentials, ...more });
+}
+
+function renderEnvironment() {
+  return renderPage(<EnvironmentScreen />, { url: "/stacks/stack-1/environment", path: "/stacks/:stackId/environment" });
+}
+
+/** The tab buttons, once the list has loaded and the tabs are drawn. */
+function findTab(name: "Secrets" | "Variables") {
+  return screen.findByRole("button", { name });
+}
+
+async function openVariables() {
+  fireEvent.click(await findTab("Variables"));
+}
+
+/** The entries the open tab lists, by the name each one's Delete carries. */
+function entryNames() {
+  return screen.getAllByRole("button", { name: /^Delete / }).map((button) => button.getAttribute("aria-label")?.replace("Delete ", ""));
+}
+
+function nameBox() {
+  return screen.getByRole("textbox", { name: "Name" });
+}
+
+function valueBox() {
+  return screen.getByRole("textbox", { name: "Value" });
+}
+
+function type(box: HTMLElement, value: string) {
+  fireEvent.change(box, { target: { value } });
+}
+
+function posts(requests: { method: string }[]) {
+  return requests.filter((request) => request.method === "POST");
+}
+
+describe("EnvironmentScreen", () => {
+  it("titles the page Environment", async () => {
+    routesWith(page([]));
+
+    renderEnvironment();
+
+    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Environment");
+  });
+
+  it("leads back to the stack, by name, in its trail", async () => {
+    routesWith(page([]));
+
+    renderEnvironment();
+
+    expect(await screen.findByRole("link", { name: "Payments" })).toHaveAttribute("href", "/stacks/stack-1");
+  });
+
+  it("says it is loading the environment until the list arrives", () => {
+    routesWith(() => new Promise<Response>(() => {}));
+
+    renderEnvironment();
+
+    expect(screen.getByText("Loading environment…")).toBeInTheDocument();
+  });
+
+  it("offers no form until the list has arrived", () => {
+    routesWith(() => new Promise<Response>(() => {}));
+
+    renderEnvironment();
+
+    expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+  });
+
+  it("says when the environment fails to load", async () => {
+    routesWith(serverError());
+
+    renderEnvironment();
+
+    expect(await screen.findByText("Something went wrong while loading the environment.")).toBeInTheDocument();
+  });
+
+  it("loads the environment again on Retry", async () => {
+    routesWith(inTurn(serverError(), page([awsKey])));
+    renderEnvironment();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("AWS_SECRET_ACCESS_KEY")).toBeInTheDocument();
+  });
+
+  it("says the person is not permitted when the server refuses the list", async () => {
+    routesWith(problem({ type: "about:blank", title: "Forbidden", status: 403 }, 403));
+
+    renderEnvironment();
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
+  it("opens on the Secrets tab", async () => {
+    routesWith(page([]));
+
+    renderEnvironment();
+
+    expect(await findTab("Secrets")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("lists only the secrets on the Secrets tab", async () => {
+    routesWith(page([awsKey, awsRegion]));
+    renderEnvironment();
+
+    await findTab("Secrets");
+
+    expect(entryNames()).toEqual(["AWS_SECRET_ACCESS_KEY"]);
+  });
+
+  it("keeps an entry the server does not mark plain on the Secrets tab", async () => {
+    // The server treats a missing sensitive flag as true; JSON drops undefined.
+    routesWith(page([buildCredential("DB_PASSWORD", { sensitive: undefined })]));
+    renderEnvironment();
+
+    await findTab("Secrets");
+
+    expect(entryNames()).toEqual(["DB_PASSWORD"]);
+  });
+
+  it("lists only the variables on the Variables tab", async () => {
+    routesWith(page([awsKey, awsRegion]));
+    renderEnvironment();
+
+    await openVariables();
+
+    expect(entryNames()).toEqual(["AWS_REGION"]);
+  });
+
+  it("shows each variable's value on the Variables tab", async () => {
+    routesWith(page([awsKey, awsRegion]));
+    renderEnvironment();
+
+    await openVariables();
+
+    expect(screen.getByText("us-east-1")).toBeVisible();
+  });
+
+  it("shows a long variable's first three lines and counts the rest", async () => {
+    routesWith(page([buildCredential("CA_BUNDLE", { value: "one\ntwo\nthree\nfour\nfive\n" })]));
+    renderEnvironment();
+
+    await openVariables();
+
+    // Five lines; the final line break ends the fifth rather than starting a sixth.
+    expect(screen.getByText("2 more lines")).toBeInTheDocument();
+  });
+
+  it("says the stack has no secrets yet, and where they apply", async () => {
+    routesWith(page([]));
+    renderEnvironment();
+
+    await findTab("Secrets");
+
+    expect(screen.getByText("Secrets added here are available to every template in this stack.")).toBeVisible();
+  });
+
+  it("says the stack has no variables yet on the Variables tab", async () => {
+    routesWith(page([awsKey]));
+    renderEnvironment();
+
+    await openVariables();
+
+    expect(screen.getByText("No variables in this environment")).toBeVisible();
+  });
+
+  it("adds a secret under its trimmed name, marked sensitive", async () => {
+    const requests = routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+
+    type(nameBox(), "  AWS_SECRET_ACCESS_KEY  ");
+    type(valueBox(), "s3cr3t");
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+
+    await waitFor(() =>
+      expect(posts(requests)).toEqual([expect.objectContaining({ url: CREDENTIALS, body: { name: "AWS_SECRET_ACCESS_KEY", value: "s3cr3t", sensitive: true } })])
+    );
+  });
+
+  it("adds a variable from the Variables tab, marked not sensitive", async () => {
+    const requests = routesWith(page([]));
+    renderEnvironment();
+    await openVariables();
+
+    type(nameBox(), "AWS_REGION");
+    type(valueBox(), "eu-west-1");
+    fireEvent.click(screen.getByRole("button", { name: "Add variable" }));
+
+    await waitFor(() => expect(posts(requests)).toEqual([expect.objectContaining({ body: { name: "AWS_REGION", value: "eu-west-1", sensitive: false } })]));
+  });
+
+  it("sends the value exactly as typed, spaces and all", async () => {
+    const requests = routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+
+    type(nameBox(), "PASSPHRASE");
+    type(valueBox(), "  two words  ");
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+
+    await waitFor(() => expect(posts(requests)).toEqual([expect.objectContaining({ body: expect.objectContaining({ value: "  two words  " }) })]));
+  });
+
+  it("asks for a name and a value before sending anything", async () => {
+    const requests = routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+
+    type(nameBox(), "   ");
+    type(valueBox(), "s3cr3t");
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Name and value are required");
+    expect(posts(requests)).toEqual([]);
+  });
+
+  it("empties the form once the entry is added", async () => {
+    // Read, created, read again: the create answers on the list's path.
+    routesWith(inTurn(page([]), json(awsKey), page([awsKey])));
+    renderEnvironment();
+    await findTab("Secrets");
+
+    type(nameBox(), "AWS_SECRET_ACCESS_KEY");
+    type(valueBox(), "s3cr3t");
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+
+    await waitFor(() => expect(nameBox()).toHaveValue(""));
+  });
+
+  it("lists the new entry once it is added", async () => {
+    // Read, created, read again: the create answers on the list's path.
+    routesWith(inTurn(page([]), json(awsKey), page([awsKey])));
+    renderEnvironment();
+    await screen.findByText("No secrets in this environment");
+
+    type(nameBox(), "AWS_SECRET_ACCESS_KEY");
+    type(valueBox(), "s3cr3t");
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+
+    expect(await screen.findByRole("button", { name: "Delete AWS_SECRET_ACCESS_KEY" })).toBeInTheDocument();
+  });
+
+  it("cannot add a second entry while one is being added", async () => {
+    routesWith(listThenNoAnswer([]));
+    renderEnvironment();
+    await findTab("Secrets");
+
+    type(nameBox(), "AWS_SECRET_ACCESS_KEY");
+    type(valueBox(), "s3cr3t");
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add secret" })).toBeDisabled());
+  });
+
+  it("adds a one-line value on Enter in the Value box", async () => {
+    const requests = routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+    type(nameBox(), "TOKEN");
+    type(valueBox(), "abc");
+
+    fireEvent.keyDown(valueBox(), { key: "Enter" });
+
+    await waitFor(() => expect(posts(requests)).toEqual([expect.objectContaining({ body: { name: "TOKEN", value: "abc", sensitive: true } })]));
+  });
+
+  it("leaves Enter as a line break in a value that already spans lines", async () => {
+    routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+    type(nameBox(), "KEY");
+    type(valueBox(), "-----BEGIN KEY-----\nabc");
+
+    const notCancelled = fireEvent.keyDown(valueBox(), { key: "Enter" });
+
+    expect(notCancelled).toBe(true);
+  });
+
+  it("leaves Shift+Enter as a line break in a one-line value", async () => {
+    routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+    type(nameBox(), "KEY");
+    type(valueBox(), "abc");
+
+    const notCancelled = fireEvent.keyDown(valueBox(), { key: "Enter", shiftKey: true });
+
+    expect(notCancelled).toBe(true);
+  });
+
+  it("notes a one-line value that ends with a line break", async () => {
+    routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+
+    type(valueBox(), "token\n");
+
+    expect(screen.getByRole("textbox", { name: "Value", description: "Ends with a line break, which is saved as part of the value." })).toBeInTheDocument();
+  });
+
+  it("does not note the final line break of a value that spans lines", async () => {
+    routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+
+    type(valueBox(), "-----BEGIN KEY-----\nabc\n");
+
+    expect(screen.queryByText("Ends with a line break, which is saved as part of the value.")).not.toBeInTheDocument();
+  });
+
+  it("deletes an entry", async () => {
+    const requests = routesWith(page([awsKey]), { [`${CREDENTIALS}/cred-AWS_SECRET_ACCESS_KEY`]: noContent() });
+    renderEnvironment();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete AWS_SECRET_ACCESS_KEY" }));
+
+    await waitFor(() =>
+      expect(requests.map((request) => `${request.method} ${request.url}`)).toContain(`DELETE ${CREDENTIALS}/cred-AWS_SECRET_ACCESS_KEY`)
+    );
+  });
+
+  it("says why a delete failed, with the request ID", async () => {
+    routesWith(page([awsKey]), { [`${CREDENTIALS}/cred-AWS_SECRET_ACCESS_KEY`]: serverError() });
+    renderEnvironment();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete AWS_SECRET_ACCESS_KEY" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
+  });
+
+  it("marks a refused name invalid and says why", async () => {
+    routesWith(inTurn(page([]), invalidFields({ pointer: "#/name", detail: "name must be a valid environment variable name" })));
+    renderEnvironment();
+    await findTab("Secrets");
+
+    type(nameBox(), "1BAD");
+    type(valueBox(), "x");
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+
+    expect(await screen.findByRole("textbox", { name: "Name", description: "name must be a valid environment variable name" })).toBeInvalid();
+  });
+
+  it("keeps a half-typed entry on its tab when someone switches away and back", async () => {
+    routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+    type(nameBox(), "AWS_SECRET_ACCESS_KEY");
+    await openVariables();
+
+    fireEvent.click(await findTab("Secrets"));
+
+    expect(nameBox()).toHaveValue("AWS_SECRET_ACCESS_KEY");
+  });
+
+  it("does not carry a secret being typed over to the Variables tab", async () => {
+    routesWith(page([]));
+    renderEnvironment();
+    await findTab("Secrets");
+    type(valueBox(), "s3cr3t");
+
+    await openVariables();
+
+    // The Secrets tab is hidden now, so this is the Variables tab's box.
+    expect(valueBox()).toHaveValue("");
+  });
+});
