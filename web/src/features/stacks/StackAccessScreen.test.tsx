@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { GrantView } from "../../api/types";
 import { buildStackView } from "../../test/builders";
@@ -36,6 +37,25 @@ function renderAccess() {
 function grantList() {
   return screen.findByRole("list", { name: "People with access to Payments" });
 }
+
+/** Opens the role select named label and chooses role in it. */
+async function chooseRole(label: string, role: string) {
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: label }));
+  await user.click(await screen.findByRole("option", { name: new RegExp(`^${role}`) }));
+}
+
+// The server's refusal to leave the stack without an owner.
+const lastOwner = () =>
+  problem(
+    {
+      type: "https://openplan.run/problems/last-owner",
+      title: "The stack needs an owner",
+      status: 409,
+      detail: "This is the stack's last owner. Make someone else owner first."
+    },
+    409
+  );
 
 describe("StackAccessScreen", () => {
   it("leads back to the stack, by name, in its trail", async () => {
@@ -159,5 +179,52 @@ describe("StackAccessScreen", () => {
 
     // viewer is the lowest of the stack's roles, and the one a new person starts on.
     await waitFor(() => expect(requests.find((request) => request.method === "PUT")).toMatchObject({ url: `${GRANTS}/user-3`, body: { role: "viewer" } }));
+  });
+  it("does not offer to change the role of the stack's only owner", async () => {
+    routesWith(page([adaOwner, linusViewer]));
+    renderAccess();
+
+    await grantList();
+
+    expect(screen.getByRole("combobox", { name: "Your role: owner" })).toBeDisabled();
+  });
+
+  it("stops offering to remove the remaining owner once the other is removed", async () => {
+    routesWith(inTurn(page([adaOwner, graceOwner]), page([adaOwner])), { [`${GRANTS}/user-2`]: noContent() });
+    renderAccess();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Grace’s access" }));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Remove your access" })).toBeDisabled());
+  });
+
+  it("says on the owner's row why the server would not demote the stack's last owner", async () => {
+    // Two owners on screen, but the server knows of only one: someone removed the other meanwhile.
+    routesWith(page([adaOwner, graceOwner, linusViewer]), { [`${GRANTS}/user-2`]: lastOwner() });
+    renderAccess();
+
+    await chooseRole("Grace’s role: owner", "approver");
+
+    const graceRow = within(await grantList()).getByText("Grace").closest("li") as HTMLElement;
+    expect(await within(graceRow).findByRole("alert")).toHaveTextContent("This is the stack's last owner. Make someone else owner first.");
+  });
+
+  it("reads the stack again after you change your own role", async () => {
+    const requests = routesWith(page([adaOwner, graceOwner]), { [`${GRANTS}/user-1`]: json({ ...adaOwner, role: "approver" }) });
+    renderAccess();
+
+    await chooseRole("Your role: owner", "approver");
+
+    // Once on load, once more so a page you may no longer see turns into its refusal.
+    await waitFor(() => expect(requests.filter((request) => request.url === STACK)).toHaveLength(2));
+  });
+
+  it("announces a removal, naming the stack", async () => {
+    routesWith(page([adaOwner, linusViewer]), { [`${GRANTS}/user-3`]: noContent() });
+    renderAccess();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Linus’s access" }));
+
+    expect(await screen.findByText("Removed Linus’s access to Payments.")).toHaveAttribute("role", "status");
   });
 });
