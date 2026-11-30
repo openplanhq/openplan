@@ -1,5 +1,6 @@
 import { ApiRequestError } from "../api/client";
-import type { ApiProblem, AttentionItem, PlanResourceChange, ProblemFieldError, StackTemplate, Template, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
+import type { Me, StackCapabilities } from "../auth/types";
+import type { ApiProblem, AttentionItem, PlanResourceChange, ProblemFieldError, StackTemplate, StackView, Template, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
 
 // Builders for API shapes. Each fills every field with a neutral value, so a
 // test names only the fields its claim depends on.
@@ -138,5 +139,32 @@ export function buildTemplate(overrides: Partial<Template> = {}): Template {
     latest_sync: null,
     created_at: "2026-03-14T05:21:00Z",
     ...overrides
+  };
+}
+
+export function buildMe(overrides: Partial<Me> = {}): Me {
+  return {
+    sub: "user-1",
+    display_name: "Ada",
+    tenant_id: "tenant-1",
+    global_capabilities: { can_create_stack: false, can_manage_templates: false, can_manage_platform_access: false },
+    ...overrides
+  };
+}
+
+export function buildStackView(capabilities: Partial<StackCapabilities> = {}, templates: StackTemplate[] = []): StackView {
+  return {
+    stack: {
+      id: "stack-1",
+      tenant_id: "tenant-1",
+      name: "Payments",
+      slug: "payments",
+      slug_is_derived: true,
+      tags: {},
+      created_by: "user-1",
+      created_at: "2026-03-14T05:21:00Z",
+      effective_capabilities: { can_view: true, can_operate: false, can_approve: false, can_manage_access: false, ...capabilities }
+    },
+    templates
   };
 }
