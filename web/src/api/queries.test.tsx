@@ -1,0 +1,372 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildRun, buildStackView, buildTemplate } from "../test/builders";
+import { json, noContent, problem, stubFetch } from "../test/fetch";
+import { testQueryClient } from "../test/render";
+import {
+  cachedTemplateRuns,
+  useAddTemplateToStackMutation,
+  useApproveRunMutation,
+  useAttentionQuery,
+  useCreateStackMutation,
+  useCredentials,
+  useDeleteTemplateMutation,
+  useDiscardRunMutation,
+  useSearchUsersQuery,
+  useStackQuery,
+  useStacksQuery,
+  useSyncTemplateMutation,
+  useTemplateQuery,
+  useTemplateRunLogsQuery,
+  useTemplateRunQuery,
+  useTemplateRunsQuery,
+  useTemplatesQuery,
+  useUpdateStackTemplateConfigMutation
+} from "./queries";
+import { queryKeys } from "./queryKeys";
+import type { Template, TemplateSyncStatus } from "./types";
+
+const T = "t1";
+
+function wrapperFor(queryClient: QueryClient) {
+  return ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+}
+
+function hook<R>(use: () => R, queryClient: QueryClient = testQueryClient()) {
+  return { queryClient, ...renderHook(use, { wrapper: wrapperFor(queryClient) }) };
+}
+
+function syncing(status: TemplateSyncStatus, overrides: Partial<Template> = {}): Template {
+  return buildTemplate({
+    latest_sync: { status, error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T05:00:00Z" },
+    ...overrides
+  });
+}
+
+const page = <T,>(items: T[], next_cursor: string | null = null) => json({ items, next_cursor });
+
+function isInvalidated(queryClient: QueryClient, key: readonly unknown[]) {
+  return queryClient.getQueryState(key)?.isInvalidated;
+}
+
+describe("polling", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function advance(ms: number) {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+  }
+
+  it("follows a template's sync every 1.5s until it settles", async () => {
+    const requests = stubFetch(json(syncing("syncing")), json(syncing("syncing")), json(syncing("synced")));
+    hook(() => useTemplateQuery(T, "tpl-1"));
+    await advance(0);
+
+    // Reads at 0, 1.5s and 3s; the third finds the sync settled.
+    await advance(10_000);
+
+    expect(requests.length).toBe(3);
+  });
+
+  it("does not read a template with no id", async () => {
+    const requests = stubFetch();
+    hook(() => useTemplateQuery(T, ""));
+
+    await advance(5000);
+
+    expect(requests.length).toBe(0);
+  });
+
+  it("polls the template list while any template in it is syncing", async () => {
+    const requests = stubFetch(page([syncing("synced"), syncing("syncing")]), page([syncing("synced"), syncing("failed")]));
+    hook(() => useTemplatesQuery(T));
+    await advance(0);
+
+    await advance(10_000);
+
+    // Read at 0 and 1.5s; the second read finds every sync settled.
+    expect(requests.length).toBe(2);
+  });
+
+  it("follows a run every 1.5s until it ends", async () => {
+    const requests = stubFetch(json(buildRun({ status: "running" })), json(buildRun({ status: "completed" })));
+    hook(() => useTemplateRunQuery(T, "run-1", { poll: true }));
+    await advance(0);
+
+    await advance(10_000);
+
+    expect(requests.length).toBe(2);
+  });
+
+  it("reads a run once when told not to poll", async () => {
+    const requests = stubFetch(json(buildRun({ status: "running" })));
+    hook(() => useTemplateRunQuery(T, "run-1", { poll: false }));
+    await advance(0);
+
+    await advance(10_000);
+
+    expect(requests.length).toBe(1);
+  });
+
+  it("polls a runs list every 1.5s while a run in it moves", async () => {
+    const moving = page([buildRun({ status: "running" })]);
+    const requests = stubFetch(moving, page([buildRun({ status: "running" })]), page([buildRun({ status: "running" })]));
+    hook(() => useTemplateRunsQuery(T, "st-1"));
+    await advance(0);
+
+    await advance(3000);
+
+    expect(requests.length).toBe(3);
+  });
+
+  it("polls a settled runs list only every 30s", async () => {
+    const requests = stubFetch(page([buildRun({ status: "completed" })]), page([buildRun({ status: "completed" })]));
+    hook(() => useTemplateRunsQuery(T, "st-1"));
+    await advance(0);
+
+    await advance(29_000);
+    const beforeThirty = requests.length;
+    await advance(1000);
+
+    expect([beforeThirty, requests.length]).toEqual([1, 2]);
+  });
+
+  it("stops polling a runs list whose first load failed, so it doesn't swing between loading and failed", async () => {
+    const requests = stubFetch(problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500));
+    hook(() => useTemplateRunsQuery(T, "st-1"));
+    await advance(0);
+
+    await advance(60_000);
+
+    expect(requests.length).toBe(1);
+  });
+
+  it("polls attention every 30s", async () => {
+    const requests = stubFetch(page([]), page([]), page([]));
+    hook(() => useAttentionQuery(T));
+    await advance(0);
+
+    await advance(60_000);
+
+    expect(requests.length).toBe(3);
+  });
+});
+
+describe("paged lists", () => {
+  it("gives the stacks list's loaded pages as one list", async () => {
+    stubFetch(page([{ id: "s1" }], "c1"), page([{ id: "s2" }]));
+    const { result } = hook(() => useStacksQuery(T));
+    await waitFor(() => expect(result.current.data).toBeDefined());
+
+    await act(() => result.current.fetchNextPage());
+
+    await waitFor(() => expect(result.current.data?.map((stack) => stack.id)).toEqual(["s1", "s2"]));
+  });
+
+  it("asks for the next page by its cursor", async () => {
+    const requests = stubFetch(page([{ id: "s1" }], "c1"), page([{ id: "s2" }]));
+    const { result } = hook(() => useStacksQuery(T, "pay"));
+    await waitFor(() => expect(result.current.data).toBeDefined());
+
+    await act(() => result.current.fetchNextPage());
+
+    expect(requests[1].url).toBe("/v1/tenants/t1/stacks?q=pay&cursor=c1");
+  });
+
+  it("reads the runs in the cache at click time", async () => {
+    stubFetch(page([buildRun({ id: "r2" })], "c1"));
+    const { queryClient, result } = hook(() => useTemplateRunsQuery(T, "st-1"));
+    await waitFor(() => expect(result.current.data).toBeDefined());
+
+    expect(cachedTemplateRuns(queryClient, T, "st-1")?.map((run) => run.id)).toEqual(["r2"]);
+  });
+});
+
+describe("placeholders", () => {
+  it("keeps a run's log list on screen while it reloads for that run's next step", async () => {
+    stubFetch(page([{ name: "plan-1" }]), () => new Promise<Response>(() => {}));
+    const { result, rerender } = renderHook(({ tag }) => useTemplateRunLogsQuery(T, "run-1", tag), {
+      wrapper: wrapperFor(testQueryClient()),
+      initialProps: { tag: "running:planning" }
+    });
+    await waitFor(() => expect(result.current.data).toBeDefined());
+
+    rerender({ tag: "running:saving_plan" });
+
+    expect(result.current.data).toEqual([{ name: "plan-1" }]);
+  });
+
+  it("drops the log list when another run's is loading", async () => {
+    stubFetch(page([{ name: "plan-1" }]), () => new Promise<Response>(() => {}));
+    const { result, rerender } = renderHook(({ runID }) => useTemplateRunLogsQuery(T, runID, "running:planning"), {
+      wrapper: wrapperFor(testQueryClient()),
+      initialProps: { runID: "run-1" }
+    });
+    await waitFor(() => expect(result.current.data).toBeDefined());
+
+    rerender({ runID: "run-2" });
+
+    expect(result.current.data).toBeUndefined();
+  });
+
+  it("keeps the people found while a narrower search loads", async () => {
+    stubFetch(page([{ sub: "u1" }]), () => new Promise<Response>(() => {}));
+    const { result, rerender } = renderHook(({ q }) => useSearchUsersQuery(T, "stack-1", q), {
+      wrapper: wrapperFor(testQueryClient()),
+      initialProps: { q: "ad" }
+    });
+    await waitFor(() => expect(result.current.data).toBeDefined());
+
+    rerender({ q: "ada" });
+
+    expect(result.current.data).toEqual([{ sub: "u1" }]);
+  });
+
+  it("drops the people found when the search changes to something else", async () => {
+    stubFetch(page([{ sub: "u1" }]), () => new Promise<Response>(() => {}));
+    const { result, rerender } = renderHook(({ q }) => useSearchUsersQuery(T, "stack-1", q), {
+      wrapper: wrapperFor(testQueryClient()),
+      initialProps: { q: "ada" }
+    });
+    await waitFor(() => expect(result.current.data).toBeDefined());
+
+    rerender({ q: "bob" });
+
+    expect(result.current.data).toBeUndefined();
+  });
+
+  it("does not search for fewer than two characters", () => {
+    const requests = stubFetch();
+
+    hook(() => useSearchUsersQuery(T, "stack-1", "a"));
+
+    expect(requests.length).toBe(0);
+  });
+});
+
+describe("mutations", () => {
+  it("put the template a sync answers with into its own read and the list", async () => {
+    stubFetch(json(syncing("syncing", { id: "tpl-1" })));
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.templates(T), [syncing("synced", { id: "tpl-1" }), syncing("synced", { id: "tpl-2" })]);
+    const { result } = hook(() => useSyncTemplateMutation(T), queryClient);
+
+    await act(() => result.current.mutateAsync("tpl-1"));
+
+    const statuses = (queryClient.getQueryData<Template[]>(queryKeys.templates(T)) ?? []).map((t) => t.latest_sync?.status);
+    expect([queryClient.getQueryData<Template>(queryKeys.template(T, "tpl-1"))?.latest_sync?.status, statuses]).toEqual(["syncing", ["syncing", "synced"]]);
+  });
+
+  it("drop a deleted template's own reads and refresh the list", async () => {
+    stubFetch(noContent());
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.templates(T), []);
+    queryClient.setQueryData(queryKeys.template(T, "tpl-1"), buildTemplate());
+    queryClient.setQueryData(queryKeys.templateRevisions(T, "tpl-1"), []);
+    const { result } = hook(() => useDeleteTemplateMutation(T), queryClient);
+
+    await act(() => result.current.mutateAsync("tpl-1"));
+
+    expect([
+      queryClient.getQueryState(queryKeys.template(T, "tpl-1")),
+      queryClient.getQueryState(queryKeys.templateRevisions(T, "tpl-1")),
+      isInvalidated(queryClient, queryKeys.templates(T))
+    ]).toEqual([undefined, undefined, true]);
+  });
+
+  it("refresh every page of the stacks list after creating a stack", async () => {
+    stubFetch(json({ id: "s9" }, { status: 201 }));
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.stackList(T, "pay"), { pages: [], pageParams: [] });
+    const { result } = hook(() => useCreateStackMutation(T), queryClient);
+
+    await act(() => result.current.mutateAsync({ name: "Payments", slug: "payments", tags: {} }));
+
+    expect(isInvalidated(queryClient, queryKeys.stackList(T, "pay"))).toBe(true);
+  });
+
+  it("resolve adding a template only once the stack has reloaded with it", async () => {
+    let answerReload: (response: Response) => void = () => {};
+    const reload = new Promise<Response>((resolve) => (answerReload = resolve));
+    // The stack's first read, the add, then the reload, held open.
+    const requests = stubFetch(json(buildStackView()), json({ id: "st-9" }, { status: 201 }), () => reload);
+    const queryClient = testQueryClient();
+    const stack = hook(() => useStackQuery(T, "stack-1"), queryClient);
+    await waitFor(() => expect(stack.result.current.data).toBeDefined());
+    const { result } = hook(() => useAddTemplateToStackMutation(T, "stack-1"), queryClient);
+    let added = false;
+
+    const adding = result.current.mutateAsync({ template_revision_id: "rev-1", config: {} }).then(() => (added = true));
+    await waitFor(() => expect(requests.length).toBe(3));
+
+    expect(added).toBe(false);
+    answerReload(json(buildStackView()));
+    await act(() => adding);
+  });
+
+  it("refresh the stack after a config update", async () => {
+    stubFetch(json({}));
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.stack(T, "stack-1"), buildStackView());
+    const { result } = hook(() => useUpdateStackTemplateConfigMutation(T, "stack-1"), queryClient);
+
+    await act(() => result.current.mutateAsync({ stackTemplateID: "st-1", body: { config: {} } }));
+
+    expect(isInvalidated(queryClient, queryKeys.stack(T, "stack-1"))).toBe(true);
+  });
+
+  it("put the approved run on screen and refresh attention and the template's runs", async () => {
+    const approved = buildRun({ id: "run-1", stack_template_id: "st-1", status: "approved" });
+    stubFetch(json(approved));
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.attention(T), []);
+    queryClient.setQueryData(queryKeys.templateRuns(T, "st-1"), { pages: [], pageParams: [] });
+    const { result } = hook(() => useApproveRunMutation(T), queryClient);
+
+    await act(() => result.current.mutateAsync("run-1"));
+
+    expect([
+      queryClient.getQueryData(queryKeys.templateRun(T, "run-1")),
+      isInvalidated(queryClient, queryKeys.attention(T)),
+      isInvalidated(queryClient, queryKeys.templateRuns(T, "st-1"))
+    ]).toEqual([approved, true, true]);
+  });
+
+  it("refresh the discarded run, attention, and the runs of the template it belongs to", async () => {
+    stubFetch(noContent());
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.templateRun(T, "run-1"), buildRun({ id: "run-1", stack_template_id: "st-7" }));
+    queryClient.setQueryData(queryKeys.attention(T), []);
+    queryClient.setQueryData(queryKeys.templateRuns(T, "st-7"), { pages: [], pageParams: [] });
+    const { result } = hook(() => useDiscardRunMutation(T), queryClient);
+
+    await act(() => result.current.mutateAsync({ runID: "run-1", body: { reason: "" } }));
+
+    expect([
+      isInvalidated(queryClient, queryKeys.templateRun(T, "run-1")),
+      isInvalidated(queryClient, queryKeys.attention(T)),
+      isInvalidated(queryClient, queryKeys.templateRuns(T, "st-7"))
+    ]).toEqual([true, true, true]);
+  });
+
+  it("refresh an owner's credentials after one is stored", async () => {
+    // The list's first read, the store, then the list's reload.
+    const requests = stubFetch(page([]), json({ id: "c1" }, { status: 201 }), page([{ id: "c1" }]));
+    const owner = { scope: "stacks", id: "stack-1" } as const;
+    const { result } = hook(() => useCredentials(T, owner));
+    await waitFor(() => expect(result.current.list.data).toBeDefined());
+
+    await act(() => result.current.create.mutateAsync({ name: "AWS_REGION", value: "eu-west-1", sensitive: false }));
+
+    await waitFor(() => expect(result.current.list.data).toEqual([{ id: "c1" }]));
+    expect(requests.map((r) => r.method)).toEqual(["GET", "POST", "GET"]);
+  });
+});
