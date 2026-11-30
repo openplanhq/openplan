@@ -1374,13 +1374,17 @@ func (service *Service) GetStack(ctx context.Context, command GetStackCommand) (
 	if err := validateGetStackCommand(command); err != nil {
 		return StackView{}, err
 	}
-	if err := authorizeStack(ctx, service.Authorization, command.StackID, authorization.RelationCanView); err != nil {
+	// The stack is read in the tenant before the check, as authorizeTenantStack
+	// does, so another tenant's stack costs what a missing one does (#741).
+	if _, err := requirePrincipalAndAuthorizer(ctx, service.Authorization); err != nil {
 		return StackView{}, err
 	}
-
 	view, err := service.Stacks.GetStackWithTemplates(ctx, command.TenantID, command.StackID)
 	if err != nil {
 		return StackView{}, fmt.Errorf("get stack: %w", err)
+	}
+	if err := authorizeStack(ctx, service.Authorization, command.StackID, authorization.RelationCanView); err != nil {
+		return StackView{}, err
 	}
 	if view.Templates == nil {
 		view.Templates = []StackTemplateView{}

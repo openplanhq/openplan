@@ -22,39 +22,39 @@ import (
 const ledgerOwner = "oscar"
 
 // stackOperations is every operation that takes a stack id from the caller,
-// aimed at stack-3 from the fixture's tenant.
+// aimed at stack from the fixture's tenant.
 var stackOperations = []struct {
 	name string
-	call func(ctx context.Context, s *app.Service) error
+	call func(ctx context.Context, s *app.Service, stack domain.StackID) error
 }{
-	{"list stack grants", func(ctx context.Context, s *app.Service) error {
+	{"list stack grants", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
 		_, err := s.ListStackGrants(ctx, app.ListStackGrantsCommand{TenantID: apptest.Tenant, StackID: "stack-3"})
 		return err
 	}},
-	{"search users for a stack", func(ctx context.Context, s *app.Service) error {
-		_, err := s.SearchUsers(ctx, app.SearchUsersCommand{TenantID: apptest.Tenant, StackID: "stack-3", Query: "pat", Page: firstPage})
+	{"search users for a stack", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
+		_, err := s.SearchUsers(ctx, app.SearchUsersCommand{TenantID: apptest.Tenant, StackID: stack, Query: "pat", Page: firstPage})
 		return err
 	}},
-	{"list stack credentials", func(ctx context.Context, s *app.Service) error {
+	{"list stack credentials", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
 		_, err := s.ListCredentials(ctx, app.ListCredentialsCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStack, StackID: "stack-3"})
 		return err
 	}},
-	{"assign a stack role", func(ctx context.Context, s *app.Service) error {
-		_, err := s.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: "stack-3", UserSub: "pat", Role: "owner"})
+	{"assign a stack role", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
+		_, err := s.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: stack, UserSub: "pat", Role: "owner"})
 		return err
 	}},
-	{"revoke a stack role", func(ctx context.Context, s *app.Service) error {
-		return s.RevokeStackRole(ctx, app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: "stack-3", UserSub: ledgerOwner})
+	{"revoke a stack role", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
+		return s.RevokeStackRole(ctx, app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: stack, UserSub: ledgerOwner})
 	}},
-	{"create a stack credential", func(ctx context.Context, s *app.Service) error {
-		_, err := s.CreateCredential(ctx, app.CreateCredentialCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStack, StackID: "stack-3", Name: "TOKEN", Value: "s3cr3t"})
+	{"create a stack credential", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
+		_, err := s.CreateCredential(ctx, app.CreateCredentialCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStack, StackID: stack, Name: "TOKEN", Value: "s3cr3t"})
 		return err
 	}},
-	{"delete a stack credential", func(ctx context.Context, s *app.Service) error {
-		return s.DeleteCredential(ctx, app.DeleteCredentialCommand{TenantID: apptest.Tenant, StackID: "stack-3", CredentialID: "cred-ledger"})
+	{"delete a stack credential", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
+		return s.DeleteCredential(ctx, app.DeleteCredentialCommand{TenantID: apptest.Tenant, StackID: stack, CredentialID: "cred-ledger"})
 	}},
-	{"add a template to the stack", func(ctx context.Context, s *app.Service) error {
-		_, err := s.AddTemplateToStack(ctx, app.AddTemplateToStackCommand{TenantID: apptest.Tenant, StackID: "stack-3", TemplateRevisionID: apptest.RevisionID, ConfigJSON: json.RawMessage(`{}`)})
+	{"add a template to the stack", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
+		_, err := s.AddTemplateToStack(ctx, app.AddTemplateToStackCommand{TenantID: apptest.Tenant, StackID: stack, TemplateRevisionID: apptest.RevisionID, ConfigJSON: json.RawMessage(`{}`)})
 		return err
 	}},
 }
@@ -78,7 +78,7 @@ func TestStackOperation_AnotherTenantsStackIsNotFoundToItsOwner(t *testing.T) {
 			w := apptest.NewWorld(t)
 			givenAnotherTenantsStack(w)
 
-			err := op.call(apptest.As(ledgerOwner), w.Service)
+			err := op.call(apptest.As(ledgerOwner), w.Service, "stack-3")
 
 			require.ErrorIs(t, err, app.ErrNotFound)
 		})
@@ -95,15 +95,17 @@ func TestStackOperation_AnotherTenantsStackIsNotFoundToAPlatformAdmin(t *testing
 			givenAnotherTenantsStack(w)
 			w.GrantPlatform(admin, authorization.RelationAdmin)
 
-			err := op.call(apptest.As(admin), w.Service)
+			err := op.call(apptest.As(admin), w.Service, "stack-3")
 
 			require.ErrorIs(t, err, app.ErrNotFound)
 		})
 	}
 }
 
-// Another tenant's stack and a stack that doesn't exist get the same answer
-// whoever asks, so no id in another tenant can be told to exist.
+// Another tenant's stack and a stack that doesn't exist get the same answer,
+// even for a platform viewer whom OpenFGA lets see every stack, so no id in
+// another tenant can be told to exist. Checking before the tenant lookup
+// answered ErrForbidden here, and ErrNotFound for the missing one.
 func TestStackOperation_AnotherTenantsStackAnswersLikeAMissingOne(t *testing.T) {
 	for _, op := range stackOperations {
 		t.Run(op.name, func(t *testing.T) {
@@ -111,11 +113,42 @@ func TestStackOperation_AnotherTenantsStackAnswersLikeAMissingOne(t *testing.T) 
 			givenAnotherTenantsStack(w)
 			w.GrantPlatform("vera", authorization.RelationViewer)
 
-			err := op.call(apptest.As("vera"), w.Service)
+			another := op.call(apptest.As("vera"), w.Service, "stack-3")
+			missing := op.call(apptest.As("vera"), w.Service, "stack-nope")
+
+			require.ErrorIs(t, another, app.ErrNotFound)
+			assert.Equal(t, missing.Error(), another.Error())
+		})
+	}
+}
+
+// A role on one stack is no role on another in the same tenant: each
+// operation authorizes the stack it was given, not one the caller can reach.
+func TestStackOperation_ARoleOnASiblingStackIsNoRoleHere(t *testing.T) {
+	for _, op := range stackOperations {
+		t.Run(op.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenAnotherTenantsStack(w)
+			w.GrantStack(ledgerOwner, authorization.RelationOwner)
+
+			err := op.call(apptest.As(ledgerOwner), w.Service, "stack-2")
 
 			require.ErrorIs(t, err, app.ErrNotFound)
 		})
 	}
+}
+
+// A refused write is recorded against the stack it was aimed at.
+func TestGuardedStackWrite_RefusalRecordsTheStackItWasAimedAt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenAnotherTenantsStack(w)
+	w.GrantStack("vic", authorization.RelationViewer)
+
+	_, err := w.Service.AssignStackRole(apptest.As("vic"), app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "pat", Role: "owner"})
+
+	require.ErrorIs(t, err, app.ErrForbidden)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, apptest.StackID, w.Store.Audit[0].StackID)
 }
 
 func TestAssignStackRole_OnAnotherTenantsStackGrantsNothing(t *testing.T) {
