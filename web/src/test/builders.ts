@@ -1,5 +1,5 @@
 import { ApiRequestError } from "../api/client";
-import type { ApiProblem, AttentionItem, PlanResourceChange, ProblemFieldError, StackTemplate, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
+import type { ApiProblem, AttentionItem, PlanResourceChange, ProblemFieldError, StackTemplate, Template, TemplateRevision, TemplateRun, TemplateVariable } from "../api/types";
 
 // Builders for API shapes. Each fills every field with a neutral value, so a
 // test names only the fields its claim depends on.
@@ -119,6 +119,24 @@ export function buildPlanChange(overrides: Partial<PlanResourceChange> = {}): Pl
     replace_paths: null,
     before: {},
     after: {},
+    ...overrides
+  };
+}
+
+export function buildTemplate(overrides: Partial<Template> = {}): Template {
+  return {
+    id: "tpl-1",
+    tenant_id: "tenant-1",
+    repo_owner: "acme",
+    repo_name: "infra",
+    source_ref: "main",
+    root_path: ".",
+    name: "network",
+    description: "",
+    tags: [],
+    latest_template_revision_id: "rev-1",
+    latest_sync: null,
+    created_at: "2026-03-14T05:21:00Z",
     ...overrides
   };
 }

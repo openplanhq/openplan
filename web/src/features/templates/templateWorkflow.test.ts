@@ -1,0 +1,218 @@
+import { describe, expect, it } from "vitest";
+import { buildRevision, buildTemplate } from "../../test/builders";
+import {
+  activeRevisions,
+  latestActiveRevision,
+  matchesTemplateFilter,
+  revisionSourceLabel,
+  searchTemplates,
+  shortCommitSHA,
+  templateDisplayName,
+  templateRootPathLabel,
+  templatesByName,
+  templatesWithRevision
+} from "./templateWorkflow";
+
+const names = (templates: { name: string }[]) => templates.map((t) => t.name);
+
+describe("templatesWithRevision", () => {
+  it("leaves out a template no sync has produced a revision for", () => {
+    const templates = [buildTemplate({ id: "a", latest_template_revision_id: "rev-1" }), buildTemplate({ id: "b", latest_template_revision_id: "" })];
+
+    expect(templatesWithRevision(templates).map((t) => t.id)).toEqual(["a"]);
+  });
+});
+
+describe("templatesByName", () => {
+  it("sorts by name, ignoring case", () => {
+    expect(names(templatesByName([buildTemplate({ name: "dns" }), buildTemplate({ name: "Cache" })]))).toEqual(["Cache", "dns"]);
+  });
+
+  it("sorts numbers in names by value", () => {
+    expect(names(templatesByName([buildTemplate({ name: "vpc-10" }), buildTemplate({ name: "vpc-2" })]))).toEqual(["vpc-2", "vpc-10"]);
+  });
+
+  it("keeps the API's order for equal names", () => {
+    const templates = [buildTemplate({ id: "newer", name: "dns" }), buildTemplate({ id: "older", name: "DNS" })];
+
+    expect(templatesByName(templates).map((t) => t.id)).toEqual(["newer", "older"]);
+  });
+
+  it("does not reorder the list it was given", () => {
+    const templates = [buildTemplate({ name: "dns" }), buildTemplate({ name: "cache" })];
+
+    templatesByName(templates);
+
+    expect(names(templates)).toEqual(["dns", "cache"]);
+  });
+});
+
+describe("activeRevisions", () => {
+  it("keeps only active revisions, in the API's order", () => {
+    const revisions = [
+      buildRevision({ id: "r4", status: "validating" }),
+      buildRevision({ id: "r3", status: "active" }),
+      buildRevision({ id: "r2", status: "invalid" }),
+      buildRevision({ id: "r1", status: "active" })
+    ];
+
+    expect(activeRevisions(revisions).map((r) => r.id)).toEqual(["r3", "r1"]);
+  });
+});
+
+describe("latestActiveRevision", () => {
+  it("is the newest revision that passed validation, past a newer failed one", () => {
+    const revisions = [buildRevision({ id: "r2", status: "invalid" }), buildRevision({ id: "r1", status: "active" })];
+
+    expect(latestActiveRevision(revisions)?.id).toBe("r1");
+  });
+
+  it("is null when no revision is active", () => {
+    expect(latestActiveRevision([buildRevision({ status: "pending_validation" })])).toBeNull();
+  });
+});
+
+describe("matchesTemplateFilter", () => {
+  const template = buildTemplate({
+    name: "Network",
+    repo_owner: "acme",
+    repo_name: "infra",
+    root_path: "modules/vpc",
+    description: "Shared VPC",
+    tags: ["core"]
+  });
+
+  it("matches everything for an empty query", () => {
+    expect(matchesTemplateFilter(template, "   ")).toBe(true);
+  });
+
+  it.each([
+    ["the name, ignoring case", "netw"],
+    ["the repository as owner/name", "acme/infra"],
+    ["the root path", "modules/"],
+    ["the description", "shared"],
+    ["a tag", "core"]
+  ])("matches %s", (_, query) => {
+    expect(matchesTemplateFilter(template, query)).toBe(true);
+  });
+
+  it("ignores the spaces around the query", () => {
+    expect(matchesTemplateFilter(template, "  vpc  ")).toBe(true);
+  });
+
+  it("refuses a query found nowhere", () => {
+    expect(matchesTemplateFilter(template, "redis")).toBe(false);
+  });
+});
+
+describe("searchTemplates", () => {
+  it("lists every template by name when nothing is typed", () => {
+    expect(names(searchTemplates([buildTemplate({ name: "dns" }), buildTemplate({ name: "cache" })], " ").map((m) => m.template))).toEqual(["cache", "dns"]);
+  });
+
+  it("requires every word to match", () => {
+    expect(searchTemplates([buildTemplate({ name: "redis" })], "redis cluster")).toEqual([]);
+  });
+
+  it("marks the letters of a name a word matched as a run", () => {
+    expect(searchTemplates([buildTemplate({ name: "network" })], "work")[0].nameHits).toEqual([3, 4, 5, 6]);
+  });
+
+  it("matches a name's letters in order, apart", () => {
+    // e, k and c of "eks-cluster" at 0, 1 and 4.
+    expect(searchTemplates([buildTemplate({ name: "eks-cluster" })], "ekc")[0].nameHits).toEqual([0, 1, 4]);
+  });
+
+  it("refuses a name whose letters lie too far apart to be meant", () => {
+    // "a" at 0 and "b" at 17: a span of 18, over the limit of 8 for two letters.
+    expect(searchTemplates([buildTemplate({ name: "a-very-long-name-b" })], "ab")).toEqual([]);
+  });
+
+  it("marks the letters of the repository a word matched", () => {
+    // "redis" at 5 to 9 of "acme/redis".
+    const template = buildTemplate({ name: "cache", repo_owner: "acme", repo_name: "redis" });
+
+    expect(searchTemplates([template], "redis")[0].repositoryHits).toEqual([5, 6, 7, 8, 9]);
+  });
+
+  it("does not match the repository's letters apart", () => {
+    const template = buildTemplate({ name: "cache", repo_owner: "acme", repo_name: "redis" });
+
+    expect(searchTemplates([template], "rds")).toEqual([]);
+  });
+
+  it("matches the root path as a run of letters", () => {
+    const template = buildTemplate({ name: "cache", root_path: "modules/redis" });
+
+    expect(searchTemplates([template], "redis")[0].pathHits).toEqual([8, 9, 10, 11, 12]);
+  });
+
+  it("ranks a match in the name above a better one only in the repository", () => {
+    // "redis" starts a word of "acme/redis" but sits inside "myredis": the
+    // repository match scores higher on its own, and the name's still wins.
+    const inRepository = buildTemplate({ name: "cache", repo_owner: "acme", repo_name: "redis" });
+    const inName = buildTemplate({ name: "myredis", repo_name: "infra" });
+
+    expect(names(searchTemplates([inRepository, inName], "redis").map((m) => m.template))).toEqual(["myredis", "cache"]);
+  });
+
+  it("ranks a word starting a part of the name above one inside it", () => {
+    // Both names are six letters with "net" at 3, and by name "a-xnet" comes
+    // first: only starting a word puts "zz-net" ahead.
+    const starts = buildTemplate({ name: "zz-net" });
+    const inside = buildTemplate({ name: "a-xnet" });
+
+    expect(names(searchTemplates([inside, starts], "net").map((m) => m.template))).toEqual(["zz-net", "a-xnet"]);
+  });
+
+  it("ranks the shorter of two names a word starts", () => {
+    const longer = buildTemplate({ name: "redis-operator" });
+    const shorter = buildTemplate({ name: "redis" });
+
+    expect(names(searchTemplates([longer, shorter], "redis").map((m) => m.template))).toEqual(["redis", "redis-operator"]);
+  });
+});
+
+describe("templateDisplayName", () => {
+  it("is the name when one is set", () => {
+    expect(templateDisplayName({ name: " Network ", root_path: "modules/vpc", repo_name: "infra" })).toBe("Network");
+  });
+
+  it("falls back to the root path when the name is blank", () => {
+    expect(templateDisplayName({ name: " ", root_path: "modules/vpc", repo_name: "infra" })).toBe("modules/vpc");
+  });
+
+  it("falls back to the repository for a nameless module at the root", () => {
+    expect(templateDisplayName({ name: "", root_path: ".", repo_name: "infra" })).toBe("infra");
+  });
+});
+
+describe("templateRootPathLabel", () => {
+  it("is the root path", () => {
+    expect(templateRootPathLabel("modules/vpc", "Network")).toBe("modules/vpc");
+  });
+
+  it("is empty for a module at the root", () => {
+    expect(templateRootPathLabel(".", "Network")).toBe("");
+  });
+
+  it("is empty when the path is already the name", () => {
+    expect(templateRootPathLabel("modules/vpc", "modules/vpc")).toBe("");
+  });
+});
+
+describe("revisionSourceLabel", () => {
+  it("is the root path", () => {
+    expect(revisionSourceLabel({ root_path: "modules/vpc", repo_owner: "acme", repo_name: "infra" })).toBe("modules/vpc");
+  });
+
+  it("is the repository for a module at the root", () => {
+    expect(revisionSourceLabel({ root_path: ".", repo_owner: "acme", repo_name: "infra" })).toBe("acme/infra");
+  });
+});
+
+describe("shortCommitSHA", () => {
+  it("is the first seven characters, trimmed", () => {
+    expect(shortCommitSHA(" 0123456789abcdef ")).toBe("0123456");
+  });
+});
