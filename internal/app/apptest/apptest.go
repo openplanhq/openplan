@@ -107,6 +107,8 @@ type Store struct {
 	// key: the workflow writes both, the service only reads them.
 	Logs      []domain.TemplateRunLog
 	LogBodies map[string][]byte
+	// Changes are each run's plan changes, in position order.
+	Changes map[domain.TemplateRunID][]domain.PlanResourceChange
 	// RefuseEnqueue, when set, fails every enqueue, as an outbox insert can
 	// fail after the transaction's other writes went in.
 	RefuseEnqueue error
@@ -124,6 +126,7 @@ func NewStore() *Store {
 		Variables: map[domain.TemplateRevisionID][]domain.TemplateVariable{},
 		Users:     map[string]app.UserProfile{},
 		LogBodies: map[string][]byte{},
+		Changes:   map[domain.TemplateRunID][]domain.PlanResourceChange{},
 	}
 }
 
@@ -264,12 +267,47 @@ func (s *Store) tenantStackTemplates(tenantID domain.TenantID) []domain.StackTem
 	return stackTemplates
 }
 
-func (s *Store) ListTemplateRunsByStatus(context.Context, domain.TenantID, domain.TemplateRunStatus) ([]domain.TemplateRun, error) {
-	return nil, ErrUnused
+// ListTemplateRunsByStatus is the tenant's runs in status. The store orders
+// them newest first, which the attention list re-sorts; these come in no
+// order, so a caller that relied on it would fail here first.
+func (s *Store) ListTemplateRunsByStatus(_ context.Context, tenantID domain.TenantID, status domain.TemplateRunStatus) ([]domain.TemplateRun, error) {
+	runs := []domain.TemplateRun{}
+	for _, run := range s.Runs {
+		if run.TenantID == tenantID && run.Status == status {
+			runs = append(runs, run)
+		}
+	}
+	return runs, nil
 }
 
-func (s *Store) ListLatestTemplateRuns(context.Context, domain.TenantID) ([]domain.TemplateRun, error) {
-	return nil, ErrUnused
+// ListLatestTemplateRuns is each stack template's newest run in the tenant,
+// by creation then id, as the store's distinct on keeps it. Like the runs by
+// status, they come in no order.
+func (s *Store) ListLatestTemplateRuns(_ context.Context, tenantID domain.TenantID) ([]domain.TemplateRun, error) {
+	latest := map[domain.StackTemplateID]domain.TemplateRun{}
+	for _, run := range s.Runs {
+		newest, seen := latest[run.StackTemplateID]
+		if run.TenantID == tenantID && (!seen || cmp.Or(run.CreatedAt.Compare(newest.CreatedAt), cmp.Compare(run.ID, newest.ID)) > 0) {
+			latest[run.StackTemplateID] = run
+		}
+	}
+	return append([]domain.TemplateRun{}, slices.Collect(maps.Values(latest))...), nil
+}
+
+// Plan changes.
+
+// ListTemplateRunResourceChangesPage reads a run's changes after a position,
+// up to limit. Changes are stored by run in position order. The tenant isn't
+// checked: the service reads them only for a run it has just loaded in the
+// tenant, so a check here would be code no caller reaches.
+func (s *Store) ListTemplateRunResourceChangesPage(_ context.Context, _ domain.TenantID, runID domain.TemplateRunID, afterPosition int, limit int) ([]domain.PlanResourceChange, error) {
+	page := []domain.PlanResourceChange{}
+	for _, change := range s.Changes[runID] {
+		if change.Position > afterPosition && len(page) < limit {
+			page = append(page, change)
+		}
+	}
+	return page, nil
 }
 
 // Stack templates.
@@ -372,9 +410,13 @@ func (s *Store) ListTemplateRuns(_ context.Context, tenantID domain.TenantID, id
 	return runs, nil
 }
 
-// ListTemplateRunsPage is up to limit of one stack template's runs numbered
-// below beforeRunNumber, newest first; 0 starts from the newest.
+// ListTemplateRunsPage is the first page of one stack template's runs,
+// newest first.
+// No test pages runs, so a cursor is refused rather than guessed at.
 func (s *Store) ListTemplateRunsPage(ctx context.Context, tenantID domain.TenantID, id domain.StackTemplateID, beforeRunNumber, limit int) ([]domain.TemplateRun, error) {
+	if beforeRunNumber != 0 {
+		return nil, ErrUnused
+	}
 	if limit <= 0 {
 		return nil, errors.New("fake: page limit must be positive")
 	}
@@ -383,13 +425,7 @@ func (s *Store) ListTemplateRunsPage(ctx context.Context, tenantID domain.Tenant
 	if err != nil {
 		return nil, err
 	}
-	page := []domain.TemplateRun{}
-	for _, run := range runs {
-		if len(page) < limit && (beforeRunNumber == 0 || run.RunNumber < beforeRunNumber) {
-			page = append(page, run)
-		}
-	}
-	return page, nil
+	return append([]domain.TemplateRun{}, runs[:min(limit, len(runs))]...), nil
 }
 
 func (s *Store) GetTemplateRunByNumber(_ context.Context, tenantID domain.TenantID, id domain.StackTemplateID, runNumber int) (domain.TemplateRun, error) {
@@ -524,9 +560,7 @@ func (s *Store) GetTemplateRevisionVariables(ctx context.Context, tenantID domai
 	if _, err := s.GetTemplateRevision(ctx, tenantID, id); err != nil {
 		return nil, err
 	}
-	variables := append([]domain.TemplateVariable{}, s.Variables[id]...)
-	slices.SortFunc(variables, func(a, b domain.TemplateVariable) int { return cmp.Compare(a.Name, b.Name) })
-	return variables, nil
+	return append([]domain.TemplateVariable{}, s.Variables[id]...), nil
 }
 
 // Run logs.
@@ -540,8 +574,8 @@ func (s *Store) GetTemplateRunLog(_ context.Context, tenantID domain.TenantID, r
 	return domain.TemplateRunLog{}, app.ErrNotFound
 }
 
-// ListTemplateRunLogs lists a run's logs in the order they ran: the plan's,
-// then the apply's, each by seq.
+// ListTemplateRunLogs lists a run's logs in the order they were stored,
+// which the store orders as they ran: the tests store them that way.
 func (s *Store) ListTemplateRunLogs(_ context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]domain.TemplateRunLog, error) {
 	logs := []domain.TemplateRunLog{}
 	for _, log := range s.Logs {
@@ -549,21 +583,7 @@ func (s *Store) ListTemplateRunLogs(_ context.Context, tenantID domain.TenantID,
 			logs = append(logs, log)
 		}
 	}
-	slices.SortFunc(logs, func(a, b domain.TemplateRunLog) int {
-		applyLast := func(log domain.TemplateRunLog) bool { return log.RunPhase != domain.RunPhasePlan }
-		return cmp.Or(compareBool(applyLast(a), applyLast(b)), cmp.Compare(a.Seq, b.Seq))
-	})
 	return logs, nil
-}
-
-func compareBool(a, b bool) int {
-	switch {
-	case a == b:
-		return 0
-	case b:
-		return -1
-	}
-	return 1
 }
 
 // ReadTemplateRunLog answers a body that was never uploaded as the object
@@ -584,9 +604,12 @@ func (s *Store) UpsertUser(_ context.Context, profile app.UserProfile, _ time.Ti
 }
 
 // SearchUsers matches display name or email, case folded, ordered by display
-// name then sub, strictly after the cursor. Users are not a tenant's: the
-// store's users table has no tenant column.
+// name then sub. Users are not a tenant's: the store's users table has no
+// tenant column. No test pages a search, so a cursor is refused.
 func (s *Store) SearchUsers(_ context.Context, query string, after *app.UserCursor, limit int) ([]app.UserProfile, error) {
+	if after != nil {
+		return nil, ErrUnused
+	}
 	var matches []app.UserProfile
 	for _, user := range s.Users {
 		if containsFold(user.DisplayName, query) || containsFold(user.Email, query) {
@@ -597,13 +620,7 @@ func (s *Store) SearchUsers(_ context.Context, query string, after *app.UserCurs
 		return cmp.Or(cmp.Compare(a.DisplayName, b.DisplayName), cmp.Compare(a.Sub, b.Sub))
 	}
 	slices.SortFunc(matches, order)
-	page := []app.UserProfile{}
-	for _, user := range matches {
-		if len(page) < limit && (after == nil || order(user, app.UserProfile{DisplayName: after.DisplayName, Sub: after.Sub}) > 0) {
-			page = append(page, user)
-		}
-	}
-	return page, nil
+	return append([]app.UserProfile{}, matches[:min(limit, len(matches))]...), nil
 }
 
 func (s *Store) UsersBySubs(_ context.Context, subs []string) (map[string]app.UserProfile, error) {
@@ -726,6 +743,7 @@ func NewWorld(t *testing.T) *World {
 		StackTemplateInstaller:   s,
 		TemplateRunLogs:          s,
 		TemplateRunLogMetadata:   s,
+		PlanChanges:              s,
 		Workflows:                workflows,
 		StackIDs:                 ids,
 		StackTemplateIDs:         ids,
@@ -832,12 +850,16 @@ func (w *World) GivenStackIn(tenantID domain.TenantID, id domain.StackID, name s
 }
 
 // GivenRevision stores an active revision of the fixture's template with the
-// given variables.
+// given variables, recorded three days before the fixed clock's now.
 func (w *World) GivenRevision(id domain.TemplateRevisionID, variables ...domain.TemplateVariable) {
 	w.Store.Revisions[id] = domain.TemplateRevision{
 		ID: id, TenantID: Tenant, TemplateID: TemplateID, Name: "network",
 		RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, ResolvedCommitSHA: "abc123",
-		Status: domain.TemplateRevisionActive,
+		RootPath: ".", Status: domain.TemplateRevisionActive, CreatedAt: Now.Add(-72 * time.Hour),
+	}
+	variables = slices.Clone(variables)
+	for i := range variables {
+		variables[i].TemplateRevisionID = id
 	}
 	w.Store.Variables[id] = variables
 }
@@ -851,7 +873,12 @@ var SizeVariable = domain.TemplateVariable{Name: "size", TypeExpression: "string
 func (w *World) GivenIdleStackTemplate() {
 	w.GivenStack()
 	w.GivenRevision(RevisionID, SizeVariable)
-	w.Store.Templates[TemplateID] = domain.Template{ID: TemplateID, TenantID: Tenant, RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, RootPath: "."}
+	// Registered four days before the fixed clock's now, and named by rev-2,
+	// its latest revision, a day later, as the store reads it back.
+	w.Store.Templates[TemplateID] = domain.Template{
+		ID: TemplateID, TenantID: Tenant, RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, RootPath: ".",
+		Name: "network", LatestTemplateRevisionID: RevisionID, CreatedAt: Now.Add(-96 * time.Hour),
+	}
 	w.Store.StackTemplates[StackTemplateID] = domain.StackTemplate{
 		ID:                        StackTemplateID,
 		TenantID:                  Tenant,

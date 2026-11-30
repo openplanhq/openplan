@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -19,8 +20,8 @@ import (
 // documented body.
 
 // readHarness is run #7's world with something behind every read route:
-// a credential in each scope, run #7's stored plan-1 log, and pat, who has
-// signed in, to search for.
+// a credential in each scope, run #7's stored plan-1 log and the one change
+// its plan makes, and pat, who has signed in, to search for.
 func readHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -33,6 +34,10 @@ func readHarness(t *testing.T) *harness {
 		ContentType: "text/plain; charset=utf-8", SizeBytes: 16, UploadedAt: apptest.Now,
 	})
 	h.world.Store.LogBodies["logs/run-7/plan-1"] = []byte("Plan: 1 to add.\n")
+	h.world.Store.Changes[apptest.RunID] = []domain.PlanResourceChange{{
+		Position: 0, Address: "aws_s3_bucket.logs", Mode: "managed", Type: "aws_s3_bucket", Name: "logs",
+		ProviderName: "registry.opentofu.org/hashicorp/aws", Action: domain.PlanChangeCreate, After: json.RawMessage(`{"bucket":"payments-logs"}`),
+	}}
 	h.world.SignedIn("pat", "Pat")
 	return h
 }
@@ -48,6 +53,7 @@ var stackReadRoutes = []struct{ path, missing string }{
 	{"/stack-templates/st-1/runs", "/stack-templates/st-missing/runs"},
 	{"/stack-templates/st-1/runs/7", "/stack-templates/st-1/runs/8"},
 	{"/template-runs/run-7", "/template-runs/run-missing"},
+	{"/template-runs/run-7/changes", "/template-runs/run-missing/changes"},
 	{"/template-runs/run-7/logs", "/template-runs/run-missing/logs"},
 	{"/template-runs/run-7/logs/plan-1", "/template-runs/run-7/logs/plan-9"},
 }
@@ -65,10 +71,10 @@ var platformReadRoutes = []string{
 	"/users/search?q=pat",
 }
 
-// everyReadRoute is every read route above, and the stacks list, which
-// filters rather than refuses.
+// everyReadRoute is every read route above, and the two lists that filter
+// rather than refuse.
 func everyReadRoute() []string {
-	paths := []string{"/stacks"}
+	paths := []string{"/stacks", "/attention"}
 	for _, route := range stackReadRoutes {
 		paths = append(paths, route.path)
 	}
@@ -148,14 +154,14 @@ func TestPlatformReadRoute_StackOwnerWithNoPlatformRoleIs403(t *testing.T) {
 	}
 }
 
-// The bodies below are the fixture's values (apptest) written out. The
-// template and its revision were stored with no creation time, so theirs is
-// Go's zero time; run #7 was created at 10:00 and its plan finished at 11:00.
+// The bodies below are the fixture's values (apptest) written out. tpl-1 was
+// registered on 25 November and rev-2 recorded on the 26th, both at noon; run
+// #7 was created at 10:00 on the 29th and its plan finished at 11:00.
 
 const (
-	// template1 is tpl-1 before any sync has named it.
+	// template1 is tpl-1, named by rev-2, its latest revision.
 	template1 = `{"id":"tpl-1","tenant_id":"tenant-1","repo_owner":"acme","repo_name":"infra","source_ref":"main","root_path":".",` +
-		`"name":"","description":"","tags":[],"latest_template_revision_id":"","latest_sync":null,"created_at":"0001-01-01T00:00:00Z"}`
+		`"name":"network","description":"","tags":[],"latest_template_revision_id":"rev-2","latest_sync":null,"created_at":"2026-11-25T12:00:00Z"}`
 	// run7 is run #7 as a list shows it, without executions.
 	run7 = `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",` +
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",` +
@@ -195,27 +201,28 @@ func TestListTemplateRevisions_PlatformViewerGetsTheRevisions(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"items":[{"id":"rev-2","tenant_id":"tenant-1","template_id":"tpl-1","repo_owner":"acme","repo_name":"infra",`+
-		`"source_ref":"main","resolved_commit_sha":"abc123","commit_subject":"","root_path":"","name":"network","description":"","tags":[],`+
-		`"status":"active","created_at":"0001-01-01T00:00:00Z"}],"next_cursor":null}`, response.Body.String())
+		`"source_ref":"main","resolved_commit_sha":"abc123","commit_subject":"","root_path":".","name":"network","description":"","tags":[],`+
+		`"status":"active","created_at":"2026-11-26T12:00:00Z"}],"next_cursor":null}`, response.Body.String())
 }
 
 func TestRevisionVariables_PlatformViewerGetsTheVariables(t *testing.T) {
-	// rev-2 declares one optional string, size, stored without its revision id.
+	// rev-2 declares one optional string, size.
 	h := readHarness(t)
 	h.world.GrantPlatform("vera", authorization.RelationViewer)
 
 	response := h.call("vera", http.MethodGet, tenantRoot+"/template-revisions/rev-2/variables", "")
 
 	assert.Equal(t, http.StatusOK, response.Code)
-	assert.JSONEq(t, `{"items":[{"template_revision_id":"","name":"size","type_expression":"string","description":"",`+
+	assert.JSONEq(t, `{"items":[{"template_revision_id":"rev-2","name":"size","type_expression":"string","description":"",`+
 		`"required":false,"has_default":false,"sensitive":false,"has_validation":false}],"next_cursor":null}`, response.Body.String())
 }
 
 // stack-2 is in the tenant too, but vic can't see it, so it isn't listed;
-// stack-1 has st-1 installed.
+// stack-1 has st-1 installed, and stack-2's st-2 is not counted with it.
 func TestListStacks_ViewerGetsOnlyTheStacksTheyCanView(t *testing.T) {
 	h := readHarness(t)
 	h.world.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
+	h.world.Store.StackTemplates["st-2"] = domain.StackTemplate{ID: "st-2", TenantID: apptest.Tenant, StackID: "stack-2", TemplateID: apptest.TemplateID, Lifecycle: domain.StackTemplateActive}
 	h.world.GrantStack("vic", authorization.RelationViewer)
 
 	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks", "")
@@ -365,6 +372,30 @@ func TestGetRunByNumber_ViewerGetsTheRunWithItsExecutions(t *testing.T) {
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
 		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
 		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
+}
+
+// Values a change doesn't carry are null, not left out, so every change has
+// the same fields.
+func TestListRunChanges_ViewerGetsThePlansChanges(t *testing.T) {
+	h := readHarness(t)
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, tenantRoot+"/template-runs/run-7/changes", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"items":[{"address":"aws_s3_bucket.logs","previous_address":"","module_address":"","mode":"managed","type":"aws_s3_bucket",`+
+		`"name":"logs","provider_name":"registry.opentofu.org/hashicorp/aws","deposed":"","action":"create","create_before_destroy":false,`+
+		`"action_reason":"","importing_id":"","replace_paths":null,"before":null,"after":{"bucket":"payments-logs"}}],"next_cursor":null}`,
+		response.Body.String())
+}
+
+func TestListAttention_StrangerGetsAnEmptyList(t *testing.T) {
+	h := readHarness(t)
+
+	response := h.call("sam", http.MethodGet, tenantRoot+"/attention", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, response.Body.String())
 }
 
 // The log's object-store key stays on the server; "Plan: 1 to add.\n" is

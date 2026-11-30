@@ -279,3 +279,217 @@ func TestSearchUsers_StackOperatorFindsEveryoneSignedInWithTheirEmails(t *testin
 		{Sub: "sid", DisplayName: "Sid", Email: "sid@example.com"},
 	}, page.Items)
 }
+
+// givenStacksByAge is stack-1, then stack-2, then stack-4, each a day
+// newer than the last; reader views stack-1 and stack-4, not stack-2.
+func givenStacksByAge(w *apptest.World, names ...string) {
+	w.GivenStackIn(apptest.Tenant, "stack-1", names[0], apptest.Now.Add(-48*time.Hour))
+	w.GivenStackIn(apptest.Tenant, "stack-2", names[1], apptest.Now.Add(-24*time.Hour))
+	w.GivenStackIn(apptest.Tenant, "stack-4", names[2], apptest.Now)
+	w.GrantOn(reader, "stack-1", authorization.RelationViewer)
+	w.GrantOn(reader, "stack-4", authorization.RelationViewer)
+}
+
+// The walk resumes after the last stack handed out and keeps checking: the
+// stack between the two pages is skipped, not handed out.
+func TestListStacks_NextPageHoldsOnlyStacksTheCallerCanView(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenStacksByAge(w, "Payments", "Billing", "Ledger")
+	first, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 1}})
+	require.NoError(t, err)
+	require.Equal(t, []domain.StackID{"stack-4"}, stackIDs(first.Items))
+
+	next, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 1, Cursor: first.NextCursor}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(next.Items))
+}
+
+// q matches name or slug whatever the case, and a match the caller can't
+// view is still left out.
+func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenStacksByAge(w, "Payments", "Payroll", "Billing")
+
+	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Query: "PAY", Page: firstPage})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
+}
+
+// anotherTenantsTargets are reads of another tenant's rows filed under ids a
+// platform administrator of this one can reach: OpenFGA can't tell the
+// tenants apart, so the repository read must.
+var anotherTenantsTargets = []struct {
+	name  string
+	given func(*apptest.World)
+	read  read
+}{
+	{
+		name:  "run",
+		given: givenAnotherTenantsRunOfST1,
+		read:  getRun("run-x"),
+	},
+	{
+		name:  "run by number",
+		given: givenAnotherTenantsRunOfST1,
+		read:  getRunByNumber(3),
+	},
+	{
+		name:  "stack template's runs",
+		given: givenAnotherTenantsStackTemplateOnStack1,
+		read:  listRuns("st-x"),
+	},
+	{
+		name:  "stack template's credentials",
+		given: givenAnotherTenantsStackTemplateOnStack1,
+		read:  listCredentials(domain.CredentialScopeStackTemplate, "", "st-x"),
+	},
+	{
+		name: "log of a run",
+		given: func(w *apptest.World) {
+			elsewhere := plan1Log(apptest.RunID)
+			elsewhere.TenantID = otherTenant
+			elsewhere.Name = "apply-1"
+			w.Store.Logs = append(w.Store.Logs, elsewhere)
+		},
+		read: readLog(apptest.RunID, "apply-1"),
+	},
+	{
+		name: "revision's variables",
+		given: func(w *apptest.World) {
+			w.Store.Revisions["rev-x"] = domain.TemplateRevision{ID: "rev-x", TenantID: otherTenant, TemplateID: apptest.TemplateID}
+		},
+		read: getVariables("rev-x"),
+	},
+}
+
+// givenAnotherTenantsRunOfST1 is run #3, run-x, of another tenant, filed
+// under st-1.
+func givenAnotherTenantsRunOfST1(w *apptest.World) {
+	w.Store.Runs["run-x"] = domain.TemplateRun{ID: "run-x", TenantID: otherTenant, StackTemplateID: apptest.StackTemplateID, RunNumber: 3}
+}
+
+// givenAnotherTenantsStackTemplateOnStack1 is another tenant's st-x, filed
+// under stack-1.
+func givenAnotherTenantsStackTemplateOnStack1(w *apptest.World) {
+	w.Store.StackTemplates["st-x"] = domain.StackTemplate{ID: "st-x", TenantID: otherTenant, StackID: apptest.StackID, Lifecycle: domain.StackTemplateActive}
+}
+
+func TestRead_AnotherTenantsRowIsNotFoundEvenToAPlatformAdmin(t *testing.T) {
+	for _, tc := range anotherTenantsTargets {
+		t.Run(tc.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenEveryReadTarget(w)
+			tc.given(w)
+			w.GrantPlatform(admin, authorization.RelationAdmin)
+
+			err := tc.read(apptest.As(admin), w.Service)
+
+			require.ErrorIs(t, err, app.ErrNotFound)
+		})
+	}
+}
+
+func TestGetStack_ListsOnlyTheTenantsTemplatesOnIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	givenAnotherTenantsStackTemplateOnStack1(w)
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	view, err := w.Service.GetStack(apptest.As(reader), app.GetStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID})
+
+	require.NoError(t, err)
+	require.Len(t, view.Templates, 1)
+	assert.Equal(t, apptest.StackTemplateID, view.Templates[0].ID)
+}
+
+// st-y, on stack-1, names rev-x, which only another tenant has, so it is left
+// unlabelled rather than named after that tenant's revision.
+func TestGetStack_TemplateIsNotLabelledFromAnotherTenantsRevision(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.Store.Revisions["rev-x"] = domain.TemplateRevision{ID: "rev-x", TenantID: otherTenant, TemplateID: apptest.TemplateID, Name: "rival", SourceRef: "main"}
+	w.Store.StackTemplates["st-y"] = domain.StackTemplate{ID: "st-y", TenantID: apptest.Tenant, StackID: apptest.StackID, DesiredTemplateRevisionID: "rev-x", Lifecycle: domain.StackTemplateActive}
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	view, err := w.Service.GetStack(apptest.As(reader), app.GetStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID})
+
+	require.NoError(t, err)
+	require.Len(t, view.Templates, 1)
+	assert.Empty(t, view.Templates[0].DisplayName)
+}
+
+func TestListCredentials_StackTemplateScopeLeavesOutAnotherTenantsCredential(t *testing.T) {
+	// cred-x is another tenant's, filed under st-1.
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.Store.Credentials = append(w.Store.Credentials, domain.Credential{ID: "cred-x", TenantID: otherTenant, StackTemplateID: apptest.StackTemplateID, Name: "X", Ciphertext: "x", Sensitive: true})
+	w.GrantStack(owner, authorization.RelationOwner)
+
+	listed, err := w.Service.ListCredentials(apptest.As(owner), app.ListCredentialsCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: apptest.StackTemplateID})
+
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, domain.CredentialID("cred-template"), listed[0].ID)
+}
+
+// givenAttention is two stacks with something needing a person on each: on
+// stack-1, run #7's plan waits (since 11:00) and st-1b's apply failed at
+// 09:00; on stack-2, run-2's plan waits (since 10:30) and st-2b's apply failed
+// at 09:00. stack-1's st-1c failed a plan at 08:00, but a later run
+// completed, which clears it. Another tenant's run-x waits under st-1b's id.
+func givenAttention(w *apptest.World) {
+	w.GivenPlanWaitingApproval()
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
+	at := func(hour, minute int) time.Time { return time.Date(2026, 11, 29, hour, minute, 0, 0, time.UTC) }
+	install := func(id domain.StackTemplateID, stackID domain.StackID) {
+		w.Store.StackTemplates[id] = domain.StackTemplate{ID: id, TenantID: apptest.Tenant, StackID: stackID, TemplateID: apptest.TemplateID, DesiredTemplateRevisionID: apptest.RevisionID, Lifecycle: domain.StackTemplateActive}
+	}
+	run := func(id domain.TemplateRunID, stackTemplateID domain.StackTemplateID, operation domain.OperationType, status domain.TemplateRunStatus, createdAt time.Time) {
+		w.Store.Runs[id] = domain.TemplateRun{ID: id, TenantID: apptest.Tenant, StackTemplateID: stackTemplateID, Operation: operation, Status: status, CreatedAt: createdAt}
+	}
+	install("st-1b", apptest.StackID)
+	install("st-1c", apptest.StackID)
+	install("st-2", "stack-2")
+	install("st-2b", "stack-2")
+	run("run-1b", "st-1b", domain.OperationApply, domain.TemplateRunFailed, at(9, 0))
+	run("run-1c-old", "st-1c", domain.OperationPlan, domain.TemplateRunFailed, at(8, 0))
+	run("run-1c-new", "st-1c", domain.OperationPlan, domain.TemplateRunCompleted, at(8, 30))
+	run("run-2", "st-2", domain.OperationApply, domain.TemplateRunWaitingApproval, at(10, 30))
+	run("run-2b", "st-2b", domain.OperationApply, domain.TemplateRunFailed, at(9, 0))
+	w.Store.Runs["run-x"] = domain.TemplateRun{ID: "run-x", TenantID: otherTenant, StackTemplateID: "st-1b", Status: domain.TemplateRunWaitingApproval, CreatedAt: at(11, 30)}
+}
+
+// attentionRuns is each item as "kind run".
+func attentionRuns(items []app.AttentionItem) []string {
+	runs := []string{}
+	for _, item := range items {
+		runs = append(runs, string(item.Kind)+" "+string(item.Run.ID))
+	}
+	return runs
+}
+
+// Waiting plans first, then failures, each newest first.
+func TestListAttention_ListsOnlyWhatIsOnStacksTheCallerCanView(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenAttention(w)
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"waiting_approval run-7", "run_failed run-1b"}, attentionRuns(items))
+}
+
+// The failures tie at 09:00, so they go by stack template id.
+func TestListAttention_PlatformViewerSeesEveryStacksItems(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenAttention(w)
+	w.GrantPlatform(reader, authorization.RelationViewer)
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"waiting_approval run-7", "waiting_approval run-2", "run_failed run-1b", "run_failed run-2b"}, attentionRuns(items))
+}

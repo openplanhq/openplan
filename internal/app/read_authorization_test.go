@@ -105,6 +105,13 @@ var stackReads = []struct {
 		missing: getRunByNumber(apptest.RunNumber + 1),
 	},
 	{
+		// The changes name every resource the plan touches, with its values.
+		name: "list a run's planned changes takes view", stackRole: authorization.RelationViewer, platformRole: authorization.RelationViewer,
+		stackShort: none, platformShort: none, refusal: app.ErrNotFound,
+		read:    listChanges(apptest.RunID),
+		missing: listChanges("run-missing"),
+	},
+	{
 		// A log is the command's output, redacted, which can still say a
 		// great deal about the infrastructure.
 		name: "read run log takes view", stackRole: authorization.RelationViewer, platformRole: authorization.RelationViewer,
@@ -214,6 +221,13 @@ func listRuns(id domain.StackTemplateID) read {
 func getRunByNumber(number int) read {
 	return func(ctx context.Context, s *app.Service) error {
 		_, err := s.GetTemplateRunByNumber(ctx, app.GetTemplateRunByNumberCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, RunNumber: number})
+		return err
+	}
+}
+
+func listChanges(runID domain.TemplateRunID) read {
+	return func(ctx context.Context, s *app.Service) error {
+		_, err := s.ListTemplateRunResourceChanges(ctx, app.ListTemplateRunResourceChangesCommand{TenantID: apptest.Tenant, RunID: runID, Page: firstPage})
 		return err
 	}
 }
