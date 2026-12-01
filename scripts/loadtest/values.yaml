@@ -1,0 +1,49 @@
+# The executor load test's openplan release (#586), installed by the test
+# itself onto a cluster the examples/openplan-proxmox `cluster` and
+# `dependencies` templates made. The names below are the Secrets and Services
+# that `dependencies` creates, as in examples/openplan-proxmox/openplan.
+#
+# Set per install with --set: api.rootSubject (the `dependencies` template's
+# root_subject output) and, per series, the executor pod's size:
+#   --set executor.resources.requests.cpu=3500m --set executor.resources.limits.cpu=3500m
+#   --set executor.resources.requests.memory=4608Mi --set executor.resources.limits.memory=4608Mi
+# Requests and limits always together, so the pod stays Guaranteed.
+
+temporal:
+  address: temporal:7233
+postgres:
+  urlSecret: {name: openplan-credentials, key: database-url}
+valkey:
+  api:
+    urlSecret: {name: openplan-credentials, key: valkey-api-url}
+  executor:
+    urlSecret: {name: openplan-credentials, key: valkey-executor-url}
+s3:
+  bucket: openplan-artifacts
+  region: us-east-1
+  endpoint: http://minio:9000
+  forcePathStyle: true
+  accessKeyIDSecret: {name: openplan-dependencies, key: minio-root-user}
+  secretAccessKeySecret: {name: openplan-dependencies, key: minio-root-password}
+oidc:
+  # Dex has openplan's redirect URL registered for openplan.dev.home.arpa, so
+  # the test serves on that host too.
+  issuerURL: https://dex.dev.home.arpa/dex
+  clientID: openplan-api
+  clientSecretSecret: {name: openplan-dependencies, key: oidc-client-secret}
+api:
+  rootSubject: ""
+  sessionEncryptionKeySecret: {name: openplan-keys, key: session-encryption-key}
+  credentialEncryptionKeySecret: {name: openplan-keys, key: credential-encryption-key}
+  trustedCASecret: openplan-trusted-ca
+ingress:
+  className: traefik
+  host: openplan.dev.home.arpa
+  tlsSecretName: openplan-tls
+
+executor:
+  # One executor: the test measures what one pod holds.
+  replicas: 1
+  # Above the highest N, so the pod's resources are what limits a series,
+  # never the session cap. Runs beyond it would queue in Temporal instead.
+  maxSessions: 16
