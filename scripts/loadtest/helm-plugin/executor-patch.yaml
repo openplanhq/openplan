@@ -5,6 +5,10 @@ kind: Deployment
 metadata:
   name: openplan-executor
 spec:
+  # The bench node has room for one executor pod. A rolling update starts the
+  # new pod first, so after a resize it waits forever for the old one's room
+  # (maxUnavailable rounds down to 0 at one replica).
+  strategy: {type: Recreate}
   template:
     spec:
       # The bench node carries this label and taint (see README), so the
