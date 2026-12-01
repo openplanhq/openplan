@@ -135,7 +135,7 @@ runs or sandboxes, and "max" is the largest.
 | `run_cpu_s_med` | CPU time one run used, over all its sandboxes. |
 | `sandbox_oom_kills` | Sandboxes killed for memory. Above 0 means the sandbox limit is too small. |
 | `pod_peak_mib` | Peak memory of the whole executor pod (the executor and every sandbox) since the restart. |
-| `n_x_run_peak_mib` | N × `run_peak_mib_max`: the most N runs could need at once. `pod_peak_mib` minus this, when positive, is about what the executor itself costs. A `pod_peak_mib` far above it means the per-run numbers miss something. |
+| `n_x_run_peak_mib` | N × `run_peak_mib_max`. Not a ceiling for `pod_peak_mib`: a sandbox's page cache outlives it, so the provider files `init` wrote (about 850 MiB) stay charged to the pod while the same run plans, until its workspace is deleted. The gap above this is mostly that cache; the executor's own process holds 15–30 MiB between runs. |
 | `pod_cpu_throttled_pct` | Share of CPU periods in which the pod was throttled. Rising throttling is where runs start to slow down. |
 | `pod_oom_kills`, `executor_restarts` | The pod's container was killed for memory: the pod is too small for N. |
 | `floci_throttled_pct`, `floci_peak_mib` | Floci at its 1 CPU / 1 GiB limit. When it throttles, `plan_s` grows without the executor being the cause. Raise its limit in `floci.yaml`. |
