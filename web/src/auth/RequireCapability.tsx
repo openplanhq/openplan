@@ -1,23 +1,20 @@
-import { RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { Outlet, useOutletContext, useParams } from "react-router-dom";
 import { useStackQuery } from "../api/queries";
 import { useTenantID } from "./useTenantID";
-import { buttonClass } from "../shared/buttonClass";
-import ErrorLine from "../shared/ErrorLine";
-import { classifyQueryError, useQueryErrorBoundary } from "../shared/queryErrorBoundary";
+import { useQueryErrorBoundary } from "../shared/queryErrorBoundary";
 import { useAuth } from "./AuthContext";
 import { useStackCapabilities } from "./useStackCapabilities";
 import type { Me } from "./types";
 import type { StackCapabilities } from "./types";
 import NotFound from "../app/NotFound";
 import AccessDenied from "../app/AccessDenied";
-import RequestIdNote from "../shared/RequestIdNote";
-import { cn } from "@/lib/utils";
+import LoadError from "../shared/LoadError";
+import { classifyQueryError } from "../api/problems";
 
 type GlobalCapabilityKey = keyof Me["global_capabilities"];
 type StackCapabilityKey = keyof StackCapabilities;
-export type CapabilityKey = GlobalCapabilityKey | StackCapabilityKey;
+type CapabilityKey = GlobalCapabilityKey | StackCapabilityKey;
 
 const GLOBAL_CAPABILITY_KEYS: readonly GlobalCapabilityKey[] = [
   "can_create_stack",
@@ -29,7 +26,7 @@ function isGlobalCapability(capability: CapabilityKey): capability is GlobalCapa
   return (GLOBAL_CAPABILITY_KEYS as readonly string[]).includes(capability);
 }
 
-export interface RequireCapabilityProps {
+interface RequireCapabilityProps {
   capability: CapabilityKey;
   stackId?: string;
   mode?: "gate" | "route";
@@ -105,8 +102,8 @@ function StackRoutePending({ stackId }: { stackId: string }) {
   if (answer === 403 || answer === 404) {
     return <NotFound />;
   }
-  // A 401 is the session ending: the boundary signs the person out, and the
-  // sign-in page replaces this one.
+  // A 401 is the session ending: fetchWithAuth has already sent the browser to
+  // sign-in, which replaces this page.
   if (stackQuery.status !== "error" || answer === 401) {
     return null;
   }
@@ -114,18 +111,8 @@ function StackRoutePending({ stackId }: { stackId: string }) {
     return <>{boundary}</>;
   }
   return (
-    <section className="flex flex-col items-start gap-3" data-testid="stack-route-error">
-      <ErrorLine>Something went wrong while loading this stack.</ErrorLine>
-      <RequestIdNote error={stackQuery.error} />
-      <button
-        type="button"
-        className={cn(buttonClass("outline"), "pointer-coarse:h-11")}
-        data-testid="stack-route-retry"
-        onClick={() => void stackQuery.refetch()}
-      >
-        <RefreshCw data-icon="inline-start" aria-hidden="true" />
-        Retry
-      </button>
-    </section>
+    <LoadError as="section" live error={stackQuery.error} onRetry={() => void stackQuery.refetch()}>
+      Something went wrong while loading this stack.
+    </LoadError>
   );
 }

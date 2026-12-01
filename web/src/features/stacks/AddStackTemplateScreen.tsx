@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Loader2, Plus, RefreshCw } from "lucide-react";
+import { Plus } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   useAddTemplateToStackMutation,
@@ -15,17 +15,19 @@ import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorLine from "../../shared/ErrorLine";
 import { fieldLabelClass, selectTriggerClass } from "../../shared/fieldClass";
-import { formatTimestamp } from "../../shared/formatTimestamp";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
-import { activeRevisions, latestActiveRevision, shortCommitSHA, templateDisplayName, templatesWithRevision } from "../templates/templateWorkflow";
+import { activeRevisions, defaultRevision, templateDisplayName, templatesWithRevision } from "../templates/templateWorkflow";
+import RevisionColumns from "../templates/RevisionColumns";
 import { configFromVariableValues } from "./stackWorkflow";
 import { stackTemplatePath } from "./templateSelection";
 import TemplateSearch, { TemplateChoiceState, TemplateSource } from "./TemplateSearch";
 import VariableFields from "./VariableFields";
 import { apiErrorMessage, fieldsShown } from "../../api/problems";
 import { useFieldErrors } from "../../shared/useFieldErrors";
-import RequestIdNote from "../../shared/RequestIdNote";
-import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import EmptyState from "../../shared/EmptyState";
+import LoadError from "../../shared/LoadError";
+import LoadingLine from "../../shared/LoadingLine";
+import BusyIcon from "../../shared/BusyIcon";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
@@ -34,17 +36,17 @@ import { cn } from "@/lib/utils";
 // stack page's panel, under a header of its own in place of a template's.
 // The registry can hold hundreds of templates, so they are searched rather
 // than listed (TemplateSearch). A pick closes the search, shows the template
-// in its place with Change, reads its revisions and resolves to the newest
-// *active* one; the Revision select offers the rest. Installing almost always
-// wants the newest validated commit; moving between commits afterwards is
-// Change revision's job.
+// in its place with Change, reads its revisions and resolves to the
+// template's latest (defaultRevision), never a newer commit from another
+// branch synced into it (#747); the Revision select offers the rest, every
+// branch's. Moving between commits afterwards is Change revision's job.
 export default function AddStackTemplateScreen() {
   const tenantID = useTenantID();
   const { stackId = "" } = useParams<{ stackId: string }>();
   const canSetSecrets = useStackCapabilities(stackId)?.can_manage_access === true;
   const navigate = useNavigate();
   const [chosenTemplateID, setChosenTemplateID] = useState("");
-  // "" until someone picks a revision in the select: the newest active one.
+  // "" until someone picks a revision in the select: the template's latest.
   const [chosenRevisionID, setChosenRevisionID] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [errorMessage, setErrorMessage] = useState("");
@@ -66,11 +68,14 @@ export default function AddStackTemplateScreen() {
   const chosenRevisions = chosenRevisionsQuery.data ?? [];
   const revisionsLoading = chosenTemplate !== null && chosenRevisionsQuery.isPending;
   const revisionsFailed = chosenTemplate !== null && chosenRevisionsQuery.status === "error";
-  // Newest registered first, in the API's order (see activeRevisions), so the
-  // select's first option is the one a pick resolves to.
+  // Newest registered first, in the API's order (see activeRevisions), from
+  // every branch synced into the template. Until one is picked, the install
+  // defaults to latest, never simply the newest (#747); with no latest to
+  // offer, nothing is chosen and the person picks.
   const chosenTemplateRevisions = activeRevisions(chosenRevisions);
+  const latestRevision = chosenTemplate ? defaultRevision(chosenTemplate, chosenRevisions) : null;
   const chosenRevision =
-    chosenTemplateRevisions.find((revision) => revision.id === chosenRevisionID) ?? (chosenRevisionID === "" ? latestActiveRevision(chosenRevisions) : null);
+    chosenTemplateRevisions.find((revision) => revision.id === chosenRevisionID) ?? (chosenRevisionID === "" ? latestRevision : null);
 
   const variablesQuery = useTemplateRevisionVariablesQuery(tenantID, chosenRevision?.id ?? "");
   const variables = variablesQuery.data ?? [];
@@ -166,48 +171,29 @@ export default function AddStackTemplateScreen() {
     return <>{boundary}</>;
   }
 
-  // The select's options: the commit and when it was registered. The name and
-  // ref are the template's, already on its row.
-  const revisionItems = chosenTemplateRevisions.map((candidate, index) => ({
-    value: candidate.id,
-    label: `${shortCommitSHA(candidate.resolved_commit_sha)} · ${formatTimestamp(candidate.created_at)}${index === 0 ? " · latest" : ""}`
-  }));
-
   let content: ReactNode;
   if (templatesQuery.status === "pending") {
     content = (
-      <p className="flex items-center gap-2 text-meta text-muted-foreground" data-testid="add-stack-template-loading">
-        <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> Loading templates…
-      </p>
+      <LoadingLine>Loading templates…</LoadingLine>
     );
   } else if (templatesQuery.status === "error") {
     content = (
-      <div className="flex flex-col items-start gap-3" data-testid="add-stack-template-load-error">
-        <ErrorLine live={false}>Something went wrong while loading templates.</ErrorLine>
-        <RequestIdNote error={templatesQuery.error} />
-        <button
-          type="button"
-          className={cn(buttonClass("outline"), "pointer-coarse:h-11")}
-          data-testid="add-stack-template-retry"
-          onClick={() => void templatesQuery.refetch()}
-        >
-          <RefreshCw data-icon="inline-start" aria-hidden="true" />
-          Retry
-        </button>
-      </div>
+      <LoadError error={templatesQuery.error} onRetry={() => void templatesQuery.refetch()}>
+        Something went wrong while loading templates.
+      </LoadError>
     );
   } else if (templates.length === 0) {
     content = (
-      <Empty className="gap-3 rounded-lg border border-dashed border-dashed-border px-5 py-10" data-testid="add-stack-template-none">
-        <EmptyHeader className="gap-2">
-          <p className="text-label">No templates registered yet</p>
-          <EmptyDescription className="text-meta">Register a template, then add it to this stack.</EmptyDescription>
-        </EmptyHeader>
-        <Link to="/templates/new" className={cn(buttonClass("primary"), "pointer-coarse:h-11")} data-testid="register-template-link">
-          <Plus data-icon="inline-start" aria-hidden="true" />
-          Register template
-        </Link>
-      </Empty>
+      <EmptyState
+        title="No templates registered yet"
+        description="Register a template, then add it to this stack."
+        action={
+          <Link to="/templates/new" className={cn(buttonClass("primary"), "pointer-coarse:h-11")}>
+            <Plus data-icon="inline-start" aria-hidden="true" />
+            Register template
+          </Link>
+        }
+      />
     );
   } else {
     content = (
@@ -218,14 +204,14 @@ export default function AddStackTemplateScreen() {
           </h3>
           {chosenTemplate && !changingTemplate ? (
             // The picked ChoiceRow, with Change to search again.
-            <div className="overflow-hidden rounded-lg border" data-testid="add-template-picked">
+            <div className="overflow-hidden rounded-lg border">
               <div className="flex min-h-13 flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-primary-soft py-2 pr-2.5 pl-4">
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span className="text-label text-primary-strong wrap-anywhere">{templateDisplayName(chosenTemplate)}</span>
                   <TemplateSource template={chosenTemplate} className="wrap-anywhere" />
                 </span>
                 <span className="flex shrink-0 items-center gap-3">
-                  <TemplateChoiceState revisions={chosenRevisions} />
+                  <TemplateChoiceState template={chosenTemplate} revisions={chosenRevisions} />
                   <button
                     ref={changeButtonRef}
                     type="button"
@@ -252,21 +238,15 @@ export default function AddStackTemplateScreen() {
           )}
         </section>
         {revisionsLoading && (
-          <p className="flex items-center gap-2 text-meta text-muted-foreground" data-testid="add-stack-template-revisions-loading">
-            <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> Loading revisions…
-          </p>
+          <LoadingLine>Loading revisions…</LoadingLine>
         )}
         {revisionsFailed && (
-          <div className="flex flex-col items-start gap-3" data-testid="add-stack-template-revisions-error">
-            <ErrorLine>Could not load this template's revisions.</ErrorLine>
-            <button type="button" className={cn(buttonClass("outline"), "pointer-coarse:h-11")} onClick={() => void chosenRevisionsQuery.refetch()}>
-              <RefreshCw data-icon="inline-start" aria-hidden="true" />
-              Retry
-            </button>
-          </div>
+          <LoadError live error={chosenRevisionsQuery.error} onRetry={() => void chosenRevisionsQuery.refetch()}>
+            Could not load this template's revisions.
+          </LoadError>
         )}
-        {chosenRevision && chosenTemplate && (
-          <section aria-labelledby={configureHeadingId} className="flex max-w-140 flex-col gap-4" data-testid="add-stack-template-variables">
+        {chosenTemplate && chosenTemplateRevisions.length > 0 && (
+          <section aria-labelledby={configureHeadingId} className="flex max-w-140 flex-col gap-4">
             <h3 id={configureHeadingId} className="text-section-title wrap-anywhere">
               Configure {templateDisplayName(chosenTemplate)}
             </h3>
@@ -275,72 +255,73 @@ export default function AddStackTemplateScreen() {
                 Revision
               </Label>
               <Select
-                items={revisionItems}
-                value={chosenRevision.id}
+                value={chosenRevision?.id ?? null}
                 onValueChange={(revisionID) => {
-                  // Base UI types the value as nullable; a revision is always chosen.
+                  // Base UI types the value as nullable; picking can't unchoose a revision.
                   if (revisionID !== null) handleChoose(chosenTemplate.id, revisionID);
                 }}
               >
-                <SelectTrigger id="add-template-revision" data-testid="add-template-revision-select" className={selectTriggerClass}>
-                  <SelectValue />
+                <SelectTrigger id="add-template-revision" className={selectTriggerClass}>
+                  {/* SelectValue's children, so closed it draws the same columns as each option. */}
+                  <SelectValue className="min-w-0">
+                    {chosenRevision ? (
+                      <RevisionColumns revision={chosenRevision} latest={chosenRevision.id === latestRevision?.id} className="text-meta text-foreground" />
+                    ) : (
+                      <span className="text-muted-foreground">Choose a revision</span>
+                    )}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {revisionItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value} className="font-mono text-meta pointer-coarse:min-h-11">
-                      {item.label}
+                  {chosenTemplateRevisions.map((candidate) => (
+                    <SelectItem key={candidate.id} value={candidate.id} className="pointer-coarse:min-h-11">
+                      <RevisionColumns revision={candidate} latest={candidate.id === latestRevision?.id} className="text-meta text-foreground" />
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
-            {variablesLoading ? (
-              <p className="flex items-center gap-2 text-meta text-muted-foreground" data-testid="add-stack-template-variables-loading">
-                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> Loading variables…
-              </p>
-            ) : variablesFailed ? (
-              // Not the empty message: a fetch that failed must never read as
-              // "this template declares no variables". Inline, so the picker
-              // stays usable.
-              <div className="flex flex-col items-start gap-3" data-testid="add-stack-template-variables-error">
-                <ErrorLine>Could not load this template's variables.</ErrorLine>
-                <button type="button" className={cn(buttonClass("outline"), "pointer-coarse:h-11")} onClick={() => void variablesQuery.refetch()}>
-                  <RefreshCw data-icon="inline-start" aria-hidden="true" />
-                  Retry
+            {/* The rest waits for a revision: with no latest to default to, the person picks one first. */}
+            {chosenRevision && (
+              <>
+                {variablesLoading ? (
+                  <LoadingLine>Loading variables…</LoadingLine>
+                ) : variablesFailed ? (
+                  // Not the empty message: a fetch that failed must never read as
+                  // "this template declares no variables". Inline, so the picker
+                  // stays usable.
+                  <LoadError live error={variablesQuery.error} onRetry={() => void variablesQuery.refetch()}>
+                    Could not load this template's variables.
+                  </LoadError>
+                ) : (
+                  <div ref={variableFieldsRef}>
+                    <VariableFields
+                      variables={variables}
+                      variableValues={values}
+                      onVariableValueChange={(name, value) => {
+                        setValues((current) => ({ ...current, [name]: value }));
+                        variableErrors.clear(name);
+                      }}
+                      emptyMessage="This template declares no variables."
+                      errors={variableErrors.errors}
+                      // Not installed yet, so no Environment to link to: the row
+                      // points at the template's own, once it's added.
+                      secrets={{ canSet: canSetSecrets }}
+                    />
+                  </div>
+                )}
+                {errorMessage && <ErrorLine>{errorMessage}</ErrorLine>}
+                <button
+                  ref={installButtonRef}
+                  type="button"
+                  className={cn(buttonClass("primary"), "self-start pointer-coarse:h-11")}
+                  disabled={variablesLoading || variablesFailed || addTemplateToStackMutation.isPending}
+                  onClick={() => void handleInstall()}
+                >
+                  <BusyIcon busy={addTemplateToStackMutation.isPending} icon={Plus} />
+                  Add template
                 </button>
-              </div>
-            ) : (
-              <div ref={variableFieldsRef}>
-                <VariableFields
-                  variables={variables}
-                  variableValues={values}
-                  onVariableValueChange={(name, value) => {
-                    setValues((current) => ({ ...current, [name]: value }));
-                    variableErrors.clear(name);
-                  }}
-                  emptyMessage="This template declares no variables."
-                  errors={variableErrors.errors}
-                  // Not installed yet, so no Environment to link to: the row
-                  // points at the template's own, once it's added.
-                  secrets={{ canSet: canSetSecrets }}
-                />
-              </div>
+              </>
             )}
-            {errorMessage && <ErrorLine testId="add-stack-template-error">{errorMessage}</ErrorLine>}
-            <button
-              ref={installButtonRef}
-              type="button"
-              className={cn(buttonClass("primary"), "self-start pointer-coarse:h-11")}
-              disabled={variablesLoading || variablesFailed || addTemplateToStackMutation.isPending}
-              onClick={() => void handleInstall()}
-            >
-              {addTemplateToStackMutation.isPending ? (
-                <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" />
-              ) : (
-                <Plus data-icon="inline-start" aria-hidden="true" />
-              )}
-              Add template
-            </button>
           </section>
         )}
       </>
@@ -348,7 +329,7 @@ export default function AddStackTemplateScreen() {
   }
 
   return (
-    <section className="flex min-w-0 flex-col" data-testid="add-stack-template-screen" data-unsaved={hasUnsavedValues ? "true" : undefined}>
+    <section className="flex min-w-0 flex-col" data-unsaved={hasUnsavedValues ? "true" : undefined}>
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-b border-divider px-7 py-6">
         <div className="flex min-w-0 flex-col gap-2">
           <h2 className="font-heading text-title">Add template</h2>

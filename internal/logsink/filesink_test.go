@@ -1,59 +1,98 @@
-package logsink
+package logsink_test
 
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/logsink"
 )
 
-func TestFileSinkWritesAndAppendsPhaseLog(t *testing.T) {
-	t.Parallel()
+// The filesystem is FileSink's contract: the spool file it opens is what the
+// flusher tails and UploadLog uploads, so these tests use a real directory.
 
+func TestFileNameIsTheLogNameWithTheLogExtension(t *testing.T) {
+	assert.Equal(t, "plan-1.log", logsink.FileName("plan-1"))
+}
+
+func TestOpenWritesTheLogInsideTheSinksDirectory(t *testing.T) {
 	dir := t.TempDir()
-	sink := NewFileSink(dir)
 
-	first, err := sink.Open("plan.log")
-	if err != nil {
-		t.Fatalf("Open returned error: %v", err)
-	}
-	if _, err := first.Write([]byte("first line\n")); err != nil {
-		t.Fatalf("write first log: %v", err)
-	}
-	if err := first.Close(); err != nil {
-		t.Fatalf("close first log: %v", err)
-	}
+	file, err := logsink.NewFileSink(dir).Open("plan-1.log")
+	require.NoError(t, err)
+	_, err = file.Write([]byte("Plan: 1 to add\n"))
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 
-	second, err := sink.Open("plan.log")
-	if err != nil {
-		t.Fatalf("Open returned error: %v", err)
-	}
-	if _, err := second.Write([]byte("second line\n")); err != nil {
-		t.Fatalf("write second log: %v", err)
-	}
-	if err := second.Close(); err != nil {
-		t.Fatalf("close second log: %v", err)
-	}
+	content, err := os.ReadFile(filepath.Join(dir, "plan-1.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "Plan: 1 to add\n", string(content))
+}
 
-	got, err := os.ReadFile(filepath.Join(dir, "plan.log"))
-	if err != nil {
-		t.Fatalf("read phase log: %v", err)
+func TestOpenAppendsToALogThatAlreadyHasOutput(t *testing.T) {
+	// Reopening must never truncate: the flusher's offset into the file, and
+	// the stream it has published, assume the bytes before it stay put.
+	dir := t.TempDir()
+	sink := logsink.NewFileSink(dir)
+	first, err := sink.Open("plan-1.log")
+	require.NoError(t, err)
+	_, err = first.Write([]byte("first\n"))
+	require.NoError(t, err)
+	require.NoError(t, first.Close())
+
+	second, err := sink.Open("plan-1.log")
+	require.NoError(t, err)
+	_, err = second.Write([]byte("second\n"))
+	require.NoError(t, err)
+	require.NoError(t, second.Close())
+
+	content, err := os.ReadFile(filepath.Join(dir, "plan-1.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "first\nsecond\n", string(content))
+}
+
+func TestOpenRefusesANameThatClimbsOutOfTheDirectory(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "logs")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+
+	_, err := logsink.NewFileSink(dir).Open("../escape.log")
+
+	require.Error(t, err)
+	assert.NoFileExists(t, filepath.Join(parent, "escape.log"))
+}
+
+func TestOpenRefusesANameThatIsNotOnePathSegment(t *testing.T) {
+	// Each of these names a file other than <dir>/<name>, or no file at all.
+	tests := []struct {
+		name     string
+		fileName string
+	}{
+		{"empty", ""},
+		{"blank", "  "},
+		{"current directory", "."},
+		{"parent directory", ".."},
+		{"absolute path", "/etc/passwd"},
+		{"subdirectory", "nested/plan-1.log"},
+		{"climbs out after a subdirectory", "nested/../../plan-1.log"},
+		{"leading dot segment", "./plan-1.log"},
+		{"trailing separator", "plan-1.log/"},
 	}
-	if string(got) != "first line\nsecond line\n" {
-		t.Fatalf("log content = %q", string(got))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := logsink.NewFileSink(t.TempDir()).Open(tt.fileName)
+
+			assert.Error(t, err)
+		})
 	}
 }
 
-func TestFileSinkRejectsUnsafePhase(t *testing.T) {
-	t.Parallel()
+func TestOpenRefusesASinkWithNoDirectory(t *testing.T) {
+	// An empty dir would put the log in the process's working directory.
+	_, err := logsink.NewFileSink("").Open("plan-1.log")
 
-	sink := NewFileSink(t.TempDir())
-
-	_, err := sink.Open("../plan.log")
-	if err == nil {
-		t.Fatal("Open returned nil error, want unsafe phase error")
-	}
-	if !strings.Contains(err.Error(), "safe path") {
-		t.Fatalf("error = %q, want safe path context", err.Error())
-	}
+	assert.Error(t, err)
 }

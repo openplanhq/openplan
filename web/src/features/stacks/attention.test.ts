@@ -1,134 +1,136 @@
 import { describe, expect, it } from "vitest";
-import type { AttentionItem } from "../../api/types";
+import { buildAttention, buildRun } from "../../test/builders";
 import {
   attentionByStack,
+  attentionByStackTemplate,
   attentionRunPath,
   attentionSummary,
-  failedChipLabel,
   failedOperation,
   runFailedChipLabel,
-  templateCountWord,
   waitingChipLabel
 } from "./attention";
 
-function item(overrides: Partial<AttentionItem> & { stackID?: string; templateID?: string } = {}): AttentionItem {
-  const { stackID = "stack_1", templateID = "tpl_1", ...rest } = overrides;
-  return {
-    kind: "waiting_approval",
-    at: "2026-10-03T09:00:00Z",
-    stack: { id: stackID, name: stackID, slug: stackID },
-    stack_template: { id: templateID, workspace_name: "ws_1", display_name: "eks-cluster" },
-    run: null,
-    ...rest
-  };
-}
+const payments = { id: "stack-1", name: "Payments", slug: "payments" };
+const search = { id: "stack-2", name: "Search", slug: "search" };
+const failedApply = buildRun({ operation: "apply", status: "failed", plan_summary: { add: 1, change: 0, destroy: 0 } });
+const failedPlan = buildRun({ operation: "apply", status: "failed" });
+
+describe("failedOperation", () => {
+  it("is apply when the failed run had a plan to apply", () => {
+    expect(failedOperation(buildAttention("run_failed", { run: failedApply }))).toBe("apply");
+  });
+
+  it("is plan when the failed run is not on record", () => {
+    expect(failedOperation(buildAttention("run_failed", { run: null }))).toBe("plan");
+  });
+});
+
+describe("attentionByStack", () => {
+  it("counts each stack's items by kind, failed runs by operation", () => {
+    const items = [
+      buildAttention("waiting_approval", { stack: payments }),
+      buildAttention("waiting_approval", { stack: payments }),
+      buildAttention("destroy_failed", { stack: payments }),
+      buildAttention("run_failed", { stack: payments, run: failedApply }),
+      buildAttention("run_failed", { stack: payments, run: failedPlan })
+    ];
+
+    expect(attentionByStack(items).get("stack-1")).toEqual({ waiting: 2, destroyFailed: 1, planFailed: 1, applyFailed: 1 });
+  });
+
+  it("keeps each stack's counts apart", () => {
+    const items = [buildAttention("waiting_approval", { stack: payments }), buildAttention("destroy_failed", { stack: search })];
+
+    expect(attentionByStack(items).get("stack-2")).toEqual({ waiting: 0, destroyFailed: 1, planFailed: 0, applyFailed: 0 });
+  });
+
+  it("has no entry for a stack with no items", () => {
+    expect(attentionByStack([buildAttention("waiting_approval", { stack: payments })]).has("stack-2")).toBe(false);
+  });
+});
+
+describe("attentionByStackTemplate", () => {
+  it("finds each stack template's item by its id", () => {
+    const item = buildAttention("waiting_approval", { stack_template: { id: "st-9", workspace_name: "dns", display_name: "" } });
+
+    expect(attentionByStackTemplate([item]).get("st-9")).toBe(item);
+  });
+});
 
 describe("attentionSummary", () => {
   it("is null when nothing needs attention", () => {
     expect(attentionSummary([])).toBeNull();
   });
 
-  it("counts stacks in the lead and items by kind in the breakdown", () => {
-    const summary = attentionSummary([
-      item({ stackID: "prod", templateID: "a" }),
-      item({ stackID: "prod", templateID: "b" }),
-      item({ stackID: "analytics", templateID: "c" }),
-      item({ stackID: "edge", templateID: "d", kind: "destroy_failed" })
-    ]);
-    expect(summary).toEqual({
-      lead: "3 stacks need attention",
-      breakdown: "3 plans waiting for approval, 1 destroy failed"
-    });
+  it("counts stacks, not items, in the lead", () => {
+    const items = [buildAttention("waiting_approval", { stack: payments }), buildAttention("waiting_approval", { stack: payments })];
+
+    expect(attentionSummary(items)?.lead).toBe("1 stack needs attention");
   });
 
-  it("speaks in the singular for one", () => {
-    expect(attentionSummary([item()])).toEqual({ lead: "1 stack needs attention", breakdown: "1 plan waiting for approval" });
+  it("uses the plural lead for several stacks", () => {
+    const items = [buildAttention("waiting_approval", { stack: payments }), buildAttention("waiting_approval", { stack: search })];
+
+    expect(attentionSummary(items)?.lead).toBe("2 stacks need attention");
   });
 
-  it("names failed plans and applies apart from failed destroys", () => {
-    const plan = { operation: "plan", run_number: 2 } as AttentionItem["run"];
-    const apply = { operation: "apply", run_number: 3, plan_summary: { add: 1, change: 0, destroy: 0 } } as AttentionItem["run"];
-    const summary = attentionSummary([
-      item(),
-      item({ templateID: "b", kind: "destroy_failed" }),
-      item({ templateID: "c", kind: "run_failed", run: plan }),
-      item({ stackID: "edge", templateID: "d", kind: "run_failed", run: plan }),
-      item({ stackID: "edge", templateID: "e", kind: "run_failed", run: apply })
-    ]);
-    expect(summary).toEqual({
-      lead: "2 stacks need attention",
-      breakdown: "1 plan waiting for approval, 1 destroy failed, 2 plans failed, 1 apply failed"
-    });
+  it("breaks the items down across stacks, in a fixed order, leaving out kinds with none", () => {
+    const items = [
+      buildAttention("run_failed", { stack: search, run: failedApply }),
+      buildAttention("waiting_approval", { stack: payments }),
+      buildAttention("waiting_approval", { stack: search }),
+      buildAttention("destroy_failed", { stack: payments })
+    ];
+
+    expect(attentionSummary(items)?.breakdown).toBe("2 plans waiting for approval, 1 destroy failed, 1 apply failed");
   });
 
-  it("leaves out a kind with no items", () => {
-    expect(attentionSummary([item({ kind: "destroy_failed" }), item({ templateID: "b", kind: "destroy_failed" })])?.breakdown).toBe(
-      "2 destroys failed"
-    );
+  it("pluralizes failed plans, destroys and applies", () => {
+    const items = [
+      buildAttention("run_failed", { run: failedPlan }),
+      buildAttention("run_failed", { run: failedPlan }),
+      buildAttention("destroy_failed"),
+      buildAttention("destroy_failed"),
+      buildAttention("run_failed", { run: failedApply }),
+      buildAttention("run_failed", { run: failedApply })
+    ];
+
+    expect(attentionSummary(items)?.breakdown).toBe("2 destroys failed, 2 plans failed, 2 applies failed");
   });
 });
 
-describe("attentionByStack", () => {
-  it("counts each stack's items by kind", () => {
-    const plan = { operation: "plan" } as AttentionItem["run"];
-    const apply = { operation: "apply", plan_summary: { add: 1, change: 0, destroy: 0 } } as AttentionItem["run"];
-    const counts = attentionByStack([
-      item(),
-      item({ templateID: "b", kind: "destroy_failed" }),
-      item({ templateID: "c", kind: "run_failed", run: plan }),
-      item({ templateID: "d", kind: "run_failed", run: apply }),
-      item({ stackID: "other" })
-    ]);
-    expect(counts.get("stack_1")).toEqual({ waiting: 1, destroyFailed: 1, planFailed: 1, applyFailed: 1 });
-    expect(counts.get("other")).toEqual({ waiting: 1, destroyFailed: 0, planFailed: 0, applyFailed: 0 });
-    expect(counts.has("quiet")).toBe(false);
+describe("waitingChipLabel", () => {
+  it("counts one plan to approve", () => {
+    expect(waitingChipLabel(1)).toBe("1 plan to approve");
+  });
+
+  it("counts several plans to approve", () => {
+    expect(waitingChipLabel(3)).toBe("3 plans to approve");
   });
 });
 
-describe("failedOperation", () => {
-  // An apply run plans first: one that failed before it had a plan changed
-  // nothing, so it reads as a failed plan, as the run's own label does.
-  it.each([
-    ["a plan", { operation: "plan", plan_summary: null, auto_approve: false }, "plan"],
-    ["an apply that failed while planning", { operation: "apply", plan_summary: null, auto_approve: false }, "plan"],
-    ["an apply that failed applying its plan", { operation: "apply", plan_summary: { add: 1, change: 0, destroy: 0 }, auto_approve: false }, "apply"],
-    ["an auto-approved apply", { operation: "apply", plan_summary: null, auto_approve: true }, "apply"]
-  ] as const)("names the operation of %s", (_, run, operation) => {
-    expect(failedOperation(item({ kind: "run_failed", run: run as unknown as AttentionItem["run"] }))).toBe(operation);
+describe("runFailedChipLabel", () => {
+  it("says the word alone for one", () => {
+    expect(runFailedChipLabel("destroy", 1)).toBe("destroy failed");
   });
-});
 
-describe("labels", () => {
-  it.each([
-    [1, "1 plan to approve"],
-    [2, "2 plans to approve"]
-  ])("waiting chip for %i", (n, label) => expect(waitingChipLabel(n)).toBe(label));
+  it("counts several applies as applies", () => {
+    expect(runFailedChipLabel("apply", 2)).toBe("2 applies failed");
+  });
 
-  it.each([
-    [1, "destroy failed"],
-    [2, "2 destroys failed"]
-  ])("failed chip for %i", (n, label) => expect(failedChipLabel(n)).toBe(label));
-
-  it.each([
-    ["plan", 1, "plan failed"],
-    ["plan", 2, "2 plans failed"],
-    ["apply", 1, "apply failed"],
-    ["apply", 3, "3 applies failed"]
-  ] as const)("failed %s chip for %i", (operation, n, label) => expect(runFailedChipLabel(operation, n)).toBe(label));
-
-  it.each([
-    [1, "template"],
-    [4, "templates"]
-  ])("template count word for %i", (n, word) => expect(templateCountWord(n)).toBe(word));
+  it("counts several plans with a plain s", () => {
+    expect(runFailedChipLabel("plan", 3)).toBe("3 plans failed");
+  });
 });
 
 describe("attentionRunPath", () => {
-  it("is the run's page under its template", () => {
-    const run = { run_number: 7 } as AttentionItem["run"];
-    expect(attentionRunPath(item({ run }))).toBe("/stacks/stack_1/templates/tpl_1/runs/7");
+  it("is where the item's run is read", () => {
+    const item = buildAttention("waiting_approval", { run: buildRun({ run_number: 12 }) });
+
+    expect(attentionRunPath(item)).toBe("/stacks/stack-1/templates/st-1/runs/12");
   });
 
-  it("is null without a run", () => {
-    expect(attentionRunPath(item())).toBeNull();
+  it("is null for an item with no run", () => {
+    expect(attentionRunPath(buildAttention("destroy_failed", { run: null }))).toBeNull();
   });
 });

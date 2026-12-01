@@ -245,24 +245,18 @@ Package ownership:
 
 - `cmd/api`: control plane boot: config loading, dependency wiring, HTTP server, the queue loop, and the Temporal worker on the `control` queue.
 - `cmd/executor`: data plane boot: Temporal worker on the `execution` queue with the execution activities. No database, no keys.
-- `internal/domain`: the product's core entities and shared contracts, including IDs, statuses, operation types, validation helpers, entities such as `Tenant`, `Template`, `Stack`, `StackTemplate`, `TemplateRun`, `StackRun`, and `CredentialSet`, plus Temporal workflow payloads, signal names, query names, and constants. Keep this package focused on stable cross-boundary data contracts; concrete behavior and side effects belong in the packages that own them.
+- `internal/domain`: the product's core entities and shared contracts, including IDs, statuses, operation types, validation helpers, entities such as `Tenant`, `Template`, `Stack`, `StackTemplate`, `TemplateRun`, `StackRun`, and `Credential`, plus Temporal workflow payloads, signal names, query names, and constants. Keep this package focused on stable cross-boundary data contracts; concrete behavior and side effects belong in the packages that own them.
 - `internal/app`: application use cases such as creating stacks, registering templates, adding templates to stacks, starting runs, approving runs, discarding plans, listing runs, and fetching log metadata. This package owns use-case interfaces for persistence, workflow dispatch, events, locks, artifacts, and secrets; concrete adapters implement those interfaces outside `app`.
 - `internal/api`: HTTP handlers, request and response DTOs, routing, SSE endpoints, API validation, and mapping API input into app commands.
-- `internal/auth`: mock identity for MVP, tenant/user context extraction, and the future authentication boundary.
 - `internal/authorization`: embedded OpenFGA and the only authorization package. It owns the model, in-process store and model bootstrap, `Can`/`CanAll`/`ListGrants` checks, and `Grant`/`Revoke` tuple writes that join the caller's Postgres transaction. `app` calls it directly; there is no provider port. See [Authorization](#authorization).
 - `internal/postgres`: Postgres repositories, transactions, SQL queries, persistence models, workflow-outbox operations, and migration helper code.
-- `internal/dispatch`: broker-free Postgres-to-Temporal dispatch loop. It leases pending workflow-start intents, invokes the narrow workflow starter interface, marks successful entries complete, and schedules failed entries for retry.
 - `internal/temporal`: Temporal client adapter that implements `app` workflow-dispatch interfaces and is wired in `cmd`. API and app code should depend on interfaces, not on this adapter package directly.
 - `internal/workflows`: deterministic Temporal workflow definitions such as `TemplatePlanWorkflow`, `TemplateSyncWorkflow`, and future `StackRunWorkflow`.
 - `internal/activities`: Temporal activities that perform side effects such as cloning repositories, parsing templates, acquiring locks, running the OpenTofu CLI for Terraform-compatible operations, persisting logs, and writing activity events.
 - `internal/runner`: the OpenTofu-backed `LocalTerraformRunner` and the `LocalGitRunner`, which build their commands and start them through the shared `CommandExecutor`.
-- `internal/terraform`: Terraform-specific helpers for HCL variable parsing, tfvars rendering, backend metadata extraction, plan summary parsing, and workspace command modeling.
 - `internal/githubapp`: GitHub App integration, installation token generation, repository clone helpers, and ref-to-commit resolution.
-- `internal/secrets`: secret store boundary, credential set resolution, and Vault or local development adapters.
 - `internal/artifacts`: object storage adapter, redacted log artifact writes, plan summary artifacts, and artifact key generation.
-- `internal/events`: pluggable `EventBus` interface, event types, and no-op or in-memory implementations.
 - `internal/logsink`: a command's output from where it is written to where it is read: the spool file on the executor (its name and the sink that opens it in the run's logs directory), and live output through Valkey: the stream key and entry format, the executor's flusher that publishes the spool as it grows, and the api's registry of tailers that feeds the SSE endpoint.
-- `internal/locks`: product-level `StackTemplate` lease lock, including acquire, refresh, release, fencing token checks, and stale lock handling.
 - `internal/config`: environment and config structs, default values, and config validation.
 
 Temporal workflows should stay thin and deterministic. Workflows decide sequence; activities perform side effects through interfaces.
@@ -393,7 +387,6 @@ Stack
   name
   slug
   tags
-  default credential sets
 ```
 
 Stack tags are key-value pairs.
@@ -504,26 +497,20 @@ Runner secrets are execution credentials, not template input values. Examples:
 
 These are resolved on the control plane, sealed to the run's executor key, and opened only inside the executor for the Terraform subprocess environment. Known secret values are redacted from logs before streaming or persistence.
 
-## Credential Sets
+## Credentials
 
-Credential sets represent execution credentials needed by Terraform.
+A credential is one environment entry for Terraform: a variable name and its encrypted value, owned by a stack or by one of its installed templates (`internal/domain/credential.go`).
 
 ```text
-CredentialSet
+Credential
   tenant_id
+  stack_id | stack_template_id
   name
-  provider_type
-  secret_store_ref
+  ciphertext
+  sensitive
 ```
 
-Stacks inherit credential sets by default:
-
-```text
-Stack default credential sets
-  -> inherited by all StackTemplates
-```
-
-Future versions may allow `StackTemplate` level credential overrides or additions.
+A run gets its stack's credentials with its installed template's on top: a template credential with the same name overrides the stack's.
 
 GitHub source access is not modeled as a stack credential. GitHub source access uses the tenant's GitHub App installation.
 

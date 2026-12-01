@@ -2,6 +2,7 @@ package authorization
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
@@ -12,16 +13,6 @@ import (
 
 // bootstrapPageSize is how many stores or models one reconcile page asks for.
 const bootstrapPageSize = 100
-
-// safeOpaqueIdentifier reports whether a server-minted id is usable: non-empty
-// and free of whitespace and control characters, so it cannot corrupt a later
-// request that carries it.
-//
-// Bootstrap checks every id it adopts because an id it cannot trust is one it
-// must not pin the process to.
-func safeOpaqueIdentifier(value string) bool {
-	return strval.SafeOpaque(value)
-}
 
 // bootstrap resolves the store and authorization model this process will use,
 // creating either only when it is absent.
@@ -35,7 +26,10 @@ func safeOpaqueIdentifier(value string) bool {
 //   - two stored models matching the repository's is ambiguous the same way;
 //
 //   - a matching model is adopted rather than rewritten, so a restart does not
-//     mint a new model id that existing tuples were never written against.
+//     mint a new model id that existing tuples were never written against;
+//
+//   - an id the server returns that isn't strval.SafeOpaque is refused: an id
+//     it cannot trust is one it must not pin the process to.
 //
 //     no store        → create one, write the model
 //     store, no match → adopt the store, write a new model version
@@ -65,9 +59,7 @@ func (auth *Authorization) bootstrap(ctx context.Context, storeName string) erro
 // resolveStore finds the single store with this name, or creates it.
 func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (string, error) {
 	var matches []string
-	token := ""
-	seen := map[string]bool{}
-	for {
+	err := eachPage(errors.New("authorization: list stores repeated a continuation token"), func(token string) (string, error) {
 		response, err := auth.server.ListStores(ctx, &openfgav1.ListStoresRequest{
 			PageSize:          wrapperspb.Int32(bootstrapPageSize),
 			ContinuationToken: token,
@@ -77,23 +69,16 @@ func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (
 		}
 		for _, store := range response.GetStores() {
 			if store.GetName() == storeName {
-				if !safeOpaqueIdentifier(store.GetId()) {
+				if !strval.SafeOpaque(store.GetId()) {
 					return "", fmt.Errorf("authorization: store %q has an unsafe id", storeName)
 				}
 				matches = append(matches, store.GetId())
 			}
 		}
-		token = response.GetContinuationToken()
-		if token == "" {
-			break
-		}
-		// A provider that keeps handing back the same token would loop here
-		// forever, so a repeat is treated as a broken response rather than
-		// more pages.
-		if seen[token] {
-			return "", fmt.Errorf("authorization: list stores repeated a continuation token")
-		}
-		seen[token] = true
+		return response.GetContinuationToken(), nil
+	})
+	if err != nil {
+		return "", err
 	}
 
 	if len(matches) > 1 {
@@ -107,7 +92,7 @@ func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (
 	if err != nil {
 		return "", fmt.Errorf("authorization: create store %q: %w", storeName, err)
 	}
-	if !safeOpaqueIdentifier(created.GetId()) {
+	if !strval.SafeOpaque(created.GetId()) {
 		return "", fmt.Errorf("authorization: created store %q has an unsafe id", storeName)
 	}
 	return created.GetId(), nil
@@ -117,9 +102,7 @@ func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (
 // new version when none does.
 func (auth *Authorization) resolveModel(ctx context.Context, storeID string, desired *openfgav1.AuthorizationModel) (string, error) {
 	var matches []string
-	token := ""
-	seen := map[string]bool{}
-	for {
+	err := eachPage(errors.New("authorization: list models repeated a continuation token"), func(token string) (string, error) {
 		response, err := auth.server.ReadAuthorizationModels(ctx, &openfgav1.ReadAuthorizationModelsRequest{
 			StoreId:           storeID,
 			PageSize:          wrapperspb.Int32(bootstrapPageSize),
@@ -130,17 +113,16 @@ func (auth *Authorization) resolveModel(ctx context.Context, storeID string, des
 		}
 		for _, message := range response.GetAuthorizationModels() {
 			if modelsEqual(desired, message) {
+				if !strval.SafeOpaque(message.GetId()) {
+					return "", fmt.Errorf("authorization: matching model in store %q has an unsafe id", storeID)
+				}
 				matches = append(matches, message.GetId())
 			}
 		}
-		token = response.GetContinuationToken()
-		if token == "" {
-			break
-		}
-		if seen[token] {
-			return "", fmt.Errorf("authorization: list models repeated a continuation token")
-		}
-		seen[token] = true
+		return response.GetContinuationToken(), nil
+	})
+	if err != nil {
+		return "", err
 	}
 
 	if len(matches) > 1 {
@@ -154,10 +136,33 @@ func (auth *Authorization) resolveModel(ctx context.Context, storeID string, des
 	if err != nil {
 		return "", fmt.Errorf("authorization: write model in store %q: %w", storeID, err)
 	}
-	if !safeOpaqueIdentifier(written.GetAuthorizationModelId()) {
+	if !strval.SafeOpaque(written.GetAuthorizationModelId()) {
 		return "", fmt.Errorf("authorization: written model has an unsafe id")
 	}
 	return written.GetAuthorizationModelId(), nil
+}
+
+// eachPage calls page with each continuation token, starting from none, until
+// it hands back none. A provider that keeps handing back the same token would
+// loop here forever, so a repeat fails with repeated rather than reading more
+// pages.
+func eachPage(repeated error, page func(token string) (next string, err error)) error {
+	seen := map[string]bool{}
+	token := ""
+	for {
+		next, err := page(token)
+		if err != nil {
+			return err
+		}
+		if next == "" {
+			return nil
+		}
+		if seen[next] {
+			return repeated
+		}
+		seen[next] = true
+		token = next
+	}
 }
 
 // modelFromProto converts a stored model into the comparable shape.

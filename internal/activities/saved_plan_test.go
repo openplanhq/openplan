@@ -1,247 +1,169 @@
-package activities
+package activities_test
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/activities"
+	"github.com/vishu42/openplan/internal/artifacts"
+	"github.com/vishu42/openplan/internal/config"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/planbundle"
-	"github.com/vishu42/openplan/internal/runseal"
 )
 
-// memoryPlanStore keeps sealed plans in memory, keyed by run.
-type memoryPlanStore struct {
-	plans   map[string][]byte
-	deleted []string
+// The files a saved plan carries, spelled out rather than taken from
+// planbundle, so a renamed one shows up here as a failing test.
+const (
+	planFile = "tfplan"
+	lockFile = ".terraform.lock.hcl"
+)
+
+// savedPlanRun is one phase of a run on one executor: the executor, the
+// template's root module inside its workspace, and the plan key sealed to it.
+type savedPlanRun struct {
+	executor      *activities.TemplateRunActivities
+	root          string
+	sealedPlanKey []byte
 }
 
-func newMemoryPlanStore() *memoryPlanStore {
-	return &memoryPlanStore{plans: map[string][]byte{}}
+// newSavedPlanRun prepares runID on an executor of its own and seals the
+// run's plan key to it, as the workflow does before UploadPlan (create) and
+// DownloadPlan.
+func newSavedPlanRun(t *testing.T, control *activities.ControlActivities, store config.ArtifactStoreConfig, runID domain.TemplateRunID, create bool) savedPlanRun {
+	t.Helper()
+	executor := newExecutor(t, newBodiesSandbox(), store)
+	prepared := prepareRun(t, executor, runID)
+	root := filepath.Join(prepared.WorkspacePath, "source")
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	sealed, err := control.SealPlanKey(context.Background(), domain.SealPlanKeyActivityInput{
+		TenantID: tenant, RunID: runID, PublicKey: prepared.PublicKey, Create: create,
+	})
+	require.NoError(t, err)
+	return savedPlanRun{executor: executor, root: root, sealedPlanKey: sealed.SealedPlanKey}
 }
 
-func (store *memoryPlanStore) PutPlan(_ context.Context, tenantID domain.TenantID, runID domain.TemplateRunID, sealed []byte) error {
-	store.plans[domain.RunKeyID(tenantID, runID)] = append([]byte(nil), sealed...)
-	return nil
+func (r savedPlanRun) input(runID domain.TemplateRunID) domain.PlanArtifactActivityInput {
+	return domain.PlanArtifactActivityInput{TenantID: tenant, RunID: runID, TerraformPath: r.root, SealedPlanKey: r.sealedPlanKey}
 }
 
-func (store *memoryPlanStore) GetPlan(_ context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]byte, error) {
-	sealed, ok := store.plans[domain.RunKeyID(tenantID, runID)]
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-	return sealed, nil
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
 }
 
-func (store *memoryPlanStore) DeletePlan(_ context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) error {
-	key := domain.RunKeyID(tenantID, runID)
-	delete(store.plans, key)
-	store.deleted = append(store.deleted, key)
-	return nil
+func readFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(dir, name))
+	require.NoError(t, err)
+	return string(content)
 }
 
-// The saved plan's whole journey: planned on one executor, carried through the
-// store, applied on another. The control plane seals the same plan key to each
-// executor's own run key, and the store only ever holds ciphertext.
-func TestSavedPlanTravelsFromThePlanExecutorToTheApplyExecutor(t *testing.T) {
-	t.Parallel()
-
+// The plan a reviewer approved is the plan that is applied: it travels from
+// the executor that made it, through the store, to the one that applies it,
+// which may be another process with another run key.
+func TestDownloadPlanRestoresThePlanAndLockFileUploadedByThePlanPhase(t *testing.T) {
 	ctx := context.Background()
-	plans := newMemoryPlanStore()
-	control := NewControlActivities(&controlStoreStub{planKey: mustPlanKey(t)}, nil, nil)
+	store := artifactStore(t)
+	control := activities.NewControlActivities(newControlStore(), nil, nil)
+	plan := newSavedPlanRun(t, control, store, run, true)
+	writeFile(t, plan.root, planFile, "the reviewed plan")
+	writeFile(t, plan.root, lockFile, "providers it was made with")
+	require.NoError(t, plan.executor.UploadPlan(ctx, plan.input(run)))
+	apply := newSavedPlanRun(t, control, store, run, false)
+	// init on the apply phase may have written a newer lock file; the plan's
+	// own must win, or init installs providers the plan was not made with.
+	writeFile(t, apply.root, lockFile, "providers released since")
 
-	// Plan phase, on the first executor.
-	planExecutor, _ := newTestTemplateRunActivities(t, t.TempDir(), plans)
-	planWorkspace, err := planExecutor.PrepareWorkspace(ctx, domain.PrepareWorkspaceActivityInput{TenantID: "tenant_123", RunID: "run_123"})
-	if err != nil {
-		t.Fatalf("PrepareWorkspace returned error: %v", err)
-	}
-	planRoot := filepath.Join(planWorkspace.WorkspacePath, "source")
-	writeTestFile(t, planRoot, "tfplan", "the reviewed plan")
-	writeTestFile(t, planRoot, ".terraform.lock.hcl", "providers it was made with")
-	sealedForPlan, err := control.SealPlanKey(ctx, domain.SealPlanKeyActivityInput{TenantID: "tenant_123", RunID: "run_123", PublicKey: planWorkspace.PublicKey, Create: true})
-	if err != nil {
-		t.Fatalf("SealPlanKey returned error: %v", err)
-	}
-	if err := planExecutor.UploadPlan(ctx, domain.PlanArtifactActivityInput{TenantID: "tenant_123", RunID: "run_123", TerraformPath: planRoot, SealedPlanKey: sealedForPlan.SealedPlanKey}); err != nil {
-		t.Fatalf("UploadPlan returned error: %v", err)
-	}
-	stored := plans.plans["tenant_123/run_123"]
-	if len(stored) == 0 || bytes.Contains(stored, []byte("the reviewed plan")) {
-		t.Fatalf("stored plan = %q, want ciphertext", stored)
-	}
+	err := apply.executor.DownloadPlan(ctx, apply.input(run))
 
-	// Apply phase, on a second executor with its own run key.
-	applyExecutor, _ := newTestTemplateRunActivities(t, t.TempDir(), plans)
-	applyWorkspace, err := applyExecutor.PrepareWorkspace(ctx, domain.PrepareWorkspaceActivityInput{TenantID: "tenant_123", RunID: "run_123"})
-	if err != nil {
-		t.Fatalf("PrepareWorkspace returned error: %v", err)
-	}
-	applyRoot := filepath.Join(applyWorkspace.WorkspacePath, "source")
-	writeTestFile(t, applyRoot, ".terraform.lock.hcl", "providers released since")
-	sealedForApply, err := control.SealPlanKey(ctx, domain.SealPlanKeyActivityInput{TenantID: "tenant_123", RunID: "run_123", PublicKey: applyWorkspace.PublicKey})
-	if err != nil {
-		t.Fatalf("SealPlanKey returned error: %v", err)
-	}
-	// The plan executor's sealed key means nothing to the apply executor.
-	if err := applyExecutor.DownloadPlan(ctx, domain.PlanArtifactActivityInput{TenantID: "tenant_123", RunID: "run_123", TerraformPath: applyRoot, SealedPlanKey: sealedForPlan.SealedPlanKey}); err == nil {
-		t.Fatal("DownloadPlan opened a key sealed to another executor")
-	}
-	if err := applyExecutor.DownloadPlan(ctx, domain.PlanArtifactActivityInput{TenantID: "tenant_123", RunID: "run_123", TerraformPath: applyRoot, SealedPlanKey: sealedForApply.SealedPlanKey}); err != nil {
-		t.Fatalf("DownloadPlan returned error: %v", err)
-	}
-	assertTestFile(t, applyRoot, "tfplan", "the reviewed plan")
-	assertTestFile(t, applyRoot, ".terraform.lock.hcl", "providers it was made with")
+	require.NoError(t, err)
+	assert.Equal(t, "the reviewed plan", readFile(t, apply.root, planFile))
+	assert.Equal(t, "providers it was made with", readFile(t, apply.root, lockFile))
 }
 
-// A bundle stored under one run cannot be applied as another's, even by an
-// executor holding the right key for that other run: it is bound to its run.
-func TestDownloadPlanRefusesAPlanSavedForAnotherRun(t *testing.T) {
-	t.Parallel()
-
+// The store holds the plan sealed with the run's plan key and bound to
+// "tenant-1/run-1" (domain.RunKeyID), and nothing that opens without them.
+func TestUploadPlanStoresTheSavedPlanSealedToTheRun(t *testing.T) {
 	ctx := context.Background()
-	key := mustPlanKey(t)
-	plans := newMemoryPlanStore()
-	bundle := mustBundle(t)
-	sealed, err := planbundle.Seal(key, bundle, "tenant_123/run_other")
-	if err != nil {
-		t.Fatal(err)
-	}
-	plans.plans["tenant_123/run_123"] = sealed
+	store := artifactStore(t)
+	db := newControlStore()
+	control := activities.NewControlActivities(db, nil, nil)
+	plan := newSavedPlanRun(t, control, store, run, true)
+	writeFile(t, plan.root, planFile, "the reviewed plan")
 
-	executor, _ := newTestTemplateRunActivities(t, t.TempDir(), plans)
-	workspace, err := executor.PrepareWorkspace(ctx, domain.PrepareWorkspaceActivityInput{TenantID: "tenant_123", RunID: "run_123"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealedKey, err := runseal.Seal(workspace.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Inside the workspace: a path outside it would be refused for that alone.
-	root := filepath.Join(workspace.WorkspacePath, "source")
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := executor.DownloadPlan(ctx, domain.PlanArtifactActivityInput{TenantID: "tenant_123", RunID: "run_123", TerraformPath: root, SealedPlanKey: sealedKey}); err == nil {
-		t.Fatal("DownloadPlan accepted a plan sealed for another run")
-	}
-	if _, err := os.Stat(filepath.Join(root, "tfplan")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("plan was unpacked anyway: %v", err)
-	}
+	err := plan.executor.UploadPlan(ctx, plan.input(run))
+
+	require.NoError(t, err)
+	stored, err := artifacts.NewPlanStore(artifacts.NewFilesystemStore(store.FilesystemRoot)).GetPlan(ctx, tenant, run)
+	require.NoError(t, err)
+	_, err = planbundle.Unpack(stored)
+	require.Error(t, err, "the stored plan unpacks without its key")
+	bundle, err := planbundle.Open(db.planKeys["tenant-1/run-1"], stored, "tenant-1/run-1")
+	require.NoError(t, err)
+	files, err := planbundle.Unpack(bundle)
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]byte{planFile: []byte("the reviewed plan")}, files)
 }
 
-// Cleanup deletes the run's own workspace, found from the run's identity and
-// not from the path it was given, and on the apply phase the saved plan too.
-func TestCleanupWorkspaceRemovesTheRunWorkspaceAndOptionallyThePlan(t *testing.T) {
-	t.Parallel()
-
+// The sealed bundle is bound to domain.RunKeyID(tenant, run). Whoever can
+// move objects in the store must not be able to make one run apply another's
+// plan, even when the key that opens it is the right one.
+func TestDownloadPlanRefusesAPlanUploadedForAnotherRun(t *testing.T) {
 	ctx := context.Background()
-	runRoot := t.TempDir()
-	plans := newMemoryPlanStore()
-	executor, _ := newTestTemplateRunActivities(t, runRoot, plans)
-	workspace, err := executor.PrepareWorkspace(ctx, domain.PrepareWorkspaceActivityInput{TenantID: "tenant_123", RunID: "run_123"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, workspace.WorkspacePath, "leftover", "x")
-	outside := t.TempDir()
-	writeTestFile(t, outside, "keep", "x")
+	store := artifactStore(t)
+	db := newControlStore()
+	control := activities.NewControlActivities(db, nil, nil)
+	const other domain.TemplateRunID = "run-2"
+	plan := newSavedPlanRun(t, control, store, run, true)
+	writeFile(t, plan.root, planFile, "run-1's plan")
+	require.NoError(t, plan.executor.UploadPlan(ctx, plan.input(run)))
+	plans := artifacts.NewPlanStore(artifacts.NewFilesystemStore(store.FilesystemRoot))
+	sealed, err := plans.GetPlan(ctx, tenant, run)
+	require.NoError(t, err)
+	require.NoError(t, plans.PutPlan(ctx, tenant, other, sealed))
+	db.planKeys[domain.RunKeyID(tenant, other)] = db.planKeys[domain.RunKeyID(tenant, run)]
+	apply := newSavedPlanRun(t, control, store, other, false)
 
-	if err := executor.CleanupWorkspace(ctx, domain.CleanupWorkspaceActivityInput{TenantID: "tenant_123", RunID: "run_123", WorkspacePath: outside}); err != nil {
-		t.Fatalf("CleanupWorkspace returned error: %v", err)
-	}
-	if _, err := os.Stat(workspace.WorkspacePath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("run workspace still exists: %v", err)
-	}
-	assertTestFile(t, outside, "keep", "x")
-	if len(plans.deleted) != 0 {
-		t.Fatalf("plan deleted on the plan phase: %v", plans.deleted)
-	}
+	err = apply.executor.DownloadPlan(ctx, apply.input(other))
 
-	if err := executor.CleanupWorkspace(ctx, domain.CleanupWorkspaceActivityInput{TenantID: "tenant_123", RunID: "run_123", DeletePlan: true}); err != nil {
-		t.Fatalf("CleanupWorkspace returned error: %v", err)
-	}
-	if len(plans.deleted) != 1 || plans.deleted[0] != "tenant_123/run_123" {
-		t.Fatalf("deleted plans = %v, want the run's", plans.deleted)
-	}
-	wantPath := filepath.Join(runRoot, "tenant_123", "run_123")
-	if filepath.Join(wantPath, "workspace") != workspace.WorkspacePath {
-		t.Fatalf("workspace path = %q, want %q", workspace.WorkspacePath, filepath.Join(wantPath, "workspace"))
-	}
+	require.ErrorContains(t, err, "open sealed plan")
+	assert.NoFileExists(t, filepath.Join(apply.root, planFile))
 }
 
-// The apply phase reads the key the plan was saved with and never makes one:
-// a run without a key is a terminal run, and nothing should open its plan.
-func TestSealPlanKeyOnlyCreatesOnThePlanPhase(t *testing.T) {
-	t.Parallel()
+// The path comes from the workflow, and a download writes where it points.
+// The run's own directory, the workspace's parent, and its logs/ beside the
+// workspace, which no tofu sandbox mounts, are the nearest places it must not.
+func TestDownloadPlanRefusesAPathOutsideTheRunsWorkspace(t *testing.T) {
+	cases := []struct {
+		name string
+		// outside is the path, from the workspace's parent.
+		outside func(runDir string) string
+	}{
+		{"the workspace's parent", func(runDir string) string { return runDir }},
+		{"the logs directory beside the workspace", func(runDir string) string { return filepath.Join(runDir, "logs") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := artifactStore(t)
+			control := activities.NewControlActivities(newControlStore(), nil, nil)
+			plan := newSavedPlanRun(t, control, store, run, true)
+			writeFile(t, plan.root, planFile, "the reviewed plan")
+			require.NoError(t, plan.executor.UploadPlan(ctx, plan.input(run)))
+			apply := newSavedPlanRun(t, control, store, run, false)
+			outside := tc.outside(filepath.Dir(filepath.Dir(apply.root)))
+			input := apply.input(run)
+			input.TerraformPath = outside
 
-	control := NewControlActivities(&controlStoreStub{}, nil, nil)
-	keys := runseal.NewKeyRing()
-	publicKey, err := keys.Generate("tenant_123/run_123")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := control.SealPlanKey(context.Background(), domain.SealPlanKeyActivityInput{TenantID: "tenant_123", RunID: "run_123", PublicKey: publicKey}); err == nil {
-		t.Fatal("SealPlanKey without Create returned a key for a run that has none")
-	}
-}
+			err := apply.executor.DownloadPlan(ctx, input)
 
-// FinishPlan hands the plan's result to the store and returns its decision.
-func TestFinishPlanReturnsTheStoresOutcome(t *testing.T) {
-	t.Parallel()
-
-	store := &controlStoreStub{outcome: domain.PlanOutcomeWaiting}
-	control := NewControlActivities(store, nil, nil)
-	input := domain.FinishPlanActivityInput{TenantID: "tenant_123", RunID: "run_123", Operation: domain.OperationApply, HasChanges: true, Summary: domain.PlanSummary{Add: 1}}
-
-	outcome, err := control.FinishPlan(context.Background(), input)
-	if err != nil {
-		t.Fatalf("FinishPlan returned error: %v", err)
-	}
-	if outcome != domain.PlanOutcomeWaiting || store.finished != input {
-		t.Fatalf("outcome = %q, finished = %#v", outcome, store.finished)
-	}
-}
-
-func mustPlanKey(t *testing.T) []byte {
-	t.Helper()
-	key, err := planbundle.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key
-}
-
-func mustBundle(t *testing.T) []byte {
-	t.Helper()
-	bundle, err := planbundle.Pack(map[string][]byte{"tfplan": []byte("plan")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return bundle
-}
-
-func writeTestFile(t *testing.T, dir string, name string, content string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func assertTestFile(t *testing.T, dir string, name string, want string) {
-	t.Helper()
-	got, err := os.ReadFile(filepath.Join(dir, name))
-	if err != nil {
-		t.Fatalf("read %s: %v", name, err)
-	}
-	if string(got) != want {
-		t.Fatalf("%s = %q, want %q", name, got, want)
+			require.ErrorContains(t, err, "outside the run's workspace")
+			assert.NoFileExists(t, filepath.Join(outside, planFile))
+		})
 	}
 }

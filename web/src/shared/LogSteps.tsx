@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
+import { formatDuration, formatTimeOfDay } from "./formatTimestamp";
+import Separator from "./Separator";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ScrollArea, ScrollAreaContent, ScrollAreaScrollbar, ScrollAreaThumb, ScrollAreaViewport } from "@/components/ui/scroll-area";
 
@@ -8,7 +10,7 @@ import { ScrollArea, ScrollAreaContent, ScrollAreaScrollbar, ScrollAreaThumb, Sc
 // open and supplies each log, and draws the frame around them. Logs read on
 // the canvas, in the code colour, rather than inverted, and long lines wrap:
 // nothing would show that a clipped line goes on.
-export function LogSteps({ children }: { children: ReactNode }) {
+function LogSteps({ children }: { children: ReactNode }) {
   return <ol className="divide-y divide-divider">{children}</ol>;
 }
 
@@ -60,7 +62,7 @@ export function LogStep({ name, label, meta, open, onOpenChange, children }: Log
         {meta && <span className="ml-auto flex shrink-0 items-center gap-1.5 font-sans text-caption text-muted-foreground tabular-nums">{meta}</span>}
       </CollapsibleTrigger>
       <CollapsibleContent render={<div />} className="border-t border-divider bg-canvas">
-        <ScrollArea data-testid={`log-scroll-area-${name}`} className="max-h-115">
+        <ScrollArea className="max-h-115">
           <ScrollAreaViewport className="max-h-115 overflow-auto">
             <ScrollAreaContent>
               <pre className="m-0 py-3 pr-4 pl-9.5 font-mono text-log whitespace-pre-wrap wrap-anywhere text-code-foreground">{children}</pre>
@@ -72,5 +74,30 @@ export function LogStep({ name, label, meta, open, onOpenChange, children }: Log
         </ScrollArea>
       </CollapsibleContent>
     </Collapsible>
+  );
+}
+
+// A step's meta in a run: when it started, to the second (the phase header
+// gives the day), and once it ends, how long it took (issue 571). A step still
+// running shows only its start: its log's dots say it is going. Nothing until
+// the run's steps arrive. A function, not a component, so a step with no time
+// leaves LogStep's meta empty.
+export function logStepTime(step: { started_at: string; finished_at?: string } | undefined): ReactNode {
+  if (!step) {
+    return null;
+  }
+  const took = step.finished_at ? formatDuration(step.started_at, step.finished_at) : "";
+  return (
+    <>
+      <time dateTime={step.started_at} title={step.started_at}>
+        {formatTimeOfDay(step.started_at)}
+      </time>
+      {took && (
+        <>
+          <Separator />
+          <span>{took}</span>
+        </>
+      )}
+    </>
   );
 }

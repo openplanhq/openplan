@@ -1,140 +1,73 @@
-package app
+package app_test
 
 import (
-	"errors"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/app"
 )
 
-func TestFieldErrorMatchesItsSentinel(t *testing.T) {
-	t.Parallel()
+// TestSentinels_ListsEveryExportedError guards a runtime check: the API
+// answers with a field error only when every cause in the error's tree is one
+// of Sentinels() (onlyKnownCauses in internal/api/problem.go), so a sentinel
+// missing from the list turns a field error into a logged 500. The
+// declarations are counted from the package source, so a new Err var that
+// isn't added to the list goes red here.
+func TestSentinels_ListsEveryExportedError(t *testing.T) {
+	declared := exportedErrorVars(t)
 
-	err := fieldError(ErrInvalidCommand, IssueRequired, "name is required", "name")
-	if !errors.Is(err, ErrInvalidCommand) {
-		t.Fatalf("errors.Is(%v, ErrInvalidCommand) = false", err)
-	}
-	if got, want := err.Error(), "invalid command: name is required"; got != want {
-		t.Fatalf("Error() = %q, want %q", got, want)
-	}
+	listed := app.Sentinels()
+
+	assert.Len(t, listed, len(declared), "declared: %v", declared)
 }
 
-// The service wraps what a validator returns, and a handler may join it with
-// something else; the field errors must survive both or the API would answer
-// 500 for bad input.
-func TestFieldErrorsFindsEveryJoinedError(t *testing.T) {
-	t.Parallel()
+func TestSentinels_EachIsDistinct(t *testing.T) {
+	listed := app.Sentinels()
 
-	name := fieldError(ErrInvalidCommand, IssueRequired, "name is required", "name")
-	region := fieldError(ErrStackTemplateConfigInvalid, IssueRequired, "region is required", "config", "region")
-	err := errors.Join(fmt.Errorf("create stack: %w", errors.Join(name, region)), errors.New("unrelated"))
-
-	found := FieldErrors(err)
-	if len(found) != 2 {
-		t.Fatalf("FieldErrors = %v, want two", found)
-	}
-	if found[0].Message != "name is required" || strings.Join(found[1].Path, "/") != "config/region" {
-		t.Fatalf("FieldErrors = %+v, %+v, want name then config/region", found[0], found[1])
-	}
+	assert.Len(t, distinct(listed), len(listed))
 }
 
-func TestFieldErrorsOfAPlainErrorIsEmpty(t *testing.T) {
-	t.Parallel()
-
-	if found := FieldErrors(fmt.Errorf("get stack: %w", ErrNotFound)); len(found) != 0 {
-		t.Fatalf("FieldErrors = %v, want none", found)
+func distinct(errs []error) map[error]bool {
+	seen := map[error]bool{}
+	for _, err := range errs {
+		seen[err] = true
 	}
-	if found := FieldErrors(nil); len(found) != 0 {
-		t.Fatalf("FieldErrors(nil) = %v, want none", found)
-	}
+	return seen
 }
 
-// Sentinels is what the API's coverage test iterates, so a sentinel missing
-// from it would escape that test and could reach a client as an unmapped 500.
-// Reading the source is the only way to know every exported error var.
-func TestSentinelsListsEveryExportedError(t *testing.T) {
-	t.Parallel()
-
+// exportedErrorVars names every package-level var of this package's non-test
+// source whose name starts with Err.
+func exportedErrorVars(t *testing.T) []string {
+	t.Helper()
 	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var declared []string
-	fileSet := token.NewFileSet()
+	require.NoError(t, err)
+	var names []string
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		source, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parsed, err := parser.ParseFile(fileSet, file, source, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
 		for _, decl := range parsed.Decls {
-			general, ok := decl.(*ast.GenDecl)
-			if !ok || general.Tok != token.VAR {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
 				continue
 			}
-			for _, spec := range general.Specs {
-				valueSpec, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				for _, name := range valueSpec.Names {
-					if name.IsExported() && strings.HasPrefix(name.Name, "Err") {
-						declared = append(declared, name.Name)
+			for _, spec := range gen.Specs {
+				for _, name := range spec.(*ast.ValueSpec).Names {
+					if strings.HasPrefix(name.Name, "Err") {
+						names = append(names, name.Name)
 					}
 				}
 			}
 		}
 	}
-
-	listed := map[string]bool{}
-	for _, sentinel := range Sentinels() {
-		listed[sentinelNames[sentinel]] = true
-	}
-	for _, name := range declared {
-		if !listed[name] {
-			t.Errorf("%s is not in Sentinels()", name)
-		}
-	}
-	if len(declared) == 0 {
-		t.Fatal("found no exported Err vars; the parse is broken")
-	}
-}
-
-// sentinelNames lets the test above name what Sentinels returns.
-var sentinelNames = map[error]string{
-	ErrUnauthenticated:                    "ErrUnauthenticated",
-	ErrInvalidCommand:                     "ErrInvalidCommand",
-	ErrInvalidQuery:                       "ErrInvalidQuery",
-	ErrDuplicateStackSlug:                 "ErrDuplicateStackSlug",
-	ErrDuplicateStackTemplateKey:          "ErrDuplicateStackTemplateKey",
-	ErrNotFound:                           "ErrNotFound",
-	ErrRevisionNotInstallable:             "ErrRevisionNotInstallable",
-	ErrStackTemplateConfigInvalid:         "ErrStackTemplateConfigInvalid",
-	ErrStackTemplateRevisionNotChangeable: "ErrStackTemplateRevisionNotChangeable",
-	ErrStackTemplateNotEditable:           "ErrStackTemplateNotEditable",
-	ErrStackTemplateNotRunnable:           "ErrStackTemplateNotRunnable",
-	ErrStackTemplatePlanStale:             "ErrStackTemplatePlanStale",
-	ErrTemplateRunInFlight:                "ErrTemplateRunInFlight",
-	ErrRunNotApprovable:                   "ErrRunNotApprovable",
-	ErrRunNotDiscardable:                  "ErrRunNotDiscardable",
-	ErrLastOwner:                          "ErrLastOwner",
-	ErrCredentialNameInvalid:              "ErrCredentialNameInvalid",
-	ErrDuplicateCredentialName:            "ErrDuplicateCredentialName",
-	ErrCredentialEncryptionUnavailable:    "ErrCredentialEncryptionUnavailable",
-	ErrTemplateInUse:                      "ErrTemplateInUse",
-	ErrTemplateRunLogLive:                 "ErrTemplateRunLogLive",
-	ErrTemplateRunLogLost:                 "ErrTemplateRunLogLost",
-	ErrForbidden:                          "ErrForbidden",
-	ErrUserNotProvisioned:                 "ErrUserNotProvisioned",
+	return names
 }

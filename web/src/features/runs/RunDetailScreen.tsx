@@ -1,28 +1,37 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Ban, Trash2 } from "lucide-react";
 import { useParams } from "react-router-dom";
 import {
   useApproveRunMutation,
   useDiscardRunMutation,
+  useEndRunMutation,
   useTemplateRunChangesQuery,
   useTemplateRunByNumberQuery,
   useTemplateRunLogsQuery,
   useTemplateRunQuery,
   useTemplateRunsQuery
 } from "../../api/queries";
-import { ApiRequestError } from "../../api/client";
 import { isTerminalRunStatus } from "../../api/polling";
-import { apiErrorMessage } from "../../api/problems";
+import { apiErrorMessage, classifyQueryError } from "../../api/problems";
+import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import { formatDateTime } from "../../shared/formatTimestamp";
 import { buttonClass } from "../../shared/buttonClass";
+import BusyIcon from "../../shared/BusyIcon";
 import ErrorLine from "../../shared/ErrorLine";
 import ErrorPanel from "../../shared/ErrorPanel";
+import InlineConfirm from "../../shared/InlineConfirm";
 import PlanDiff from "../../shared/PlanDiff";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
+import LoadError from "../../shared/LoadError";
+import { shortCommitSHA } from "../templates/templateWorkflow";
+import StatusLabel from "../../shared/StatusLabel";
+import Breadcrumb from "../../shared/Breadcrumb";
+import LoadingLine from "../../shared/LoadingLine";
+import { pluralCount } from "../../shared/plural";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import PanelTrail from "../stacks/PanelTrail";
 import { stackTemplatePath } from "../stacks/templateSelection";
 import RunChanges, { RunViewFrame } from "./RunChanges";
 import RunLogsPanel from "./RunLogsPanel";
@@ -30,10 +39,7 @@ import { defaultRunView } from "./planChanges";
 import type { RunView } from "./planChanges";
 import type { TemplateRun, TemplateRunLog } from "../../api/types";
 import SegmentedControl from "../../shared/SegmentedControl";
-import { runProgressTag } from "./runIndicator";
-import RunStatusLabel from "./RunStatusLabel";
-import WaitingRunActions from "./WaitingRunActions";
-import RequestIdNote from "../../shared/RequestIdNote";
+import { runIndicator, runProgressTag } from "./runIndicator";
 
 // /stacks/:stackId/templates/:stackTemplateId/runs/:runNumber — plan/apply
 // detail with per-phase logs, inside the template's panel under a trail back
@@ -59,7 +65,7 @@ export default function RunDetailScreen() {
   });
   const runId = listedId ?? byNumberQuery.data?.id ?? "";
   // A number with no run is this page's own answer, not the app's not-found page.
-  const missing = byNumberQuery.error instanceof ApiRequestError && byNumberQuery.error.status === 404;
+  const missing = classifyQueryError(byNumberQuery.error) === 404;
   const lookupError = missing ? null : byNumberQuery.error;
 
   const runQuery = useTemplateRunQuery(tenantID, runId, { poll: true });
@@ -82,10 +88,20 @@ export default function RunDetailScreen() {
 
   const approveRunMutation = useApproveRunMutation(tenantID);
   const discardRunMutation = useDiscardRunMutation(tenantID);
+  const endRunMutation = useEndRunMutation(tenantID);
 
-  // Only a plan waiting for approval can be acted on: a run planning or
-  // applying cannot be stopped.
+  // A plan waiting for approval is approved or discarded. A run planning or
+  // applying cannot be stopped, but one whose workflow is gone can be ended;
+  // the server tells the two apart, so the action is offered on both and
+  // refused for a run still working.
   const canApprove = Boolean(run && run.status === "waiting_approval");
+  const canEnd = Boolean(run && (run.status === "queued" || run.status === "running"));
+  // Ending a run and approving a destroy each ask first, in place under the
+  // header. A run offers at most one of them, so one opener ref serves both;
+  // the state names which, so a question asked of one status never opens on
+  // the next.
+  const [confirming, setConfirming] = useState<"end" | "destroy" | null>(null);
+  const openerRef = useRef<HTMLButtonElement>(null);
 
   async function runAction(action: () => Promise<void>) {
     setErrorMessage("");
@@ -107,6 +123,25 @@ export default function RunDetailScreen() {
     await runAction(async () => {
       await discardRunMutation.mutateAsync({ runID: runId, body: { reason: "discarded from run detail" } });
     });
+  }
+
+  async function handleEnd() {
+    await runAction(async () => {
+      await endRunMutation.mutateAsync({ runID: runId, body: { reason: "ended from run detail" } });
+    });
+  }
+
+  // A confirm closes either way: done, the run moves on and the action goes
+  // with it; refused, the server's reason shows under the header and focus
+  // returns to the button that asked. runAction never throws.
+  async function confirmThen(action: () => Promise<void>) {
+    await action();
+    closeConfirm();
+  }
+
+  function closeConfirm() {
+    setConfirming(null);
+    openerRef.current?.focus();
   }
 
   // The switch appears once the run has loaded; the logs show before that,
@@ -150,12 +185,12 @@ export default function RunDetailScreen() {
   }
 
   const trail = (
-    <PanelTrail name="Run" parent={{ label: "Runs", to: stackTemplatePath(stackId, stackTemplateId, "runs") }} current={`Run #${runNumber}`} />
+    <Breadcrumb label="Run" crumbs={[{ label: "Runs", to: stackTemplatePath(stackId, stackTemplateId, "runs") }]} current={`Run #${runNumber}`} />
   );
 
   if (missing) {
     return (
-      <section className="flex min-w-0 flex-col gap-5" data-testid="run-detail-missing">
+      <section className="flex min-w-0 flex-col gap-5">
         {trail}
         <p className="text-meta text-muted-foreground">This template has no run #{runNumber}.</p>
       </section>
@@ -167,57 +202,112 @@ export default function RunDetailScreen() {
       return <>{boundary}</>;
     }
     return (
-      <section className="flex min-w-0 flex-col gap-5" data-testid="run-detail-error">
-        {trail}
-        <ErrorLine live={false}>Something went wrong while loading the run.</ErrorLine>
-        <RequestIdNote error={lookupError ?? runQuery.error} />
-        <button
-          type="button"
-          className={cn(buttonClass("outline"), "self-start pointer-coarse:h-11")}
-          data-testid="run-detail-retry"
-          onClick={() => (lookupError ? byNumberQuery.refetch() : runQuery.refetch())}
-        >
-          <RefreshCw data-icon="inline-start" aria-hidden="true" />
-          Retry
-        </button>
-      </section>
+      <LoadError
+        as="section"
+        className="min-w-0 gap-5"
+        lead={trail}
+        error={lookupError ?? runQuery.error}
+        onRetry={() => void (lookupError ? byNumberQuery.refetch() : runQuery.refetch())}
+      >
+        Something went wrong while loading the run.
+      </LoadError>
     );
   }
 
   if (runQuery.status === "pending") {
     return (
-      <section className="flex min-w-0 flex-col gap-5" data-testid="run-detail-loading">
+      <section className="flex min-w-0 flex-col gap-5">
         {trail}
-        <p className="flex items-center gap-2 text-meta text-muted-foreground">
-          <Loader2 aria-hidden="true" className="size-4 animate-spin" /> Loading run…
-        </p>
+        <LoadingLine>Loading run…</LoadingLine>
       </section>
     );
   }
 
   return (
-    <section className="flex min-w-0 flex-col gap-5" data-testid="run-detail-screen">
+    <section className="flex min-w-0 flex-col gap-5">
       {trail}
       {run && (
         <>
           <header className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex min-w-0 flex-wrap items-center gap-3">
               <h3 className="font-heading text-title">Run #{run.run_number}</h3>
-              <RunStatusLabel run={run} data-testid="run-detail-status" />
+              <StatusLabel indicator={runIndicator(run)} />
             </div>
             {canApprove && (
+              // Discard throws the plan away; Approve applies exactly that
+              // saved plan. On a destroy, approving destroys what the
+              // template manages, so its button asks first, and names the
+              // action alone: the count is the question's, where it reads as
+              // a number of resources (issue 569).
               <div className="flex flex-wrap gap-2">
-                <WaitingRunActions
-                  run={run}
-                  stackId={stackId}
-                  approveBusy={approveRunMutation.isPending}
-                  discardBusy={discardRunMutation.isPending}
-                  onApprove={handleApprove}
-                  onDiscard={handleDiscard}
-                />
+                <RequireCapability capability="can_operate" stackId={stackId}>
+                  <button type="button" className={buttonClass("outline")} disabled={discardRunMutation.isPending} onClick={() => void handleDiscard()}>
+                    <BusyIcon busy={discardRunMutation.isPending} />
+                    Discard
+                  </button>
+                </RequireCapability>
+                <RequireCapability capability="can_approve" stackId={stackId}>
+                  {run.operation === "destroy" ? (
+                    <Button
+                      ref={openerRef}
+                      variant="destructive"
+                      title={destroyTitle(run)}
+                      aria-expanded={confirming === "destroy"}
+                      disabled={approveRunMutation.isPending}
+                      onClick={() => setConfirming("destroy")}
+                    >
+                      <Trash2 data-icon="inline-start" aria-hidden="true" />
+                      Destroy
+                    </Button>
+                  ) : (
+                    <button type="button" className={buttonClass("primary")} disabled={approveRunMutation.isPending} onClick={() => void handleApprove()}>
+                      <BusyIcon busy={approveRunMutation.isPending} />
+                      Approve
+                    </button>
+                  )}
+                </RequireCapability>
               </div>
             )}
+            {canEnd && (
+              <RequireCapability capability="can_operate" stackId={stackId}>
+                <button
+                  ref={openerRef}
+                  type="button"
+                  className={cn(buttonClass("outline"), "text-destructive hover:text-destructive pointer-coarse:h-11")}
+                  aria-expanded={confirming === "end"}
+                  onClick={() => setConfirming("end")}
+                >
+                  End run
+                </button>
+              </RequireCapability>
+            )}
           </header>
+          {canApprove && confirming === "destroy" && (
+            <InlineConfirm
+              question={`${destroyTitle(run)}?`}
+              confirmLabel="Confirm destroy"
+              confirmIcon={Trash2}
+              busy={approveRunMutation.isPending}
+              onConfirm={() => void confirmThen(handleApprove)}
+              onCancel={closeConfirm}
+            >
+              Approving this plan destroys these resources. This action cannot be undone.
+            </InlineConfirm>
+          )}
+          {canEnd && confirming === "end" && (
+            <InlineConfirm
+              question={`End run #${run.run_number}?`}
+              confirmLabel="End run"
+              confirmIcon={Ban}
+              busy={endRunMutation.isPending}
+              onConfirm={() => void confirmThen(handleEnd)}
+              onCancel={closeConfirm}
+            >
+              {run.operation === "plan"
+                ? "Only for a run whose workflow is gone; a run still working is refused."
+                : "Only for a run whose workflow is gone. If its apply had started, the infrastructure may have changed: plan again before relying on this stack."}
+            </InlineConfirm>
+          )}
           {errorMessage && <ErrorLine>{errorMessage}</ErrorLine>}
           <dl className="grid min-w-0 gap-x-6 gap-y-4 rounded-lg border px-5 py-4 sm:grid-cols-3">
             <Fact term="Started">
@@ -241,7 +331,7 @@ export default function RunDetailScreen() {
             )}
             <Fact term="Started by">{run.trigger_actor_display_name}</Fact>
             <Fact term="Source" mono>
-              {run.source_ref} @ {run.resolved_commit_sha.slice(0, 7)}
+              {run.source_ref} @ {shortCommitSHA(run.resolved_commit_sha)}
             </Fact>
           </dl>
           {run.command_error.trim() ? (
@@ -254,6 +344,10 @@ export default function RunDetailScreen() {
       {runView}
     </section>
   );
+}
+
+function destroyTitle(run: TemplateRun): string {
+  return `Destroy ${pluralCount(run.plan_summary?.destroy ?? 0, "resource", "resources")}`;
 }
 
 // A run that failed in a command leads with what the command printed, under
@@ -269,7 +363,6 @@ function CommandErrorPanel({ run, logs }: { run: TemplateRun; logs: TemplateRunL
       details={run.error_summary}
       detailsCollapsed
       live={false}
-      testId="run-detail-command-error"
     />
   );
 }

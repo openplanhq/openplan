@@ -1,108 +1,115 @@
-package app
+package app_test
 
 import (
-	"encoding/base64"
-	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/domain"
 )
 
-func TestCursorRoundTrip(t *testing.T) {
-	t.Parallel()
+// Lists page by an opaque cursor that names the list it belongs to. A page
+// never ends with a cursor that leads nowhere, and a cursor from one list is
+// refused by another.
 
-	key := StackPageCursor{CreatedAt: time.Date(2026, 10, 17, 9, 0, 0, 123456000, time.UTC), ID: "stack_1"}
-	got, err := DecodeCursor[StackPageCursor]("stacks", EncodeCursor("stacks", key))
-
-	require.NoError(t, err)
-	require.NotNil(t, got)
-	assert.True(t, key.CreatedAt.Equal(got.CreatedAt))
-	assert.Equal(t, key.ID, got.ID)
+func templatesCreatedAt(minutes ...int) []domain.Template {
+	templates := make([]domain.Template, 0, len(minutes))
+	for _, minute := range minutes {
+		templates = append(templates, domain.Template{
+			ID:        domain.TemplateID(fmt.Sprintf("tpl-%d", minute)),
+			CreatedAt: apptest.Now.Add(-time.Duration(minute) * time.Minute),
+		})
+	}
+	return templates
 }
 
-func TestDecodeCursorEmptyIsFirstPage(t *testing.T) {
-	t.Parallel()
-
-	got, err := DecodeCursor[StackPageCursor]("stacks", "")
-	require.NoError(t, err)
-	assert.Nil(t, got)
+func templateCursor(template domain.Template) app.TemplateCursor {
+	return app.TemplateCursor{CreatedAt: template.CreatedAt, ID: template.ID}
 }
 
-func TestDecodeCursorRejects(t *testing.T) {
-	t.Parallel()
+func TestPageFrom_ExtraRowOnlyProvesANextPage(t *testing.T) {
+	// Fetched with limit+1: three rows for a page of two.
+	rows := templatesCreatedAt(1, 2, 3)
 
-	valid := StackPageCursor{CreatedAt: time.Now().UTC(), ID: "stack_1"}
-	raw := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
-	for name, cursor := range map[string]string{
-		"not base64url":  "%%%",
-		"not json":       raw("not json"),
-		"another list":   EncodeCursor("runs", valid),
-		"wrong key type": raw(`{"l":"stacks","k":{"run_number":3}}`),
-		"zero key":       raw(`{"l":"stacks","k":{"created_at":"0001-01-01T00:00:00Z","id":""}}`),
-		"trailing data":  raw(`{"l":"stacks","k":{"created_at":"2026-10-17T09:00:00Z","id":"s"}} {}`),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	page := app.PageFrom(rows, 2, "templates", templateCursor)
 
-			_, err := DecodeCursor[StackPageCursor]("stacks", cursor)
-			require.ErrorIs(t, err, ErrInvalidQuery)
-			fieldErrs := FieldErrors(err)
-			require.Len(t, fieldErrs, 1)
-			assert.Equal(t, "cursor", fieldErrs[0].Parameter)
-			assert.Equal(t, IssueInvalidFormat, fieldErrs[0].Issue)
+	assert.Equal(t, rows[:2], page.Items)
+	next, err := app.DecodeCursor[app.TemplateCursor]("templates", page.NextCursor)
+	require.NoError(t, err)
+	assert.Equal(t, templateCursor(rows[1]), *next, "the next page resumes after the last row this page kept")
+}
+
+func TestPageFrom_FullLastPageHasNoNextCursor(t *testing.T) {
+	rows := templatesCreatedAt(1, 2)
+
+	page := app.PageFrom(rows, 2, "templates", templateCursor)
+
+	assert.Equal(t, rows, page.Items)
+	assert.Empty(t, page.NextCursor)
+}
+
+func TestPageFrom_NoRowsIsAnEmptyListNotNil(t *testing.T) {
+	// Encodes as [] rather than null for clients.
+	page := app.PageFrom[domain.Template](nil, 2, "templates", templateCursor)
+
+	assert.NotNil(t, page.Items)
+	assert.Empty(t, page.Items)
+}
+
+func TestDecodeCursor_EmptyCursorIsTheFirstPage(t *testing.T) {
+	after, err := app.DecodeCursor[app.TemplateCursor]("templates", "")
+
+	require.NoError(t, err)
+	assert.Nil(t, after)
+}
+
+func TestDecodeCursor_CursorOfAnotherListIsRefused(t *testing.T) {
+	stacksCursor := app.EncodeCursor("stacks", app.TemplateCursor{CreatedAt: apptest.Now, ID: "tpl-1"})
+
+	_, err := app.DecodeCursor[app.TemplateCursor]("templates", stacksCursor)
+
+	require.ErrorIs(t, err, app.ErrInvalidQuery)
+	problems := app.FieldErrors(err)
+	require.Len(t, problems, 1)
+	assert.Equal(t, "cursor", problems[0].Parameter)
+}
+
+func TestDecodeCursor_TokenThatIsNotACursorIsRefused(t *testing.T) {
+	_, err := app.DecodeCursor[app.TemplateCursor]("templates", "not-a-cursor!")
+
+	require.ErrorIs(t, err, app.ErrInvalidQuery)
+}
+
+func TestDecodeCursor_CursorNamingNoRowIsRefused(t *testing.T) {
+	// It decodes, but a zero time and empty id is no position in any list.
+	empty := app.EncodeCursor("templates", app.TemplateCursor{})
+
+	_, err := app.DecodeCursor[app.TemplateCursor]("templates", empty)
+
+	require.ErrorIs(t, err, app.ErrInvalidQuery)
+}
+
+func TestPageRequestValidate_LimitOutsideOneToMaxIsRefused(t *testing.T) {
+	for _, limit := range []int{0, app.MaxPageLimit + 1} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			err := app.PageRequest{Limit: limit}.Validate()
+
+			require.ErrorIs(t, err, app.ErrInvalidCommand)
 		})
 	}
 }
 
-func TestValidatePageRequest(t *testing.T) {
-	t.Parallel()
+func TestPageRequestValidate_LimitAtEitherBoundIsAccepted(t *testing.T) {
+	for _, limit := range []int{1, app.MaxPageLimit} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			err := app.PageRequest{Limit: limit}.Validate()
 
-	for _, limit := range []int{1, DefaultPageLimit, MaxPageLimit} {
-		assert.NoError(t, validatePageRequest(PageRequest{Limit: limit}), "limit %d", limit)
+			require.NoError(t, err)
+		})
 	}
-	for _, limit := range []int{-1, 0, MaxPageLimit + 1} {
-		err := validatePageRequest(PageRequest{Limit: limit})
-		require.ErrorIs(t, err, ErrInvalidCommand, "limit %d", limit)
-		fieldErrs := FieldErrors(err)
-		require.Len(t, fieldErrs, 1)
-		assert.Equal(t, "limit", fieldErrs[0].Parameter)
-		assert.Equal(t, IssueOutOfRange, fieldErrs[0].Issue)
-	}
-}
-
-func TestPageFrom(t *testing.T) {
-	t.Parallel()
-
-	stack := func(id string) domain.Stack {
-		return domain.Stack{ID: domain.StackID(id), CreatedAt: time.Date(2026, 10, 17, 9, 0, 0, 0, time.UTC)}
-	}
-	key := func(s domain.Stack) cursorKey { return StackPageCursor{CreatedAt: s.CreatedAt, ID: s.ID} }
-
-	// limit+1 rows: the extra row only proves there is a next page.
-	page := pageFrom([]domain.Stack{stack("c"), stack("b"), stack("a")}, 2, "stacks", key)
-	assert.Equal(t, []domain.Stack{stack("c"), stack("b")}, page.Items)
-	next, err := DecodeCursor[StackPageCursor]("stacks", page.NextCursor)
-	require.NoError(t, err)
-	assert.Equal(t, domain.StackID("b"), next.ID)
-
-	// Exactly limit rows is the last page: no cursor leading to nothing.
-	page = pageFrom([]domain.Stack{stack("b"), stack("a")}, 2, "stacks", key)
-	assert.Len(t, page.Items, 2)
-	assert.Empty(t, page.NextCursor)
-
-	// No rows is an empty list, never nil.
-	page = pageFrom[domain.Stack](nil, 2, "stacks", key)
-	assert.NotNil(t, page.Items)
-	assert.Empty(t, page.NextCursor)
-}
-
-func TestInvalidQueryIsASentinel(t *testing.T) {
-	t.Parallel()
-
-	assert.True(t, errors.Is(ErrInvalidQuery, ErrInvalidQuery))
-	assert.Contains(t, Sentinels(), ErrInvalidQuery)
 }

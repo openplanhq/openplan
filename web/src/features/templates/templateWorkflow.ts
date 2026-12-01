@@ -1,4 +1,5 @@
 import type { Template, TemplateRevision } from "../../api/types";
+import { rootPathOf } from "./templateLinks";
 
 /**
  * The templates Add template offers: those a sync has produced a revision
@@ -24,8 +25,8 @@ export function templatesByName(templates: Template[]): Template[] {
  * The revisions of a template that can actually be installed.
  *
  * Order is the order received, which is the API's `created_at desc, id desc` —
- * most recently registered first. Callers rely on that (the install picker
- * offers them in this order and defaults to the first), so this filters and
+ * most recently registered first. Callers rely on that (the revision pickers
+ * offer them in this order), so this filters and
  * never sorts: sorting on `created_at` alone would drop the id tiebreaker and
  * let revisions registered in the same tick shuffle between renders.
  */
@@ -34,16 +35,45 @@ export function activeRevisions(templateRevisions: TemplateRevision[]): Template
 }
 
 /**
- * The revision an install should default to: the most recently registered
- * *active* one, or null when the template has none.
- *
- * Deliberately not simply the latest revision. A template whose newest revision
- * failed validation must stay installable at the last one that passed — which
- * is what the old per-revision picker achieved by accident, by disabling the
- * inactive rows and leaving the older active ones selectable.
+ * The template's latest revision, whatever its state: the one the server
+ * names, or before it names one, the newest on the template's own ref. Never
+ * simply the newest revision, which can be another branch's (#747). Null when
+ * only other branches have revisions. It names and describes the template.
  */
-export function latestActiveRevision(templateRevisions: TemplateRevision[]): TemplateRevision | null {
-  return activeRevisions(templateRevisions)[0] ?? null;
+export function templateLatest(
+  template: Pick<Template, "latest_template_revision_id" | "source_ref">,
+  templateRevisions: TemplateRevision[]
+): TemplateRevision | null {
+  return (
+    templateRevisions.find((revision) => revision.id === template.latest_template_revision_id) ??
+    templateRevisions.find((revision) => revision.source_ref === template.source_ref) ??
+    null
+  );
+}
+
+/**
+ * The revision an install or a revision change should default to, and the one
+ * marked latest: the template's latest when it passed validation, otherwise
+ * the newest active revision on the template's own ref, otherwise none.
+ *
+ * Not simply the newest active revision: a template holds commits from every
+ * branch synced into it (#747), and a feature branch's newer commit must never
+ * be the default. The template's latest comes first, not a filter on ref,
+ * because the server makes a commit latest by the ref its sync ran on, and a
+ * commit first synced from a feature branch keeps that branch's name. Its
+ * fallback keeps a template whose newest commit failed validation installable
+ * at the last one that passed.
+ */
+export function defaultRevision(
+  template: Pick<Template, "latest_template_revision_id" | "source_ref">,
+  templateRevisions: TemplateRevision[]
+): TemplateRevision | null {
+  const active = activeRevisions(templateRevisions);
+  return (
+    active.find((revision) => revision.id === template.latest_template_revision_id) ??
+    active.find((revision) => revision.source_ref === template.source_ref) ??
+    null
+  );
 }
 
 /**
@@ -85,7 +115,7 @@ export function searchTemplates(templates: Template[], query: string): TemplateS
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const scored: Array<{ match: TemplateSearchMatch; score: number }> = [];
 
-  for (const template of templates) {
+  for (const template of templatesByName(templates)) {
     const match: TemplateSearchMatch = {
       template,
       name: templateDisplayName(template),
@@ -123,7 +153,7 @@ export function searchTemplates(templates: Template[], query: string): TemplateS
   }
 
   if (words.length === 0) {
-    return scored.map(({ match }) => match).sort((a, b) => a.name.localeCompare(b.name));
+    return scored.map(({ match }) => match);
   }
   // Ties go to the shorter name: "redis" before "redis-operator".
   return scored
@@ -176,15 +206,7 @@ function scoreWord(word: string, text: string, fuzzy: boolean): { score: number;
  * the repository. A root path of "." names nothing and is skipped.
  */
 export function templateDisplayName(named: Pick<Template, "name" | "root_path" | "repo_name">): string {
-  const name = named.name.trim();
-  if (name !== "") {
-    return name;
-  }
-  const rootPath = named.root_path.trim();
-  if (rootPath !== "" && rootPath !== ".") {
-    return rootPath;
-  }
-  return named.repo_name;
+  return named.name.trim() || rootPathOf(named.root_path) || named.repo_name;
 }
 
 /**
@@ -192,11 +214,8 @@ export function templateDisplayName(named: Pick<Template, "name" | "root_path" |
  * repository root, or a path already serving as the template's name.
  */
 export function templateRootPathLabel(rootPath: string, name: string): string {
-  const trimmed = rootPath.trim();
-  if (trimmed === "" || trimmed === "." || trimmed === name) {
-    return "";
-  }
-  return trimmed;
+  const path = rootPathOf(rootPath);
+  return path === null || path === name ? "" : path;
 }
 
 /**
@@ -204,12 +223,7 @@ export function templateRootPathLabel(rootPath: string, name: string): string {
  * or the repository for a template that sits at the repository's root.
  */
 export function revisionSourceLabel(revision: Pick<TemplateRevision, "root_path" | "repo_owner" | "repo_name">): string {
-  const rootPath = revision.root_path.trim();
-  return rootPath === "" || rootPath === "." ? `${revision.repo_owner}/${revision.repo_name}` : rootPath;
-}
-
-export function revisionCountLabel(count: number): string {
-  return count === 1 ? "1 revision" : `${count} revisions`;
+  return rootPathOf(revision.root_path) ?? `${revision.repo_owner}/${revision.repo_name}`;
 }
 
 export function shortCommitSHA(commitSHA: string): string {

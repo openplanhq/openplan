@@ -1,123 +1,200 @@
-package queue
+package queue_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/queue"
 )
 
-type stubHandler struct {
-	kind Kind
-	mode Mode
-	key  string
-	err  error
-}
+// errBadPayload is what keyFromPayload reports for a payload it cannot read,
+// so a test can check the registry passes the derivation's own error on.
+var errBadPayload = errors.New("payload has no name")
 
-func (h stubHandler) Spec() Spec {
-	return Spec{
-		Kind: h.kind,
-		Mode: h.mode,
-		Key: func(json.RawMessage) (string, error) {
-			if h.err != nil {
-				return "", h.err
-			}
-			return h.key, nil
-		},
+// keyFromPayload derives a key the way real kinds do: from a field of the
+// payload, so the same resource always lands on the same key.
+func keyFromPayload(payload json.RawMessage) (string, error) {
+	var fields struct {
+		Name string `json:"name"`
 	}
+	if err := json.Unmarshal(payload, &fields); err != nil || fields.Name == "" {
+		return "", errBadPayload
+	}
+	return "stack/" + fields.Name, nil
 }
 
-func (h stubHandler) Deliver(context.Context, Item) ([]Request, error) { return nil, nil }
+func emptyKey(json.RawMessage) (string, error) { return "", nil }
 
-func TestNewRegistryRejectsDuplicateKinds(t *testing.T) {
-	t.Parallel()
+func TestNewSpecRegistryRejectsASpecWithAnEmptyKind(t *testing.T) {
+	_, err := queue.NewSpecRegistry(queue.Spec{Kind: "", Key: keyFromPayload})
 
-	_, err := NewRegistry(
-		stubHandler{kind: "a", key: "k"},
-		stubHandler{kind: "a", key: "k"},
+	require.Error(t, err)
+}
+
+func TestNewSpecRegistryRejectsASpecWithoutAKeyDerivation(t *testing.T) {
+	// Without Key, every enqueue of the kind would fail; the registry makes
+	// that a startup failure instead.
+	_, err := queue.NewSpecRegistry(queue.Spec{Kind: "stack.apply"})
+
+	require.Error(t, err)
+}
+
+func TestNewSpecRegistryRejectsTwoSpecsForOneKind(t *testing.T) {
+	// Two specs for one kind would leave which key derivation and mode apply
+	// up to registration order.
+	_, err := queue.NewSpecRegistry(
+		queue.Spec{Kind: "stack.apply", Mode: queue.ModeJob, Key: keyFromPayload},
+		queue.Spec{Kind: "stack.apply", Mode: queue.ModeReconcile, Key: keyFromPayload},
 	)
-	if err == nil {
-		t.Fatal("NewRegistry accepted a duplicate kind")
-	}
+
+	require.Error(t, err)
 }
 
-func TestNewSpecRegistryRejectsDuplicateKinds(t *testing.T) {
-	t.Parallel()
+func TestSpecReturnsTheSpecRegisteredForAKind(t *testing.T) {
+	registry, err := queue.NewSpecRegistry(queue.Spec{Kind: "stack.apply", Mode: queue.ModeReconcile, Key: keyFromPayload})
+	require.NoError(t, err)
 
-	key := func(json.RawMessage) (string, error) { return "k", nil }
-	_, err := NewSpecRegistry(
-		Spec{Kind: "a", Key: key},
-		Spec{Kind: "a", Key: key},
-	)
-	if err == nil {
-		t.Fatal("NewSpecRegistry accepted a duplicate kind")
-	}
+	spec, ok := registry.Spec("stack.apply")
+
+	require.True(t, ok)
+	assert.Equal(t, queue.ModeReconcile, spec.Mode)
 }
 
-func TestNewSpecRegistryRejectsMissingKeyDerivation(t *testing.T) {
-	t.Parallel()
+func TestSpecReportsAnUnregisteredKindAsMissing(t *testing.T) {
+	registry, err := queue.NewSpecRegistry(queue.Spec{Kind: "stack.apply", Key: keyFromPayload})
+	require.NoError(t, err)
 
-	if _, err := NewSpecRegistry(Spec{Kind: "a"}); err == nil {
-		t.Fatal("NewSpecRegistry accepted a spec with no key derivation")
-	}
+	_, ok := registry.Spec("stack.destroy")
+
+	assert.False(t, ok)
 }
 
-func TestNewRegistryRejectsEmptyKind(t *testing.T) {
-	t.Parallel()
-
-	if _, err := NewRegistry(stubHandler{kind: "", key: "k"}); err == nil {
-		t.Fatal("NewRegistry accepted an empty kind")
+func TestResolveFillsTheKeyAndModeFromTheKindsSpec(t *testing.T) {
+	registry, err := queue.NewSpecRegistry(queue.Spec{Kind: "stack.apply", Mode: queue.ModeReconcile, Key: keyFromPayload})
+	require.NoError(t, err)
+	request := queue.Request{
+		Kind:         "stack.apply",
+		Payload:      json.RawMessage(`{"name":"network"}`),
+		ActorSubject: "user:alice",
+		TenantID:     "tenant-1",
 	}
+
+	resolved, err := registry.Resolve(request)
+
+	require.NoError(t, err)
+	assert.Equal(t, queue.Resolved{
+		Kind:         "stack.apply",
+		Key:          "stack/network",
+		Mode:         queue.ModeReconcile,
+		Payload:      json.RawMessage(`{"name":"network"}`),
+		ActorSubject: "user:alice",
+		TenantID:     "tenant-1",
+	}, resolved)
 }
 
-func TestResolveDerivesKeyAndMode(t *testing.T) {
-	t.Parallel()
+func TestResolveRejectsAnUnregisteredKindWithErrUnknownKind(t *testing.T) {
+	registry, err := queue.NewSpecRegistry(queue.Spec{Kind: "stack.apply", Key: keyFromPayload})
+	require.NoError(t, err)
 
-	registry, err := NewRegistry(stubHandler{kind: "grant", mode: ModeReconcile, key: "stack:a/user:x"})
-	if err != nil {
-		t.Fatalf("NewRegistry returned error: %v", err)
-	}
+	_, err = registry.Resolve(queue.Request{Kind: "stack.destroy", Payload: json.RawMessage(`{"name":"network"}`)})
 
-	resolved, err := registry.Resolve(Request{
-		Kind:         "grant",
-		Payload:      json.RawMessage(`{"role":"owner"}`),
-		ActorSubject: "user:x",
-		TenantID:     "tenant_1",
-	})
-	if err != nil {
-		t.Fatalf("Resolve returned error: %v", err)
-	}
-	if resolved.Key != "stack:a/user:x" {
-		t.Fatalf("Key = %q, want stack:a/user:x", resolved.Key)
-	}
-	if resolved.Mode != ModeReconcile {
-		t.Fatalf("Mode = %v, want ModeReconcile", resolved.Mode)
-	}
-	if resolved.TenantID != "tenant_1" {
-		t.Fatalf("TenantID = %q, want tenant_1", resolved.TenantID)
-	}
+	assert.ErrorIs(t, err, queue.ErrUnknownKind)
 }
 
-func TestResolveUnknownKind(t *testing.T) {
-	t.Parallel()
+func TestResolvePassesOnTheKeyDerivationsError(t *testing.T) {
+	registry, err := queue.NewSpecRegistry(queue.Spec{Kind: "stack.apply", Key: keyFromPayload})
+	require.NoError(t, err)
 
-	registry, err := NewRegistry(stubHandler{kind: "grant", key: "k"})
-	if err != nil {
-		t.Fatalf("NewRegistry returned error: %v", err)
-	}
-	if _, err := registry.Resolve(Request{Kind: "nope"}); !errors.Is(err, ErrUnknownKind) {
-		t.Fatalf("Resolve error = %v, want ErrUnknownKind", err)
-	}
+	_, err = registry.Resolve(queue.Request{Kind: "stack.apply", Payload: json.RawMessage(`{}`)})
+
+	assert.ErrorIs(t, err, errBadPayload)
 }
 
-func TestResolveRejectsEmptyKey(t *testing.T) {
-	t.Parallel()
+func TestResolveRejectsAnEmptyDerivedKey(t *testing.T) {
+	// An empty key would put every intent of the kind on one row, so a Job
+	// kind would silently swallow all but the first.
+	registry, err := queue.NewSpecRegistry(queue.Spec{Kind: "stack.apply", Key: emptyKey})
+	require.NoError(t, err)
 
-	registry, err := NewRegistry(stubHandler{kind: "grant", key: ""})
-	if err != nil {
-		t.Fatalf("NewRegistry returned error: %v", err)
-	}
-	if _, err := registry.Resolve(Request{Kind: "grant"}); err == nil {
-		t.Fatal("Resolve accepted an empty derived key")
-	}
+	_, err = registry.Resolve(queue.Request{Kind: "stack.apply", Payload: json.RawMessage(`{"name":"network"}`)})
+
+	require.Error(t, err)
+}
+
+func TestNewRegistryRejectsTwoHandlersForOneKind(t *testing.T) {
+	_, err := queue.NewRegistry(handlerFor("stack.apply", succeed), handlerFor("stack.apply", succeed))
+
+	require.Error(t, err)
+}
+
+func TestNewRegistryRejectsAHandlerWhoseSpecIsInvalid(t *testing.T) {
+	// The handler registry is built on the spec registry, so a spec it would
+	// reject must fail here too rather than at enqueue time.
+	_, err := queue.NewRegistry(handler{kind: "stack.apply", deliver: succeed, key: nil})
+
+	require.Error(t, err)
+}
+
+func TestRegistryHandlerReturnsTheHandlerRegisteredForAKind(t *testing.T) {
+	registry, err := queue.NewRegistry(handlerFor("stack.apply", succeed), handlerFor("stack.destroy", succeed))
+	require.NoError(t, err)
+
+	found, ok := registry.Handler("stack.apply")
+
+	require.True(t, ok)
+	assert.Equal(t, queue.Kind("stack.apply"), found.Spec().Kind)
+}
+
+func TestRegistryHandlerReportsAnUnregisteredKindAsMissing(t *testing.T) {
+	registry, err := queue.NewRegistry(handlerFor("stack.apply", succeed))
+	require.NoError(t, err)
+
+	_, ok := registry.Handler("stack.destroy")
+
+	assert.False(t, ok)
+}
+
+func TestRegistryKindsListsEveryRegisteredKind(t *testing.T) {
+	registry, err := queue.NewRegistry(handlerFor("stack.apply", succeed), handlerFor("stack.destroy", succeed))
+	require.NoError(t, err)
+
+	kinds := registry.Kinds()
+
+	assert.ElementsMatch(t, []queue.Kind{"stack.apply", "stack.destroy"}, kinds)
+}
+
+func TestRegistrySpecsResolvesWithTheHandlersKeyDerivation(t *testing.T) {
+	// A producer enqueues through Specs(); it must derive the same key the
+	// handler declared, or the delivering side and the enqueuing side would
+	// disagree about which row a resource lives on.
+	registry, err := queue.NewRegistry(handlerFor("stack.apply", succeed))
+	require.NoError(t, err)
+
+	resolved, err := registry.Specs().Resolve(queue.Request{Kind: "stack.apply", Payload: json.RawMessage(`{"name":"network"}`)})
+
+	require.NoError(t, err)
+	assert.Equal(t, "stack/network", resolved.Key)
+}
+
+func TestCursorIsValidWithATimeAndAPositiveID(t *testing.T) {
+	cursor := queue.Cursor{CreatedAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), ID: 7}
+
+	assert.True(t, cursor.Valid())
+}
+
+func TestCursorWithoutATimeIsInvalid(t *testing.T) {
+	cursor := queue.Cursor{ID: 7}
+
+	assert.False(t, cursor.Valid())
+}
+
+func TestCursorWithoutAPositiveIDIsInvalid(t *testing.T) {
+	cursor := queue.Cursor{CreatedAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), ID: 0}
+
+	assert.False(t, cursor.Valid())
 }

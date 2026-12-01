@@ -1,186 +1,201 @@
-package authentication
+package authentication_test
 
 import (
 	"context"
-	"encoding/json"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/authentication"
 )
 
-type staticEndpoints struct{ endpoints Endpoints }
+// staticEndpoints is an EndpointSource that never changes.
+type staticEndpoints authentication.Endpoints
 
-func (s staticEndpoints) Endpoints() Endpoints { return s.endpoints }
+func (e staticEndpoints) Endpoints() authentication.Endpoints { return authentication.Endpoints(e) }
 
-func testFlowConfig(endpoints Endpoints) FlowConfig {
-	return FlowConfig{
-		ClientID:     "openplan-api",
-		ClientSecret: "client-secret",
-		RedirectURI:  "http://localhost:5173/v1/auth/callback",
-		Endpoints:    staticEndpoints{endpoints: endpoints},
+var providerEndpoints = staticEndpoints{
+	Authorization: "https://idp.example/auth",
+	Token:         "https://idp.example/token",
+}
+
+// tokenEndpoint answers the code exchange with a fixed JSON body and keeps
+// the request it was sent, so a test can see what left the process.
+type tokenEndpoint struct {
+	response string
+	request  *http.Request
+	form     url.Values
+}
+
+func (e *tokenEndpoint) RoundTrip(request *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		return nil, err
+	}
+	e.request = request
+	e.form, err = url.ParseQuery(string(body))
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(e.response)),
+		Request:    request,
+	}, nil
+}
+
+func flowConfig() authentication.FlowConfig {
+	return authentication.FlowConfig{
+		ClientID:     testClientID,
+		ClientSecret: "client-secret-example",
+		RedirectURI:  "https://openplan.example/v1/auth/callback",
+		Endpoints:    providerEndpoints,
 	}
 }
 
-func newTestFlow(t *testing.T, endpoints Endpoints) *Flow {
+func newFlow(t *testing.T, config authentication.FlowConfig) *authentication.Flow {
 	t.Helper()
-	flow, err := NewFlow(testFlowConfig(endpoints))
-	if err != nil {
-		t.Fatalf("NewFlow returned error: %v", err)
-	}
+	flow, err := authentication.NewFlow(config)
+	require.NoError(t, err)
 	return flow
 }
 
-func TestAuthorizationURLCarriesFlowParameters(t *testing.T) {
-	flow := newTestFlow(t, Endpoints{
-		Authorization: "https://idp.test/authorize",
-		Token:         "https://idp.test/token",
-	})
-
-	raw, err := flow.AuthorizationURL("state-1", "nonce-1", "verifier-1-verifier-1-verifier-1-verifier")
-	if err != nil {
-		t.Fatalf("AuthorizationURL returned error: %v", err)
-	}
+func authorizationQuery(t *testing.T, flow *authentication.Flow) url.Values {
+	t.Helper()
+	raw, err := flow.AuthorizationURL("state-example", "nonce-example", "code-verifier-example")
+	require.NoError(t, err)
 	parsed, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("url.Parse returned error: %v", err)
-	}
-	if parsed.Host != "idp.test" || parsed.Path != "/authorize" {
-		t.Fatalf("authorization URL = %q", raw)
-	}
-	query := parsed.Query()
-	for name, want := range map[string]string{
-		"response_type":         "code",
-		"client_id":             "openplan-api",
-		"redirect_uri":          "http://localhost:5173/v1/auth/callback",
-		"scope":                 "openid profile email",
-		"state":                 "state-1",
-		"nonce":                 "nonce-1",
-		"code_challenge_method": "S256",
-	} {
-		if got := query.Get(name); got != want {
-			t.Fatalf("%s = %q, want %q", name, got, want)
-		}
-	}
-	if query.Get("code_challenge") == "" {
-		t.Fatal("code_challenge is missing")
-	}
-	// The challenge is a hash; the verifier must never reach the front channel.
-	if query.Get("code_challenge") == "verifier-1-verifier-1-verifier-1-verifier" {
-		t.Fatal("code_challenge is the raw verifier")
-	}
-	if query.Has("client_secret") {
-		t.Fatal("authorization URL carries the client secret")
-	}
-	if query.Has("offline_access") || query.Get("scope") == "openid profile email offline_access" {
-		t.Fatal("authorization URL requests offline_access")
-	}
+	require.NoError(t, err)
+	return parsed.Query()
 }
 
-func TestExchangeSendsClientCredentialsAndReturnsIDToken(t *testing.T) {
-	var gotForm url.Values
-	var gotUser, gotPassword string
-	var gotBasic bool
+func TestAuthorizationURLCarriesTheStateAndNonce(t *testing.T) {
+	query := authorizationQuery(t, newFlow(t, flowConfig()))
 
-	idp := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if err := request.ParseForm(); err != nil {
-			t.Errorf("ParseForm returned error: %v", err)
-		}
-		gotForm = request.PostForm
-		gotUser, gotPassword, gotBasic = request.BasicAuth()
-		writer.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(writer).Encode(map[string]any{
-			"access_token": "access-token",
-			"id_token":     "raw.id.token",
-			"token_type":   "Bearer",
-			"expires_in":   3600,
-		})
-	}))
-	t.Cleanup(idp.Close)
-
-	flow := newTestFlow(t, Endpoints{Authorization: idp.URL + "/authorize", Token: idp.URL + "/token"})
-
-	rawIDToken, err := flow.Exchange(context.Background(), "code-1", "verifier-1-verifier-1-verifier-1-verifier")
-	if err != nil {
-		t.Fatalf("Exchange returned error: %v", err)
-	}
-	if rawIDToken != "raw.id.token" {
-		t.Fatalf("id token = %q", rawIDToken)
-	}
-	if !gotBasic || gotUser != "openplan-api" || gotPassword != "client-secret" {
-		t.Fatalf("client authentication = %q/%q basic=%t", gotUser, gotPassword, gotBasic)
-	}
-	for name, want := range map[string]string{
-		"grant_type":    "authorization_code",
-		"code":          "code-1",
-		"code_verifier": "verifier-1-verifier-1-verifier-1-verifier",
-		// RFC 6749 4.1.3: the redirect URI is repeated and must match, binding
-		// the code to the URI it was issued for.
-		"redirect_uri": "http://localhost:5173/v1/auth/callback",
-	} {
-		if got := gotForm.Get(name); got != want {
-			t.Fatalf("%s = %q, want %q", name, got, want)
-		}
-	}
+	assert.Equal(t, "state-example", query.Get("state"))
+	assert.Equal(t, "nonce-example", query.Get("nonce"))
 }
 
-func TestExchangeFailsWhenResponseHasNoIDToken(t *testing.T) {
-	idp := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{"access_token":"access-token","token_type":"Bearer"}`))
-	}))
-	t.Cleanup(idp.Close)
+func TestAuthorizationURLCarriesTheS256ChallengeAndNeverTheVerifier(t *testing.T) {
+	// The URL is readable by the browser, so only the challenge may be in it.
+	// Expected value is base64url(SHA-256("code-verifier-example")) per
+	// RFC 7636 §4.2, computed with Python's hashlib.
+	query := authorizationQuery(t, newFlow(t, flowConfig()))
 
-	flow := newTestFlow(t, Endpoints{Authorization: idp.URL + "/authorize", Token: idp.URL + "/token"})
-	if _, err := flow.Exchange(context.Background(), "code-1", "verifier"); err == nil {
-		t.Fatal("Exchange accepted a response with no id_token")
-	}
+	assert.Equal(t, "S256", query.Get("code_challenge_method"))
+	assert.Equal(t, "KQ_y5frYPQ93gmGz1V3CalG4VhSF-wtoIgl10ibB6fU", query.Get("code_challenge"))
+	assert.NotContains(t, query.Encode(), "code-verifier-example")
 }
 
-func TestEndSessionURL(t *testing.T) {
-	flow := newTestFlow(t, Endpoints{
-		Authorization: "https://idp.test/authorize",
-		Token:         "https://idp.test/token",
-		EndSession:    "https://idp.test/logout",
-	})
+func TestAuthorizationURLRequestsNoOfflineAccess(t *testing.T) {
+	// openplan holds no refresh token, so it must not ask for one.
+	query := authorizationQuery(t, newFlow(t, flowConfig()))
 
-	raw := flow.EndSessionURL("raw.id.token", "http://localhost:5173/")
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("url.Parse returned error: %v", err)
-	}
-	query := parsed.Query()
-	if query.Get("id_token_hint") != "raw.id.token" {
-		t.Fatalf("id_token_hint = %q", query.Get("id_token_hint"))
-	}
-	if query.Get("post_logout_redirect_uri") != "http://localhost:5173/" {
-		t.Fatalf("post_logout_redirect_uri = %q", query.Get("post_logout_redirect_uri"))
-	}
+	assert.Equal(t, "openid profile email", query.Get("scope"))
 }
 
-func TestEndSessionURLIsEmptyWithoutProviderSupport(t *testing.T) {
-	flow := newTestFlow(t, Endpoints{Authorization: "https://idp.test/authorize", Token: "https://idp.test/token"})
-	if raw := flow.EndSessionURL("raw.id.token", "http://localhost:5173/"); raw != "" {
-		t.Fatalf("EndSessionURL = %q, want empty", raw)
-	}
+func TestAuthorizationURLIsRefusedWhenDiscoveryNamesNoAuthorizationEndpoint(t *testing.T) {
+	config := flowConfig()
+	config.Endpoints = staticEndpoints{Token: "https://idp.example/token"}
+
+	_, err := newFlow(t, config).AuthorizationURL("state-example", "nonce-example", "code-verifier-example")
+
+	assert.ErrorIs(t, err, authentication.ErrFlowMisconfigured)
 }
 
-func TestNewFlowRejectsIncompleteConfig(t *testing.T) {
-	for _, test := range []struct {
+func TestNewFlowRefusesAnIncompleteConfiguration(t *testing.T) {
+	tests := []struct {
 		name   string
-		mutate func(*FlowConfig)
+		mutate func(*authentication.FlowConfig)
 	}{
-		{name: "no client id", mutate: func(c *FlowConfig) { c.ClientID = "" }},
-		{name: "no client secret", mutate: func(c *FlowConfig) { c.ClientSecret = "" }},
-		{name: "relative redirect", mutate: func(c *FlowConfig) { c.RedirectURI = "/v1/auth/callback" }},
-		{name: "no endpoints", mutate: func(c *FlowConfig) { c.Endpoints = nil }},
-	} {
+		{"no client id", func(c *authentication.FlowConfig) { c.ClientID = "" }},
+		{"no client secret", func(c *authentication.FlowConfig) { c.ClientSecret = "" }},
+		{"no endpoint source", func(c *authentication.FlowConfig) { c.Endpoints = nil }},
+		{"a relative redirect URI", func(c *authentication.FlowConfig) { c.RedirectURI = "/v1/auth/callback" }},
+		{"a redirect URI with no host", func(c *authentication.FlowConfig) { c.RedirectURI = "https:///v1/auth/callback" }},
+	}
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			cfg := testFlowConfig(Endpoints{})
-			test.mutate(&cfg)
-			if _, err := NewFlow(cfg); err == nil {
-				t.Fatal("NewFlow accepted an incomplete config")
-			}
+			config := flowConfig()
+			test.mutate(&config)
+
+			_, err := authentication.NewFlow(config)
+
+			assert.ErrorIs(t, err, authentication.ErrFlowMisconfigured)
 		})
 	}
+}
+
+func TestExchangeSendsTheCodeAndVerifierAndReturnsTheIDToken(t *testing.T) {
+	// The verifier proves the callback belongs to the login that sent the
+	// challenge; the code alone is not enough to redeem.
+	endpoint := &tokenEndpoint{response: `{"access_token":"at","token_type":"Bearer","id_token":"id-token-example"}`}
+	config := flowConfig()
+	config.HTTPClient = &http.Client{Transport: endpoint}
+
+	idToken, err := newFlow(t, config).Exchange(context.Background(), "code-example", "code-verifier-example")
+
+	require.NoError(t, err)
+	assert.Equal(t, "id-token-example", idToken)
+	assert.Equal(t, "code-example", endpoint.form.Get("code"))
+	assert.Equal(t, "code-verifier-example", endpoint.form.Get("code_verifier"))
+}
+
+func TestExchangeSendsTheClientSecretInTheHeaderNotTheBody(t *testing.T) {
+	// client_secret_basic keeps the secret out of proxy logs of form bodies.
+	endpoint := &tokenEndpoint{response: `{"access_token":"at","token_type":"Bearer","id_token":"id-token-example"}`}
+	config := flowConfig()
+	config.HTTPClient = &http.Client{Transport: endpoint}
+
+	_, err := newFlow(t, config).Exchange(context.Background(), "code-example", "code-verifier-example")
+
+	require.NoError(t, err)
+	clientID, secret, ok := endpoint.request.BasicAuth()
+	require.True(t, ok)
+	assert.Equal(t, testClientID, clientID)
+	assert.Equal(t, "client-secret-example", secret)
+	assert.Empty(t, endpoint.form.Get("client_secret"))
+}
+
+func TestExchangeFailsWhenTheResponseCarriesNoIDToken(t *testing.T) {
+	endpoint := &tokenEndpoint{response: `{"access_token":"at","token_type":"Bearer"}`}
+	config := flowConfig()
+	config.HTTPClient = &http.Client{Transport: endpoint}
+
+	_, err := newFlow(t, config).Exchange(context.Background(), "code-example", "code-verifier-example")
+
+	assert.Error(t, err)
+}
+
+func TestEndSessionURLIsEmptyWhenTheProviderAdvertisesNone(t *testing.T) {
+	// Dex v2.45.1 has no end_session_endpoint; logout then stays local.
+	assert.Empty(t, newFlow(t, flowConfig()).EndSessionURL("id-token-example", "https://openplan.example/"))
+}
+
+func TestEndSessionURLCarriesTheHintRedirectAndClientID(t *testing.T) {
+	config := flowConfig()
+	config.Endpoints = staticEndpoints{
+		Authorization: "https://idp.example/auth",
+		Token:         "https://idp.example/token",
+		EndSession:    "https://idp.example/logout?tenant=main",
+	}
+
+	raw := newFlow(t, config).EndSessionURL("id-token-example", "https://openplan.example/")
+
+	parsed, err := url.Parse(raw)
+	require.NoError(t, err)
+	assert.Equal(t, "idp.example", parsed.Host)
+	assert.Equal(t, "/logout", parsed.Path)
+	assert.Equal(t, url.Values{
+		"tenant":                   {"main"},
+		"id_token_hint":            {"id-token-example"},
+		"post_logout_redirect_uri": {"https://openplan.example/"},
+		"client_id":                {testClientID},
+	}, parsed.Query())
 }

@@ -1,204 +1,97 @@
-// @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { renderToStaticMarkup } from "react-dom/server";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { RouterProvider, createMemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
 import { AuthContext } from "../auth/AuthContext";
-import type { AuthContextValue } from "../auth/AuthContext";
+import type { Me } from "../auth/types";
+import { buildMe } from "../test/builders";
+import { testQueryClient } from "../test/render";
+import AppShell from "./AppShell";
 
-function authValue(overrides: Partial<AuthContextValue> = {}): AuthContextValue {
-  return {
-    me: {
-      sub: "user_1",
-      tenant_id: "tenant_123",
-      display_name: "Otto Operator",
-      global_capabilities: { can_create_stack: true, can_manage_templates: true, can_manage_platform_access: false },
-    },
-    status: "authenticated",
-    login: () => {},
-    logout: () => {},
-    ...overrides,
-  };
-}
+const platformAdmin = buildMe({ display_name: "Ada Lovelace", global_capabilities: { can_create_stack: true, can_manage_templates: true, can_manage_platform_access: true } });
 
-function TestAuthWrapper({ value = authValue(), children }: { value?: AuthContextValue; children: ReactNode }) {
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
-}
-
-async function shellRouter() {
-  const { default: AppShell } = await import("./AppShell");
-  return createMemoryRouter(
+// The shell at url, with a page under it; /templates is on the canvas.
+function renderShell(url: string, me: Me = buildMe(), logout = () => {}) {
+  const router = createMemoryRouter(
     [
       {
-        path: "/",
         element: <AppShell />,
-        children: [{ index: true, element: <div data-testid="outlet-content">child</div> }]
+        children: [
+          { path: "/stacks", element: <p>the stacks page</p> },
+          { path: "/templates", element: <p>the templates page</p>, handle: { canvas: true } }
+        ]
       }
     ],
-    { initialEntries: ["/"] }
+    { initialEntries: [url] }
   );
-}
-
-async function shellMarkup() {
-  const router = await shellRouter();
-  return renderToStaticMarkup(
-    <TestAuthWrapper>
-      <RouterProvider router={router} />
-    </TestAuthWrapper>
-  );
-}
-
-async function renderShell(value = authValue()) {
-  const router = await shellRouter();
   return render(
-    <TestAuthWrapper value={value}>
-      <RouterProvider router={router} />
-    </TestAuthWrapper>
+    <QueryClientProvider client={testQueryClient()}>
+      <AuthContext.Provider value={{ me, status: "authenticated", login: () => {}, logout }}>
+        <RouterProvider router={router} />
+      </AuthContext.Provider>
+    </QueryClientProvider>
   );
+}
+
+function navLinks() {
+  return screen.getAllByRole("link").filter((link) => link.closest("nav")).map((link) => link.textContent);
 }
 
 describe("AppShell", () => {
-  afterEach(() => {
-    cleanup();
+  it("renders the page under it", () => {
+    renderShell("/stacks");
+
+    expect(screen.getByText("the stacks page")).toBeInTheDocument();
   });
 
-  // openplan UI's TopBar marks the section you are in, below it too.
-  it("marks the current section in the nav", async () => {
-    const { default: AppShell } = await import("./AppShell");
-    const router = createMemoryRouter([{ path: "/", element: <AppShell />, children: [{ path: "stacks/*", element: <div /> }] }], {
-      initialEntries: ["/stacks/stack_1/templates"]
-    });
-    render(
-      <TestAuthWrapper>
-        <RouterProvider router={router} />
-      </TestAuthWrapper>
-    );
+  it("offers Stacks and Templates to everyone", () => {
+    renderShell("/stacks");
 
-    const nav = within(screen.getByRole("navigation", { name: "Primary" }));
-    const stacks = nav.getByRole("link", { name: "Stacks" });
-    expect(stacks.getAttribute("aria-current")).toBe("page");
-    expect(stacks.classList).toContain("bg-muted");
-    expect(stacks.classList).toContain("text-foreground");
-    const templates = nav.getByRole("link", { name: "Templates" });
-    expect(templates.getAttribute("aria-current")).toBeNull();
-    expect(templates.classList).toContain("text-muted-foreground");
+    expect(navLinks()).toEqual(["Stacks", "Templates"]);
   });
 
-  it("offers Access only to people who manage platform access", async () => {
-    await renderShell();
-    expect(within(screen.getByRole("navigation", { name: "Primary" })).queryByRole("link", { name: "Access" })).toBeNull();
-    cleanup();
+  it("offers Access only to someone who manages platform access", () => {
+    renderShell("/stacks", platformAdmin);
 
-    const admin = authValue();
-    admin.me!.global_capabilities.can_manage_platform_access = true;
-    await renderShell(admin);
-    expect(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Access" }).getAttribute("href")).toBe("/access");
+    expect(navLinks()).toEqual(["Stacks", "Templates", "Access"]);
   });
 
-  it("renders nav, an identity slot, and routed content, with no tenant in the header", async () => {
-    await renderShell();
-    expect(within(screen.getByRole("banner")).queryByText(/tenant/i)).toBeNull();
+  it("marks the section the page is in", () => {
+    renderShell("/templates");
 
-    const markup = await shellMarkup();
-
-    expect(markup).toContain('href="/stacks"');
-    expect(markup).toContain('href="/templates"');
-    expect(markup).toContain('data-testid="identity-menu"');
-    expect(markup).not.toContain("<input");
-    expect(markup).toContain('data-testid="outlet-content"');
+    expect(screen.getByRole("link", { name: "Templates" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("displays the user's display name and a logout control", async () => {
-    const markup = await shellMarkup();
+  it("names who is signed in", () => {
+    renderShell("/stacks", platformAdmin);
 
-    expect(markup).toContain("Otto Operator");
-    expect(markup).toContain('data-testid="logout-button"');
+    expect(within(screen.getByRole("banner")).getByText("Ada Lovelace")).toBeInTheDocument();
   });
 
-  it("renders the debug IDs panel when in dev mode", async () => {
-    const markup = await shellMarkup();
-
-    expect(markup).toContain('data-testid="debug-panel"');
-    expect(markup).toContain("IDs (debug)");
-    expect(markup).toContain('data-testid="debug-user-sub"');
-    expect(markup).toContain("user_1");
-    expect(markup).toContain('data-testid="debug-tenant"');
-    expect(markup).toContain("tenant_123");
-  });
-
-  it("logs out from the identity menu", async () => {
+  it("logs out from the header", () => {
     const logout = vi.fn();
-    await renderShell(authValue({ logout }));
+    renderShell("/stacks", buildMe(), logout);
 
-    await userEvent.click(screen.getByRole("button", { name: "Log out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+
     expect(logout).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a loading line, and no logout control, while the session resolves", async () => {
-    await renderShell(authValue({ me: null, status: "loading" }));
+  it("puts a page its route marks for the canvas on the canvas", () => {
+    const { container } = renderShell("/templates");
 
-    expect(screen.getByTestId("identity-loading").textContent).toBe("Loading...");
-    expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
+    expect(container.querySelector("[data-canvas]")).not.toBeNull();
   });
 
-  it("skips straight to the page content", async () => {
-    await renderShell();
+  it("leaves other pages off the canvas", () => {
+    const { container } = renderShell("/stacks");
 
-    expect(screen.getByRole("link", { name: "Skip to content" }).getAttribute("href")).toBe("#main-content");
-    const main = screen.getByRole("main");
-    expect(main.id).toBe("main-content");
-    expect(main.getAttribute("tabindex")).toBe("-1");
+    expect(container.querySelector("[data-canvas]")).toBeNull();
   });
 
-  // Every control takes a 44px target on a coarse pointer.
-  it("gives its controls a 44px target on coarse pointers", async () => {
-    await renderShell();
+  it("lets the keyboard skip to the page's content", () => {
+    renderShell("/stacks");
 
-    const controls = [
-      screen.getByRole("button", { name: "Log out" }),
-      ...within(screen.getByRole("navigation", { name: "Primary" })).getAllByRole("link")
-    ];
-    for (const control of controls) {
-      expect(control.classList).toContain("pointer-coarse:h-11");
-    }
-  });
-
-  // Some IdPs make the email the display name. It must wrap inside the
-  // header instead of pushing the page sideways.
-  it("lets a long display name wrap", async () => {
-    await renderShell();
-
-    expect(screen.getByTestId("identity-display-name").classList).toContain("wrap-anywhere");
-  });
-});
-
-// The header is sticky and opaque. Whatever opens over scrolled content must
-// paint above it: the Combobox and Select popups, which Base UI portals to the
-// body, and the access screen's role list, which does too. Update this test when an overlay
-// is added or moves.
-describe("AppShell layering", () => {
-  const read = (path: string) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), path), "utf8");
-  // The bare z-N, not a variant's such as md:z-10.
-  const zIndex = (classes: string) => Number(classes.match(/(?:^|\s)z-(\d+)(?=\s|$)/)?.[1]);
-  const positioner = (path: string, primitive: string) =>
-    read(path).match(new RegExp(`<${primitive}\\.Positioner[^>]*?className="([^"]*)"`))?.[1] ?? "";
-
-  it("keeps the sticky header below the overlays that open over it", () => {
-    const header = zIndex(read("AppShell.tsx").match(/<header className="([^"]*)"/)?.[1] ?? "");
-    const overlays = {
-      "Combobox popup": zIndex(positioner("../components/ui/combobox.tsx", "ComboboxPrimitive")),
-      "Select popup": zIndex(positioner("../components/ui/select.tsx", "SelectPrimitive")),
-      "RoleSelect popup": zIndex(positioner("../features/access/RoleSelect.tsx", "Select"))
-    };
-
-    expect(header).toBeGreaterThan(0);
-    for (const [overlay, z] of Object.entries(overlays)) {
-      expect(z, overlay).toBeGreaterThan(header);
-    }
+    expect(screen.getByRole("link", { name: "Skip to content" })).toHaveAttribute("href", "#main-content");
   });
 });

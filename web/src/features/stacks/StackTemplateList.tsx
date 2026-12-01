@@ -1,13 +1,14 @@
-import { Hourglass, Plus, TriangleAlert } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { AttentionItem, StackTemplate } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";
-import Chip from "../../shared/Chip";
 import { listItemClass } from "../../shared/listItemClass";
 import SearchField from "../../shared/SearchField";
+import Separator from "../../shared/Separator";
 import { cn } from "@/lib/utils";
-import { failedOperation, runFailedChipLabel } from "./attention";
+import { failedOperation } from "./attention";
+import AttentionChips from "./AttentionChips";
 import { stackTemplateActivity } from "./StackTemplateStatusLabel";
 import { stackTemplatePath, templateTabOf } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
@@ -42,15 +43,15 @@ export default function StackTemplateList({
   return (
     <div className="flex min-w-0 flex-col">
       <div className="border-b border-divider p-3">
-        <SearchField label="Filter templates" value={filter} onChange={setFilter} testId="stack-templates-filter" />
+        <SearchField label="Filter templates" value={filter} onChange={setFilter} />
       </div>
       <div className="flex flex-col gap-0.5 p-2">
         {templates.length === 0 ? (
-          <p className="p-3 text-meta text-muted-foreground" data-testid="stack-templates-none">
+          <p className="p-3 text-meta text-muted-foreground">
             No templates in this stack yet.
           </p>
         ) : visible.length === 0 ? (
-          <p className="p-3 text-meta text-muted-foreground" data-testid="stack-templates-filter-empty">
+          <p className="p-3 text-meta text-muted-foreground">
             No templates match this filter.
           </p>
         ) : (
@@ -72,7 +73,6 @@ export default function StackTemplateList({
             to={`/stacks/${stackId}/templates/new`}
             aria-current={adding ? "true" : undefined}
             className={cn(listItemClass(adding), "min-h-11 justify-start gap-2 text-label", adding ? "text-primary-strong" : "text-primary")}
-            data-testid="add-stack-template-link"
           >
             <Plus aria-hidden="true" className="size-4 shrink-0" />
             {adding ? "New template" : "Add template"}
@@ -98,13 +98,10 @@ function StackTemplateRow({
 }) {
   const label = stackTemplateLabel(stackTemplate);
   const activity = stackTemplateActivity(stackTemplate, attention);
-  // As the status label reads it: a pending plan is still pending while it applies.
-  const waiting = attention?.kind === "waiting_approval";
-  const failed = stackTemplate.lifecycle === "failed";
   const runFailed = attention?.kind === "run_failed" ? failedOperation(attention) : null;
 
   return (
-    <Link to={to} aria-current={selected ? "true" : undefined} className={listItemClass(selected)} data-testid={`stack-template-link-${stackTemplate.id}`}>
+    <Link to={to} aria-current={selected ? "true" : undefined} className={listItemClass(selected)}>
       <span className="flex min-w-0 flex-col gap-0.5">
         <span className={cn("truncate font-mono text-meta leading-label font-medium", selected && "text-primary-strong")} title={label}>
           {label}
@@ -118,33 +115,22 @@ function StackTemplateRow({
           </span>
           {activity && (
             <>
-              <span aria-hidden="true" className="shrink-0 text-separator">
-                ·
-              </span>
+              <Separator className="shrink-0" />
               <span className="shrink-0">{activity}</span>
             </>
           )}
         </span>
       </span>
-      {(waiting || failed || runFailed) && (
-        <span className="flex shrink-0 flex-col items-end gap-1">
-          {waiting && (
-            <Chip tone="warning" icon={Hourglass}>
-              plan to approve
-            </Chip>
-          )}
-          {failed && (
-            <Chip tone="destructive" icon={TriangleAlert}>
-              destroy failed
-            </Chip>
-          )}
-          {runFailed && (
-            <Chip tone="destructive" icon={TriangleAlert}>
-              {runFailedChipLabel(runFailed, 1)}
-            </Chip>
-          )}
-        </span>
-      )}
+      <AttentionChips
+        single
+        attention={{
+          // As the status label reads it: a pending plan is still pending while it applies.
+          waiting: Number(attention?.kind === "waiting_approval"),
+          destroyFailed: Number(stackTemplate.lifecycle === "failed"),
+          planFailed: Number(runFailed === "plan"),
+          applyFailed: Number(runFailed === "apply")
+        }}
+      />
     </Link>
   );
 }

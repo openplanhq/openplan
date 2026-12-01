@@ -1,114 +1,401 @@
-package planbundle
+package planbundle_test
 
 import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"reflect"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/planbundle"
 )
 
-func TestBundleRoundTripsThePlanAndLockFile(t *testing.T) {
-	t.Parallel()
+// The names the bundle contract is about, spelled out rather than taken from
+// the package, so a renamed constant shows up here as a failing test.
+const (
+	planFile = "tfplan"
+	lockFile = ".terraform.lock.hcl"
+)
 
-	files := map[string][]byte{"tfplan": []byte("plan bytes"), ".terraform.lock.hcl": []byte("locked providers")}
-	bundle, err := Pack(files)
-	if err != nil {
-		t.Fatalf("Pack returned error: %v", err)
-	}
-	key, err := NewKey()
-	if err != nil {
-		t.Fatalf("NewKey returned error: %v", err)
-	}
-	sealed, err := Seal(key, bundle, "tenant_123/run_123")
-	if err != nil {
-		t.Fatalf("Seal returned error: %v", err)
-	}
-	if bytes.Contains(sealed, []byte("plan bytes")) {
-		t.Fatal("sealed bundle contains the plan in plaintext")
-	}
+// runContext is what the activities bind a sealed bundle to:
+// domain.RunKeyID, "<tenant>/<run>".
+const (
+	runContext   = "tenant-a/run-1"
+	otherContext = "tenant-a/run-2"
+)
 
-	opened, err := Open(key, sealed, "tenant_123/run_123")
-	if err != nil {
-		t.Fatalf("Open returned error: %v", err)
-	}
-	unpacked, err := Unpack(opened)
-	if err != nil {
-		t.Fatalf("Unpack returned error: %v", err)
-	}
-	if !reflect.DeepEqual(unpacked, files) {
-		t.Fatalf("Unpack = %q, want %q", unpacked, files)
-	}
+// oversize is one byte past the 512 MiB per-file bound (512 << 20 = 536870912).
+const oversize = 512<<20 + 1
+
+var (
+	planContent = []byte("saved plan bytes")
+	lockContent = []byte(`provider "registry.opentofu.org/hashicorp/null" {}`)
+)
+
+// key returns a fixed 32-byte AES-256 key filled with b, so two keys built
+// from different bytes are different keys.
+func key(b byte) []byte {
+	return bytes.Repeat([]byte{b}, 32)
 }
 
-// A module with no providers has no lock file; its plan still bundles.
-func TestPackWithoutALockFile(t *testing.T) {
-	t.Parallel()
-
-	bundle, err := Pack(map[string][]byte{"tfplan": []byte("plan bytes")})
-	if err != nil {
-		t.Fatalf("Pack returned error: %v", err)
-	}
-	unpacked, err := Unpack(bundle)
-	if err != nil {
-		t.Fatalf("Unpack returned error: %v", err)
-	}
-	if !reflect.DeepEqual(unpacked, map[string][]byte{"tfplan": []byte("plan bytes")}) {
-		t.Fatalf("Unpack = %q", unpacked)
-	}
+// entry is one tar entry a hand-built bundle carries.
+type entry struct {
+	name     string
+	typeflag byte
+	content  []byte
 }
 
-func TestPackRequiresThePlanAndNothingElse(t *testing.T) {
-	t.Parallel()
-
-	if _, err := Pack(map[string][]byte{".terraform.lock.hcl": []byte("lock")}); err == nil {
-		t.Fatal("Pack returned nil error without a plan file")
-	}
-	if _, err := Pack(map[string][]byte{"tfplan": []byte("plan"), "main.tf": []byte("x")}); err == nil {
-		t.Fatal("Pack bundled main.tf")
-	}
+func file(name string, content []byte) entry {
+	return entry{name: name, typeflag: tar.TypeReg, content: content}
 }
 
-// A bundle only opens for the run it was sealed for, and only unaltered.
-func TestOpenRejectsAnotherRunTamperingAndTheWrongKey(t *testing.T) {
-	t.Parallel()
+// endOfArchive is tar's end marker: two zero 512-byte blocks.
+var endOfArchive = make([]byte, 1024)
 
-	key, _ := NewKey()
-	other, _ := NewKey()
-	sealed, err := Seal(key, []byte("bundle"), "tenant_123/run_123")
-	if err != nil {
-		t.Fatalf("Seal returned error: %v", err)
-	}
-
-	if _, err := Open(key, sealed, "tenant_123/run_456"); err == nil {
-		t.Fatal("Open accepted a bundle sealed for another run")
-	}
-	if _, err := Open(other, sealed, "tenant_123/run_123"); err == nil {
-		t.Fatal("Open accepted the wrong key")
-	}
-	tampered := append([]byte(nil), sealed...)
-	tampered[len(tampered)-1] ^= 1
-	if _, err := Open(key, tampered, "tenant_123/run_123"); err == nil {
-		t.Fatal("Open accepted a tampered bundle")
-	}
+// gzipTar builds a bundle by hand, so Unpack can be fed archives Pack would
+// never produce.
+func gzipTar(t *testing.T, entries ...entry) []byte {
+	t.Helper()
+	return gzipped(t, append(tarEntries(t, entries...), endOfArchive...))
 }
 
-// Unpack returns only the two files a bundle may carry, so a bundle cannot be
-// used to drop anything else, anywhere else, in the session's workspace.
-func TestUnpackRefusesAnythingButThePlanAndLockFile(t *testing.T) {
-	t.Parallel()
-
-	for _, name := range []string{"main.tf", "../escape", "/etc/passwd"} {
-		var buffer bytes.Buffer
-		gz := gzip.NewWriter(&buffer)
-		archive := tar.NewWriter(gz)
-		_ = archive.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: 1})
-		_, _ = archive.Write([]byte("x"))
-		_ = archive.Close()
-		_ = gz.Close()
-
-		if _, err := Unpack(buffer.Bytes()); err == nil {
-			t.Fatalf("Unpack accepted entry %q", name)
+// tarEntries writes entries with no end marker, so a test can append raw
+// blocks after them that the reader will still reach.
+func tarEntries(t *testing.T, entries ...entry) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	archive := tar.NewWriter(&buffer)
+	for _, e := range entries {
+		header := &tar.Header{Name: e.name, Typeflag: e.typeflag, Mode: 0o600, Size: int64(len(e.content))}
+		if e.typeflag == tar.TypeSymlink {
+			header.Linkname = "/etc/passwd"
 		}
+		require.NoError(t, archive.WriteHeader(header))
+		_, err := archive.Write(e.content)
+		require.NoError(t, err)
 	}
+	require.NoError(t, archive.Flush())
+	return buffer.Bytes()
+}
+
+// gzipHeaderOnly builds a bundle whose single entry declares size bytes but
+// carries none, the way a hostile bundle would claim a huge file without the
+// test having to allocate it. tar.Writer writes the header block as soon as
+// WriteHeader is called, so the buffer holds it without Close.
+func gzipHeaderOnly(t *testing.T, name string, size int64) []byte {
+	t.Helper()
+	var tarball bytes.Buffer
+	require.NoError(t, tar.NewWriter(&tarball).WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o600, Size: size}))
+	return gzipped(t, tarball.Bytes())
+}
+
+func gzipped(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	gz := gzip.NewWriter(&buffer)
+	_, err := gz.Write(raw)
+	require.NoError(t, err)
+	require.NoError(t, gz.Close())
+	return buffer.Bytes()
+}
+
+// Order is not part of the contract: sandbox.ReadFiles, the one caller,
+// reads each name on its own.
+func TestFilesAreThePlanAndTheLockFile(t *testing.T) {
+	assert.ElementsMatch(t, []string{planFile, lockFile}, planbundle.Files)
+}
+
+func TestNewKeyIsAnAES256Key(t *testing.T) {
+	k, err := planbundle.NewKey()
+
+	require.NoError(t, err)
+	assert.Len(t, k, 32) // AES-256: 256 bits / 8
+}
+
+func TestNewKeyIsFreshEachCall(t *testing.T) {
+	first, err := planbundle.NewKey()
+	require.NoError(t, err)
+
+	second, err := planbundle.NewKey()
+
+	require.NoError(t, err)
+	assert.NotEqual(t, first, second)
+}
+
+func TestPackThenUnpackReturnsThePlanAndLockFileUnchanged(t *testing.T) {
+	files := map[string][]byte{planFile: planContent, lockFile: lockContent}
+	bundle, err := planbundle.Pack(files)
+	require.NoError(t, err)
+
+	got, err := planbundle.Unpack(bundle)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]byte{planFile: planContent, lockFile: lockContent}, got)
+}
+
+// A module with no providers has no lock file; its plan still travels.
+func TestPackThenUnpackWithoutLockFileReturnsOnlyThePlan(t *testing.T) {
+	bundle, err := planbundle.Pack(map[string][]byte{planFile: planContent})
+	require.NoError(t, err)
+
+	got, err := planbundle.Unpack(bundle)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]byte{planFile: planContent}, got)
+}
+
+func TestPackThenUnpackKeepsAnEmptyPlanFile(t *testing.T) {
+	bundle, err := planbundle.Pack(map[string][]byte{planFile: {}})
+	require.NoError(t, err)
+
+	got, err := planbundle.Unpack(bundle)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]byte{planFile: {}}, got)
+}
+
+func TestPackRefusesFilesWithoutAPlan(t *testing.T) {
+	_, err := planbundle.Pack(map[string][]byte{lockFile: lockContent})
+
+	require.ErrorContains(t, err, "no saved plan")
+}
+
+// The bundle carries only the plan and the lock file; state, sources and
+// anything else in the module directory must never ride along.
+func TestPackRefusesAFileThatIsNotPartOfABundle(t *testing.T) {
+	cases := map[string]string{
+		"state file":           "terraform.tfstate",
+		"module source":        "main.tf",
+		"path to the plan":     "./tfplan",
+		"plan outside the dir": "../tfplan",
+	}
+	for name, foreign := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := planbundle.Pack(map[string][]byte{planFile: planContent, foreign: []byte("x")})
+
+			require.ErrorContains(t, err, "does not belong in a plan bundle")
+		})
+	}
+}
+
+// A plan that packed but could not unpack would be approved and then fail
+// its apply, so Pack enforces Unpack's bound up front. The slice is never
+// written to, so the OS backs it with zero pages and the test stays cheap.
+func TestPackRefusesAFileLargerThanTheBound(t *testing.T) {
+	_, err := planbundle.Pack(map[string][]byte{planFile: make([]byte, oversize)})
+
+	require.ErrorContains(t, err, "larger than a plan bundle carries")
+}
+
+func TestUnpackRejectsBytesThatAreNotGzip(t *testing.T) {
+	_, err := planbundle.Unpack([]byte("not a bundle"))
+
+	require.ErrorContains(t, err, "open plan bundle")
+}
+
+func TestUnpackRejectsATruncatedBundle(t *testing.T) {
+	bundle, err := planbundle.Pack(map[string][]byte{planFile: planContent, lockFile: lockContent})
+	require.NoError(t, err)
+
+	_, err = planbundle.Unpack(bundle[:len(bundle)/2])
+
+	require.Error(t, err)
+}
+
+// Every hostile entry sits beside a valid plan, so the rejection can only
+// come from the entry itself and not from a missing plan.
+func TestUnpackRejectsAnEntryThatIsNotPartOfABundle(t *testing.T) {
+	cases := map[string]entry{
+		"state file":                file("terraform.tfstate", []byte("{}")),
+		"parent directory escape":   file("../../etc/cron.d/evil", []byte("x")),
+		"absolute path":             file("/etc/passwd", []byte("x")),
+		"plan behind a dot segment": file("./tfplan", planContent),
+		"plan in a subdirectory":    file("sub/tfplan", planContent),
+		"symlink named as the lock": {name: lockFile, typeflag: tar.TypeSymlink},
+		"directory named as lock":   {name: lockFile, typeflag: tar.TypeDir},
+	}
+	for name, hostile := range cases {
+		t.Run(name, func(t *testing.T) {
+			bundle := gzipTar(t, file(planFile, planContent), hostile)
+
+			_, err := planbundle.Unpack(bundle)
+
+			require.ErrorContains(t, err, "unexpected entry")
+		})
+	}
+}
+
+// A corrupt header after a valid plan must fail the whole bundle: stopping
+// there would hand the apply its plan without the lock file it was made with.
+// The block is non-zero, so it is neither an end marker nor a valid header
+// (its checksum field is garbage).
+func TestUnpackRejectsACorruptHeaderAfterAValidPlan(t *testing.T) {
+	corrupt := bytes.Repeat([]byte{'x'}, 512)
+	bundle := gzipped(t, append(tarEntries(t, file(planFile, planContent)), corrupt...))
+
+	_, err := planbundle.Unpack(bundle)
+
+	require.ErrorContains(t, err, "read plan bundle")
+}
+
+func TestUnpackRejectsAnEntryDeclaredLargerThanTheBound(t *testing.T) {
+	bundle := gzipHeaderOnly(t, planFile, oversize)
+
+	_, err := planbundle.Unpack(bundle)
+
+	require.ErrorContains(t, err, "too large")
+}
+
+// An entry that declares more bytes than the archive holds is a truncated
+// file, not a short plan.
+func TestUnpackRejectsAnEntryShorterThanItsHeader(t *testing.T) {
+	bundle := gzipHeaderOnly(t, planFile, 1024)
+
+	_, err := planbundle.Unpack(bundle)
+
+	require.ErrorContains(t, err, "from plan bundle")
+}
+
+func TestUnpackRejectsABundleWithoutAPlan(t *testing.T) {
+	bundle := gzipTar(t, file(lockFile, lockContent))
+
+	_, err := planbundle.Unpack(bundle)
+
+	require.ErrorContains(t, err, "no plan file")
+}
+
+func TestUnpackRejectsAnEmptyArchive(t *testing.T) {
+	bundle := gzipTar(t)
+
+	_, err := planbundle.Unpack(bundle)
+
+	require.ErrorContains(t, err, "no plan file")
+}
+
+func TestSealThenOpenWithTheSameKeyAndContextReturnsTheBundle(t *testing.T) {
+	sealed, err := planbundle.Seal(key(1), planContent, runContext)
+	require.NoError(t, err)
+
+	got, err := planbundle.Open(key(1), sealed, runContext)
+
+	require.NoError(t, err)
+	assert.Equal(t, planContent, got)
+}
+
+// A plan holds variable values in plaintext; none of it may survive sealing.
+func TestSealedBundleDoesNotContainThePlaintext(t *testing.T) {
+	sealed, err := planbundle.Seal(key(1), planContent, runContext)
+
+	require.NoError(t, err)
+	assert.NotContains(t, string(sealed), string(planContent))
+}
+
+// The nonce is random, so sealing the same bundle twice never repeats a
+// ciphertext (a repeated GCM nonce under one key would leak the plaintext).
+func TestSealingTwiceGivesDifferentCiphertexts(t *testing.T) {
+	first, err := planbundle.Seal(key(1), planContent, runContext)
+	require.NoError(t, err)
+
+	second, err := planbundle.Seal(key(1), planContent, runContext)
+
+	require.NoError(t, err)
+	assert.NotEqual(t, first, second)
+}
+
+// The run binding: a bundle sealed for one run does not open for another,
+// even under the right key, so an apply cannot act on another run's plan.
+func TestOpenRejectsABundleSealedForAnotherRun(t *testing.T) {
+	sealed, err := planbundle.Seal(key(1), planContent, runContext)
+	require.NoError(t, err)
+
+	_, err = planbundle.Open(key(1), sealed, otherContext)
+
+	require.ErrorContains(t, err, "open sealed plan")
+}
+
+func TestOpenRejectsABundleSealedUnderAnotherKey(t *testing.T) {
+	sealed, err := planbundle.Seal(key(1), planContent, runContext)
+	require.NoError(t, err)
+
+	_, err = planbundle.Open(key(2), sealed, runContext)
+
+	require.ErrorContains(t, err, "open sealed plan")
+}
+
+func TestOpenRejectsATamperedCiphertext(t *testing.T) {
+	sealed, err := planbundle.Seal(key(1), planContent, runContext)
+	require.NoError(t, err)
+	tampered := bytes.Clone(sealed)
+	tampered[len(tampered)-1] ^= 0x01
+
+	_, err = planbundle.Open(key(1), tampered, runContext)
+
+	require.ErrorContains(t, err, "open sealed plan")
+}
+
+func TestOpenRejectsATamperedNonce(t *testing.T) {
+	sealed, err := planbundle.Seal(key(1), planContent, runContext)
+	require.NoError(t, err)
+	tampered := bytes.Clone(sealed)
+	tampered[0] ^= 0x01
+
+	_, err = planbundle.Open(key(1), tampered, runContext)
+
+	require.ErrorContains(t, err, "open sealed plan")
+}
+
+// GCM's nonce is 12 bytes; anything shorter cannot hold one.
+func TestOpenRejectsInputShorterThanANonce(t *testing.T) {
+	_, err := planbundle.Open(key(1), make([]byte, 11), runContext)
+
+	require.ErrorContains(t, err, "too short")
+}
+
+// A sealed bundle that is exactly a nonce has lost its 16-byte tag.
+func TestOpenRejectsANonceWithNoCiphertext(t *testing.T) {
+	_, err := planbundle.Open(key(1), make([]byte, 12), runContext)
+
+	require.ErrorContains(t, err, "open sealed plan")
+}
+
+func TestSealRejectsAKeyThatIsNotAES256(t *testing.T) {
+	cases := map[string][]byte{
+		"empty":   nil,
+		"AES-128": bytes.Repeat([]byte{1}, 16),
+		"33 byte": bytes.Repeat([]byte{1}, 33),
+	}
+	for name, k := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := planbundle.Seal(k, planContent, runContext)
+
+			require.ErrorContains(t, err, "plan key must be 32 bytes")
+		})
+	}
+}
+
+func TestOpenRejectsAKeyThatIsNotAES256(t *testing.T) {
+	sealed, err := planbundle.Seal(key(1), planContent, runContext)
+	require.NoError(t, err)
+
+	_, err = planbundle.Open(key(1)[:16], sealed, runContext)
+
+	require.ErrorContains(t, err, "plan key must be 32 bytes")
+}
+
+// The path the activities take: pack and seal on the plan executor, open and
+// unpack on the apply executor.
+func TestPackSealOpenUnpackCarriesThePlanBetweenExecutors(t *testing.T) {
+	bundle, err := planbundle.Pack(map[string][]byte{planFile: planContent, lockFile: lockContent})
+	require.NoError(t, err)
+	sealed, err := planbundle.Seal(key(1), bundle, runContext)
+	require.NoError(t, err)
+	opened, err := planbundle.Open(key(1), sealed, runContext)
+	require.NoError(t, err)
+
+	got, err := planbundle.Unpack(opened)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]byte{planFile: planContent, lockFile: lockContent}, got)
 }

@@ -3,21 +3,10 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useInRouterContext } from "react-router-dom";
 import RouteMessage from "../app/RouteMessage";
 import Breadcrumb from "../shared/Breadcrumb";
-import { LogPhase, LogStep } from "../shared/LogSteps";
-import StatusRow from "../shared/StatusRow";
-import { statusTone } from "../shared/statusTone";
+import { LogPhase, LogStep, logStepTime } from "../shared/LogSteps";
 import RoleLabel from "../features/access/RoleLabel";
 import { PLATFORM_ROLES, STACK_ROLES } from "../features/access/roles";
-import StatusBadge from "../shared/StatusBadge";
 import { CircleAlert, Info, Plus, Search, SearchX } from "lucide-react";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogTitle,
-  AlertDialogTrigger
-} from "@/components/ui/alert-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -71,8 +60,6 @@ const THEME_SWATCHES = [
 const BUTTON_VARIANTS = ["default", "outline", "secondary", "ghost", "destructive", "link"] as const;
 const BUTTON_SIZES = ["xs", "sm", "default", "lg"] as const;
 const BADGE_VARIANTS = ["default", "secondary", "outline", "destructive", "success", "progress", "warning", "muted"] as const;
-// One status per tone: settled, progress, waiting, failed, canceled.
-const STATUS_SAMPLES = ["completed", "running", "waiting_approval", "failed", "canceled"];
 const titleCase = (word: string) => word[0].toUpperCase() + word.slice(1);
 const STACK_NAMES = ["payments-core", "payments-edge", "billing", "identity", "search"];
 
@@ -154,30 +141,17 @@ function WithRouter({ children }: { children: ReactNode }) {
   return useInRouterContext() ? <>{children}</> : <MemoryRouter>{children}</MemoryRouter>;
 }
 
-// A row's start and time taken, as RunLogsPanel draws them.
-function SpecimenStepTime({ at, took }: { at: string; took: string }) {
-  return (
-    <>
-      <time>{at}</time>
-      <span aria-hidden="true" className="text-separator">
-        ·
-      </span>
-      <span>{took}</span>
-    </>
-  );
-}
-
 function LogStepsSpecimen() {
   const [open, setOpen] = useState<Record<string, boolean>>({ "plan-3": true });
   const setStep = (name: string) => (isOpen: boolean) => setOpen((current) => ({ ...current, [name]: isOpen }));
   return (
     <div className="divide-y divide-divider">
       <LogPhase title="Plan" detail="started by Priya Raman · 3 Oct, 15:00">
-        <LogStep name="plan-1" label="tofu init" meta={<SpecimenStepTime at="15:00:02" took="12s" />} open={open["plan-1"] ?? false} onOpenChange={setStep("plan-1")}>
+        <LogStep name="plan-1" label="tofu init" meta={logStepTime({ started_at: "2026-10-03T15:00:02Z", finished_at: "2026-10-03T15:00:14Z" })} open={open["plan-1"] ?? false} onOpenChange={setStep("plan-1")}>
           {`Initializing the backend...
 Successfully configured the backend "s3"!`}
         </LogStep>
-        <LogStep name="plan-3" label="tofu plan" meta={<SpecimenStepTime at="15:00:16" took="41s" />} open={open["plan-3"] ?? false} onOpenChange={setStep("plan-3")}>
+        <LogStep name="plan-3" label="tofu plan" meta={logStepTime({ started_at: "2026-10-03T15:00:16Z", finished_at: "2026-10-03T15:00:57Z" })} open={open["plan-3"] ?? false} onOpenChange={setStep("plan-3")}>
           {`OpenTofu will perform the following actions:
 Plan: 3 to add, 1 to change, 0 to destroy.
 Error: creating S3 Bucket: BucketAlreadyExists`}
@@ -194,7 +168,7 @@ export default function StyleGuide() {
   const fonts = useTokenValues(FONT_TOKENS);
 
   return (
-    <div className="min-h-svh md:flex" data-testid="styleguide">
+    <div className="min-h-svh md:flex">
       <aside className="border-b bg-card p-6 md:sticky md:top-0 md:max-h-svh md:w-60 md:shrink-0 md:self-start md:overflow-y-auto md:border-r md:border-b-0">
         <div className="mb-6 font-heading text-wordmark">
           openplan
@@ -226,7 +200,7 @@ export default function StyleGuide() {
           </p>
         </div>
 
-        <div className="grid gap-10" data-testid="sg-theme">
+        <div className="grid gap-10">
           <Section
             id="theme"
             title="shadcn theme"
@@ -267,23 +241,6 @@ export default function StyleGuide() {
                 </Badge>
               ))}
             </Specimen>
-            <Specimen label="StatusBadge" hint="real component, tone from statusTone()">
-              {STATUS_SAMPLES.map((status) => (
-                <StatusBadge key={status} tone={statusTone(status)}>
-                  {status}
-                </StatusBadge>
-              ))}
-            </Specimen>
-            <Specimen label="StatusRow" hint="real component" stack>
-              <div className="w-full max-w-md">
-                <StatusRow label="Template" value="completed" />
-                <StatusRow label="Plan" value="running" />
-                <StatusRow label="Approval" value="waiting_approval" />
-                <StatusRow label="Apply" value="failed" />
-                <StatusRow label="Cancelled" value="canceled" />
-                <StatusRow label="Approved" value="approved" />
-              </div>
-            </Specimen>
             <Specimen label="RoleLabel" hint="real component">
               {STACK_ROLES.map(({ value }) => (
                 <RoleLabel key={value} roles={STACK_ROLES} role={value} />
@@ -294,11 +251,7 @@ export default function StyleGuide() {
             </Specimen>
             <Specimen label="Breadcrumb" hint="real component" stack>
               <WithRouter>
-                <Breadcrumb
-                  className="mb-0"
-                  items={[{ label: "Stacks", to: "#theme" }, { label: "payments", to: "#theme" }, { label: "Run #4" }]}
-                  detail="acme/vpc · main"
-                />
+                <Breadcrumb crumbs={[{ label: "Stacks", to: "#theme" }, { label: "payments", to: "#theme" }]} current="Run #4" />
               </WithRouter>
             </Specimen>
             <Specimen label="LogSteps" hint="real component, on Collapsible" stack>
@@ -360,7 +313,6 @@ export default function StyleGuide() {
                 icon={SearchX}
                 title="Page not found"
                 description="The page you were looking for doesn't exist."
-                testId="sg-route-message"
               />
             </Specimen>
             <Specimen label="Table" hint="fixed layout: widths in a <colgroup>, one column takes the slack" stack>
@@ -394,32 +346,8 @@ export default function StyleGuide() {
                 </Table>
               </div>
             </Specimen>
-            <Specimen label="AlertDialog" hint="modal confirmation with focus containment" stack>
-              <AlertDialog>
-                <AlertDialogTrigger
-                  data-testid="styleguide-alert-dialog-trigger"
-                  render={<Button variant="destructive" className="pointer-coarse:h-11" />}
-                >
-                  Destroy 4
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <div className="grid gap-2">
-                    <AlertDialogTitle>Destroy 4 resources?</AlertDialogTitle>
-                    <AlertDialogDescription>This action cannot be undone.</AlertDialogDescription>
-                  </div>
-                  <div className="flex flex-wrap justify-end gap-2">
-                    <AlertDialogClose render={<Button variant="outline" className="pointer-coarse:h-11" />}>
-                      Cancel
-                    </AlertDialogClose>
-                    <AlertDialogClose render={<Button variant="destructive" className="pointer-coarse:h-11" />}>
-                      Confirm destroy
-                    </AlertDialogClose>
-                  </div>
-                </AlertDialogContent>
-              </AlertDialog>
-            </Specimen>
             <Specimen label="ScrollArea" hint="scrollable run log" stack>
-              <ScrollArea className="max-h-40 w-full max-w-md rounded-lg border bg-foreground" data-testid="styleguide-scroll-area">
+              <ScrollArea className="max-h-40 w-full max-w-md rounded-lg border bg-foreground">
                 <ScrollAreaViewport className="max-h-40 overflow-auto">
                   <ScrollAreaContent className="p-4">
                     <pre className="m-0 font-mono text-caption whitespace-pre-wrap text-background">
@@ -495,7 +423,7 @@ export default function StyleGuide() {
           <Section
             id="colour"
             title="Colour"
-            note="The primary is the only saturated colour in ordinary use. The three status colours are reserved for state, and each clears AA against its own tint, which is how StatusBadge paints them."
+            note="The primary is the only saturated colour in ordinary use. The three status colours are reserved for state, and each clears AA against its own tint."
           >
             <Specimen label="Palette" hint="values read from theme.css at runtime">
               <div className="grid w-full grid-cols-2 gap-4 sm:grid-cols-4">

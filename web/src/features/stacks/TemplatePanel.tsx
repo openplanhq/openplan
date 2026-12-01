@@ -10,8 +10,9 @@ import { useRefreshStackOnRunChange } from "../runs/useRefreshStackOnRunChange";
 import { attentionByStackTemplate } from "./attention";
 import { StackTemplateContext } from "./stackTemplateContext";
 import StackTemplateStatusLabel, { stackTemplateActivity } from "./StackTemplateStatusLabel";
-import { findSelectedStackTemplate, stackTemplateLabel } from "./stackWorkflow";
+import { stackTemplateLabel } from "./stackWorkflow";
 import TemplateTabs from "./TemplateTabs";
+import Separator from "../../shared/Separator";
 import { cn } from "@/lib/utils";
 
 // The right side of the stack's page: one template, its state and its tabs.
@@ -28,7 +29,7 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
   const stackId = params.stackId ?? "";
   const id = stackTemplateId ?? params.stackTemplateId ?? "";
   const templates = useStackQuery(tenantID, stackId).data?.templates ?? [];
-  const found = findSelectedStackTemplate(templates, id);
+  const found = templates.find((candidate) => candidate.id === id) ?? null;
   // A destroy that finishes takes its template out of the stack, while
   // whoever approved it may still be reading its run. A template this panel
   // has shown and then lost was destroyed: the panel keeps it, says so, and
@@ -45,7 +46,7 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
 
   if (!stackTemplate) {
     return (
-      <p className="px-7 py-6 text-meta text-muted-foreground" data-testid="stack-template-missing">
+      <p className="px-7 py-6 text-meta text-muted-foreground">
         That template is not installed on this stack.
       </p>
     );
@@ -54,7 +55,7 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
   const activity = stackTemplateActivity(stackTemplate, attention);
   return (
     <StackTemplateContext.Provider value={{ stackId, stackTemplate }}>
-      <div className="flex min-w-0 flex-col" data-testid="template-panel">
+      <div className="flex min-w-0 flex-col">
         <div className={cn("flex flex-col gap-5 border-b border-divider px-7 pt-6", destroyed && "pb-6")}>
           <div className="flex min-w-0 flex-col gap-2">
             <h2 className="font-heading text-title wrap-anywhere">{stackTemplateLabel(stackTemplate)}</h2>
@@ -66,15 +67,11 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
               ) : (
                 <StackTemplateStatusLabel stackTemplate={stackTemplate} attention={attention} />
               )}
-              <span aria-hidden="true" className="text-separator">
-                ·
-              </span>
+              <Separator />
               <span className="font-mono text-caption">{stackTemplate.source_ref}</span>
               {activity && !destroyed && (
                 <>
-                  <span aria-hidden="true" className="text-separator">
-                    ·
-                  </span>
+                  <Separator />
                   <span>{activity}</span>
                 </>
               )}

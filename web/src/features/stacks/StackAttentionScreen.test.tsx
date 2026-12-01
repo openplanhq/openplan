@@ -1,205 +1,211 @@
-// @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { queryKeys } from "../../api/queryKeys";
-import { AuthContext } from "../../auth/AuthContext";
-import type { AuthContextValue } from "../../auth/AuthContext";
-import type { AttentionItem, TemplateRun } from "../../api/types";
-import { formatDateTime } from "../../shared/formatTimestamp";
+import { fireEvent, screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { AttentionItem } from "../../api/types";
+import { buildAttention, buildRun } from "../../test/builders";
+import { json, problem, stubFetch } from "../../test/fetch";
+import { renderPage } from "../../test/render";
 import StackAttentionScreen from "./StackAttentionScreen";
 
-const TENANT = "tenant_123";
+const attentionPage = (...items: AttentionItem[]) => json({ items, next_cursor: null });
 
-function waiting(overrides: Partial<AttentionItem> = {}): AttentionItem {
-  return {
-    kind: "waiting_approval",
-    at: "2026-10-03T09:30:00Z",
-    stack: { id: "stack_prod", name: "prod", slug: "prod" },
-    stack_template: { id: "tpl_eks", workspace_name: "ws_eks", display_name: "eks-cluster" },
-    run: {
-      id: "run_7",
-      run_number: 7,
-      trigger_actor: "user_priya",
-      trigger_actor_display_name: "Priya Shah",
-      plan_summary: { add: 2, change: 1, destroy: 0 },
-      plan_changes: null,
-    } as TemplateRun,
-    ...overrides
-  };
+function renderAttention() {
+  return renderPage(<StackAttentionScreen />, { url: "/stacks/attention" });
 }
 
-function failed(overrides: Partial<AttentionItem> = {}): AttentionItem {
-  return {
-    kind: "destroy_failed",
-    at: "2026-09-29T08:00:00Z",
-    stack: { id: "stack_edge", name: "Edge CDN", slug: "edge-cdn" },
-    stack_template: { id: "tpl_cdn", workspace_name: "ws_cdn", display_name: "cloudfront" },
-    run: { id: "run_3", run_number: 3 } as TemplateRun,
-    ...overrides
-  };
+function group(name: string) {
+  return screen.getByRole("region", { name });
 }
 
-function runFailed(operation: "plan" | "apply", overrides: Partial<AttentionItem> = {}): AttentionItem {
-  return {
-    kind: "run_failed",
-    at: "2026-10-03T11:00:00Z",
-    stack: { id: "stack_dev", name: "dev", slug: "dev" },
-    stack_template: { id: `tpl_${operation}`, workspace_name: `ws_${operation}`, display_name: operation === "plan" ? "supabase" : "vpc" },
-    run: { id: "run_2", run_number: 2, operation, status: "failed", plan_summary: operation === "apply" ? { add: 1, change: 0, destroy: 0 } : null } as TemplateRun,
-    ...overrides
-  };
-}
+// A plan on payments/network, run 4, waiting for Ada to approve: 1 to add, 2 to change.
+const waitingPlan = buildAttention("waiting_approval", {
+  at: "2026-03-14T05:21:00Z",
+  run: buildRun({ run_number: 4, status: "waiting_approval", trigger_actor_display_name: "Ada", plan_summary: { add: 1, change: 2, destroy: 0 } })
+});
 
-function testQueryClient(items?: AttentionItem[]): QueryClient {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  if (items) {
-    queryClient.setQueryData(queryKeys.attention(TENANT), items);
-  }
-  return queryClient;
-}
+// A failed apply: an apply run that had a plan to apply.
+const failedApply = buildAttention("run_failed", {
+  stack_template: { id: "st-2", workspace_name: "dns", display_name: "" },
+  run: buildRun({ run_number: 7, operation: "apply", status: "failed", plan_summary: { add: 1, change: 0, destroy: 0 } })
+});
 
-const auth: AuthContextValue = {
-  me: { sub: "user_1", tenant_id: TENANT, display_name: "Test User", global_capabilities: { can_create_stack: false, can_manage_templates: false, can_manage_platform_access: false } },
-  status: "authenticated",
-  login: () => {},
-  logout: () => {}
-};
-
-function renderScreen(queryClient: QueryClient) {
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <AuthContext.Provider value={auth}>
-        <MemoryRouter initialEntries={["/stacks/attention"]}>
-          <StackAttentionScreen />
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>
-  );
-}
+// A failed plan run.
+const failedPlan = buildAttention("run_failed", {
+  stack_template: { id: "st-3", workspace_name: "cache", display_name: "" },
+  run: buildRun({ run_number: 2, operation: "plan", status: "failed" })
+});
 
 describe("StackAttentionScreen", () => {
-  beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise(() => {}));
+  it("says it is loading until the list arrives", () => {
+    stubFetch(() => new Promise<Response>(() => {}));
+
+    renderAttention();
+
+    expect(screen.getByRole("status")).toHaveTextContent("Loading…");
   });
 
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
+  it("says nothing needs attention when the list is empty", async () => {
+    stubFetch(attentionPage());
+
+    renderAttention();
+
+    expect(await screen.findByRole("heading", { name: "Nothing needs attention" })).toBeInTheDocument();
   });
 
-  it("shows a loading state while the list is pending", () => {
-    renderScreen(testQueryClient());
+  it("offers the way back to the stacks when nothing needs attention", async () => {
+    stubFetch(attentionPage());
 
-    expect(screen.getByTestId("attention-loading")).toBeTruthy();
+    renderAttention();
+
+    expect(await screen.findByRole("link", { name: "Back to stacks" })).toHaveAttribute("href", "/stacks");
   });
 
-  it("titles the page under a trail back to the stacks, with no count", () => {
-    renderScreen(testQueryClient([waiting(), failed()]));
+  it("lists a waiting plan under Waiting for approval", async () => {
+    stubFetch(attentionPage(waitingPlan));
+    renderAttention();
+    await screen.findByRole("heading", { name: "Waiting for approval" });
 
-    expect(screen.getByRole("heading", { level: 1, name: "Needs attention" })).toBeTruthy();
-    expect(screen.queryByTestId("page-count")).toBeNull();
-    const trail = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
-    expect(trail.getByRole("link", { name: "Stacks" }).getAttribute("href")).toBe("/stacks");
+    expect(within(group("Waiting for approval")).getByRole("link", { name: "Payments / network" })).toBeInTheDocument();
   });
 
-  it("lists waiting plans with who planned them, what they change and a link to review", () => {
-    renderScreen(testQueryClient([waiting(), failed()]));
+  it("names who planned a waiting plan", async () => {
+    stubFetch(attentionPage(waitingPlan));
 
-    const group = within(screen.getByTestId("attention-group-waiting"));
-    expect(group.getByRole("heading", { level: 2 }).textContent).toBe("Waiting for approval");
-    const row = within(screen.getByTestId("attention-row-tpl_eks"));
-    expect(row.getByRole("link", { name: "prod / eks-cluster" }).getAttribute("href")).toBe("/stacks/stack_prod/templates/tpl_eks");
-    expect(row.getByText("Planned by Priya Shah")).toBeTruthy();
-    expect(row.getByRole("img", { name: "2 to add, 1 to change, 0 to destroy" }).textContent).toBe("+2~1−0");
-    expect(row.getByText(formatDateTime("2026-10-03T09:30:00Z"))).toBeTruthy();
-    expect(row.getByRole("link", { name: "Review plan" }).getAttribute("href")).toBe("/stacks/stack_prod/templates/tpl_eks/runs/7");
+    renderAttention();
+
+    expect(await screen.findByText("Planned by Ada")).toBeInTheDocument();
   });
 
-  it("lists failed destroys with what that means and a link to the run", () => {
-    renderScreen(testQueryClient([waiting(), failed()]));
+  it("names the planner by subject when they have no display name", async () => {
+    stubFetch(attentionPage({ ...waitingPlan, run: buildRun({ trigger_actor: "user-42", trigger_actor_display_name: "" }) }));
 
-    const group = within(screen.getByTestId("attention-group-failed"));
-    expect(group.getByRole("heading", { level: 2 }).textContent).toBe("Destroy failed");
-    const row = within(screen.getByTestId("attention-row-tpl_cdn"));
-    expect(row.getByText("The destroy run stopped before it finished. Some resources may still exist.")).toBeTruthy();
-    expect(row.getByRole("link", { name: "View run" }).getAttribute("href")).toBe("/stacks/stack_edge/templates/tpl_cdn/runs/3");
+    renderAttention();
+
+    expect(await screen.findByText("Planned by user-42")).toBeInTheDocument();
   });
 
-  // A failed plan changed nothing; a failed apply may have changed some of
-  // what it set out to, so the two lines say so apart.
-  it("lists failed plans and applies after failed destroys, each saying what it means", () => {
-    renderScreen(testQueryClient([waiting(), failed(), runFailed("plan"), runFailed("apply")]));
+  it("shows what a waiting plan would change", async () => {
+    stubFetch(attentionPage(waitingPlan));
 
-    const groups = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
-    expect(groups).toEqual(["Waiting for approval", "Destroy failed", "Plan or apply failed"]);
-    const plan = within(screen.getByTestId("attention-row-tpl_plan"));
-    expect(plan.getByRole("link", { name: "dev / supabase" })).toBeTruthy();
-    expect(plan.getByText("The plan failed. Nothing was changed.")).toBeTruthy();
-    expect(plan.getByText(formatDateTime("2026-10-03T11:00:00Z"))).toBeTruthy();
-    expect(plan.getByRole("link", { name: "View run" }).getAttribute("href")).toBe("/stacks/stack_dev/templates/tpl_plan/runs/2");
-    const apply = within(screen.getByTestId("attention-row-tpl_apply"));
-    expect(apply.getByText("The apply failed. Some changes may have been made.")).toBeTruthy();
+    renderAttention();
+
+    expect(await screen.findByRole("img", { name: "1 to add, 2 to change, 0 to destroy" })).toBeInTheDocument();
   });
 
-  // An apply whose own plan failed changed nothing, so it says so.
-  it("says nothing changed when an apply failed before it had a plan", () => {
-    const item = runFailed("apply");
-    renderScreen(testQueryClient([{ ...item, run: { ...item.run!, plan_summary: null } }]));
+  it("dates an item in UTC, day, month and time", async () => {
+    stubFetch(attentionPage(waitingPlan));
 
-    expect(within(screen.getByTestId("attention-row-tpl_apply")).getByText("The plan failed. Nothing was changed.")).toBeTruthy();
+    renderAttention();
+
+    // 2026-03-14T05:21:00Z, with TZ pinned to UTC by the test config.
+    expect(await screen.findByText("14 Mar, 05:21")).toBeInTheDocument();
   });
 
-  // The only item a failed plan: the page lists it rather than standing empty.
-  it("shows a failed plan when it is the only thing needing attention", () => {
-    renderScreen(testQueryClient([runFailed("plan")]));
+  it("links a waiting plan to its run for review", async () => {
+    stubFetch(attentionPage(waitingPlan));
 
-    expect(screen.getByTestId("attention-group-run-failed")).toBeTruthy();
-    expect(screen.queryByTestId("attention-empty")).toBeNull();
+    renderAttention();
+
+    expect(await screen.findByRole("link", { name: "Review plan" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/4");
   });
 
-  it("leaves out a kind with nothing in it", () => {
-    renderScreen(testQueryClient([failed()]));
+  it("links the item's name to its template", async () => {
+    stubFetch(attentionPage(waitingPlan));
 
-    expect(screen.queryByTestId("attention-group-waiting")).toBeNull();
-    expect(screen.getByTestId("attention-group-failed")).toBeTruthy();
+    renderAttention();
+
+    expect(await screen.findByRole("link", { name: "Payments / network" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1");
   });
 
-  it("offers no run link for a failure with no run on record", () => {
-    renderScreen(testQueryClient([failed({ run: null })]));
+  it("names a template by its display name when it has one", async () => {
+    stubFetch(attentionPage({ ...waitingPlan, stack_template: { id: "st-1", workspace_name: "network", display_name: "Core network" } }));
 
-    expect(within(screen.getByTestId("attention-row-tpl_cdn")).queryByRole("link", { name: "View run" })).toBeNull();
+    renderAttention();
+
+    expect(await screen.findByRole("link", { name: "Payments / Core network" })).toBeInTheDocument();
   });
 
-  // As the stack's own pages name it, so the two never disagree.
-  it("names a template with no display name by its workspace", () => {
-    renderScreen(testQueryClient([failed({ stack_template: { id: "tpl_cdn", workspace_name: "ws_cdn", display_name: "" } })]));
+  it("lists a failed destroy under Destroy failed, saying resources may remain", async () => {
+    stubFetch(attentionPage(buildAttention("destroy_failed", { run: buildRun({ run_number: 9, operation: "destroy", status: "failed" }) })));
+    renderAttention();
+    await screen.findByRole("heading", { name: "Destroy failed" });
 
-    expect(within(screen.getByTestId("attention-row-tpl_cdn")).getByRole("link", { name: "Edge CDN / ws_cdn" })).toBeTruthy();
+    expect(within(group("Destroy failed")).getByText("The destroy run stopped before it finished. Some resources may still exist.")).toBeInTheDocument();
   });
 
-  it("says nothing needs attention, with a way back, when the list is empty", () => {
-    renderScreen(testQueryClient([]));
+  it("links a failed run to it with View run", async () => {
+    stubFetch(attentionPage(failedApply));
 
-    const empty = within(screen.getByTestId("attention-empty"));
-    expect(empty.getByRole("heading", { level: 2, name: "Nothing needs attention" })).toBeTruthy();
-    expect(empty.getByRole("link", { name: "Back to stacks" }).getAttribute("href")).toBe("/stacks");
+    renderAttention();
+
+    expect(await screen.findByRole("link", { name: "View run" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-2/runs/7");
   });
 
-  it("offers a retry when the list fails to load", async () => {
-    let calls = 0;
-    vi.spyOn(globalThis, "fetch").mockImplementation(() => {
-      calls += 1;
-      return calls === 1
-        ? Promise.reject(new TypeError("network down"))
-        : Promise.resolve(new Response("[]", { status: 200, headers: { "content-type": "application/json" } }));
-    });
+  it("offers no run link for a failed template with no run on record", async () => {
+    stubFetch(attentionPage(buildAttention("destroy_failed", { run: null })));
+    renderAttention();
+    await screen.findByRole("heading", { name: "Destroy failed" });
 
-    renderScreen(testQueryClient());
+    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
+  });
 
-    await waitFor(() => expect(screen.getByTestId("attention-error")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("attention-retry"));
-    await waitFor(() => expect(screen.getByTestId("attention-empty")).toBeTruthy());
+  it("says a failed apply may have made some changes", async () => {
+    stubFetch(attentionPage(failedApply));
+    renderAttention();
+    await screen.findByRole("heading", { name: "Plan or apply failed" });
+
+    expect(within(group("Plan or apply failed")).getByText("The apply failed. Some changes may have been made.")).toBeInTheDocument();
+  });
+
+  it("says a failed plan changed nothing", async () => {
+    stubFetch(attentionPage(failedPlan));
+    renderAttention();
+    await screen.findByRole("heading", { name: "Plan or apply failed" });
+
+    expect(within(group("Plan or apply failed")).getByText("The plan failed. Nothing was changed.")).toBeInTheDocument();
+  });
+
+  it("leaves out the groups that have nothing in them", async () => {
+    stubFetch(attentionPage(failedPlan));
+    renderAttention();
+    await screen.findByRole("heading", { name: "Plan or apply failed" });
+
+    expect(screen.queryByRole("heading", { name: "Waiting for approval" })).not.toBeInTheDocument();
+  });
+
+  it("orders the groups waiting, then failed destroys, then failed runs", async () => {
+    stubFetch(attentionPage(failedPlan, buildAttention("destroy_failed", { stack_template: { id: "st-4", workspace_name: "vpc", display_name: "" } }), waitingPlan));
+    renderAttention();
+    await screen.findByRole("heading", { name: "Waiting for approval" });
+
+    expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
+      "Waiting for approval",
+      "Destroy failed",
+      "Plan or apply failed"
+    ]);
+  });
+
+  it("says the list failed to load when the server fails", async () => {
+    stubFetch(problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500));
+
+    renderAttention();
+
+    expect(await screen.findByText("Something went wrong while loading what needs attention.")).toBeInTheDocument();
+  });
+
+  it("loads the list again on Retry", async () => {
+    stubFetch(problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500), attentionPage());
+    renderAttention();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("heading", { name: "Nothing needs attention" })).toBeInTheDocument();
+  });
+
+  it("says the person is not permitted when the server refuses", async () => {
+    stubFetch(problem({ type: "about:blank", title: "Forbidden", status: 403 }, 403));
+
+    renderAttention();
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
   });
 });

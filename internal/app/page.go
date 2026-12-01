@@ -15,7 +15,7 @@ import (
 // A cursor also keeps pages stable while rows arrive at the head, which runs
 // and the queue do while someone reads them.
 const (
-	// DefaultPageLimit matches the authorization batch listAccessibleStacks
+	// DefaultPageLimit matches the authorization batch accessibleStacks
 	// checks at once, so a default page of stacks is one round trip.
 	DefaultPageLimit = 50
 	// MaxPageLimit bounds the BatchCheck fan-out and the payload of one page.
@@ -34,28 +34,21 @@ type PageRequest struct {
 	Cursor string
 }
 
-// FirstPage is the default page a caller with no paging parameters gets.
-func FirstPage() PageRequest { return PageRequest{Limit: DefaultPageLimit} }
-
 // Page is one page of a list. NextCursor is empty on the last page.
 type Page[T any] struct {
 	Items      []T
 	NextCursor string
 }
 
-// validatePageRequest checks the limit; the cursor is checked where it is
-// decoded, against the list it must belong to.
-func validatePageRequest(page PageRequest) error {
+// Validate checks the limit; the cursor is checked where it is decoded,
+// against the list it must belong to.
+func (page PageRequest) Validate() error {
 	if page.Limit < 1 || page.Limit > MaxPageLimit {
 		return parameterError(ErrInvalidCommand, IssueOutOfRange,
 			fmt.Sprintf("limit must be between 1 and %d", MaxPageLimit), "limit")
 	}
 	return nil
 }
-
-// Validate is validatePageRequest for a list the API reads without a
-// service, such as the queue.
-func (page PageRequest) Validate() error { return validatePageRequest(page) }
 
 // cursorKey is a list's position: the sort key of the last item on a page.
 // Valid rejects a key that decodes but names no row, such as a zero time.
@@ -126,11 +119,12 @@ func strictUnmarshal(data []byte, into any) error {
 	return nil
 }
 
-// pageFrom turns rows fetched with limit+1 into a page: the extra row, when
+// PageFrom turns rows fetched with limit+1 into a page: the extra row, when
 // there is one, only proves a next page exists, and the cursor is the key of
 // the last row the page keeps. A page never ends with a cursor that leads to
-// nothing.
-func pageFrom[T any](rows []T, limit int, list string, key func(T) cursorKey) Page[T] {
+// nothing. The API pages the queue with it too, hence exported, and generic
+// in K so a caller outside the package can name its key type.
+func PageFrom[T any, K cursorKey](rows []T, limit int, list string, key func(T) K) Page[T] {
 	if rows == nil {
 		rows = []T{}
 	}

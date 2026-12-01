@@ -1,849 +1,464 @@
-// @vitest-environment jsdom
-import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { Route, Routes } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import type { Template, TemplateVariable } from "../../api/types";
+import type { StackCapabilities } from "../../auth/types";
+import { buildRevision, buildStackTemplate, buildStackView, buildTemplate, buildVariable } from "../../test/builders";
+import { inTurn, invalidFields, json, problem, stubRoutes } from "../../test/fetch";
+import type { RecordedRequest } from "../../test/fetch";
+import { renderPage } from "../../test/render";
 import AddStackTemplateScreen from "./AddStackTemplateScreen";
-import TemplatePanel from "./TemplatePanel";
-import { queryKeys } from "../../api/queryKeys";
-import type { StackTemplate, TemplateRevision, TemplateVariable } from "../../api/types";
-import { AuthContext } from "../../auth/AuthContext";
-import type { AuthContextValue } from "../../auth/AuthContext";
-import { asListBody } from "../../api/listTestSupport";
-import { seedTemplates, template, templateReadResponse } from "../templates/testSupport";
 
-function templateRevision(overrides: Partial<TemplateRevision> = {}): TemplateRevision {
-  return {
-    id: "rev_1",
-    tenant_id: "tenant_123",
-    template_id: "tmpl_src_1",
-    repo_owner: "hashicorp",
-    repo_name: "vpc",
-    source_ref: "main",
-    resolved_commit_sha: "abcdef1234567890",
-    commit_subject: "",
-    root_path: ".",
-    name: "vpc",
-    description: "",
-    tags: [],
-    status: "active",
-    created_at: "2026-07-19T00:00:00Z",
-    ...overrides
-  };
+// Add template, with the search it picks from (TemplateSearch) and the
+// fields it draws (VariableFields).
+
+const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
+const TEMPLATES = "/v1/tenants/tenant-1/templates";
+const ADD = `${STACK}/templates`;
+const revisionsOf = (templateID: string) => `${TEMPLATES}/${templateID}/revisions`;
+const variablesOf = (revisionID: string) => `/v1/tenants/tenant-1/template-revisions/${revisionID}/variables`;
+
+const page = <T,>(items: T[]) => json({ items, next_cursor: null });
+const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500);
+
+// It names rev-c its latest, which failed validation.
+const network = buildTemplate({ id: "tpl-1", name: "network", repo_owner: "acme", repo_name: "infra", latest_template_revision_id: "rev-c" });
+// In the same repository as network.
+const dns = buildTemplate({ id: "tpl-2", name: "dns", repo_owner: "acme", repo_name: "infra", root_path: "dns" });
+// Registered, but no revision yet: nothing to install.
+const unsynced = buildTemplate({ id: "tpl-3", name: "cache", latest_template_revision_id: "" });
+
+// network's revisions, newest first: the newest is invalid, so rev-b
+// is the one an install defaults to.
+const revBroken = buildRevision({ id: "rev-c", status: "invalid", resolved_commit_sha: "ccccccc000000000000000000000000000000000" });
+const revB = buildRevision({ id: "rev-b", resolved_commit_sha: "bbbbbbb000000000000000000000000000000000" });
+const revA = buildRevision({ id: "rev-a", resolved_commit_sha: "aaaaaaa000000000000000000000000000000000" });
+// A feature branch synced into network (#747), newer than main's commits.
+const revFeature = buildRevision({ id: "rev-f", source_ref: "feat/karpenter", resolved_commit_sha: "fffffff000000000000000000000000000000000" });
+
+const region = buildVariable("region", { required: true });
+// A structured variable, edited as JSON.
+const ids = buildVariable("ids", { type_expression: "list(number)" });
+const token = buildVariable("token", { sensitive: true });
+
+type Answer = Response | (() => Response | Promise<Response>);
+
+interface Server {
+  capabilities?: Partial<StackCapabilities>;
+  templates?: Answer;
+  revisions?: Answer;
+  /** Each revision's variables, by id. */
+  variables?: Record<string, Answer>;
+  add?: Answer;
 }
 
-function variable(overrides: Partial<TemplateVariable> = {}): TemplateVariable {
-  return {
-    template_revision_id: "rev_1",
-    name: "region",
-    type_expression: "string",
-    description: "",
-    required: true,
-    has_default: false,
-    sensitive: false,
-    has_validation: false,
-    ...overrides
-  };
+/** By default: an operator on Payments; network, dns and a template not yet
+    synced; network's revisions as above, rev-b declaring region and ids,
+    rev-a only region; dns with one revision declaring nothing. */
+function routesWith({
+  capabilities = { can_operate: true },
+  templates = page<Template>([network, dns, unsynced]),
+  revisions = page([revBroken, revB, revA]),
+  variables = { "rev-b": page([region, ids]), "rev-a": page([region]) },
+  add = json(buildStackTemplate({ id: "st-9" }))
+}: Server = {}) {
+  return stubRoutes({
+    [STACK]: json(buildStackView(capabilities)),
+    [TEMPLATES]: templates,
+    [revisionsOf("tpl-1")]: revisions,
+    [revisionsOf("tpl-2")]: page([buildRevision({ id: "rev-dns", template_id: "tpl-2" })]),
+    [variablesOf("rev-dns")]: page<TemplateVariable>([]),
+    ...Object.fromEntries(Object.entries(variables).map(([id, answer]) => [variablesOf(id), answer])),
+    [ADD]: add
+  });
 }
 
-function testQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-}
-
-// AddStackTemplateScreen renders via useQueryErrorBoundary, which calls
-// useAuth() unconditionally (see queryErrorBoundary.tsx and its use in every
-// sibling screen test — StackTemplateScreen.test.tsx, CreateStackScreen.test.tsx,
-// TemplateRegistryScreen.test.tsx, etc.). Without an AuthContext.Provider the
-// hook throws "useAuth must be used within an AuthProvider" before the screen
-// can render at all, so this wrapper is required infrastructure, not a test
-// case change.
-function authValue(overrides: Partial<AuthContextValue> = {}): AuthContextValue {
-  return {
-    me: { sub: "user_1", tenant_id: "tenant_123", display_name: "Test User", global_capabilities: { can_create_stack: false, can_manage_templates: false, can_manage_platform_access: false } },
-    status: "authenticated",
-    login: () => {},
-    logout: () => {},
-    ...overrides
-  };
-}
-
-function LocationProbe() {
-  const location = useLocation();
-  return <span data-testid="location">{`${location.pathname}${location.search}`}</span>;
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(asListBody(body)), { status, headers: { "content-type": "application/json" } });
-}
-
-function installedTemplate(id: string): StackTemplate {
-  return {
-    id,
-    stack_id: "stack_1",
-    key: "vpc",
-    template_id: "tmpl_src_1",
-    desired_template_revision_id: "rev_1",
-    last_applied_template_revision_id: "",
-    source_ref: "main",
-    workspace_name: "ws-vpc",
-    display_name: "",
-    config: { region: "eu-west-1" },
-    last_applied_run_id: "",
-    pending_plan_run_id: "",
-    plan_state: "none",
-    live_state: "never",
-    created_by: "user_123",
-    lifecycle: "active"
-  };
-}
-
-function stackView(templates: StackTemplate[]) {
-  return {
-    stack: {
-      id: "stack_1",
-      tenant_id: "tenant_123",
-      name: "Payments",
-      slug: "payments",
-      tags: {},
-      default_credential_ids: [],
-      created_by: "user_123",
-      created_at: "2026-07-19T00:00:00Z",
-      effective_capabilities: { can_view: true, can_operate: true, can_approve: true, can_manage_access: true }
-    },
-    templates
-  };
-}
-
-// The header names the stack being added to, so the stack is always seeded.
-function seedStack(queryClient: QueryClient) {
-  queryClient.setQueryData(queryKeys.stack("tenant_123", "stack_1"), stackView([]));
-}
-
-function renderScreen(queryClient: QueryClient, routes: ReactNode = <Route path="/stacks/:stackId/templates/:stackTemplateId/*" element={<LocationProbe />} />) {
-  seedStack(queryClient);
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <AuthContext.Provider value={authValue()}>
-        <MemoryRouter initialEntries={["/stacks/stack_1/templates/new"]}>
-          <Routes>
-            <Route path="/stacks/:stackId/templates/new" element={<AddStackTemplateScreen />} />
-            <Route path="/stacks/:stackId" element={<LocationProbe />} />
-            {routes}
-          </Routes>
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>
+// The form at /stacks/stack-1/templates/new, and the page an added template opens on.
+function renderAddTemplate() {
+  return renderPage(
+    <Routes>
+      <Route path="/stacks/:stackId/templates/new" element={<AddStackTemplateScreen />} />
+      <Route path="/stacks/:stackId/templates/st-9/runs" element={<p>the new template's runs</p>} />
+    </Routes>,
+    { url: "/stacks/stack-1/templates/new" }
   );
 }
 
-// Only while no popup is open: Base UI hides the rest of the page from
-// assistive technology while one is.
-const searchBox = () => screen.getByRole("combobox", { name: "Search templates" }) as HTMLInputElement;
+function searchBox() {
+  return screen.findByRole("combobox", { name: "Search templates" });
+}
 
-async function chooseTemplate(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(searchBox());
-  await user.type(searchBox(), name);
-  await user.click(await screen.findByRole("option", { name: new RegExp(`^${name}`) }));
+async function search(query: string) {
+  const box = await searchBox();
+  fireEvent.focus(box);
+  fireEvent.change(box, { target: { value: query } });
+}
+
+/** Searches for a template by name and picks it. */
+async function pick(name: string) {
+  await search(name);
+  fireEvent.click(await screen.findByRole("option", { name: new RegExp(`^${name}`) }));
+}
+
+function field(name: string) {
+  return screen.findByRole("textbox", { name });
+}
+
+function type(box: HTMLElement, value: string) {
+  fireEvent.change(box, { target: { value } });
+}
+
+/** Presses Add template once the revision's variables are in and it can be pressed. */
+async function add() {
+  const button = await screen.findByRole("button", { name: "Add template" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
+function sentAdd(requests: RecordedRequest[]) {
+  return waitFor(() => {
+    const sent = requests.find((request) => request.method === "POST");
+    expect(sent).toBeDefined();
+    return sent as RecordedRequest;
+  });
+}
+
+/** The line a sensitive variable shows in place of a box. */
+function secretNote() {
+  return screen.findByText((_, element) => element?.tagName === "P" && /as the secret/.test(element.textContent ?? ""));
 }
 
 describe("AddStackTemplateScreen", () => {
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
+  it("says which stack the template is added to", async () => {
+    routesWith();
+
+    renderAddTemplate();
+
+    expect(await screen.findByText("to Payments")).toBeInTheDocument();
   });
 
-  it("searches the registry instead of listing it", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, ["acm", "alb", "eks", "iam", "kms", "rds", "sqs", "waf"].map((name, index) =>
-        templateRevision({ id: `rev_${index}`, template_id: `tmpl_${index}`, name, root_path: `aws/${name}` })
-      )
-    );
+  it("offers Cancel back to the stack", async () => {
+    routesWith();
 
-    renderScreen(queryClient);
+    renderAddTemplate();
 
-    // Nothing is listed until the search is used.
-    expect(screen.queryByRole("option")).toBeNull();
-    expect(screen.getByText("8 templates in 1 repository.")).toBeTruthy();
-
-    await userEvent.setup().click(searchBox());
-
-    // At most six at a time, by name, and the count says how many there are.
-    const options = await screen.findAllByRole("option");
-    expect(options.map((option) => option.textContent?.slice(0, 3))).toEqual(["acm", "alb", "eks", "iam", "kms", "rds"]);
-    expect(screen.getByText("Showing 6 of 8 templates · type to narrow")).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/stacks/stack-1");
   });
 
-  it("narrows to what is typed, best match first, and counts the matches", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [
-      templateRevision({ id: "rev_1", template_id: "tmpl_1", name: "redis-operator" }),
-      templateRevision({ id: "rev_2", template_id: "tmpl_2", name: "network" }),
-      templateRevision({ id: "rev_3", template_id: "tmpl_3", name: "redis" })
-    ]);
+  it("says it is loading the templates until they arrive", () => {
+    routesWith({ templates: () => new Promise<Response>(() => {}) });
 
-    renderScreen(queryClient);
+    renderAddTemplate();
+
+    expect(screen.getByText("Loading templates…")).toBeInTheDocument();
+  });
+
+  it("says when the templates fail to load", async () => {
+    routesWith({ templates: serverError() });
+
+    renderAddTemplate();
+
+    expect(await screen.findByText("Something went wrong while loading templates.")).toBeInTheDocument();
+  });
+
+  it("loads the templates again on Retry", async () => {
+    routesWith({ templates: inTurn(serverError(), page([network])) });
+    renderAddTemplate();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await searchBox()).toBeInTheDocument();
+  });
+
+  it("says the person is not permitted when the server refuses the templates", async () => {
+    routesWith({ templates: problem({ type: "about:blank", title: "Forbidden", status: 403 }, 403) });
+
+    renderAddTemplate();
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
+  it("says no template is registered yet when none has a revision to install", async () => {
+    routesWith({ templates: page([unsynced]) });
+
+    renderAddTemplate();
+
+    expect(await screen.findByText("No templates registered yet")).toBeInTheDocument();
+  });
+
+  it("offers to register a template when there is none to add", async () => {
+    routesWith({ templates: page([]) });
+
+    renderAddTemplate();
+
+    expect(await screen.findByRole("link", { name: "Register template" })).toHaveAttribute("href", "/templates/new");
+  });
+
+  it("counts the templates that can be added, and their repositories, under the search", async () => {
+    routesWith();
+
+    renderAddTemplate();
+
+    // network and dns, both in acme/infra; cache has no revision yet.
+    expect(await searchBox()).toHaveAccessibleDescription("2 templates in 1 repository.");
+  });
+
+  it("narrows the choices to the templates matching the search", async () => {
+    routesWith();
+    renderAddTemplate();
+
+    await search("dns");
+
+    await waitFor(() => expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([expect.stringMatching(/^dns/)]));
+  });
+
+  it("says when no template matches the search", async () => {
+    routesWith();
+    renderAddTemplate();
+
+    await search("zzz");
+
+    expect(await screen.findByText("No templates match this search.")).toBeInTheDocument();
+  });
+
+  it("opens the picked template's configuration", async () => {
+    routesWith();
+    renderAddTemplate();
+
+    await pick("network");
+
+    expect(await screen.findByRole("heading", { name: "Configure network" })).toBeInTheDocument();
+  });
+
+  it("defaults to the newest revision on the template's ref that passed validation, marked latest", async () => {
+    routesWith();
+    renderAddTemplate();
+
+    await pick("network");
+
+    // rev-c is the template's latest but invalid, so rev-b leads.
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/^main.*bbbbbbb.*14 Mar 2026.*latest/);
+  });
+
+  it("defaults past a newer commit from another branch", async () => {
+    routesWith({ revisions: page([revFeature, revBroken, revB, revA]), variables: { "rev-f": page([]), "rev-b": page([region, ids]), "rev-a": page([region]) } });
+    renderAddTemplate();
+
+    await pick("network");
+
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/^main.*bbbbbbb/);
+  });
+
+  it("offers no install until a revision is chosen, when only another branch's is valid", async () => {
+    routesWith({ revisions: page([revFeature, revBroken]), variables: { "rev-f": page([]) } });
+    renderAddTemplate();
+
+    await pick("network");
+
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent("Choose a revision");
+    expect(screen.queryByRole("button", { name: "Add template" })).not.toBeInTheDocument();
+  });
+
+  it("adds the default revision with the typed config, numbers exact", async () => {
+    const requests = routesWith();
+    renderAddTemplate();
+    await pick("network");
+    type(await field("region *"), "eu-west-1");
+    type(await field("ids"), "[9007199254740993]");
+
+    await add();
+
+    // 9007199254740993 is 2^53 + 1: a JSON round trip would send 9007199254740992.
+    expect(await sentAdd(requests)).toMatchObject({ url: ADD, rawBody: '{"template_revision_id":"rev-b","config":{"region":"eu-west-1","ids":[9007199254740993]}}' });
+  });
+
+  it("opens the new template's runs once it is added", async () => {
+    routesWith();
+    renderAddTemplate();
+    await pick("network");
+
+    await add();
+
+    expect(await screen.findByText("the new template's runs")).toBeInTheDocument();
+  });
+
+  it("adds the revision chosen in the select", async () => {
+    const requests = routesWith();
     const user = userEvent.setup();
-    await user.click(searchBox());
-    await user.type(searchBox(), "redis");
+    renderAddTemplate();
+    await pick("network");
+    await user.click(await screen.findByRole("combobox", { name: "Revision" }));
+    await user.click(await screen.findByRole("option", { name: /aaaaaaa/ }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ids" })).not.toBeInTheDocument());
 
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
-    const [first, second] = screen.getAllByRole("option");
-    expect(first.textContent?.startsWith("redis")).toBe(true);
-    expect(second.textContent?.startsWith("redis-operator")).toBe(true);
-    // The letters that matched are marked.
-    expect(within(first).getByText("redis", { selector: "mark" })).toBeTruthy();
-    expect(screen.getByText("2 matches")).toBeTruthy();
+    await add();
+
+    expect((await sentAdd(requests)).rawBody).toBe('{"template_revision_id":"rev-a","config":{}}');
   });
 
-  // A template's revisions are read once it is picked, so the count is the
-  // picked row's, not the search's.
-  it("names each template's repository and ref under it, and the picked one's revision count", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [
-      templateRevision({ id: "rev_2", resolved_commit_sha: "44b2e0199999" }),
-      templateRevision({ id: "rev_1" })
-    ]);
+  it("says when the template's revisions fail to load", async () => {
+    routesWith({ revisions: serverError() });
+    renderAddTemplate();
 
-    renderScreen(queryClient);
-    await userEvent.setup().click(searchBox());
+    await pick("network");
 
-    // Two revisions of one template are one choice.
-    const [option] = await screen.findAllByRole("option");
-    expect(screen.getAllByRole("option")).toHaveLength(1);
-    expect(option.textContent?.startsWith("vpc")).toBe(true);
-    expect(option.textContent).toContain("hashicorp/vpc");
-    expect(option.textContent).toContain("main");
-    // The commit is the Revision select's to show.
-    expect(option.textContent).not.toContain("44b2e01");
-
-    await userEvent.setup().click(option);
-    const picked = screen.getByTestId("add-template-picked");
-    expect(picked.textContent).toContain("2 revisions");
-    // An active latest revision says nothing: a StatusLabel marks itself with its tone.
-    expect(picked.querySelector("[data-tone]")).toBeNull();
+    expect(await screen.findByText("Could not load this template's revisions.")).toBeInTheDocument();
   });
 
-  // Through the API: the list holds the templates; a pick reads that
-  // template's revisions and resolves to the newest active one.
-  it("reads a picked template's revisions, then offers its newest active one", async () => {
-    const queryClient = testQueryClient();
-    const revisions = [templateRevision({ id: "rev_2", resolved_commit_sha: "44b2e0199999" }), templateRevision()];
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_2"), [variable({ template_revision_id: "rev_2" })]);
-    let answerRevisions: (response: Response) => void = () => {};
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-      if (String(input).includes("/revisions")) {
-        return new Promise<Response>((resolve) => {
-          answerRevisions = resolve;
-        });
-      }
-      return Promise.resolve(templateReadResponse(input, revisions) ?? jsonResponse({ type: "about:blank", title: "Not Found" }, 404));
-    });
+  it("says when the revision's variables fail to load, rather than that there are none", async () => {
+    routesWith({ variables: { "rev-b": serverError() } });
+    renderAddTemplate();
 
-    renderScreen(queryClient);
-    await screen.findByRole("combobox", { name: "Search templates" });
-    await chooseTemplate(userEvent.setup(), "vpc");
+    await pick("network");
 
-    expect(screen.getByTestId("add-stack-template-revisions-loading").textContent).toContain("Loading revisions…");
-    expect(fetchMock.mock.calls.map(([input]) => String(input))).toContain("/v1/tenants/tenant_123/templates/tmpl_src_1/revisions?limit=100");
-    answerRevisions(jsonResponse(revisions));
-
-    await waitFor(() => expect(screen.getByLabelText(/region/)).toBeTruthy());
-    expect(screen.getByRole("combobox", { name: "Revision" }).querySelector('[data-slot="select-value"]')?.textContent).toContain("44b2e01");
-    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("template-revisions?"))).toBe(false);
+    expect(await screen.findByText("Could not load this template's variables.")).toBeInTheDocument();
   });
 
-  it("does not offer a template no sync has produced a revision for yet", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()], [template({ id: "tmpl_new", name: "fresh", latest_template_revision_id: "" })]);
+  it("cannot add a revision whose variables failed to load", async () => {
+    routesWith({ variables: { "rev-b": serverError() } });
+    renderAddTemplate();
+    await pick("network");
 
-    renderScreen(queryClient);
-    await userEvent.setup().click(searchBox());
+    await screen.findByText("Could not load this template's variables.");
 
-    expect((await screen.findAllByRole("option")).map((option) => option.textContent?.slice(0, 3))).toEqual(["vpc"]);
-    expect(screen.getByText("1 template in 1 repository.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add template" })).toBeDisabled();
   });
 
-  it("says when nothing matches, and points at registering a template", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
+  it("says when the revision declares no variables", async () => {
+    routesWith();
+    renderAddTemplate();
 
-    renderScreen(queryClient);
-    const user = userEvent.setup();
-    await user.click(searchBox());
-    await user.type(searchBox(), "kafka");
+    await pick("dns");
 
-    expect(await screen.findByText("No templates match this search.")).toBeTruthy();
-    expect(screen.queryByRole("option")).toBeNull();
-    expect(screen.getByTestId("add-template-search-register").getAttribute("href")).toBe("/templates/new");
+    expect(await screen.findByText("This template declares no variables.")).toBeInTheDocument();
   });
 
-  it("closes the search on a pick, shows the template it picked, and configures it", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [
-      templateRevision(),
-      templateRevision({ id: "rev_2", template_id: "tmpl_src_2", name: "rds", repo_owner: "my-org", repo_name: "rds" })
-    ]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
+  it("refuses a structured value that isn't JSON under its field, sending nothing", async () => {
+    const requests = routesWith();
+    renderAddTemplate();
+    await pick("network");
+    type(await field("ids"), "[1,");
 
-    renderScreen(queryClient);
-    expect(screen.queryByTestId("add-stack-template-variables")).toBeNull();
+    await add();
 
-    await chooseTemplate(userEvent.setup(), "vpc");
-
-    expect(screen.queryByRole("listbox")).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Search templates" })).toBeNull();
-    const picked = screen.getByTestId("add-template-picked");
-    expect(picked.textContent).toContain("vpc");
-    expect(picked.textContent).toContain("hashicorp/vpc");
-    expect(within(picked).getByRole("button", { name: "Change" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Configure vpc" })).toBeTruthy();
-    expect((screen.getByLabelText(/region/) as HTMLInputElement).value).toBe("");
+    await screen.findByRole("textbox", { name: "ids", description: "ids is not valid JSON list(number)" });
+    expect(requests.filter((request) => request.method === "POST")).toEqual([]);
   });
 
-  it("moves focus to the first variable once a template is chosen", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
+  it("puts the server's reason on the variable it refused", async () => {
+    routesWith({ add: invalidFields({ pointer: "#/config/region", detail: "region is required" }) });
+    renderAddTemplate();
+    await pick("network");
 
-    renderScreen(queryClient);
-    await chooseTemplate(userEvent.setup(), "vpc");
+    await add();
 
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/region/)));
+    expect(await screen.findByRole("textbox", { name: "region *", description: "region is required" })).toBeInvalid();
   });
 
-  it("goes back to the chosen template when Change is left with Escape", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
+  it("does not repeat a refused variable's reason under the button", async () => {
+    routesWith({ add: invalidFields({ pointer: "#/config/region", detail: "region is required" }) });
+    renderAddTemplate();
+    await pick("network");
 
-    renderScreen(queryClient);
-    const user = userEvent.setup();
-    await chooseTemplate(user, "vpc");
-    await user.click(screen.getByRole("button", { name: "Change" }));
+    await add();
 
-    // Change opens the search, focused, over the form it keeps.
-    await waitFor(() => expect(document.activeElement).toBe(searchBox()));
-    expect(await screen.findAllByRole("option")).toHaveLength(1);
-
-    await user.keyboard("{Escape}");
-
-    await waitFor(() => expect(screen.getByTestId("add-template-picked")).toBeTruthy());
-    expect(screen.getByRole("heading", { name: "Configure vpc" })).toBeTruthy();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Change" }));
+    await screen.findByText("region is required");
+    expect(screen.getAllByText("region is required")).toHaveLength(1);
   });
 
-  it("marks itself unsaved once a variable value is typed, so SessionProvider's proactive re-auth defers", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
+  it("says under the button what the server refused that has no field", async () => {
+    routesWith({ add: invalidFields({ pointer: "#/template_revision_id", detail: "template_revision_id is not active" }) });
+    renderAddTemplate();
+    await pick("network");
 
-    renderScreen(queryClient);
-    await chooseTemplate(userEvent.setup(), "vpc");
+    await add();
 
-    expect(document.querySelector("[data-unsaved='true']")).toBeNull();
-    fireEvent.change(screen.getByLabelText(/region/), { target: { value: "eu-west-1" } });
-    expect(document.querySelector("[data-unsaved='true']")).not.toBeNull();
+    expect(await screen.findByRole("alert")).toHaveTextContent("template_revision_id is not active");
   });
 
-  // Picking a template resets its revision and values, so picking it again
-  // after Change, a second look rather than a new choice, must not.
-  it("keeps the chosen revision and typed values when the same template is picked again", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [
-      templateRevision({ id: "rev_new", resolved_commit_sha: "f17f9834444" }),
-      templateRevision({ id: "rev_old", resolved_commit_sha: "3c0e1126666" })
-    ]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_new"), [variable()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_old"), [variable()]);
+  it("quotes the request ID when the server fails the add", async () => {
+    routesWith({ add: serverError() });
+    renderAddTemplate();
+    await pick("network");
 
-    renderScreen(queryClient);
-    const user = userEvent.setup();
-    await chooseTemplate(user, "vpc");
-    await user.click(screen.getByRole("combobox", { name: "Revision" }));
-    await user.click(within(await screen.findByRole("listbox")).getByRole("option", { name: /3c0e112/ }));
-    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-    fireEvent.change(screen.getByLabelText(/region/), { target: { value: "eu-west-1" } });
+    await add();
 
-    await user.click(screen.getByRole("button", { name: "Change" }));
-    await user.click(await screen.findByRole("option", { name: /^vpc/ }));
-
-    expect(screen.getByRole("combobox", { name: "Revision" }).querySelector('[data-slot="select-value"]')?.textContent).toContain("3c0e112");
-    expect((screen.getByLabelText(/region/) as HTMLInputElement).value).toBe("eu-west-1");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
   });
 
-  it("says why a picked template with no active revision cannot be installed", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [
-      templateRevision({ id: "rev_pending", status: "pending_validation" })
-    ]);
+  it("cannot add twice while an add is out", async () => {
+    routesWith({ add: () => new Promise<Response>(() => {}) });
+    renderAddTemplate();
+    await pick("network");
 
-    renderScreen(queryClient);
-    const user = userEvent.setup();
-    await user.click(searchBox());
+    await add();
 
-    await user.click(await screen.findByRole("option", { name: /^vpc/ }));
-
-    // The picked row says why, as an icon and a word, and nothing offers to
-    // configure or add it.
-    const picked = screen.getByTestId("add-template-picked");
-    expect(picked.textContent).toContain("waiting for validation");
-    expect(picked.querySelector("[data-tone]")).not.toBeNull();
-    expect(screen.queryByTestId("add-stack-template-variables")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add template" })).toBeDisabled());
   });
 
-  it("installs the newest active revision when a newer one failed validation", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [
-      templateRevision({ id: "rev_bad", status: "invalid", resolved_commit_sha: "44b2e0199999" }),
-      templateRevision({ id: "rev_good", status: "active" })
-    ]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_good"), [variable()]);
+  it("tells someone who manages access to set a sensitive variable as a secret once the template is added", async () => {
+    routesWith({ capabilities: { can_operate: true, can_manage_access: true }, variables: { "rev-b": page([token]) } });
+    renderAddTemplate();
 
-    renderScreen(queryClient);
-    const user = userEvent.setup();
-    await user.click(searchBox());
+    await pick("network");
 
-    await user.click(await screen.findByRole("option", { name: /^vpc/ }));
-
-    // The newest revision's failure is not hidden behind an older success.
-    const picked = screen.getByTestId("add-template-picked");
-    expect(picked.textContent).toContain("failed validation");
-    expect(picked.textContent).toContain("1 revision");
-
-    // What gets installed is the active revision, not the newer broken one.
-    const shown = screen.getByRole("combobox", { name: "Revision" }).querySelector('[data-slot="select-value"]')?.textContent ?? "";
-    expect(shown).toContain("abcdef1");
-    expect(shown).not.toContain("44b2e01");
-    expect(screen.getByLabelText(/region/)).toBeTruthy();
+    expect(await secretNote()).toHaveTextContent("Once added, set it as the secret TF_VAR_token in its Environment.");
   });
 
-  it("adds the chosen revision and opens the new template's Runs", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ id: "st_new" }), {
-        status: 200,
-        headers: { "content-type": "application/json" }
-      })
-    );
+  it("tells everyone else an owner sets a sensitive variable once the template is added", async () => {
+    routesWith({ variables: { "rev-b": page([token]) } });
+    renderAddTemplate();
 
-    renderScreen(queryClient);
+    await pick("network");
 
-    await chooseTemplate(userEvent.setup(), "vpc");
-    fireEvent.change(screen.getByLabelText(/region/), { target: { value: "eu-west-1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add template" }));
-
-    await waitFor(() => expect(screen.getByTestId("location")).toBeTruthy());
-    expect(screen.getByTestId("location").textContent).toBe("/stacks/stack_1/templates/st_new/runs");
-
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("/v1/tenants/tenant_123/stacks/stack_1/templates");
-    expect(init.method).toBe("POST");
-    // No ref is sent: the revision already determines it, and a client-supplied
-    // ref could disagree with the revision being installed.
-    expect(JSON.parse(init.body as string)).toEqual({
-      template_revision_id: "rev_1",
-      config: { region: "eu-west-1" }
-    });
+    expect(await secretNote()).toHaveTextContent("Once added, an owner sets it as the secret TF_VAR_token in its Environment.");
   });
 
-  it("sends a structured variable's value as the JSON typed into it", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [
-      variable({ name: "subnets", type_expression: "list(string)" })
-    ]);
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ id: "st_new" }), { status: 200, headers: { "content-type": "application/json" } })
-    );
+  it("does not link a sensitive variable anywhere before the template is added", async () => {
+    routesWith({ capabilities: { can_operate: true, can_manage_access: true }, variables: { "rev-b": page([token]) } });
+    renderAddTemplate();
+    await pick("network");
 
-    renderScreen(queryClient);
+    await secretNote();
 
-    await chooseTemplate(userEvent.setup(), "vpc");
-    fireEvent.change(screen.getByLabelText(/subnets/), { target: { value: '["10.0.1.0/24", "10.0.2.0/24"]' } });
-    fireEvent.click(screen.getByRole("button", { name: "Add template" }));
-
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(init.body as string).config).toEqual({ subnets: ["10.0.1.0/24", "10.0.2.0/24"] });
+    // A link would leave the form and lose what was picked and typed.
+    expect(screen.queryByRole("link", { name: "Environment" })).not.toBeInTheDocument();
   });
 
-  // A required sensitive variable doesn't block the install: its value comes
-  // from a TF_VAR_ secret in the template's own Environment, once it's added.
-  // No link: following it would throw away what was picked and typed here.
-  it("adds a template with a sensitive variable without sending it", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [
-      variable({ name: "db_password", sensitive: true, required: true }),
-      variable({ name: "region" })
-    ]);
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ id: "st_new" }), { status: 200, headers: { "content-type": "application/json" } })
-    );
+  it("searches again on Change", async () => {
+    routesWith();
+    renderAddTemplate();
+    await pick("network");
 
-    renderScreen(queryClient);
+    fireEvent.click(await screen.findByRole("button", { name: "Change" }));
 
-    await chooseTemplate(userEvent.setup(), "vpc");
-    expect(screen.queryByRole("link", { name: "Environment" })).toBeNull();
-    expect(screen.getByText(/in its Environment\./)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText(/region/), { target: { value: "eu-west-1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add template" }));
-
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(init.body as string).config).toEqual({ region: "eu-west-1" });
+    expect(await searchBox()).toHaveFocus();
   });
 
-  // Text that isn't JSON can't be sent as a value, so it's refused under its
-  // field without asking the server.
-  it("refuses a structured value that isn't JSON before any request", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [
-      variable({ name: "subnets", type_expression: "list(string)" })
-    ]);
-    const fetchMock = vi.spyOn(globalThis, "fetch");
+  it("starts the values afresh when another template is picked on Change", async () => {
+    // dns declares region too, so its field is there to be empty or not.
+    routesWith({ variables: { "rev-b": page([region]), "rev-dns": page([region]) } });
+    renderAddTemplate();
+    await pick("network");
+    type(await field("region *"), "eu-west-1");
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
 
-    renderScreen(queryClient);
+    await pick("dns");
 
-    await chooseTemplate(userEvent.setup(), "vpc");
-    const subnets = screen.getByLabelText(/subnets/);
-    fireEvent.change(subnets, { target: { value: "[10.0.1.0/24]" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add template" }));
-
-    await waitFor(() => expect(subnets.getAttribute("aria-invalid")).toBe("true"));
-    expect(screen.getByText("subnets is not valid JSON")).toBeTruthy();
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    fireEvent.change(subnets, { target: { value: '["10.0.1.0/24"]' } });
-    expect(subnets.getAttribute("aria-invalid")).toBeNull();
-    expect(screen.queryByText("subnets is not valid JSON")).toBeNull();
+    await screen.findByRole("heading", { name: "Configure dns" });
+    expect(await field("region *")).toHaveValue("");
   });
 
-  it("surfaces a failed install without leaving the screen", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ type: "about:blank", title: "Conflict", detail: "already installed" }), {
-        status: 409,
-        headers: { "content-type": "application/json" }
-      })
-    );
+  it("keeps the values when the same template is picked again on Change", async () => {
+    routesWith();
+    renderAddTemplate();
+    await pick("network");
+    type(await field("region *"), "eu-west-1");
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
 
-    renderScreen(queryClient);
+    await pick("network");
 
-    await chooseTemplate(userEvent.setup(), "vpc");
-    fireEvent.click(screen.getByRole("button", { name: "Add template" }));
-
-    await waitFor(() => expect(screen.getByTestId("add-stack-template-error")).toBeTruthy());
-  });
-
-  // A 422 names every refused variable; each shows under its own input,
-  // so the person sees what to fix without a summary line to decode.
-  it("puts each refused variable's error under its input", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [
-      variable(),
-      variable({ name: "size", required: false })
-    ]);
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          type: "https://openplan.run/problems/validation-failed",
-          title: "The request has invalid fields",
-          status: 422,
-          detail: "2 fields need attention.",
-          request_id: "req-1",
-          errors: [
-            { pointer: "#/config/region", issue: "required", detail: "region is required" },
-            { pointer: "#/config/size", issue: "null", detail: "size must not be null" }
-          ]
-        }),
-        { status: 422, headers: { "content-type": "application/problem+json" } }
-      )
-    );
-
-    renderScreen(queryClient);
-
-    const user = userEvent.setup();
-    await chooseTemplate(user, "vpc");
-    await user.click(screen.getByRole("button", { name: "Add template" }));
-
-    const region = await screen.findByLabelText(/^region/);
-    await waitFor(() => expect(region.getAttribute("aria-invalid")).toBe("true"));
-    const regionError = document.getElementById(region.getAttribute("aria-describedby")!.split(" ")[0]);
-    expect(regionError?.textContent).toBe("region is required");
-    expect(screen.getByLabelText(/^size/).getAttribute("aria-invalid")).toBe("true");
-    expect(screen.getByText("size must not be null")).toBeTruthy();
-    // Every error is on its field, so there is no form-level line.
-    expect(screen.queryByTestId("add-stack-template-error")).toBeNull();
-
-    // Typing into a field clears its error; the other stays.
-    await user.type(region, "eu-west-1");
-    expect(region.getAttribute("aria-invalid")).toBeNull();
-    expect(screen.queryByText("region is required")).toBeNull();
-    expect(screen.getByText("size must not be null")).toBeTruthy();
-  });
-
-  it("says in the form line what it can't put on a field", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          type: "https://openplan.run/problems/validation-failed",
-          title: "The request has invalid fields",
-          status: 422,
-          detail: "2 fields need attention.",
-          errors: [
-            { pointer: "#/config/region", issue: "required", detail: "region is required" },
-            { pointer: "#/config/old_var", issue: "unknown", detail: "old_var is not a variable of this template" }
-          ]
-        }),
-        { status: 422, headers: { "content-type": "application/problem+json" } }
-      )
-    );
-
-    renderScreen(queryClient);
-
-    const user = userEvent.setup();
-    await chooseTemplate(user, "vpc");
-    await user.type(await screen.findByLabelText(/^region/), "x");
-    await user.click(screen.getByRole("button", { name: "Add template" }));
-
-    // region has an input, so its error is there; old_var has none, so the
-    // form line is the only place it can show.
-    await waitFor(() => expect(screen.getByTestId("add-stack-template-error").textContent).toBe("old_var is not a variable of this template"));
-    expect(screen.getByText("region is required")).toBeTruthy();
-  });
-
-  it("disables Add template and hides the empty-variables message while the chosen revision's variables are loading", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    // Variables for rev_1 are deliberately left unseeded, and fetch never
-    // resolves, so useTemplateRevisionVariablesQuery stays pending.
-    vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise(() => {}));
-
-    renderScreen(queryClient);
-
-    await chooseTemplate(userEvent.setup(), "vpc");
-
-    expect(screen.getByTestId("add-stack-template-variables-loading")).toBeTruthy();
-    expect(screen.queryByText("This template declares no variables.")).toBeNull();
-    expect((screen.getByRole("button", { name: "Add template" }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it("does not render the previous revision's variable names after switching to a revision whose variables have not loaded", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [
-      templateRevision(),
-      templateRevision({ id: "rev_2", template_id: "tmpl_src_2", name: "rds", repo_owner: "my-org", repo_name: "rds" })
-    ]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
-    // rev_2's variables are deliberately left unseeded, and fetch never
-    // resolves. Without gating on isFetching, keepPreviousData would keep
-    // rendering rev_1's "region" field under rev_2's name.
-    vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise(() => {}));
-
-    renderScreen(queryClient);
-    const user = userEvent.setup();
-
-    await chooseTemplate(user, "vpc");
-    expect(screen.getByLabelText(/region/)).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Change" }));
-    await user.click(await screen.findByRole("option", { name: /^rds/ }));
-
-    expect(screen.queryByLabelText(/region/)).toBeNull();
-    expect(screen.getByTestId("add-stack-template-variables-loading")).toBeTruthy();
-  });
-
-  it("shows an error instead of claiming the template has no variables when they fail to load", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    // A permanently failed variables fetch leaves data undefined, which renders
-    // as the empty message — telling the user this template declares no
-    // variables when in truth we could not find out. Install must not be
-    // offered against a config we cannot build.
-    //
-    // The 401 also drives client.ts's fetchWithAuth to navigate via
-    // globalThis.location.assign; stub it so jsdom does not attempt (and
-    // warn about) a real navigation.
-    vi.stubGlobal("location", { ...window.location, assign: vi.fn() });
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ type: "about:blank", title: "Unauthorized", detail: "unauthorized" }), {
-        status: 401,
-        headers: { "content-type": "application/json" }
-      })
-    );
-
-    renderScreen(queryClient);
-
-    await chooseTemplate(userEvent.setup(), "vpc");
-
-    await waitFor(() => expect(screen.getByTestId("add-stack-template-variables-error")).toBeTruthy());
-    expect(screen.queryByText("This template declares no variables.")).toBeNull();
-    expect((screen.getByRole("button", { name: "Add template" }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it("shows the one active revision in the picker, so what will be installed is on screen", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [
-      templateRevision(),
-      // Not active, so not offered.
-      templateRevision({ id: "rev_old", status: "invalid", resolved_commit_sha: "44b2e0199999" })
-    ]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
-
-    renderScreen(queryClient);
-    const user = userEvent.setup();
-    await chooseTemplate(user, "vpc");
-
-    await user.click(screen.getByRole("combobox", { name: "Revision" }));
-    const options = within(await screen.findByRole("listbox")).getAllByRole("option").map((option) => option.textContent ?? "");
-    expect(options).toHaveLength(1);
-    expect(options[0]).toContain("abcdef1");
-  });
-
-  it("lists a template's active revisions newest-registered first, defaulting to the latest", async () => {
-    const queryClient = testQueryClient();
-    // The API returns created_at desc, id desc; the screen renders that order
-    // as received and must not re-sort it.
-    seedTemplates(queryClient, [
-      templateRevision({ id: "rev_new", resolved_commit_sha: "f17f9834444", created_at: "2026-08-19T10:00:00Z" }),
-      templateRevision({ id: "rev_mid", resolved_commit_sha: "a91c2045555", created_at: "2026-08-02T09:30:00Z" }),
-      templateRevision({ id: "rev_old", resolved_commit_sha: "3c0e1126666", created_at: "2026-06-28T14:15:00Z" })
-    ]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_new"), [variable()]);
-
-    renderScreen(queryClient);
-    const user = userEvent.setup();
-    await chooseTemplate(user, "vpc");
-
-    const select = screen.getByRole("combobox", { name: "Revision" });
-    expect(select.querySelector('[data-slot="select-value"]')?.textContent).toContain("f17f983");
-
-    await user.click(select);
-    const options = within(await screen.findByRole("listbox")).getAllByRole("option").map((option) => option.textContent ?? "");
-    expect(options).toHaveLength(3);
-    expect(options[0]).toContain("f17f983");
-    expect(options[0]).toContain("19 Aug 2026");
-    expect(options[0]).toContain("latest");
-    expect(options[1]).toContain("a91c204");
-    expect(options[1]).not.toContain("latest");
-    expect(options[2]).toContain("3c0e112");
-  });
-
-  it("installs the revision chosen in the picker rather than the default", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [
-      templateRevision({ id: "rev_new", resolved_commit_sha: "f17f9834444" }),
-      templateRevision({ id: "rev_old", resolved_commit_sha: "3c0e1126666" })
-    ]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_new"), [variable()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_old"), [variable()]);
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ id: "st_new" }), {
-        status: 200,
-        headers: { "content-type": "application/json" }
-      })
-    );
-
-    renderScreen(queryClient);
-    const user = userEvent.setup();
-    await chooseTemplate(user, "vpc");
-    fireEvent.change(screen.getByLabelText(/region/), { target: { value: "eu-west-1" } });
-    await user.click(screen.getByRole("combobox", { name: "Revision" }));
-    await user.click(within(await screen.findByRole("listbox")).getByRole("option", { name: /3c0e112/ }));
-    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-
-    // Switching revision clears typed values, the same as choosing a template:
-    // the new revision's variables are what the config must be built from.
-    expect((screen.getByLabelText(/region/) as HTMLInputElement).value).toBe("");
-
-    fireEvent.change(screen.getByLabelText(/region/), { target: { value: "us-east-1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add template" }));
-
-    await waitFor(() => expect(screen.getByTestId("location")).toBeTruthy());
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(init.body as string)).toEqual({
-      template_revision_id: "rev_old",
-      config: { region: "us-east-1" }
-    });
-  });
-
-  it("points at template registration when the tenant has none", () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, []);
-
-    renderScreen(queryClient);
-
-    expect(screen.getByTestId("add-stack-template-none")).toBeTruthy();
-    expect(screen.getByTestId("register-template-link").getAttribute("href")).toBe("/templates/new");
-  });
-
-  it("replaces the template header with its own: what it is, which stack, and Cancel", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-
-    renderScreen(queryClient);
-
-    expect(screen.getByRole("heading", { level: 2, name: "Add template" })).toBeTruthy();
-    expect(screen.getByText("to Payments")).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 3, name: "Choose a template" })).toBeTruthy();
-    await userEvent.setup().click(screen.getByRole("link", { name: "Cancel" }));
-    expect(screen.getByTestId("location").textContent).toBe("/stacks/stack_1");
-  });
-
-  // The add's response is not labelled: it has no display name and no ref.
-  // So the panel opens once the stack has reloaded with the new template,
-  // labelled: it never shows the workspace name, or calls the template missing.
-  it("opens the new template's panel once the stack has reloaded with it, labelled", async () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [templateRevision()]);
-    queryClient.setQueryData(queryKeys.templateRevisionVariables("tenant_123", "rev_1"), [variable()]);
-    queryClient.setQueryData(queryKeys.attention("tenant_123"), []);
-    let answerStack: (response: Response) => void = () => {};
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-      if (init?.method === "POST") {
-        return Promise.resolve(jsonResponse({ ...installedTemplate("st_new"), source_ref: "" }, 201));
-      }
-      if (String(input).endsWith("/stacks/stack_1")) {
-        return new Promise<Response>((resolve) => {
-          answerStack = resolve;
-        });
-      }
-      return new Promise<Response>(() => {});
-    });
-
-    renderScreen(
-      queryClient,
-      <Route path="/stacks/:stackId/templates/:stackTemplateId" element={<TemplatePanel />}>
-        <Route path="runs" element={<LocationProbe />} />
-      </Route>
-    );
-    await chooseTemplate(userEvent.setup(), "vpc");
-    fireEvent.change(screen.getByLabelText(/region/), { target: { value: "eu-west-1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add template" }));
-
-    // While the stack reloads, the screen stays, with Add template busy.
-    await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/stacks/stack_1"))).toBe(true));
-    expect(screen.queryByTestId("template-panel")).toBeNull();
-    expect((screen.getByRole("button", { name: "Add template" }) as HTMLButtonElement).disabled).toBe(true);
-
-    answerStack(jsonResponse(stackView([{ ...installedTemplate("st_new"), display_name: "vpc" }])));
-
-    expect(await screen.findByRole("heading", { level: 2, name: "vpc" })).toBeTruthy();
-    expect(screen.queryByText("ws-vpc")).toBeNull();
-    expect(screen.queryByTestId("stack-template-missing")).toBeNull();
-    expect(screen.getByTestId("location").textContent).toBe("/stacks/stack_1/templates/st_new/runs");
+    expect(await field("region *")).toHaveValue("eu-west-1");
   });
 });

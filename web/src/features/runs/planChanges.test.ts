@@ -1,152 +1,245 @@
 import { describe, expect, it } from "vitest";
-import type { PlanResourceChange, TemplateRun } from "../../api/types";
-import { actionLook, changeReason, changesNote, defaultRunView, diffLines, isApplied } from "./planChanges";
+import { buildPlanChange, buildRun } from "../../test/builders";
+import { ACTION_ORDER, actionLook, changeReason, changesNote, defaultRunView, diffLines, isApplied } from "./planChanges";
 
-function change(overrides: Partial<PlanResourceChange> = {}): PlanResourceChange {
-  return {
-    address: "aws_db_instance.main",
-    previous_address: "",
-    module_address: "",
-    mode: "managed",
-    type: "aws_db_instance",
-    name: "main",
-    provider_name: "registry.opentofu.org/hashicorp/aws",
-    deposed: "",
-    action: "update",
-    create_before_destroy: false,
-    action_reason: "",
-    importing_id: "",
-    replace_paths: null,
-    before: null,
-    after: null,
-    ...overrides
-  };
-}
-
-function run(overrides: Partial<TemplateRun> = {}): TemplateRun {
-  return {
-    id: "run_1",
-    tenant_id: "tenant_123",
-    stack_template_id: "stpl_1",
-    template_revision_id: "rev_1",
-    operation: "apply",
-    source_ref: "main",
-    resolved_commit_sha: "abcdef1",
-    status: "waiting_approval",
-    step: "",
-    trigger_actor: "user_1",
-    trigger_actor_display_name: "Priya Raman",
-    created_at: "2026-10-19T10:42:00Z",
-    error_summary: "",
-    command_error: "",
-    run_number: 22,
-    auto_approve: false,
-    plan_summary: { add: 4, change: 1, destroy: 2 },
-    plan_changes: { state: "complete", total: 6 },
-    ...overrides
-  };
-}
+describe("ACTION_ORDER", () => {
+  it("reads what removes something first, as the API sorts the list", () => {
+    expect(ACTION_ORDER).toEqual(["replace", "destroy", "update", "create", "forget", "import", "move"]);
+  });
+});
 
 describe("actionLook", () => {
-  it("gives every action one glyph, so the column lines up", () => {
-    for (const action of ["create", "update", "replace", "destroy", "forget", "import", "move", "something-new"]) {
-      expect(actionLook(action).glyph).toHaveLength(1);
-    }
-    expect(actionLook("replace").glyph).toBe("±");
+  it("draws a create as + in the success tone", () => {
+    expect(actionLook("create")).toMatchObject({ glyph: "+", past: "created", tone: "text-success", removes: false });
   });
 
-  it("keeps the words of an action it doesn't name", () => {
-    expect(actionLook("create-forget").present).toBe("create-forget");
-    expect(actionLook("create-forget").tone).toBe("text-muted-foreground");
+  it("draws a replace as ±, since tofu's -/+ would not fit one column, and marks it as removing", () => {
+    expect(actionLook("replace")).toMatchObject({ glyph: "±", tone: "text-destructive", removes: true });
+  });
+
+  it("marks a destroy as removing", () => {
+    expect(actionLook("destroy")).toMatchObject({ glyph: "−", past: "destroyed", removes: true });
+  });
+
+  it("draws a forget muted, since it changes only the record", () => {
+    expect(actionLook("forget")).toMatchObject({ past: "forgotten", tone: "text-muted-foreground", removes: false });
+  });
+
+  it("keeps the words of an action the API passed through raw", () => {
+    expect(actionLook("taint")).toEqual({ glyph: "·", present: "taint", past: "taint", tone: "text-muted-foreground", removes: false });
+  });
+});
+
+describe("isApplied", () => {
+  it.each(["apply", "destroy"] as const)("is true for a completed %s run", (operation) => {
+    expect(isApplied(buildRun({ operation, status: "completed" }))).toBe(true);
+  });
+
+  it("is false for a completed plan run, whose list is only intent", () => {
+    expect(isApplied(buildRun({ operation: "plan", status: "completed" }))).toBe(false);
+  });
+
+  it.each(["failed", "canceled", "waiting_approval"] as const)("is false for a %s apply run", (status) => {
+    expect(isApplied(buildRun({ operation: "apply", status }))).toBe(false);
+  });
+});
+
+describe("defaultRunView", () => {
+  const complete = { state: "complete" as const, total: 2 };
+
+  it("opens a failed run on its logs, even with a list", () => {
+    expect(defaultRunView(buildRun({ status: "failed", plan_changes: complete }))).toBe("logs");
+  });
+
+  it("opens a running run on its logs, which are what moves", () => {
+    expect(defaultRunView(buildRun({ status: "running", plan_changes: complete }))).toBe("logs");
+  });
+
+  it("opens a plan waiting for approval on its changes", () => {
+    expect(defaultRunView(buildRun({ operation: "apply", status: "waiting_approval", plan_changes: complete }))).toBe("changes");
+  });
+
+  it("opens a finished run with a truncated list on its changes", () => {
+    expect(defaultRunView(buildRun({ status: "completed", plan_changes: { state: "truncated", total: 5000 } }))).toBe("changes");
+  });
+
+  it("opens a run whose list is unavailable on its logs", () => {
+    expect(defaultRunView(buildRun({ status: "completed", plan_changes: { state: "unavailable", total: null } }))).toBe("logs");
+  });
+
+  it("opens a run with nothing to change on its logs", () => {
+    expect(defaultRunView(buildRun({ status: "completed", plan_changes: null }))).toBe("logs");
+  });
+});
+
+describe("changesNote", () => {
+  it("points to the log when the list is unavailable", () => {
+    const run = buildRun({ plan_changes: { state: "unavailable", total: null } });
+
+    expect(changesNote(run)).toBe("openplan can't list this plan's changes; the plan log has them all.");
+  });
+
+  it("is null when there is a list to show", () => {
+    expect(changesNote(buildRun({ plan_changes: { state: "complete", total: 1 } }))).toBeNull();
+  });
+
+  it("points an auto-approved apply to its log, since it saves no plan", () => {
+    const run = buildRun({ operation: "apply", auto_approve: true, status: "completed" });
+
+    expect(changesNote(run)).toBe("An auto-approved apply saves no plan to list; its log says what it changed.");
+  });
+
+  it("says a failed plan changes nothing", () => {
+    expect(changesNote(buildRun({ status: "failed" }))).toBe("The plan failed, so this run changes nothing.");
+  });
+
+  it("says the list comes when the plan finishes, while it runs", () => {
+    expect(changesNote(buildRun({ status: "running" }))).toBe("Changes appear here when the plan finishes.");
+  });
+
+  it("says a finished plan without a list changes nothing", () => {
+    expect(changesNote(buildRun({ status: "completed" }))).toBe("This plan changes nothing.");
   });
 });
 
 describe("changeReason", () => {
-  it("names what forces a replace", () => {
-    expect(changeReason(change({ action: "replace", replace_paths: [["storage_encrypted"]] }))).toBe("storage_encrypted forces replacement");
-    expect(changeReason(change({ action: "replace", replace_paths: [["a"], ["tags", "env"], ["rule", 0]] }))).toBe(
-      "a, tags.env, rule[0] force replacement"
-    );
+  it("names the one attribute forcing a replace", () => {
+    expect(changeReason(buildPlanChange({ action: "replace", replace_paths: [["ami"]] }))).toBe("ami forces replacement");
   });
 
-  it("says why a resource is destroyed, and treats a reason it doesn't know as none", () => {
-    expect(changeReason(change({ action: "destroy", action_reason: "delete_because_no_resource_config" }))).toBe("no longer in the configuration");
-    expect(changeReason(change({ action: "destroy", action_reason: "delete_because_something_new" }))).toBe("");
+  it("names several forcing paths, indexes in brackets, with the plural verb", () => {
+    const change = buildPlanChange({ action: "replace", replace_paths: [["network_interface", 0, "subnet_id"], ["ami"]] });
+
+    expect(changeReason(change)).toBe("network_interface[0].subnet_id, ami force replacement");
   });
 
-  it("shows a single short update's values, and names several", () => {
-    expect(changeReason(change({ before: { max_connections: "200", id: "x" }, after: { max_connections: "400", id: "x" } }))).toBe(
-      'max_connections "200" → "400"'
-    );
-    expect(changeReason(change({ before: { a: 1, b: 2, c: 3, d: 4 }, after: { a: 5, b: 6, c: 7, d: 8 } }))).toBe("a, b, c and 1 more");
+  it("explains a replace with no forcing path by its reason", () => {
+    expect(changeReason(buildPlanChange({ action: "replace", action_reason: "replace_because_tainted" }))).toBe("tainted");
   });
 
-  it("says nothing for a create, and adds a move and an import", () => {
-    expect(changeReason(change({ action: "create", after: { name: "x" } }))).toBe("");
-    expect(changeReason(change({ action: "move", previous_address: "aws_instance.old", address: "aws_instance.new" }))).toBe(
-      "moved from aws_instance.old"
-    );
-    expect(changeReason(change({ action: "import", importing_id: "i-123" }))).toBe("imported (i-123)");
+  it("shows the one short value an update changes, strings quoted", () => {
+    const change = buildPlanChange({ before: { size: "small", tags: {} }, after: { size: "large", tags: {} } });
+
+    expect(changeReason(change)).toBe('size "small" → "large"');
+  });
+
+  it("shows a number an update changes bare", () => {
+    expect(changeReason(buildPlanChange({ before: { count: 1 }, after: { count: 2 } }))).toBe("count 1 → 2");
+  });
+
+  it("shows masks as words, not quoted strings", () => {
+    const change = buildPlanChange({ before: { password: "(sensitive)" }, after: { password: "(known after apply)" } });
+
+    expect(changeReason(change)).toBe("password (sensitive) → (known after apply)");
+  });
+
+  it("names an attribute going from unset without its values", () => {
+    expect(changeReason(buildPlanChange({ before: { name: null }, after: { name: "web" } }))).toBe("name");
+  });
+
+  it("names the attribute alone when its value is longer than 24 characters", () => {
+    // 25 characters.
+    const change = buildPlanChange({ before: { description: "" }, after: { description: "abcdefghijklmnopqrstuvwxy" } });
+
+    expect(changeReason(change)).toBe("description");
+  });
+
+  it("names two changed attributes in alphabetical order", () => {
+    expect(changeReason(buildPlanChange({ before: { b: 1, a: 1 }, after: { b: 2, a: 2 } }))).toBe("a, b");
+  });
+
+  it("names three changed attributes and counts the rest", () => {
+    const change = buildPlanChange({ before: { a: 1, b: 1, c: 1, d: 1, e: 1 }, after: { a: 2, b: 2, c: 2, d: 2, e: 2 } });
+
+    expect(changeReason(change)).toBe("a, b, c and 2 more");
+  });
+
+  it("explains a destroy by its reason", () => {
+    const change = buildPlanChange({ action: "destroy", action_reason: "delete_because_no_resource_config" });
+
+    expect(changeReason(change)).toBe("no longer in the configuration");
+  });
+
+  it("says nothing for a reason it doesn't know, which the format says to treat as none", () => {
+    expect(changeReason(buildPlanChange({ action: "destroy", action_reason: "delete_because_something_new" }))).toBe("");
+  });
+
+  it("says nothing for a create, whatever its reason", () => {
+    expect(changeReason(buildPlanChange({ action: "create", action_reason: "replace_because_tainted" }))).toBe("");
+  });
+
+  it("says a forget leaves the resource running", () => {
+    expect(changeReason(buildPlanChange({ action: "forget" }))).toBe("left running, dropped from the state");
+  });
+
+  it("says where a moved resource came from", () => {
+    const change = buildPlanChange({ action: "move", address: "aws_instance.new", previous_address: "aws_instance.old" });
+
+    expect(changeReason(change)).toBe("moved from aws_instance.old");
+  });
+
+  it("says nothing of a previous address equal to the current one", () => {
+    expect(changeReason(buildPlanChange({ action: "move", previous_address: "aws_instance.web" }))).toBe("");
+  });
+
+  it("says what an import imports", () => {
+    expect(changeReason(buildPlanChange({ action: "import", importing_id: "i-0abc" }))).toBe("imported (i-0abc)");
+  });
+
+  it("joins an update's change and its move with a dot", () => {
+    const change = buildPlanChange({ previous_address: "aws_instance.old", before: { count: 1 }, after: { count: 2 } });
+
+    expect(changeReason(change)).toBe("count 1 → 2 · moved from aws_instance.old");
   });
 });
 
 describe("diffLines", () => {
-  it("shows only what changes, marking what forces the replace, and counts the rest", () => {
-    const { lines, unchanged } = diffLines(
-      change({
-        action: "replace",
-        replace_paths: [["storage_encrypted"]],
-        before: { storage_encrypted: false, password: "(sensitive)", arn: "arn:1", name: "main" },
-        after: { storage_encrypted: true, password: "(sensitive)", arn: "(known after apply)", name: "main" }
-      })
-    );
-    expect(lines).toEqual([
-      { sign: "~", key: "arn", text: '"arn:1" -> (known after apply)', forcesReplacement: false },
-      { sign: "~", key: "storage_encrypted", text: "false -> true", forcesReplacement: true }
+  it("lists every attribute of a create as added, in key order", () => {
+    const change = buildPlanChange({ action: "create", before: null, after: { name: "web", count: 2 } });
+
+    expect(diffLines(change)).toEqual({
+      lines: [
+        { sign: "+", key: "count", text: "2", forcesReplacement: false },
+        { sign: "+", key: "name", text: '"web"', forcesReplacement: false }
+      ],
+      unchanged: 0
+    });
+  });
+
+  it("lists every attribute of a destroy as going to null", () => {
+    const change = buildPlanChange({ action: "destroy", before: { ami: "ami-1" }, after: null });
+
+    expect(diffLines(change).lines).toEqual([{ sign: "-", key: "ami", text: '"ami-1" -> null', forcesReplacement: false }]);
+  });
+
+  it("lists only what an update changes, and counts the rest", () => {
+    const change = buildPlanChange({ before: { size: "small", count: 1, region: "eu" }, after: { size: "large", count: 1, region: "eu" } });
+
+    expect(diffLines(change)).toEqual({
+      lines: [{ sign: "~", key: "size", text: '"small" -> "large"', forcesReplacement: false }],
+      unchanged: 2
+    });
+  });
+
+  it("marks the attribute a replace path starts at as forcing the replacement", () => {
+    const change = buildPlanChange({
+      action: "replace",
+      replace_paths: [["network_interface", 0, "subnet_id"]],
+      before: { network_interface: [{ subnet_id: "a" }], size: "small" },
+      after: { network_interface: [{ subnet_id: "b" }], size: "large" }
+    });
+
+    expect(diffLines(change).lines.map((line) => [line.key, line.forcesReplacement])).toEqual([
+      ["network_interface", true],
+      ["size", false]
     ]);
-    expect(unchanged).toBe(2);
   });
 
-  it("lists everything a create adds and a destroy removes", () => {
-    expect(diffLines(change({ action: "create", after: { name: "x" } })).lines).toEqual([{ sign: "+", key: "name", text: '"x"', forcesReplacement: false }]);
-    expect(diffLines(change({ action: "destroy", before: { bucket: "logs" } })).lines).toEqual([
-      { sign: "-", key: "bucket", text: '"logs" -> null', forcesReplacement: false }
-    ]);
-  });
-});
-
-describe("the view a run opens on", () => {
-  it("opens on Changes when there is a list, and on Logs otherwise", () => {
-    expect(defaultRunView(run())).toBe("changes");
-    expect(defaultRunView(run({ plan_changes: { state: "truncated", total: 4000 } }))).toBe("changes");
-    expect(defaultRunView(run({ plan_changes: { state: "unavailable", total: null } }))).toBe("logs");
-    expect(defaultRunView(run({ status: "running", plan_changes: null, plan_summary: null }))).toBe("logs");
-    expect(defaultRunView(run({ status: "completed", operation: "apply" }))).toBe("changes");
+  it("treats a null value as absent, so null to a value is an addition", () => {
+    expect(diffLines(buildPlanChange({ before: { name: null }, after: { name: "web" } })).lines[0]).toMatchObject({ sign: "+", text: '"web"' });
   });
 
-  // A command running is what moves, so its log is what to watch, even when
-  // its plan has a list (issue 568).
-  it("opens a run in flight on Logs, list or not", () => {
-    expect(defaultRunView(run({ status: "approved" }))).toBe("logs");
-    expect(defaultRunView(run({ status: "running" }))).toBe("logs");
-    expect(defaultRunView(run({ status: "queued" }))).toBe("logs");
-    expect(defaultRunView(run({ status: "waiting_approval" }))).toBe("changes");
-    expect(defaultRunView(run({ status: "failed" }))).toBe("logs");
-    expect(defaultRunView(run({ status: "completed", plan_changes: null, plan_summary: null }))).toBe("logs");
-  });
-
-  it("says why a run has no list", () => {
-    expect(changesNote(run())).toBeNull();
-    expect(changesNote(run({ plan_changes: { state: "unavailable", total: null } }))).toMatch(/plan log has them all/);
-    expect(changesNote(run({ status: "running", plan_changes: null }))).toBe("Changes appear here when the plan finishes.");
-    expect(changesNote(run({ status: "failed", plan_changes: null }))).toBe("The plan failed, so this run changes nothing.");
-    expect(changesNote(run({ status: "completed", plan_changes: null, plan_summary: null }))).toBe("This plan changes nothing.");
-    expect(changesNote(run({ status: "completed", auto_approve: true, plan_changes: null }))).toMatch(/auto-approved apply/);
-  });
-
-  it("reads in the past tense once an apply finished", () => {
-    expect(isApplied(run({ status: "completed" }))).toBe(true);
-    expect(isApplied(run({ status: "completed", operation: "plan" }))).toBe(false);
-    expect(isApplied(run({ status: "canceled" }))).toBe(false);
+  it("neither lists nor counts an attribute null on both sides", () => {
+    expect(diffLines(buildPlanChange({ before: { name: null }, after: { name: null } }))).toEqual({ lines: [], unchanged: 0 });
   });
 });

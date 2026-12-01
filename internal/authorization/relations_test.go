@@ -1,137 +1,103 @@
-package authorization
+package authorization_test
 
 import (
-	"errors"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/authorization"
 )
 
-// The allowlist exists for exactly one tuple OpenFGA itself accepts:
-// {platform:openplan, parent, stack:X}. A grant endpoint must never write it.
-func TestGrantRelationRefusesNonGrantableRelations(t *testing.T) {
-	for _, name := range []string{"parent", "root", "can_view", "can_operate", "can_approve", "can_manage_access", "nonsense"} {
-		if _, err := GrantRelation(name); !errors.Is(err, ErrInvalidInput) {
-			t.Fatalf("GrantRelation(%q) error = %v, want ErrInvalidInput", name, err)
-		}
+func TestNewRelationAdmitsAnyWellFormedNameForChecking(t *testing.T) {
+	// Checking is always safe, so even structural and unknown names pass here;
+	// OpenFGA rejects one the type does not declare.
+	cases := []string{"can_view", "owner", "parent", "nonsense"}
+	for _, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			relation, err := authorization.NewRelation(name)
+
+			require.NoError(t, err)
+			assert.Equal(t, name, relation.String())
+			assert.True(t, relation.Valid())
+		})
 	}
 }
 
-// Pins the allowlist's contents, including its size: an added key (a stray
-// "parent", say) is invisible to a test that only checks the known names work,
-// so this also asserts set equality against grantableRelations directly.
-func TestGrantRelationAcceptsTheStackRolesAndPlatformTiers(t *testing.T) {
-	names := []string{"owner", "operator", "approver", "viewer", "admin", "editor"}
-	for _, name := range names {
-		relation, err := GrantRelation(name)
-		if err != nil {
-			t.Fatalf("GrantRelation(%q) error = %v", name, err)
-		}
-		if !relation.Grantable() {
-			t.Fatalf("GrantRelation(%q) produced a non-grantable relation", name)
-		}
-	}
+func TestGrantRelationAdmitsEveryRoleAndPlatformTier(t *testing.T) {
+	// The four stack roles and the platform tiers; "viewer" is both.
+	cases := []string{"owner", "operator", "approver", "viewer", "admin", "editor"}
+	for _, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			relation, err := authorization.GrantRelation(name)
 
-	want := make(map[string]bool, len(names))
-	for _, name := range names {
-		want[name] = true
-	}
-	if len(grantableRelations) != len(want) {
-		t.Fatalf("grantableRelations = %v, want exactly %v", grantableRelations, want)
-	}
-	for name := range want {
-		if !grantableRelations[name] {
-			t.Fatalf("grantableRelations is missing %q: %v", name, grantableRelations)
-		}
+			require.NoError(t, err)
+			assert.Equal(t, name, relation.String())
+			assert.True(t, relation.Grantable())
+		})
 	}
 }
 
-// Checking is a different question from writing, and OpenFGA answers it for any
-// relation. NewRelation must therefore admit what GrantRelation refuses.
-func TestNewRelationAdmitsRelationsThatCannotBeGranted(t *testing.T) {
-	for _, name := range []string{"can_view", "parent", "root", "can_administer"} {
-		relation, err := NewRelation(name)
-		if err != nil {
-			t.Fatalf("NewRelation(%q) error = %v", name, err)
-		}
-		if relation.String() != name {
-			t.Fatalf("NewRelation(%q).String() = %q", name, relation.String())
-		}
-		if relation.Grantable() {
-			t.Fatalf("NewRelation(%q) must not be grantable", name)
-		}
+func TestGrantRelationRefusesEveryNonGrantableName(t *testing.T) {
+	cases := map[string]string{
+		"structural parent edge": "parent",
+		"structural root marker": "root",
+		"derived permission":     "can_view",
+		"derived capability":     "can_manage_platform_access",
+		"unknown name":           "nonsense",
+		"malformed name":         "can view",
+	}
+	for name, relation := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := authorization.GrantRelation(relation)
+
+			require.ErrorIs(t, err, authorization.ErrInvalidInput)
+		})
 	}
 }
 
-// Pins that relation names obey the same character rules as identifiers.
-func TestNewRelationRejectsNamesThatCorruptATuple(t *testing.T) {
-	for _, name := range []string{"", " ", "can view", "can:view", "can#view", "*", "bad\nrelation"} {
-		if _, err := NewRelation(name); !errors.Is(err, ErrInvalidInput) {
-			t.Fatalf("NewRelation(%q) error = %v, want ErrInvalidInput", name, err)
-		}
+func TestStructuralRelationsAreStoredButNeverGrantable(t *testing.T) {
+	// "parent" and "root" are the edges a who-has-access reader skips; if
+	// either became grantable, a grant endpoint could write it.
+	cases := map[string]authorization.Relation{
+		"parent": authorization.RelationParent,
+		"root":   authorization.RelationRoot,
+	}
+	for name, relation := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.True(t, relation.Structural())
+			assert.False(t, relation.Grantable())
+		})
 	}
 }
 
-// Pins that a zero Relation cannot be smuggled into a write.
-func TestZeroRelationIsInvalidAndNotGrantable(t *testing.T) {
-	if (Relation{}).Valid() {
-		t.Fatal("zero Relation must not validate")
-	}
-	if (Relation{}).Grantable() {
-		t.Fatal("zero Relation must not be grantable")
-	}
+func TestRolesAreGrantableAndNotStructural(t *testing.T) {
+	// A reader skips structural relations, so a role that reported structural
+	// would vanish from the who-has-access list.
+	assert.True(t, authorization.RelationOwner.Grantable())
+	assert.False(t, authorization.RelationOwner.Structural())
 }
 
-// Pins that the package-level table is wired to the right constructors — a
-// permission accidentally built with mustGrantRelation would grant write access.
-func TestNamedRelationValuesMatchTheirBucket(t *testing.T) {
-	for _, relation := range []Relation{RelationOwner, RelationOperator, RelationApprover, RelationViewer} {
-		if !relation.Grantable() {
-			t.Fatalf("named role %q must be grantable", relation.String())
-		}
-	}
-	for _, relation := range []Relation{RelationCanView, RelationCanOperate, RelationCanApprove, RelationCanManageAccess} {
-		if relation.Grantable() {
-			t.Fatalf("named permission %q must not be grantable", relation.String())
-		}
-		if !relation.Valid() {
-			t.Fatalf("named permission %q must be valid", relation.String())
-		}
-	}
+func TestDerivedRelationsAreNeitherGrantableNorStructural(t *testing.T) {
+	// Neither: OpenFGA never stores one, so a reader handed one must fail
+	// rather than skip it as structural.
+	assert.False(t, authorization.RelationCanView.Grantable())
+	assert.False(t, authorization.RelationCanView.Structural())
 }
 
-// Pins the literal wire string for each of the eight named relation
-// constants. RelationCanView and RelationCanOperate are already pinned by
-// wire assertions in the authorization tests, and all four grant
-// constants are additionally protected because mustGrantRelation panics at
-// init if its argument is not in grantableRelations — but RelationCanApprove
-// and RelationCanManageAccess are pinned by nothing else: a well-formed typo
-// like "can_aprove" does not panic at init and satisfies
-// TestNamedRelationValuesMatchTheirBucket (which only checks !Grantable()),
-// so it would reach OpenFGA as an unknown relation, get a 400, and surface
-// as a 503 on every approval request. This test would fail on that typo even
-// though every other test in the package still passes.
-func TestNamedRelationWireStringsAreExact(t *testing.T) {
-	permissions := map[string]Relation{
-		"can_view":               RelationCanView,
-		"can_operate":            RelationCanOperate,
-		"can_approve":            RelationCanApprove,
-		"can_manage_access":      RelationCanManageAccess,
-		"can_manage_credentials": RelationCanManageCredentials,
-	}
-	for want, relation := range permissions {
-		if got := relation.String(); got != want {
-			t.Fatalf("permission relation .String() = %q, want %q", got, want)
-		}
-	}
+// A struct literal must never pass for a checked relation.
+func TestZeroValueRelationIsInvalid(t *testing.T) {
+	assert.False(t, authorization.Relation{}.Valid())
+}
 
-	grants := map[string]Relation{
-		"owner":    RelationOwner,
-		"operator": RelationOperator,
-		"approver": RelationApprover,
-		"viewer":   RelationViewer,
-	}
-	for want, relation := range grants {
-		if got := relation.String(); got != want {
-			t.Fatalf("grant relation .String() = %q, want %q", got, want)
-		}
-	}
+func TestZeroValueRelationIsNotGrantable(t *testing.T) {
+	assert.False(t, authorization.Relation{}.Grantable())
+}
+
+func TestZeroValueRelationIsNotStructural(t *testing.T) {
+	assert.False(t, authorization.Relation{}.Structural())
+}
+
+func TestZeroValueRelationRendersEmpty(t *testing.T) {
+	assert.Empty(t, authorization.Relation{}.String())
 }

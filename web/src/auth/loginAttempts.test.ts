@@ -1,86 +1,107 @@
-// @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  clearLoginAttempts,
-  loginLoopDetected,
-  maxLoginAttempts,
-  readLoginAttempts,
-  recordLoginAttempt
-} from "./loginAttempts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// The module keeps a per-page-load flag, so each test starts from a fresh copy.
-async function freshModule() {
+// The module keeps per-page-load state, so each page load is a fresh import.
+// sessionStorage is what survives between them, as it does across a redirect.
+async function loadPage() {
   vi.resetModules();
   return import("./loginAttempts");
 }
 
-describe("loginAttempts", () => {
-  beforeEach(() => {
-    sessionStorage.clear();
-    clearLoginAttempts();
+const storageKey = "openplan.auth.loginAttempts";
+
+beforeEach(() => {
+  sessionStorage.clear();
+});
+
+describe("recordLoginAttempt", () => {
+  it("counts the first sign-in as one", async () => {
+    const page = await loadPage();
+
+    expect(page.recordLoginAttempt()).toBe(1);
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.resetModules();
+  it("counts a double-clicked sign-in once", async () => {
+    const page = await loadPage();
+    page.recordLoginAttempt();
+
+    expect(page.recordLoginAttempt()).toBe(1);
   });
 
-  it("starts at zero with the loop undetected", () => {
-    expect(readLoginAttempts()).toBe(0);
-    expect(loginLoopDetected()).toBe(false);
+  it("carries the count across the redirect's page load", async () => {
+    (await loadPage()).recordLoginAttempt();
+
+    expect((await loadPage()).recordLoginAttempt()).toBe(2);
   });
 
-  it("counts one attempt per page load, however many callers ask", () => {
-    expect(recordLoginAttempt()).toBe(1);
-    expect(recordLoginAttempt()).toBe(1);
-    expect(readLoginAttempts()).toBe(1);
+  it("reads a stored count that isn't a number as none", async () => {
+    sessionStorage.setItem(storageKey, "lots");
+
+    expect((await loadPage()).recordLoginAttempt()).toBe(1);
   });
 
-  it("survives a page reload, which is what an in-memory guard cannot do", async () => {
-    recordLoginAttempt();
-    const reloaded = await freshModule();
-    expect(reloaded.readLoginAttempts()).toBe(1);
-    expect(reloaded.recordLoginAttempt()).toBe(2);
+  it("reads a negative stored count as none", async () => {
+    sessionStorage.setItem(storageKey, "-5");
+
+    expect((await loadPage()).recordLoginAttempt()).toBe(1);
   });
 
-  it("detects the loop once the attempts are spent", async () => {
-    let module = await freshModule();
-    for (let attempt = 0; attempt < maxLoginAttempts; attempt += 1) {
-      expect(module.loginLoopDetected()).toBe(false);
-      module.recordLoginAttempt();
-      module = await freshModule();
-    }
-    expect(module.readLoginAttempts()).toBe(maxLoginAttempts);
-    expect(module.loginLoopDetected()).toBe(true);
-  });
-
-  it("clears the count so a later sign-in starts fresh", () => {
-    recordLoginAttempt();
-    clearLoginAttempts();
-    expect(readLoginAttempts()).toBe(0);
-    expect(sessionStorage.getItem("openplan.auth.loginAttempts")).toBeNull();
-  });
-
-  it("ignores a corrupted stored value", () => {
-    sessionStorage.setItem("openplan.auth.loginAttempts", "not-a-number");
-    expect(readLoginAttempts()).toBe(0);
-  });
-
-  it("falls back to an in-memory count when sessionStorage throws", async () => {
+  it("still counts in memory when sessionStorage throws on access", async () => {
     vi.stubGlobal("sessionStorage", {
       getItem: () => {
-        throw new Error("access denied");
-      },
-      setItem: () => {
-        throw new Error("access denied");
-      },
-      removeItem: () => {
-        throw new Error("access denied");
+        throw new DOMException("blocked", "SecurityError");
       }
     });
-    const module = await freshModule();
-    expect(module.readLoginAttempts()).toBe(0);
-    expect(module.recordLoginAttempt()).toBe(1);
-    expect(module.readLoginAttempts()).toBe(1);
+    const page = await loadPage();
+
+    expect(page.recordLoginAttempt()).toBe(1);
+  });
+
+  it("still counts when sessionStorage refuses writes", async () => {
+    vi.stubGlobal("sessionStorage", {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      }
+    });
+    const page = await loadPage();
+
+    expect(page.recordLoginAttempt()).toBe(1);
+  });
+});
+
+describe("loginLoopDetected", () => {
+  it("is false after two sign-ins", async () => {
+    (await loadPage()).recordLoginAttempt();
+    (await loadPage()).recordLoginAttempt();
+
+    expect((await loadPage()).loginLoopDetected()).toBe(false);
+  });
+
+  it("is true once three sign-ins have each come back signed out", async () => {
+    (await loadPage()).recordLoginAttempt();
+    (await loadPage()).recordLoginAttempt();
+    (await loadPage()).recordLoginAttempt();
+
+    expect((await loadPage()).loginLoopDetected()).toBe(true);
+  });
+});
+
+describe("clearLoginAttempts", () => {
+  it("resets the stored count", async () => {
+    sessionStorage.setItem(storageKey, "3");
+    const page = await loadPage();
+
+    page.clearLoginAttempts();
+
+    expect(page.loginLoopDetected()).toBe(false);
+  });
+
+  it("lets this page load count a sign-in again", async () => {
+    const page = await loadPage();
+    page.recordLoginAttempt();
+
+    page.clearLoginAttempts();
+
+    expect(page.recordLoginAttempt()).toBe(1);
   });
 });

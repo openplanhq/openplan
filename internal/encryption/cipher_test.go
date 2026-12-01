@@ -1,82 +1,227 @@
-package encryption
+package encryption_test
 
 import (
 	"encoding/base64"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/encryption"
 )
 
-func TestCipherEncryptDecryptRoundTrip(t *testing.T) {
-	// Verify that encryption is reversible while the stored representation is not plaintext.
-	cipher, err := NewCipher("01234567890123456789012345678901")
-	if err != nil {
-		t.Fatalf("NewCipher returned error: %v", err)
-	}
+// The same 32 key bytes, 0x00 through 0x1f, in each encoding DecodeKey
+// accepts. hexKey is the bytes written out; base64Key is
+// `printf '\x00...\x1f' | base64` with its trailing "=" dropped.
+const (
+	hexKey    = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	base64Key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	// 32 characters that are neither hex nor 32-byte base64.
+	rawKey = "openplan-test-key-32-bytes-long!"
+	// A valid key that is not hexKey.
+	otherHexKey = "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"
+)
 
-	ciphertext, err := cipher.Encrypt("provider-secret")
-	if err != nil {
-		t.Fatalf("Encrypt returned error: %v", err)
-	}
-	if ciphertext == "provider-secret" {
-		t.Fatal("ciphertext contains plaintext")
-	}
+var keyBytes = []byte{
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+}
 
-	plaintext, err := cipher.Decrypt(ciphertext)
-	if err != nil {
-		t.Fatalf("Decrypt returned error: %v", err)
+// sealedSecret is "s3cret" sealed under keyBytes in the stored format, worked
+// out independently of this package with Python's cryptography library:
+// AESGCM(keyBytes).encrypt(nonce=bytes(range(12)), b"s3cret", None), prefixed
+// with that nonce and base64url-encoded without padding. 12 nonce + 6 value +
+// 16 tag = 34 bytes.
+const sealedSecret = "AAECAwQFBgcICQoLNDG1aaCRJTlhXg9nWTj__3-d-scRQw"
+
+func newCipher(t *testing.T, key string) *encryption.Cipher {
+	t.Helper()
+	cipher, err := encryption.NewCipher(key)
+	require.NoError(t, err)
+	return cipher
+}
+
+// withByteFlipped returns sealed with the low bit of its decoded byte at index
+// flipped. Tampering is done on the bytes, not the base64 text, because the
+// last base64 character carries bits the decoder ignores.
+func withByteFlipped(t *testing.T, sealed string, index int) string {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(sealed)
+	require.NoError(t, err)
+	raw[index] ^= 0x01
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// withLastBytesCut returns sealed with its last n decoded bytes removed.
+func withLastBytesCut(t *testing.T, sealed string, n int) string {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(sealed)
+	require.NoError(t, err)
+	return base64.RawURLEncoding.EncodeToString(raw[:len(raw)-n])
+}
+
+// Values already stored in the database were sealed in this format; a change
+// to the nonce placement, the encoding or the AEAD would strand every one.
+func TestDecrypt_OpensAValueSealedInTheStoredFormat(t *testing.T) {
+	cipher := newCipher(t, hexKey)
+
+	plaintext, err := cipher.Decrypt(sealedSecret)
+
+	require.NoError(t, err)
+	assert.Equal(t, "s3cret", plaintext)
+}
+
+func TestEncrypt_ThenDecrypt_ReturnsTheOriginalValue(t *testing.T) {
+	cipher := newCipher(t, hexKey)
+	sealed, err := cipher.Encrypt("AKIAEXAMPLE/secret+key=")
+	require.NoError(t, err)
+
+	plaintext, err := cipher.Decrypt(sealed)
+
+	require.NoError(t, err)
+	assert.Equal(t, "AKIAEXAMPLE/secret+key=", plaintext)
+}
+
+func TestEncrypt_ThenDecrypt_ReturnsAnEmptyValue(t *testing.T) {
+	cipher := newCipher(t, hexKey)
+	sealed, err := cipher.Encrypt("")
+	require.NoError(t, err)
+
+	plaintext, err := cipher.Decrypt(sealed)
+
+	require.NoError(t, err)
+	assert.Equal(t, "", plaintext)
+}
+
+// A fresh nonce per seal means equal credentials are not visibly equal at rest.
+func TestEncrypt_SameValueTwice_GivesDifferentCiphertexts(t *testing.T) {
+	cipher := newCipher(t, hexKey)
+
+	first, err := cipher.Encrypt("same-secret")
+	require.NoError(t, err)
+	second, err := cipher.Encrypt("same-secret")
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first, second)
+}
+
+// Checked on the decoded bytes: the base64 text could never contain the
+// plaintext anyway, so asserting on it would prove nothing.
+func TestEncrypt_StoredBytesDoNotContainThePlaintext(t *testing.T) {
+	cipher := newCipher(t, hexKey)
+
+	sealed, err := cipher.Encrypt("a-long-enough-credential-value")
+	require.NoError(t, err)
+
+	raw, err := base64.RawURLEncoding.DecodeString(sealed)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "a-long-enough-credential-value")
+}
+
+// An operator may re-encode the same key between deployments; data sealed
+// before must still open.
+func TestCiphers_FromHexAndBase64OfTheSameKey_AreInterchangeable(t *testing.T) {
+	sealed, err := newCipher(t, base64Key).Encrypt("s3cret")
+	require.NoError(t, err)
+
+	plaintext, err := newCipher(t, hexKey).Decrypt(sealed)
+
+	require.NoError(t, err)
+	assert.Equal(t, "s3cret", plaintext)
+}
+
+// Every tampered, truncated or foreign input must fail with an error and
+// never hand back garbage as if it were the credential.
+func TestDecrypt_RejectsInputItCannotAuthenticate(t *testing.T) {
+	// sealedSecret's 34 bytes: nonce 0-11, value 12-17, tag 18-33.
+	cases := []struct {
+		name   string
+		key    string
+		sealed string
+	}{
+		{"sealed under another key", otherHexKey, sealedSecret},
+		{"a nonce byte flipped", hexKey, withByteFlipped(t, sealedSecret, 0)},
+		{"a value byte flipped", hexKey, withByteFlipped(t, sealedSecret, 14)},
+		{"a tag byte flipped", hexKey, withByteFlipped(t, sealedSecret, 33)},
+		{"the last byte cut off", hexKey, withLastBytesCut(t, sealedSecret, 1)},
+		{"the whole tag cut off", hexKey, withLastBytesCut(t, sealedSecret, 16)},
+		// 4 bytes: shorter than the 12-byte nonce.
+		{"shorter than a nonce", hexKey, "AAECAw"},
+		{"empty", hexKey, ""},
+		{"not base64url", hexKey, "not base64!"},
 	}
-	if plaintext != "provider-secret" {
-		t.Fatalf("plaintext = %q, want provider-secret", plaintext)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cipher := newCipher(t, tc.key)
+
+			plaintext, err := cipher.Decrypt(tc.sealed)
+
+			require.Error(t, err)
+			assert.Empty(t, plaintext)
+		})
 	}
 }
 
-func TestCipherRejectsWrongKey(t *testing.T) {
-	// Verify that authenticated encryption rejects ciphertext opened with another key.
-	cipher, err := NewCipher("01234567890123456789012345678901")
-	if err != nil {
-		t.Fatalf("NewCipher returned error: %v", err)
+func TestDecodeKey_AcceptsEachSupportedEncoding(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+		want []byte
+	}{
+		{"hex", hexKey, keyBytes},
+		{"unpadded base64", base64Key, keyBytes},
+		{"raw 32 characters", rawKey, []byte("openplan-test-key-32-bytes-long!")},
 	}
-	ciphertext, err := cipher.Encrypt("provider-secret")
-	if err != nil {
-		t.Fatalf("Encrypt returned error: %v", err)
-	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := encryption.DecodeKey(tc.key)
 
-	other, err := NewCipher("abcdefghijklmnopqrstuvwxyz123456")
-	if err != nil {
-		t.Fatalf("NewCipher returned error: %v", err)
-	}
-	if _, err := other.Decrypt(ciphertext); err == nil {
-		t.Fatal("Decrypt succeeded with the wrong key")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
 	}
 }
 
-func TestNewCipherRejectsInvalidKey(t *testing.T) {
-	// Verify that cipher construction fails closed for unsupported key material.
-	if _, err := NewCipher("too-short"); err == nil {
-		t.Fatal("NewCipher accepted an invalid key")
+// 32 hex characters decode to only 16 bytes, so the string falls through to
+// the raw form and its 32 characters are the key.
+func TestDecodeKey_32HexCharacters_AreTakenAsARawKey(t *testing.T) {
+	got, err := encryption.DecodeKey("000102030405060708090a0b0c0d0e0f")
+
+	require.NoError(t, err)
+	assert.Equal(t, []byte("000102030405060708090a0b0c0d0e0f"), got)
+}
+
+// AES-256 needs exactly 32 bytes; anything else must be refused rather than
+// padded, truncated or silently used as a weaker AES key size.
+func TestDecodeKey_RejectsKeysThatAreNot32Bytes(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+	}{
+		{"empty", ""},
+		{"31 raw characters", "openplan-test-key-32-bytes-long"},
+		{"33 raw characters", "openplan-test-key-32-bytes-long!!"},
+		// hexKey without its last byte: 62 characters, 31 bytes.
+		{"31 bytes of hex", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e"},
+		// hexKey plus 0x20: 66 characters, 33 bytes.
+		{"33 bytes of hex", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"},
+		// Bytes 0x00-0x0f: a valid AES-128 key, which must not slip through
+		// as a weaker cipher.
+		{"16 bytes of base64", "AAECAwQFBgcICQoLDA0ODw"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := encryption.DecodeKey(tc.key)
+
+			require.ErrorIs(t, err, encryption.ErrInvalidKey)
+			assert.Nil(t, got)
+		})
 	}
 }
 
-func TestCipherRejectsTamperedCiphertext(t *testing.T) {
-	// AEAD is the only reason a sealed cookie can be trusted, so prove it detects edits.
-	cipher, err := NewCipher("01234567890123456789012345678901")
-	if err != nil {
-		t.Fatalf("NewCipher returned error: %v", err)
-	}
-	ciphertext, err := cipher.Encrypt("provider-secret")
-	if err != nil {
-		t.Fatalf("Encrypt returned error: %v", err)
-	}
+func TestNewCipher_WithAnInvalidKey_ReturnsErrInvalidKey(t *testing.T) {
+	cipher, err := encryption.NewCipher("too-short")
 
-	// Flip a bit inside the ciphertext body, not at the base64 tail: the final
-	// character can encode as few as two significant bits, so editing it may
-	// land entirely in discarded padding and escape detection. Any bit flip in
-	// GCM ciphertext or tag fails authentication, so this is deterministic.
-	raw, err := base64.RawURLEncoding.DecodeString(ciphertext)
-	if err != nil {
-		t.Fatalf("DecodeString returned error: %v", err)
-	}
-	raw[len(raw)/2] ^= 0x01
-	if _, err := cipher.Decrypt(base64.RawURLEncoding.EncodeToString(raw)); err == nil {
-		t.Fatal("Decrypt accepted tampered ciphertext")
-	}
+	require.ErrorIs(t, err, encryption.ErrInvalidKey)
+	assert.Nil(t, cipher)
 }

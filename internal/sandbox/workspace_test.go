@@ -1,154 +1,147 @@
-package sandbox
+package sandbox_test
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
-	"golang.org/x/sys/unix"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/sandbox"
 )
 
-func TestPrepareLaysOutTheRunDirectory(t *testing.T) {
-	t.Parallel()
+// These run as an ordinary user, where Prepare hands the workspace to no one
+// and Remove's find runs as that user, who owns the workspace. Run as root,
+// they would hand it to SandboxUID, which a test's temporary directory
+// doesn't admit.
 
-	w := Workspaces{Root: t.TempDir()}
-	workspace, err := w.Prepare(context.Background(), "tenant_1", "run_1")
-	if err != nil {
-		t.Fatalf("Prepare returned error: %v", err)
-	}
-	if want := filepath.Join(w.Root, "tenant_1", "run_1", "workspace"); workspace != want {
-		t.Fatalf("workspace = %q, want %q", workspace, want)
-	}
-	info, err := os.Stat(filepath.Join(w.Root, "tenant_1", "run_1", "logs"))
-	if err != nil {
-		t.Fatalf("logs directory: %v", err)
-	}
-	// UploadLog's sandbox reads the spool as SandboxUID.
-	if info.Mode().Perm() != 0o755 {
-		t.Fatalf("logs mode = %v, want 0755", info.Mode().Perm())
-	}
-	// SandboxUID walks down to its own workspace, but lists no one's.
-	for _, dir := range []string{filepath.Join(w.Root, "tenant_1"), filepath.Join(w.Root, "tenant_1", "run_1")} {
-		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o711 {
-			t.Fatalf("%s: %v, %v; want mode 0711", dir, info, err)
-		}
-	}
+func TestAWorkspaceAndItsLogsAreDerivedFromTheRunsIdentityAlone(t *testing.T) {
+	workspaces := sandbox.Workspaces{Root: "/var/lib/openplan/runs"}
+
+	workspace, workspaceErr := workspaces.Workspace("tenant-1", "run-1")
+	logs, logsErr := workspaces.LogsDir("tenant-1", "run-1")
+
+	require.NoError(t, workspaceErr)
+	require.NoError(t, logsErr)
+	assert.Equal(t, "/var/lib/openplan/runs/tenant-1/run-1/workspace", workspace)
+	assert.Equal(t, "/var/lib/openplan/runs/tenant-1/run-1/logs", logs)
 }
 
-func TestPrepareStartsFresh(t *testing.T) {
-	t.Parallel()
+func TestATenantThatIsNotOnePathComponentHasNoWorkspace(t *testing.T) {
+	_, err := sandbox.Workspaces{Root: "/var/lib/openplan/runs"}.Workspace("..", "run-1")
 
-	w := Workspaces{Root: t.TempDir()}
-	workspace, err := w.Prepare(context.Background(), "tenant_1", "run_1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, "left-behind"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Prepare(context.Background(), "tenant_1", "run_1"); err != nil {
-		t.Fatalf("second Prepare returned error: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(workspace, "left-behind")); !os.IsNotExist(err) {
-		t.Fatalf("an earlier attempt's file survived: %v", err)
-	}
+	assert.EqualError(t, err, `tenant: name ".." is not a single path component`)
 }
 
-func TestPrepareRefusesUnsafeNames(t *testing.T) {
-	t.Parallel()
+func TestARunThatIsNotOnePathComponentHasNoLogs(t *testing.T) {
+	_, err := sandbox.Workspaces{Root: "/var/lib/openplan/runs"}.LogsDir("tenant-1", "../tenant-2/run-1")
 
-	w := Workspaces{Root: t.TempDir()}
-	for _, ids := range [][2]string{{"../x", "run"}, {"tenant", "a/b"}, {"", "run"}, {"tenant", ".."}} {
-		if _, err := w.Prepare(context.Background(), ids[0], ids[1]); err == nil {
-			t.Fatalf("Prepare(%q, %q) accepted it", ids[0], ids[1])
-		}
-	}
-	entries, _ := os.ReadDir(w.Root)
-	if len(entries) != 0 {
-		t.Fatalf("run root holds %d entries, want none", len(entries))
-	}
+	assert.EqualError(t, err, `run: name "../tenant-2/run-1" is not a single path component`)
 }
 
-func TestRemoveDeletesTheRunDirectory(t *testing.T) {
-	t.Parallel()
+func TestABlankRunRootHasNoWorkspace(t *testing.T) {
+	// Joined onto nothing, a run's paths would be relative to wherever the
+	// executor happens to run.
+	_, err := sandbox.Workspaces{Root: "  "}.Workspace("tenant-1", "run-1")
 
-	w := Workspaces{Root: t.TempDir()}
-	workspace, err := w.Prepare(context.Background(), "tenant_1", "run_1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(workspace, "source", ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Remove(context.Background(), "tenant_1", "run_1"); err != nil {
-		t.Fatalf("Remove returned error: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(w.Root, "tenant_1", "run_1")); !os.IsNotExist(err) {
-		t.Fatalf("run directory survived: %v", err)
-	}
+	assert.EqualError(t, err, "run root is required")
 }
 
-// The workspace is the sandbox user's, so tenant code can take its own write
-// access away from a directory in it, or from the workspace itself. Cleanup
-// must empty it anyway, or the run's files stay on the run root every run
-// shares.
-func TestRemoveDeletesWhatTheSandboxMadeUnwritable(t *testing.T) {
-	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("as root the workspace is SandboxUID's, which this test doesn't write as: run it as a regular user")
-	}
+func TestRemovingRunDotDotRemovesNoOtherRun(t *testing.T) {
+	// Joined unchecked, tenant-1/.. is the run root, every tenant's runs.
+	workspaces := sandbox.Workspaces{Root: t.TempDir()}
+	other, err := workspaces.Prepare(context.Background(), "tenant-2", "run-1")
+	require.NoError(t, err)
 
-	w := Workspaces{Root: t.TempDir()}
-	workspace, err := w.Prepare(context.Background(), "tenant_1", "run_1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	inner := filepath.Join(workspace, "locked", "inner")
-	if err := os.MkdirAll(inner, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(inner, "file"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// Deepest first: a directory locked earlier would hide the ones below.
-	for _, lock := range []struct {
-		dir  string
-		mode os.FileMode
-	}{{inner, 0}, {filepath.Dir(inner), 0o500}, {workspace, 0}} {
-		if err := os.Chmod(lock.dir, lock.mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := w.Remove(context.Background(), "tenant_1", "run_1"); err != nil {
-		t.Fatalf("Remove returned error: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(w.Root, "tenant_1", "run_1")); !os.IsNotExist(err) {
-		t.Fatalf("run directory survived: %v", err)
-	}
+	err = workspaces.Remove(context.Background(), "tenant-1", "..")
+
+	assert.Error(t, err)
+	assert.DirExists(t, other)
 }
 
-func TestCheckAcceptsARunRootThatRunsPrograms(t *testing.T) {
-	t.Parallel()
+func TestPrepareStartsFromAnEmptyWorkspace(t *testing.T) {
+	workspaces := sandbox.Workspaces{Root: t.TempDir()}
+	first, err := workspaces.Prepare(context.Background(), "tenant-1", "run-1")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(first, "terraform.tfstate"), []byte("{}"), 0o600))
 
-	root := filepath.Join(t.TempDir(), "runs")
-	if err := (Workspaces{Root: root}).Check(); err != nil {
-		t.Fatalf("Check returned error: %v", err)
-	}
-	if info, err := os.Stat(root); err != nil || !info.IsDir() {
-		t.Fatalf("run root not made: %v", err)
-	}
+	second, err := workspaces.Prepare(context.Background(), "tenant-1", "run-1")
+
+	require.NoError(t, err)
+	entries, err := os.ReadDir(second)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
 }
 
-// Providers are programs in the workspace: on a noexec mount, gVisor's host
-// mapping of them fails and every provider segfaults as it starts.
-func TestNoexecFlagIsRead(t *testing.T) {
-	t.Parallel()
+func TestPrepareKeepsTheWorkspacePrivateAndTheRunDirectoryUnlistable(t *testing.T) {
+	// The umask is set so the modes are Prepare's own: 0711 lets the sandbox
+	// user walk to its workspace without listing anyone's runs, 0700 keeps
+	// the workspace its owner's, and 0755 lets a log upload's sandbox read
+	// the spool. The umask is process-wide, so nothing here runs in
+	// parallel.
+	previous := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(previous) })
+	root := t.TempDir()
 
-	if !noexec(unix.ST_NOEXEC | unix.ST_NOSUID) {
-		t.Fatal("ST_NOEXEC not seen")
-	}
-	if noexec(unix.ST_NOSUID | unix.ST_NODEV) {
-		t.Fatal("a mount without ST_NOEXEC read as noexec")
-	}
+	workspace, err := sandbox.Workspaces{Root: root}.Prepare(context.Background(), "tenant-1", "run-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, fs.FileMode(0o711), mode(t, filepath.Join(root, "tenant-1", "run-1")))
+	assert.Equal(t, fs.FileMode(0o700), mode(t, workspace))
+	assert.Equal(t, fs.FileMode(0o755), mode(t, filepath.Join(root, "tenant-1", "run-1", "logs")))
+}
+
+func mode(t *testing.T, path string) fs.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	return info.Mode().Perm()
+}
+
+func TestRemoveDeletesAWorkspaceTenantCodeLockedItselfOutOf(t *testing.T) {
+	// Tenant code owns the workspace, so it can take away the search and
+	// write access deleting entries needs, at every level.
+	workspaces := sandbox.Workspaces{Root: t.TempDir()}
+	workspace, err := workspaces.Prepare(context.Background(), "tenant-1", "run-1")
+	require.NoError(t, err)
+	locked := filepath.Join(workspace, ".terraform", "providers")
+	require.NoError(t, os.MkdirAll(locked, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "provider"), []byte("binary"), 0o600))
+	require.NoError(t, os.Chmod(locked, 0o000))
+	require.NoError(t, os.Chmod(workspace, 0o500))
+
+	err = workspaces.Remove(context.Background(), "tenant-1", "run-1")
+
+	require.NoError(t, err)
+	assert.NoDirExists(t, filepath.Dir(workspace))
+}
+
+func TestRemoveLeavesWhatASymlinkInTheWorkspacePointsAt(t *testing.T) {
+	workspaces := sandbox.Workspaces{Root: t.TempDir()}
+	workspace, err := workspaces.Prepare(context.Background(), "tenant-1", "run-1")
+	require.NoError(t, err)
+	// 0500, so following the link would show in its mode as well as in its
+	// file: Remove's first pass gives directories it walks u+rwx.
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "keep"), []byte("not the run's"), 0o600))
+	require.NoError(t, os.Chmod(outside, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(outside, 0o700) })
+	require.NoError(t, os.Symlink(outside, filepath.Join(workspace, "escape")))
+
+	err = workspaces.Remove(context.Background(), "tenant-1", "run-1")
+
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(outside, "keep"))
+	assert.Equal(t, fs.FileMode(0o500), mode(t, outside))
+}
+
+func TestRemovingARunNeverPreparedSucceeds(t *testing.T) {
+	// Cleanup runs after a run whose prepare failed, or already ran.
+	err := sandbox.Workspaces{Root: t.TempDir()}.Remove(context.Background(), "tenant-1", "run-1")
+
+	assert.NoError(t, err)
 }

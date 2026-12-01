@@ -2,8 +2,8 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import * as client from "./client";
 import { queryKeys } from "./queryKeys";
-import { isSyncSettled, isTerminalRunStatus } from "./polling";
-import type { ListPage, PlanChangesState, Template, TemplateRun, TemplateRunStatus } from "./types";
+import { isMovingRun, isSyncSettled, isTerminalRunStatus } from "./polling";
+import type { CredentialOwner, CredentialRequest, ListPage, PlanChangesState, StackTemplate, Template, TemplateRun, TemplateRunStatus } from "./types";
 
 // What getNextPageParam gives back: the next page's cursor, or undefined on
 // the last page, which is how TanStack Query knows there is no next page.
@@ -22,7 +22,7 @@ export function useStacksQuery(tenantID: string, q = "") {
     queryFn: ({ pageParam }) => client.listStacks(tenantID, { cursor: pageParam, q }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: nextCursor,
-    select: (data) => data.pages.flatMap((page) => page.items),
+    select: pageItems,
     placeholderData: keepPreviousData
   });
 }
@@ -30,7 +30,7 @@ export function useStacksQuery(tenantID: string, q = "") {
 // A plan reaches waiting_approval, or a destroy fails or resumes, in the
 // executor, with nothing here to invalidate the list, so it is polled; slowly,
 // since it looks across every stack.
-export const ATTENTION_POLL_INTERVAL_MS = 30_000;
+const ATTENTION_POLL_INTERVAL_MS = 30_000;
 
 export function useAttentionQuery(tenantID: string) {
   return useQuery({
@@ -79,38 +79,19 @@ export function useStackQuery(tenantID: string, stackID: string) {
   });
 }
 
-/** Loads the credentials owned by a Stack, with values only for those that are not sensitive. */
-export function useStackCredentialsQuery(tenantID: string, stackID: string) {
-  return useQuery({ queryKey: queryKeys.stackCredentials(tenantID, stackID), queryFn: () => client.listStackCredentials(tenantID, stackID), enabled: stackID !== "" });
-}
-
-/** Loads the credentials owned by a StackTemplate, with values only for those that are not sensitive. */
-export function useStackTemplateCredentialsQuery(tenantID: string, stackTemplateID: string) {
-  return useQuery({ queryKey: queryKeys.stackTemplateCredentials(tenantID, stackTemplateID), queryFn: () => client.listStackTemplateCredentials(tenantID, stackTemplateID), enabled: stackTemplateID !== "" });
-}
-
-/** Creates a Stack credential and refreshes its list. */
-export function useCreateStackCredentialMutation(tenantID: string, stackID: string) {
+/**
+ * One owner's credentials, with values only for those that are not sensitive,
+ * and the two mutations that change them; each refreshes the list.
+ */
+export function useCredentials(tenantID: string, owner: CredentialOwner) {
   const queryClient = useQueryClient();
-  return useMutation({ mutationFn: (body: Parameters<typeof client.createStackCredential>[2]) => client.createStackCredential(tenantID, stackID, body), onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.stackCredentials(tenantID, stackID) }) });
-}
-
-/** Deletes a Stack credential and refreshes its list. */
-export function useDeleteStackCredentialMutation(tenantID: string, stackID: string) {
-  const queryClient = useQueryClient();
-  return useMutation({ mutationFn: (credentialID: string) => client.deleteStackCredential(tenantID, stackID, credentialID), onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.stackCredentials(tenantID, stackID) }) });
-}
-
-/** Creates a StackTemplate credential and refreshes its list. */
-export function useCreateStackTemplateCredentialMutation(tenantID: string, stackTemplateID: string) {
-  const queryClient = useQueryClient();
-  return useMutation({ mutationFn: (body: Parameters<typeof client.createStackTemplateCredential>[2]) => client.createStackTemplateCredential(tenantID, stackTemplateID, body), onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.stackTemplateCredentials(tenantID, stackTemplateID) }) });
-}
-
-/** Deletes a StackTemplate credential and refreshes its list. */
-export function useDeleteStackTemplateCredentialMutation(tenantID: string, stackTemplateID: string) {
-  const queryClient = useQueryClient();
-  return useMutation({ mutationFn: (credentialID: string) => client.deleteStackTemplateCredential(tenantID, stackTemplateID, credentialID), onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.stackTemplateCredentials(tenantID, stackTemplateID) }) });
+  const queryKey = queryKeys.credentials(tenantID, owner.scope, owner.id);
+  const onSuccess = () => queryClient.invalidateQueries({ queryKey });
+  return {
+    list: useQuery({ queryKey, queryFn: () => client.listCredentials(tenantID, owner), enabled: owner.id !== "" }),
+    create: useMutation({ mutationFn: (body: CredentialRequest) => client.createCredential(tenantID, owner, body), onSuccess }),
+    remove: useMutation({ mutationFn: (credentialID: string) => client.deleteCredential(tenantID, owner, credentialID), onSuccess })
+  };
 }
 
 export function useTemplateRevisionVariablesQuery(tenantID: string, templateRevisionID: string) {
@@ -122,21 +103,21 @@ export function useTemplateRevisionVariablesQuery(tenantID: string, templateRevi
   });
 }
 
-export const POLL_INTERVAL_MS = 1500;
+const POLL_INTERVAL_MS = 1500;
 
 // A template with no sync, or one not yet read, has nothing to follow.
-export function templateRefetchInterval(template: Template | undefined): number | false {
+function templateRefetchInterval(template: Template | undefined): number | false {
   const status = template?.latest_sync?.status;
   return status && !isSyncSettled(status) ? POLL_INTERVAL_MS : false;
 }
 
 // The list carries every template's latest sync, so a sync started anywhere,
 // or before a reload, is followed to its outcome without a Sync press here.
-export function templatesRefetchInterval(templates: Template[] | undefined): number | false {
+function templatesRefetchInterval(templates: Template[] | undefined): number | false {
   return templates?.some((template) => templateRefetchInterval(template) !== false) ? POLL_INTERVAL_MS : false;
 }
 
-export function runRefetchInterval(status: TemplateRunStatus | undefined, poll: boolean): number | false {
+function runRefetchInterval(status: TemplateRunStatus | undefined, poll: boolean): number | false {
   if (!poll) {
     return false;
   }
@@ -156,7 +137,7 @@ export function useTemplateRunQuery(tenantID: string, runID: string, options: { 
 // Once every run in a list has settled, nothing on screen can move. Runs this
 // page starts invalidate the list themselves, so the slow poll only has to
 // catch a run started from another tab or by someone else.
-export const SETTLED_RUNS_POLL_INTERVAL_MS = 30_000;
+const SETTLED_RUNS_POLL_INTERVAL_MS = 30_000;
 
 // A runs list polls fast while a run in it is moving, and slowly once all of
 // them have settled. It stops while its first load is failing: a poll starts a
@@ -164,7 +145,7 @@ export const SETTLED_RUNS_POLL_INTERVAL_MS = 30_000;
 // pending, so a list that cannot load would swing between "loading" and
 // "failed" for as long as the page is open. Once it has loaded, a failed poll
 // keeps polling under the runs already on screen.
-export function runsRefetchInterval(state: { data?: TemplateRun[]; fetchFailureCount: number }): number | false {
+function runsRefetchInterval(state: { data?: TemplateRun[]; fetchFailureCount: number }): number | false {
   // (state.data is every run loaded so far, across the pages read.)
   if (state.data === undefined) {
     return state.fetchFailureCount > 0 ? false : POLL_INTERVAL_MS;
@@ -172,16 +153,15 @@ export function runsRefetchInterval(state: { data?: TemplateRun[]; fetchFailureC
   return state.data.some(isMovingRun) ? POLL_INTERVAL_MS : SETTLED_RUNS_POLL_INTERVAL_MS;
 }
 
-// A plan waiting for approval counts as settled here: it can wait for days,
-// and moves only when someone approves or discards it on the run's own page.
-function isMovingRun(run: TemplateRun): boolean {
-  return run.status !== "waiting_approval" && !isTerminalRunStatus(run.status);
-}
-
 type RunPages = InfiniteData<ListPage<TemplateRun>, string | undefined>;
 
+// A paged list's loaded items, every page in order.
+function pageItems<T>(data: InfiniteData<ListPage<T>, string | undefined>): T[] {
+  return data.pages.flatMap((page) => page.items);
+}
+
 function runsOf(data: RunPages | undefined): TemplateRun[] | undefined {
-  return data?.pages.flatMap((page) => page.items);
+  return data && pageItems(data);
 }
 
 /**
@@ -228,14 +208,14 @@ export function useTemplateRunByNumberQuery(tenantID: string, stackTemplateID: s
 // on screen while it does, but only for the same run: another run's phases
 // would be requested under this run's id.
 /**
- * Every resource change a run's plan lists, read once its list exists. A run
- * lists at most 1,000, so the pages are read in full, a hundred at a time:
- * the view filters and counts them, which a partial list would get wrong.
+ * Every resource change a run's plan lists, read once its list exists. The
+ * whole list, because the view filters and counts the changes, which a
+ * partial list would get wrong.
  */
 export function useTemplateRunChangesQuery(tenantID: string, runID: string, state: PlanChangesState | "") {
   return useQuery({
     queryKey: queryKeys.templateRunChanges(tenantID, runID, state),
-    queryFn: () => client.listAll((cursor) => client.listTemplateRunChanges(tenantID, runID, { cursor, limit: 100 })),
+    queryFn: () => client.listTemplateRunChanges(tenantID, runID),
     enabled: runID !== "" && (state === "complete" || state === "truncated"),
     staleTime: Infinity
   });
@@ -266,15 +246,23 @@ export function useTemplateRunLogQuery(tenantID: string, runID: string, name: st
   });
 }
 
-// Register and Sync answer with the template, its latest_sync the sync they
-// queued, so useTemplateQuery starts from it rather than from an older read.
+// Register, Sync and Change ref answer with the template, its latest_sync the
+// sync they queued. It replaces itself in its own read, so useTemplateQuery
+// starts from that sync rather than an older read, and in the list, so the
+// list polls while the sync runs and its row learns how it ended. A template
+// just registered is not in the list yet: the register panel refetches it.
+function cacheTemplate(queryClient: QueryClient, tenantID: string, template: Template) {
+  queryClient.setQueryData(queryKeys.template(tenantID, template.id), template);
+  queryClient.setQueryData<Template[]>(queryKeys.templates(tenantID), (templates) =>
+    templates?.map((candidate) => (candidate.id === template.id ? template : candidate))
+  );
+}
+
 export function useRegisterTemplateMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: Parameters<typeof client.registerTemplate>[1]) => client.registerTemplate(tenantID, body),
-    onSuccess: (template) => {
-      queryClient.setQueryData(queryKeys.template(tenantID, template.id), template);
-    }
+    onSuccess: (template) => cacheTemplate(queryClient, tenantID, template)
   });
 }
 
@@ -282,9 +270,15 @@ export function useSyncTemplateMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (templateID: string) => client.syncTemplate(tenantID, templateID),
-    onSuccess: (template) => {
-      queryClient.setQueryData(queryKeys.template(tenantID, template.id), template);
-    }
+    onSuccess: (template) => cacheTemplate(queryClient, tenantID, template)
+  });
+}
+
+export function useChangeTemplateRefMutation(tenantID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ templateID, sourceRef }: { templateID: string; sourceRef: string }) => client.changeTemplateRef(tenantID, templateID, sourceRef),
+    onSuccess: (template) => cacheTemplate(queryClient, tenantID, template)
   });
 }
 
@@ -330,24 +324,21 @@ export function useAddTemplateToStackMutation(tenantID: string, stackID: string)
 }
 
 export function useUpdateStackTemplateConfigMutation(tenantID: string, stackID: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (variables: { stackTemplateID: string; body: Parameters<typeof client.updateStackTemplateConfig>[2] }) =>
-      client.updateStackTemplateConfig(tenantID, variables.stackTemplateID, variables.body),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) });
-    }
-  });
+  return useStackTemplateMutation(tenantID, stackID, client.updateStackTemplateConfig);
 }
 
 export function useChangeStackTemplateRevisionMutation(tenantID: string, stackID: string) {
+  return useStackTemplateMutation(tenantID, stackID, client.changeStackTemplateRevision);
+}
+
+// A config update and a revision change both answer with the stack template,
+// which no caller reads: the stack, which lists its templates, is refetched
+// instead.
+function useStackTemplateMutation<Body>(tenantID: string, stackID: string, call: (tenantID: string, stackTemplateID: string, body: Body) => Promise<StackTemplate>) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (variables: { stackTemplateID: string; body: Parameters<typeof client.changeStackTemplateRevision>[2] }) =>
-      client.changeStackTemplateRevision(tenantID, variables.stackTemplateID, variables.body),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) });
-    }
+    mutationFn: (variables: { stackTemplateID: string; body: Body }) => call(tenantID, variables.stackTemplateID, variables.body),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) })
   });
 }
 
@@ -380,14 +371,25 @@ export function useApproveRunMutation(tenantID: string) {
 }
 
 export function useDiscardRunMutation(tenantID: string) {
+  return useRunEndingMutation(tenantID, client.discardRun);
+}
+
+// An ended run fails, which frees its template just as a discard does.
+export function useEndRunMutation(tenantID: string) {
+  return useRunEndingMutation(tenantID, client.endRun);
+}
+
+// A discard and an end both finish the run on screen and answer with nothing,
+// so they refresh the same reads.
+function useRunEndingMutation(tenantID: string, end: typeof client.discardRun) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (variables: { runID: string; body: Parameters<typeof client.discardRun>[2] }) =>
-      client.discardRun(tenantID, variables.runID, variables.body),
+      end(tenantID, variables.runID, variables.body),
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.templateRun(tenantID, variables.runID) });
       queryClient.invalidateQueries({ queryKey: queryKeys.attention(tenantID) });
-      // As on approval. A discard answers with nothing, so the template comes
+      // As on approval. Neither answers with the run, so the template comes
       // from the run on screen.
       const run = queryClient.getQueryData<TemplateRun>(queryKeys.templateRun(tenantID, variables.runID));
       if (run) {
@@ -447,17 +449,11 @@ export function usePlatformGrantsQuery(tenantID: string) {
   });
 }
 
-// A platform role decides /v1/me's global capabilities, so a change re-reads
-// it too: changing your own role must take Access and Create stack away (or
-// give them) without a reload.
 export function useAssignPlatformRoleMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ userSub, role }: { userSub: string; role: string }) => client.assignPlatformRole(tenantID, userSub, { role }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.me });
-    }
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
   });
 }
 
@@ -465,9 +461,6 @@ export function useRevokePlatformRoleMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (userSub: string) => client.revokePlatformRole(tenantID, userSub),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.me });
-    }
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
   });
 }

@@ -1,20 +1,24 @@
 import { Fragment, useId, useState } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import type { PlanChangeAction, PlanResourceChange, TemplateRun } from "../../api/types";
 import { buttonClass } from "../../shared/buttonClass";
-import ErrorLine from "../../shared/ErrorLine";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import LoadError from "../../shared/LoadError";
+import { pluralWord } from "../../shared/plural";
+import LoadingLine from "../../shared/LoadingLine";
+import DataTable from "../../shared/DataTable";
+import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { ACTION_ORDER, actionLook, changeReason, changesNote, diffLines, isApplied } from "./planChanges";
 
 // Every cell sets its text in meta itself, as the runs table's do, so the
 // three share one baseline: the table's own 14px would put a 13px cell off its
-// neighbours.
+// neighbours. Each keeps 16px at both sides, header included, rather than the
+// table rule's 8px between columns: ChangeDetail's inset counts on it.
 const cellClass = "px-4 py-3.5 text-meta whitespace-normal";
 
 // How many rows show before Show more, per filter.
-export const CHANGES_PAGE = 50;
+const CHANGES_PAGE = 50;
 
 type Filter = "all" | PlanChangeAction;
 
@@ -44,7 +48,7 @@ export default function RunChanges({ run, changes, failed, onRetry, toolbar }: R
   if (note !== null) {
     return (
       <RunViewFrame toolbar={toolbar}>
-        <p className="text-meta text-muted-foreground" data-testid="run-changes-note">
+        <p className="text-meta text-muted-foreground">
           {note}
         </p>
       </RunViewFrame>
@@ -54,15 +58,11 @@ export default function RunChanges({ run, changes, failed, onRetry, toolbar }: R
     return (
       <RunViewFrame toolbar={toolbar}>
         {failed ? (
-          <div className="flex flex-col items-start gap-3" data-testid="run-changes-error">
-            <ErrorLine live={false}>Something went wrong while loading this plan's changes.</ErrorLine>
-            <button type="button" className={cn(buttonClass("outline"), "pointer-coarse:h-11")} onClick={onRetry}>
-              <RefreshCw data-icon="inline-start" aria-hidden="true" />
-              Retry
-            </button>
-          </div>
+          <LoadError onRetry={onRetry}>
+            Something went wrong while loading this plan's changes.
+          </LoadError>
         ) : (
-          <p className="text-meta text-muted-foreground">Loading changes…</p>
+          <LoadingLine>Loading changes…</LoadingLine>
         )}
       </RunViewFrame>
     );
@@ -71,7 +71,7 @@ export default function RunChanges({ run, changes, failed, onRetry, toolbar }: R
     // A plan whose only changes are its outputs lists no resources.
     return (
       <RunViewFrame toolbar={toolbar}>
-        <p className="text-meta text-muted-foreground" data-testid="run-changes-note">
+        <p className="text-meta text-muted-foreground">
           This plan changes no resources.
         </p>
       </RunViewFrame>
@@ -96,7 +96,6 @@ export default function RunChanges({ run, changes, failed, onRetry, toolbar }: R
 
   return (
     <RunViewFrame
-      testId="run-changes"
       toolbar={toolbar}
       filter={
         kinds.length > 1 && (
@@ -122,42 +121,24 @@ export default function RunChanges({ run, changes, failed, onRetry, toolbar }: R
       }
     >
       {run.plan_changes?.state === "truncated" && (
-        <p className="text-meta text-muted-foreground" data-testid="run-changes-truncated">
+        <p className="text-meta text-muted-foreground">
           Showing the first {changes.length} of {total} changes; the plan log has them all.
         </p>
       )}
-      <div className="overflow-x-auto rounded-lg border">
-        <Table>
-          <colgroup>
-            <col className="w-30" />
-            <col />
-            <col className="w-70" />
-          </colgroup>
-          <TableHeader>
-            <TableRow className="border-divider hover:bg-transparent">
-              {["Action", "Resource", "Why"].map((heading) => (
-                <TableHead key={heading} scope="col" className="h-10 px-4 text-caption font-medium text-muted-foreground">
-                  {heading}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {visible.map((change) => {
-              const key = `${change.address}#${change.deposed}`;
-              return (
-                <ChangeRow
-                  key={key}
-                  change={change}
-                  past={past}
-                  open={open[key] ?? false}
-                  onToggle={() => setOpen((current) => ({ ...current, [key]: !current[key] }))}
-                />
-              );
-            })}
-          </TableBody>
-        </Table>
-      </div>
+      <DataTable columns={["w-30", undefined, "w-70"]} headings={["Action", "Resource", "Why"]} cellClass="px-4">
+        {visible.map((change) => {
+          const key = `${change.address}#${change.deposed}`;
+          return (
+            <ChangeRow
+              key={key}
+              change={change}
+              past={past}
+              open={open[key] ?? false}
+              onToggle={() => setOpen((current) => ({ ...current, [key]: !current[key] }))}
+            />
+          );
+        })}
+      </DataTable>
       {filtered.length > shown && (
         <button type="button" className={cn(buttonClass("quiet"), "self-start")} onClick={() => setShown(shown + CHANGES_PAGE)}>
           Show {Math.min(CHANGES_PAGE, filtered.length - shown)} more
@@ -172,9 +153,9 @@ export default function RunChanges({ run, changes, failed, onRetry, toolbar }: R
  * Changes, the filter at the right, wrapping under it on a narrow panel; then
  * the view, 12px below. Logs uses it too, so switching never moves the switch.
  */
-export function RunViewFrame({ toolbar, filter, testId, children }: { toolbar: ReactNode; filter?: ReactNode; testId?: string; children: ReactNode }) {
+export function RunViewFrame({ toolbar, filter, children }: { toolbar: ReactNode; filter?: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-testid={testId}>
+    <div className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         {toolbar}
         {filter}
@@ -208,6 +189,9 @@ function FilterButton({
     <button
       type="button"
       aria-pressed={pressed}
+      // The count sits beside the label with only a gap between them, so the
+      // button's text reads "Create2"; the name says it the way it looks.
+      aria-label={`${label}, ${count}`}
       onClick={onClick}
       className={cn(
         "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-meta font-medium transition-colors duration-150",
@@ -235,7 +219,7 @@ function ChangeRow({ change, past, open, onToggle }: { change: PlanResourceChang
       {/* The whole row toggles for a pointer; the address is the button a
           keyboard and a screen reader reach, so the row is never the only
           control. */}
-      <TableRow className="h-12 cursor-pointer border-divider" onClick={onToggle} data-testid={`run-change-${change.address}`}>
+      <TableRow className="h-12 cursor-pointer border-divider" onClick={onToggle}>
         <TableCell className={cellClass}>
           <span className={cn("inline-flex gap-2", look.tone, look.removes && "font-medium")}>
             <span aria-hidden="true" className="w-2 font-mono">
@@ -296,7 +280,7 @@ function ChangeDetail({ id, change }: { id: string; change: PlanResourceChange }
       ))}
       {unchanged > 0 && (
         <p className="text-muted-foreground">
-          # ({unchanged} unchanged {unchanged === 1 ? "attribute" : "attributes"} hidden)
+          # ({unchanged} unchanged {pluralWord(unchanged, "attribute", "attributes")} hidden)
         </p>
       )}
     </div>

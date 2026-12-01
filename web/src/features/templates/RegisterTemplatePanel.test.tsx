@@ -1,309 +1,357 @@
-// @vitest-environment jsdom
-import { QueryClientProvider } from "@tanstack/react-query";
-import type { QueryClient } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider, useParams } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuthContext } from "../../auth/AuthContext";
-import type { TemplateLatestSync, TemplateRevision } from "../../api/types";
-import RegisterTemplatePanel from "./RegisterTemplatePanel";
-import TemplatesPage from "./TemplatesPage";
-import { authValue, jsonResponse, latestSync, revision, seedTemplates, template, templateReadResponse, TENANT, testQueryClient } from "./testSupport";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { Template, TemplateLatestSync } from "../../api/types";
+import { buildRevision, buildTemplate } from "../../test/builders";
+import { invalidFields, json, stubRoutes } from "../../test/fetch";
+import type { RecordedRequest } from "../../test/fetch";
+import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf, viewer } from "./templatesPageTesting";
 
-const added = revision({ id: "rev_9", template_id: "tpl_9", repo_name: "edge", root_path: "." });
+// /templates/new (RegisterTemplatePanel): the request it sends, the
+// registration it follows while the template's first sync runs, and every
+// way that ends.
 
-// A fake API. Registering answers with templateID syncing; each read of it
-// answers the next of polled, the last one from then on; the list and the
-// revisions come from listed(). Anything else stays pending.
-function serve({
-  templateID = "tpl_9",
-  polled,
-  listed = () => [revision()],
-  registerAnswer,
-  onRead
-}: {
-  templateID?: string;
-  polled: Array<Partial<TemplateLatestSync> | Response>;
-  listed?: () => TemplateRevision[];
-  registerAnswer?: Response;
-  onRead?: () => void;
-}) {
-  let reads = 0;
-  const shape = { id: templateID, repo_name: "edge", root_path: ".", latest_template_revision_id: "" };
-  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    if (init?.method === "POST") {
-      return registerAnswer ?? jsonResponse(template({ ...shape, latest_sync: latestSync({ status: "syncing" }) }), 202);
-    }
-    if (String(input) === `/v1/tenants/${TENANT}/templates/${templateID}`) {
-      onRead?.();
-      const next = polled[Math.min(reads++, polled.length - 1)];
-      return next instanceof Response ? next : jsonResponse(template({ ...shape, latest_sync: latestSync(next) }));
-    }
-    return templateReadResponse(input, listed()) ?? new Promise<Response>(() => {});
+const dns = buildTemplate({ id: "tpl-1", name: "dns", repo_owner: "acme", repo_name: "edge", latest_template_revision_id: "rev-1" });
+
+// Requested at 09:13 UTC on 14 March.
+function sync(status: TemplateLatestSync["status"], overrides: Partial<TemplateLatestSync> = {}): TemplateLatestSync {
+  return { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...overrides };
+}
+
+// The template registering creates: no revision until its first sync records one.
+const registered = buildTemplate({
+  id: "tpl-9",
+  name: "vpc",
+  repo_owner: "acme",
+  repo_name: "network",
+  root_path: "modules/vpc",
+  latest_template_revision_id: "",
+  latest_sync: sync("syncing")
+});
+const recorded: Template = { ...registered, latest_template_revision_id: "rev-9", latest_sync: sync("synced", { completed_at: "2026-03-14T09:14:00Z" }) };
+
+type Answer = Response | (() => Response | Promise<Response>);
+
+interface Server {
+  /** The answer to Register. */
+  register?: Answer;
+  /** The new template as the panel follows it. */
+  follow?: Answer;
+  /** Whether the list holds the revision a sync recorded once it says synced. */
+  listsRevision?: boolean;
+}
+
+/** By default: dns registered already; Register creates vpc, whose sync is
+    followed without an answer. The list holds vpc once it is registered, and
+    with its revision once following it answers synced. */
+function routesWith({ register = json(registered), follow = never, listsRevision = true }: Server = {}) {
+  let state: "none" | "registered" | "synced" = "none";
+  const listed = { none: [dns], registered: [dns, registered], synced: [dns, listsRevision ? recorded : registered] };
+  return stubRoutes({
+    [TEMPLATES]: () => page(listed[state]),
+    [`POST ${TEMPLATES}`]: async () => {
+      const answer = typeof register === "function" ? await register() : register.clone();
+      state = answer.ok ? "registered" : state;
+      return answer;
+    },
+    [templateAt("tpl-9")]: async () => {
+      const answer = typeof follow === "function" ? await follow() : follow.clone();
+      const body: Template | null = answer.ok ? await answer.clone().json() : null;
+      state = body?.latest_sync?.status === "synced" ? "synced" : state;
+      return answer;
+    },
+    [revisionsOf("tpl-1")]: page([buildRevision({ id: "rev-1", template_id: "tpl-1" })]),
+    [revisionsOf("tpl-9")]: page([buildRevision({ id: "rev-9", template_id: "tpl-9", name: "vpc" })]),
+    [variablesOf("rev-9")]: page([])
   });
 }
 
-function Opened() {
-  const { templateId = "" } = useParams<{ templateId: string }>();
-  return <p data-testid="opened">{templateId}</p>;
+function openRegister(me = publisher) {
+  return renderTemplatesPage("/templates/new", me);
 }
 
-function seed(): QueryClient {
-  const queryClient = testQueryClient();
-  seedTemplates(queryClient, [revision()]);
-  return queryClient;
+function field(name: string) {
+  return screen.findByRole("textbox", { name });
 }
 
-function renderPanel(queryClient: QueryClient) {
-  const router = createMemoryRouter(
-    [
-      { path: "/templates", element: <p data-testid="templates-stub">templates</p> },
-      { path: "/templates/new", element: <RegisterTemplatePanel /> },
-      { path: "/templates/:templateId/variables", element: <Opened /> }
-    ],
-    { initialEntries: ["/templates/new"] }
-  );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <AuthContext.Provider value={authValue()}>
-        <RouterProvider router={router} />
-      </AuthContext.Provider>
-    </QueryClientProvider>
-  );
-  return router;
+async function fill(values: Record<string, string>) {
+  for (const [name, value] of Object.entries(values)) {
+    fireEvent.change(await field(name), { target: { value } });
+  }
 }
 
-// The panel inside the page, as router.tsx nests it: the page owns the list
-// query's error, and draws it in place of the panel.
-function renderInPage(queryClient: QueryClient) {
-  const router = createMemoryRouter(
-    [
-      {
-        path: "/templates",
-        element: <TemplatesPage />,
-        children: [
-          { path: "new", element: <RegisterTemplatePanel /> },
-          { path: ":templateId/variables", element: <Opened /> }
-        ]
-      }
-    ],
-    { initialEntries: ["/templates/new"] }
-  );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <AuthContext.Provider value={authValue()}>
-        <RouterProvider router={router} />
-      </AuthContext.Provider>
-    </QueryClientProvider>
-  );
-  return router;
+function registerButton() {
+  return screen.findByRole("button", { name: "Register template" });
 }
 
-function submit() {
-  fireEvent.click(screen.getByTestId("register-template-submit"));
+/** Fills in acme/network's modules/vpc at main, and presses Register template. */
+async function registerVpc() {
+  await fill({ Owner: "acme", Repository: "network", "Root path": "modules/vpc" });
+  fireEvent.click(await registerButton());
 }
 
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-});
+function sent(requests: RecordedRequest[]) {
+  return waitFor(() => {
+    const request = requests.find((candidate) => candidate.method === "POST");
+    expect(request).toBeDefined();
+    return request as RecordedRequest;
+  });
+}
+
+/** The line saying a registration is under way. */
+function progress() {
+  return screen.findByText(/^Registering/);
+}
 
 describe("RegisterTemplatePanel", () => {
-  it("asks for the repository, ref and root path, with today's defaults and a way back", () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
-    renderPanel(seed());
+  it("starts from hashicorp's repositories at main, at the repository root", async () => {
+    routesWith();
+    openRegister();
 
-    expect(screen.getByRole("heading", { level: 2, name: "Register template" })).toBeTruthy();
-    expect((screen.getByLabelText("Owner") as HTMLInputElement).value).toBe("hashicorp");
-    expect((screen.getByLabelText("Repository") as HTMLInputElement).value).toBe("");
-    expect((screen.getByLabelText("Ref") as HTMLInputElement).value).toBe("main");
-    expect((screen.getByLabelText("Root path") as HTMLInputElement).value).toBe(".");
-    expect(screen.getByLabelText("Root path").getAttribute("aria-describedby")).toBeTruthy();
-    expect(screen.getByText("The module's directory in the repository, or . when the module is at its root.")).toBeTruthy();
-    expect(screen.getByTestId("register-template-cancel").getAttribute("href")).toBe("/templates");
+    await field("Owner");
+
+    expect([screen.getByRole("textbox", { name: "Owner" }), screen.getByRole("textbox", { name: "Repository" }), screen.getByRole("textbox", { name: "Ref" }), screen.getByRole("textbox", { name: "Root path" })].map((box) => (box as HTMLInputElement).value)).toEqual([
+      "hashicorp",
+      "",
+      "main",
+      "."
+    ]);
   });
 
-  it("marks itself unsaved once a field is edited, so a background sign-in waits", () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
-    renderPanel(seed());
+  it("offers Cancel back to the templates", async () => {
+    routesWith();
 
-    expect(document.querySelector("[data-unsaved='true']")).toBeNull();
-    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "edge" } });
-    expect(document.querySelector("[data-unsaved='true']")).not.toBeNull();
+    openRegister();
+
+    expect(await screen.findByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/templates");
   });
 
-  it("posts the fields, says it is registering, then opens the new template", async () => {
-    let listed = [revision()];
-    const fetchMock = serve({
-      polled: [{ status: "synced" }],
-      listed: () => listed,
-      onRead: () => {
-        listed = [added, revision()];
-      }
+  it("is not open to someone who cannot publish", async () => {
+    routesWith();
+
+    openRegister(viewer);
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
+  it("registers the repository, ref and root path as typed", async () => {
+    const requests = routesWith();
+    openRegister();
+
+    await registerVpc();
+
+    expect((await sent(requests)).body).toEqual({ repo_owner: "acme", repo_name: "network", source_ref: "main", root_path: "modules/vpc" });
+  });
+
+  it("registers at the templates' address", async () => {
+    const requests = routesWith();
+    openRegister();
+
+    await registerVpc();
+
+    expect((await sent(requests)).url).toBe(TEMPLATES);
+  });
+
+  describe("while the first sync runs", () => {
+    it("says what it is registering", async () => {
+      routesWith();
+      openRegister();
+
+      await registerVpc();
+
+      expect(await progress()).toHaveTextContent("Registering acme/network · modules/vpc at main");
     });
-    renderPanel(seed());
 
-    fireEvent.change(screen.getByLabelText("Owner"), { target: { value: "acme" } });
-    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "edge" } });
-    submit();
+    it("leaves the root path out of what it is registering for a module at the repository root", async () => {
+      routesWith();
+      openRegister();
 
-    await waitFor(() => expect(screen.getByTestId("register-template-progress").textContent).toContain("Registering acme/edge at main"));
-    expect((screen.getByLabelText("Repository") as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByTestId("register-template-submit") as HTMLButtonElement).disabled).toBe(true);
+      await fill({ Owner: "acme", Repository: "network" });
+      fireEvent.click(await registerButton());
 
-    await waitFor(() => expect(screen.getByTestId("opened").textContent).toBe("tpl_9"), { timeout: 3000 });
-    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
-    expect(String(post?.[0])).toBe("/v1/tenants/tenant_123/templates");
-    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ repo_owner: "acme", repo_name: "edge", source_ref: "main", root_path: "." });
-    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("template-registrations"))).toBe(false);
-  });
-
-  // A live region inserted with its words already in it may go unannounced,
-  // so the region is there, empty, before registering starts.
-  it("says it is registering in a status region that was there before", async () => {
-    serve({ polled: [{ status: "syncing" }] });
-    renderPanel(seed());
-    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "edge" } });
-
-    const status = screen.getByRole("status");
-    expect(status.textContent).toBe("");
-    submit();
-
-    await waitFor(() => expect(status.textContent).toContain("Registering hashicorp/edge at main"));
-    expect(status.contains(screen.getByTestId("register-template-progress"))).toBe(true);
-  });
-
-  // The sync has succeeded but the refetched list does not hold the template
-  // with its revision yet, so it cannot open: the form stays busy, with
-  // nothing to press twice and nothing to retype.
-  it("stays busy until the refreshed list holds the new template", async () => {
-    let releaseList: () => void = () => {};
-    const listReleased = new Promise<void>((resolve) => {
-      releaseList = resolve;
+      expect(await progress()).toHaveTextContent("Registering acme/network at main");
     });
-    let listRequests = 0;
-    const fake = serve({ polled: [{ status: "synced" }] });
-    const answer = fake.getMockImplementation()!;
-    fake.mockImplementation(async (input, init) => {
-      if (String(input).startsWith(`/v1/tenants/${TENANT}/templates?`)) {
-        listRequests += 1;
-        await listReleased;
-        return templateReadResponse(input, [added, revision()])!;
-      }
-      return answer(input, init);
+
+    it("locks the fields", async () => {
+      routesWith();
+      openRegister();
+
+      await registerVpc();
+
+      await progress();
+      expect(screen.getByRole("textbox", { name: "Repository" })).toBeDisabled();
     });
-    renderPanel(seed());
-    submit();
 
-    // The list is read once the template is registered, since it exists from
-    // then on, and again once the poll has read synced.
-    await waitFor(() => expect(listRequests).toBeGreaterThan(1), { timeout: 3000 });
-    expect(screen.getByTestId("register-template-progress")).toBeTruthy();
-    expect((screen.getByTestId("register-template-submit") as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByLabelText("Owner") as HTMLInputElement).disabled).toBe(true);
-    expect(screen.queryByTestId("register-template-error")).toBeNull();
+    it("locks Register template", async () => {
+      routesWith();
+      openRegister();
 
-    releaseList();
-    await waitFor(() => expect(screen.getByTestId("opened").textContent).toBe("tpl_9"));
-  });
+      await registerVpc();
 
-  // Synced, but the list that would open the template cannot be read. The
-  // list query is in error, which the page draws in place of this panel, so
-  // the form is not left busy with nothing to press.
-  it("gives way to the page's retry when the refreshed list cannot be read", async () => {
-    let listFails = false;
-    const fake = serve({
-      polled: [{ status: "synced" }],
-      onRead: () => {
-        listFails = true;
-      }
+      await progress();
+      expect(screen.getByRole("button", { name: "Register template" })).toBeDisabled();
     });
-    const answer = fake.getMockImplementation()!;
-    fake.mockImplementation(async (input, init) => {
-      if (listFails && String(input).startsWith(`/v1/tenants/${TENANT}/templates?`)) {
-        return jsonResponse({ type: "about:blank", title: "Internal Server Error", detail: "boom" }, 500);
-      }
-      return answer(input, init);
+
+    it("lists the new template at once", async () => {
+      routesWith();
+      openRegister();
+
+      await registerVpc();
+
+      await waitFor(() => expect(within(screen.getByRole("list", { name: "Templates" })).getByRole("link", { name: /^vpc/ })).toBeInTheDocument());
     });
-    renderInPage(seed());
-    submit();
 
-    await waitFor(() => expect(screen.getByTestId("templates-error")).toBeTruthy(), { timeout: 3000 });
-    expect(screen.queryByTestId("register-template-progress")).toBeNull();
+    it("stays on the form while the list does not yet hold the revision the sync recorded", async () => {
+      routesWith({ follow: json(recorded), listsRevision: false });
+      openRegister();
 
-    listFails = false;
-    fake.mockImplementation(async (input, init) => templateReadResponse(input, [added, revision()]) ?? answer(input, init));
-    fireEvent.click(screen.getByTestId("templates-retry"));
-    await waitFor(() => expect(screen.getByTestId("template-link-tpl_9")).toBeTruthy());
-    expect((screen.getByTestId("register-template-submit") as HTMLButtonElement).disabled).toBe(false);
-  });
+      await registerVpc();
 
-  // Review focus 4: the source was registered already. Registering answers
-  // with that template, syncing again, which reads up to date.
-  it("opens the existing template when its source was registered already", async () => {
-    serve({ templateID: "tpl_1", polled: [{ status: "up_to_date" }] });
-    renderPanel(seed());
-    submit();
-
-    await waitFor(() => expect(screen.getByTestId("opened").textContent).toBe("tpl_1"), { timeout: 3000 });
-  });
-
-  it.each([
-    [{ status: "invalid", error_summary: 'root path "aws/sqs-queues": directory does not exist' }, 'root path "aws/sqs-queues": directory does not exist'],
-    [{ status: "failed", error_summary: "" }, "Registration failed"],
-    // Still running long after it was asked for: polling stops, and it reads
-    // as failed.
-    [{ status: "stalled", error_summary: "" }, "Registration failed"]
-  ] as const)("says why a registration failed and keeps the fields (%o)", async (failed, reason) => {
-    serve({ polled: [failed] });
-    renderPanel(seed());
-
-    fireEvent.change(screen.getByLabelText("Root path"), { target: { value: "aws/sqs-queues" } });
-    submit();
-
-    await waitFor(() => expect(screen.getByTestId("register-template-error")).toBeTruthy(), { timeout: 3000 });
-    expect(screen.getByTestId("register-template-error").getAttribute("role")).toBe("alert");
-    expect(screen.getByTestId("register-template-error").textContent).toContain("Could not register this templateCheck the fields and register it again.");
-    expect(screen.getByTestId("register-template-error").querySelector("pre")?.textContent).toBe(reason);
-    expect((screen.getByLabelText("Root path") as HTMLInputElement).value).toBe("aws/sqs-queues");
-    expect((screen.getByTestId("register-template-submit") as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByTestId("opened")).toBeNull();
-  });
-
-  it("shows a refused request the same way", async () => {
-    serve({
-      polled: [{ status: "syncing" }],
-      registerAnswer: jsonResponse(
-        {
-          type: "https://openplan.run/problems/validation-failed",
-          title: "The request has invalid fields",
-          detail: "repo_name is required",
-          errors: [{ pointer: "#/repo_name", issue: "required", detail: "repo_name is required" }]
-        },
-        422
-      )
+      await waitFor(() => expect(screen.getByRole("list", { name: "Templates" })).toHaveTextContent("vpc"));
+      expect(await progress()).toBeInTheDocument();
     });
-    renderPanel(seed());
-    submit();
-
-    await waitFor(() => expect(screen.getByTestId("register-template-error").textContent).toContain("repo_name is required"));
-    expect(screen.getByTestId("register-template-error").textContent).toContain("Could not register this templateCheck the fields and register it again.");
-    expect((screen.getByTestId("register-template-submit") as HTMLButtonElement).disabled).toBe(false);
   });
 
-  // Review focus 3: a poll that keeps failing must not leave the form busy.
-  it("stops and says why when the template cannot be read", async () => {
-    serve({ polled: [jsonResponse({ type: "about:blank", title: "Forbidden", detail: "forbidden" }, 403)] });
-    renderPanel(seed());
-    submit();
+  describe("once the first sync records a revision", () => {
+    it("opens the new template", async () => {
+      routesWith({ follow: json(recorded) });
+      openRegister();
 
-    await waitFor(() => expect(screen.getByTestId("register-template-error")).toBeTruthy(), { timeout: 3000 });
-    // It may still finish, so the lead says so rather than blame the fields.
-    expect(screen.getByTestId("register-template-error").textContent).toContain(
-      "Could not check on this registrationIt may still finish. Reload the page before registering it again."
-    );
-    expect(screen.getByTestId("register-template-error").querySelector("pre")?.textContent).toBe("forbidden");
-    expect(screen.queryByTestId("register-template-progress")).toBeNull();
-    expect((screen.getByLabelText("Owner") as HTMLInputElement).disabled).toBe(false);
+      await registerVpc();
+
+      expect(await screen.findByRole("heading", { level: 2, name: "vpc" })).toBeInTheDocument();
+    });
+
+    it("opens it on its Variables tab, in place of the form", async () => {
+      const router = routesWithAndOpen();
+
+      await registerVpc();
+
+      await waitFor(() => expect(router.state.location.pathname).toBe("/templates/tpl-9/variables"));
+    });
+
+    it("replaces the form in history, so Back does not return to it", async () => {
+      const router = routesWithAndOpen();
+
+      await registerVpc();
+
+      await waitFor(() => expect(router.state.historyAction).toBe("REPLACE"));
+    });
+  });
+
+  describe("when the server refuses the registration", () => {
+    const refused = () =>
+      invalidFields({ pointer: "#/repo_name", detail: "repo_name is required" }, { pointer: "#/source_ref", detail: "source_ref must not be empty" });
+
+    it("says it could not register the template", async () => {
+      routesWith({ register: refused });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not register this template");
+    });
+
+    it("gives every reason the server gave", async () => {
+      routesWith({ register: refused });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("repo_name is required; source_ref must not be empty");
+    });
+
+    it("keeps the fields as typed", async () => {
+      routesWith({ register: refused });
+      openRegister();
+
+      await registerVpc();
+
+      await screen.findByRole("alert");
+      expect(screen.getByRole("textbox", { name: "Root path" })).toHaveValue("modules/vpc");
+    });
+
+    it("lets the fields be changed again", async () => {
+      routesWith({ register: refused });
+      openRegister();
+
+      await registerVpc();
+
+      await screen.findByRole("alert");
+      expect(screen.getByRole("textbox", { name: "Repository" })).toBeEnabled();
+    });
+
+    it("gives the request ID of a server fault", async () => {
+      routesWith({ register: serverError });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
+    });
+  });
+
+  describe("when the first sync fails", () => {
+    it("gives the reason the sync failed", async () => {
+      routesWith({ follow: json({ ...registered, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) }) });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("ref not found: mian");
+    });
+
+    it("tells the person to check the fields and register again", async () => {
+      routesWith({ follow: json({ ...registered, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) }) });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Check the fields and register it again.");
+    });
+
+    it("says the registration failed when a stalled sync gives no reason", async () => {
+      routesWith({ follow: json({ ...registered, latest_sync: sync("stalled") }) });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Registration failed");
+    });
+
+    it("stays on the form", async () => {
+      routesWith({ follow: json({ ...registered, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) }) });
+      openRegister();
+
+      await registerVpc();
+
+      await screen.findByRole("alert");
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Register template");
+    });
+  });
+
+  describe("when following the first sync fails", () => {
+    it("says it could not check on the registration", async () => {
+      routesWith({ follow: serverError });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not check on this registration");
+    });
+
+    it("warns that the registration may still finish", async () => {
+      routesWith({ follow: serverError });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("It may still finish. Reload the page before registering it again.");
+    });
   });
 });
+
+/** The form, against a server whose first sync of vpc records its revision. */
+function routesWithAndOpen() {
+  routesWith({ follow: json(recorded) });
+  return openRegister();
+}

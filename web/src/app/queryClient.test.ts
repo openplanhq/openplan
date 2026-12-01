@@ -1,26 +1,32 @@
-import { describe, expect, it } from "vitest";
-import { nextPollDelayMs } from "../api/polling";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "./queryClient";
 
 describe("createQueryClient", () => {
-  it("retries failed queries a bounded number of times", () => {
-    const queryClient = createQueryClient();
-    const { retry } = queryClient.getDefaultOptions().queries ?? {};
-    expect(retry).toBe(3);
+  beforeEach(() => {
+    vi.useFakeTimers();
   });
 
-  it("reuses polling.ts's backoff curve as the retry delay", () => {
-    const queryClient = createQueryClient();
-    const { retryDelay } = queryClient.getDefaultOptions().queries ?? {};
-    expect(typeof retryDelay).toBe("function");
-    const delay = retryDelay as (failureCount: number, error: unknown) => number;
-    expect(delay(0, new Error("x"))).toBe(nextPollDelayMs(0));
-    expect(delay(1, new Error("x"))).toBe(nextPollDelayMs(1));
-    expect(delay(10, new Error("x"))).toBe(nextPollDelayMs(10));
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it("does not refetch on window focus", () => {
-    const queryClient = createQueryClient();
-    expect(queryClient.getDefaultOptions().queries?.refetchOnWindowFocus).toBe(false);
+  it("retries a failed read three times, backing off as polling does, before failing it", async () => {
+    const queryFn = vi.fn().mockRejectedValue(new Error("offline"));
+    const settled = createQueryClient().fetchQuery({ queryKey: ["k"], queryFn }).catch((error: Error) => error.message);
+
+    // The three retries wait 1.5s, 2s and 2.5s (nextPollDelayMs of 1, 2, 3
+    // failures): 6s in all.
+    await vi.advanceTimersByTimeAsync(6000);
+
+    expect([queryFn.mock.calls.length, await settled]).toEqual([4, "offline"]);
+  });
+
+  it("has not made its last retry before the back-off has run", async () => {
+    const queryFn = vi.fn().mockRejectedValue(new Error("offline"));
+    void createQueryClient().fetchQuery({ queryKey: ["k"], queryFn }).catch(() => undefined);
+
+    await vi.advanceTimersByTimeAsync(5999);
+
+    expect(queryFn.mock.calls.length).toBe(3);
   });
 });

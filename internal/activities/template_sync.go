@@ -2,15 +2,14 @@ package activities
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/hashicorp/hcl/v2"
@@ -35,10 +34,10 @@ type GitHubTokenSource interface {
 type TemplateSyncStore interface {
 	RecordTemplateSyncStatus(context.Context, domain.TemplateSyncStatusActivityInput) error
 	RecordTemplateSyncStep(context.Context, domain.TemplateSyncStepActivityInput) error
-	// UpsertTemplateRevisionWithVariables writes the revision into its
-	// existing template, and fails wrapping os.ErrNotExist when that
-	// template no longer exists.
-	UpsertTemplateRevisionWithVariables(context.Context, domain.TemplateRevision, []domain.TemplateVariable) (domain.TemplateRevision, error)
+	// RecordSyncedTemplateRevision records what the sync read: the revision,
+	// whose ID the store assigns, and the sync, completed. It fails wrapping
+	// os.ErrNotExist when the template no longer exists.
+	RecordSyncedTemplateRevision(context.Context, domain.TemplateSyncID, domain.TemplateRevision, []domain.TemplateVariable) (domain.TemplateRevision, error)
 }
 
 type TemplateSyncActivities struct {
@@ -51,12 +50,6 @@ type TemplateSyncActivities struct {
 }
 
 type TemplateSyncOption func(*TemplateSyncActivities)
-
-func WithTemplateSyncTempRoot(tempRoot string) TemplateSyncOption {
-	return func(activities *TemplateSyncActivities) {
-		activities.tempRoot = tempRoot
-	}
-}
 
 // WithTemplateSyncTokenSource authenticates source fetches against private
 // repositories. Without it, only public repositories can be registered.
@@ -97,7 +90,7 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 	if input.TemplateID == "" {
 		return invalidTemplateSyncOutput("sync names no template to write into"), nil
 	}
-	rootPath, err := safeTemplateRootPath(input.RootPath)
+	rootPath, err := domain.CleanTemplateRootPath(input.RootPath)
 	if err != nil {
 		return invalidTemplateSyncOutput("%v", err), nil
 	}
@@ -148,24 +141,30 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		return invalidTemplateSyncOutput("resolve repository head: empty commit sha"), nil
 	}
 
-	templateRoot := filepath.Join(repoPath, rootPath)
-	if err := ensureTemplateRoot(templateRoot); err != nil {
+	// The template is untrusted and git checks symlinks out as symlinks, so
+	// every read goes through an os.Root: a link that leaves the clone fails
+	// instead of reading a file on the api host.
+	repo, err := os.OpenRoot(repoPath)
+	if err != nil {
+		return domain.TemplateSyncActivityOutput{}, fmt.Errorf("open cloned repository: %w", err)
+	}
+	defer repo.Close()
+	if err := checkTemplateRoot(repo, rootPath); err != nil {
 		return invalidTemplateSyncOutput("root path %q: %v", rootPath, err), nil
 	}
+	clone := repo.FS()
 
-	metadata, err := readTemplateMetadata(templateRoot, input.RepoName, rootPath)
+	metadata, err := readTemplateMetadata(clone, rootPath, input.RepoName)
 	if err != nil {
 		return invalidTemplateSyncOutput("read template metadata: %v", err), nil
 	}
 
-	templateRevisionID := deterministicTemplateRevisionID(input, rootPath, resolvedSHA)
-	variables, err := inferTemplateVariables(templateRoot, templateRevisionID)
+	variables, err := inferTemplateVariables(clone, rootPath)
 	if err != nil {
 		return invalidTemplateSyncOutput("infer template variables: %v", err), nil
 	}
 
 	templateRevision := domain.TemplateRevision{
-		ID:                templateRevisionID,
 		TenantID:          input.TenantID,
 		TemplateID:        input.TemplateID,
 		RepoOwner:         input.RepoOwner,
@@ -178,9 +177,8 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		Description:       metadata.Description,
 		Tags:              metadata.Tags,
 		Status:            domain.TemplateRevisionActive,
-		CreatedAt:         time.Now().UTC(),
 	}
-	persisted, err := activities.store.UpsertTemplateRevisionWithVariables(ctx, templateRevision, variables)
+	persisted, err := activities.store.RecordSyncedTemplateRevision(ctx, input.SyncID, templateRevision, variables)
 	// Deleted while this sync ran. Retrying can only fail the same way, so it
 	// is an outcome, not an error.
 	if errors.Is(err, os.ErrNotExist) {
@@ -192,6 +190,7 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 
 	return domain.TemplateSyncActivityOutput{
 		Status:             domain.TemplateSyncStateCompleted,
+		Recorded:           true,
 		TemplateRevisionID: persisted.ID,
 		ResolvedCommitSHA:  persisted.ResolvedCommitSHA,
 	}, nil
@@ -224,36 +223,22 @@ func cleanCommitSubject(raw string) string {
 
 // gitHubRepoURL builds the clone URL for owner/repo.
 //
-// The identifiers are validated rather than trusted: they arrive from an API
-// request, and a value carrying a slash, a query, a fragment, or whitespace
-// would produce a URL that is not the repository the caller named. The
-// authority is fixed before the first path separator, so no value can redirect
-// the request to another host -- but a malformed one still deserves a clear
-// rejection at the boundary instead of an obscure git failure.
+// The identifiers are checked again rather than trusted: registration already
+// refused anything else, but a value carrying a slash, a query, a fragment or
+// a dot segment would produce a URL that is not the repository the caller
+// named. The authority is fixed before the first path separator, so no value
+// can redirect the request to another host -- but a malformed one still
+// deserves a clear rejection instead of an obscure git failure.
 func gitHubRepoURL(owner string, repo string) (string, error) {
-	if err := validateRepoIdentifier("repository owner", owner); err != nil {
-		return "", err
-	}
-	if err := validateRepoIdentifier("repository name", repo); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("https://github.com/%s/%s.git", owner, repo), nil
-}
-
-func validateRepoIdentifier(field string, value string) error {
-	if strings.TrimSpace(value) == "" {
-		return fmt.Errorf("%s is required", field)
-	}
-	if value != strings.TrimSpace(value) {
-		return fmt.Errorf("%s %q must not have leading or trailing whitespace", field, value)
-	}
-	for _, character := range value {
-		if character <= ' ' || character == '/' || character == '?' || character == '#' ||
-			character == '@' || character == ':' || character == '\\' || character == 0x7f {
-			return fmt.Errorf("%s %q contains an unsupported character", field, value)
+	for _, identifier := range []struct{ field, value string }{
+		{"repository owner", owner},
+		{"repository name", repo},
+	} {
+		if !domain.ValidGitHubName(identifier.value) {
+			return "", fmt.Errorf("%s %q is not a valid GitHub name", identifier.field, identifier.value)
 		}
 	}
-	return nil
+	return fmt.Sprintf("https://github.com/%s/%s.git", owner, repo), nil
 }
 
 // repoCredential resolves the credential for one repository.
@@ -336,27 +321,19 @@ type repoRelativeError struct {
 func (e *repoRelativeError) Error() string { return e.message }
 func (e *repoRelativeError) Unwrap() error { return e.err }
 
-func safeTemplateRootPath(rootPath string) (string, error) {
-	rootPath = strings.TrimSpace(rootPath)
-	if rootPath == "" {
-		return "", errors.New("root path is required")
-	}
-	rootPath = filepath.Clean(rootPath)
-	if filepath.IsAbs(rootPath) || rootPath == ".." || strings.HasPrefix(rootPath, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("root path %q must stay within the repository", rootPath)
-	}
-	return rootPath, nil
-}
-
-func ensureTemplateRoot(templateRoot string) error {
-	info, err := os.Stat(templateRoot)
-	if errors.Is(err, os.ErrNotExist) {
+// checkTemplateRoot refuses a root that is not a real directory. Lstat, so a
+// root committed as a symlink is refused rather than followed, even to a
+// directory inside the clone.
+func checkTemplateRoot(repo *os.Root, rootPath string) error {
+	info, err := repo.Lstat(rootPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return errors.New("directory does not exist")
-	}
-	if err != nil {
+	case err != nil:
 		return err
-	}
-	if !info.IsDir() {
+	case info.Mode()&fs.ModeSymlink != 0:
+		return errors.New("is a symbolic link")
+	case !info.IsDir():
 		return errors.New("is not a directory")
 	}
 	return nil
@@ -368,11 +345,10 @@ type parsedTemplateMetadata struct {
 	Tags        []string
 }
 
-func readTemplateMetadata(root string, repoName string, rootPath string) (parsedTemplateMetadata, error) {
+func readTemplateMetadata(clone fs.FS, rootPath string, repoName string) (parsedTemplateMetadata, error) {
 	metadata := parsedTemplateMetadata{Name: domain.FallbackTemplateName(repoName, rootPath)}
-	path := filepath.Join(root, "template.yaml")
-	body, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	body, err := fs.ReadFile(clone, path.Join(rootPath, "template.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
 		return metadata, nil
 	}
 	if err != nil {
@@ -412,8 +388,8 @@ func cleanTags(tags []string) []string {
 	return cleaned
 }
 
-func inferTemplateVariables(root string, templateRevisionID domain.TemplateRevisionID) ([]domain.TemplateVariable, error) {
-	entries, err := os.ReadDir(root)
+func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVariable, error) {
+	entries, err := fs.ReadDir(clone, rootPath)
 	if err != nil {
 		return nil, err
 	}
@@ -424,12 +400,12 @@ func inferTemplateVariables(root string, templateRevisionID domain.TemplateRevis
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".tf" {
 			continue
 		}
-		path := filepath.Join(root, entry.Name())
-		source, err := os.ReadFile(path)
+		name := path.Join(rootPath, entry.Name())
+		source, err := fs.ReadFile(clone, name)
 		if err != nil {
 			return nil, err
 		}
-		file, diags := parser.ParseHCL(source, path)
+		file, diags := parser.ParseHCL(source, name)
 		if diags.HasErrors() {
 			return nil, fmt.Errorf("%s: %s", entry.Name(), diags.Error())
 		}
@@ -439,7 +415,7 @@ func inferTemplateVariables(root string, templateRevisionID domain.TemplateRevis
 			return nil, fmt.Errorf("%s: %s", entry.Name(), diags.Error())
 		}
 		for _, block := range content.Blocks {
-			variable, err := parseVariableBlock(block, source, templateRevisionID)
+			variable, err := parseVariableBlock(block, source)
 			if err != nil {
 				return nil, fmt.Errorf("%s variable %q: %w", entry.Name(), block.Labels[0], err)
 			}
@@ -482,7 +458,7 @@ func variableBlockSchema() *hcl.BodySchema {
 	}
 }
 
-func parseVariableBlock(block *hcl.Block, source []byte, templateRevisionID domain.TemplateRevisionID) (domain.TemplateVariable, error) {
+func parseVariableBlock(block *hcl.Block, source []byte) (domain.TemplateVariable, error) {
 	name := block.Labels[0]
 	content, _, diags := block.Body.PartialContent(variableBlockSchema())
 	if diags.HasErrors() {
@@ -490,9 +466,8 @@ func parseVariableBlock(block *hcl.Block, source []byte, templateRevisionID doma
 	}
 
 	variable := domain.TemplateVariable{
-		TemplateRevisionID: templateRevisionID,
-		Name:               name,
-		Required:           true,
+		Name:     name,
+		Required: true,
 	}
 	if attr, ok := content.Attributes["type"]; ok {
 		variable.TypeExpression = strings.TrimSpace(string(attr.Expr.Range().SliceBytes(source)))
@@ -544,16 +519,4 @@ func hclBoolValue(attr *hcl.Attribute) (bool, error) {
 		return false, fmt.Errorf("must be a bool, got %s", value.Type().FriendlyName())
 	}
 	return value.True(), nil
-}
-
-// template_4b93175b6dcb1641073fcd42475912a3
-func deterministicTemplateRevisionID(input domain.TemplateSyncActivityInput, rootPath string, resolvedSHA string) domain.TemplateRevisionID {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		string(input.TenantID),
-		input.RepoOwner,
-		input.RepoName,
-		rootPath,
-		resolvedSHA,
-	}, "\x00")))
-	return domain.TemplateRevisionID("template_" + hex.EncodeToString(sum[:16]))
 }

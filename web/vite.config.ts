@@ -16,6 +16,15 @@ export default defineConfig({
     }
   },
   test: {
-    environment: "node"
+    environment: "jsdom",
+    setupFiles: ["./src/test/setup.ts"],
+    // Dates render in the viewer's time zone; pin it so a formatted time
+    // reads the same on every machine.
+    env: { TZ: "UTC" },
+    // Every test starts from real globals, env and mocks, so no test depends
+    // on what an earlier one stubbed.
+    restoreMocks: true,
+    unstubGlobals: true,
+    unstubEnvs: true
   }
 });

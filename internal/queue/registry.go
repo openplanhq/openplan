@@ -83,16 +83,14 @@ type Registry struct {
 	specs    *SpecRegistry
 }
 
-// NewRegistry indexes handlers by kind and rejects duplicates at construction
-// so a misconfigured binary fails at startup rather than at delivery time.
+// NewRegistry indexes handlers by kind. A duplicate kind fails at construction,
+// through NewSpecRegistry, so a misconfigured binary fails at startup rather
+// than at delivery time.
 func NewRegistry(handlers ...Handler) (*Registry, error) {
 	indexed := make(map[Kind]Handler, len(handlers))
 	specs := make([]Spec, 0, len(handlers))
 	for _, handler := range handlers {
 		spec := handler.Spec()
-		if _, duplicate := indexed[spec.Kind]; duplicate {
-			return nil, fmt.Errorf("queue: duplicate handler for kind %q", spec.Kind)
-		}
 		specs = append(specs, spec)
 		indexed[spec.Kind] = handler
 	}
@@ -120,8 +118,3 @@ func (registry *Registry) Kinds() []Kind {
 
 // Specs exposes the spec half of this registry for enqueueing.
 func (registry *Registry) Specs() *SpecRegistry { return registry.specs }
-
-// Resolve derives the resource key and mode for a request.
-func (registry *Registry) Resolve(request Request) (Resolved, error) {
-	return registry.specs.Resolve(request)
-}

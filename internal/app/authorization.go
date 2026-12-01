@@ -12,7 +12,7 @@ import (
 
 func requirePrincipal(ctx context.Context) (authentication.Principal, error) {
 	principal, ok := authentication.PrincipalFromContext(ctx)
-	if !ok || principal.Subject == "" {
+	if !ok {
 		return authentication.Principal{}, ErrUnauthenticated
 	}
 	return principal, nil
@@ -120,19 +120,13 @@ func authorizeStack(ctx context.Context, auth *authorization.Authorization, stac
 	return nil
 }
 
-// listAccessibleStacks is every stack the caller can view, newest first, for
-// callers that need the whole set, such as attention.
-func listAccessibleStacks(ctx context.Context, auth *authorization.Authorization, repository StackRepository, tenantID domain.TenantID) ([]domain.Stack, error) {
-	return accessibleStacks(ctx, auth, repository, tenantID, nil, "", 0)
-}
-
 // stacksList names the stacks list's cursors.
 const stacksList = "stacks"
 
 // listAccessibleStacksPage is one page of the stacks the caller can view.
-// Unlike listAccessibleStacks it stops walking the table once the page is
-// full, plus one stack to prove a next page exists, so a request costs the
-// BatchChecks its page needs rather than one per 50 stacks in the tenant.
+// It stops walking the table once the page is full, plus one stack to prove
+// a next page exists, so a request costs the BatchChecks its page needs
+// rather than one per 50 stacks in the tenant.
 func listAccessibleStacksPage(ctx context.Context, auth *authorization.Authorization, repository StackRepository, tenantID domain.TenantID, page PageRequest, query string) (Page[domain.Stack], error) {
 	after, err := DecodeCursor[StackPageCursor](stacksList, page.Cursor)
 	if err != nil {
@@ -142,7 +136,7 @@ func listAccessibleStacksPage(ctx context.Context, auth *authorization.Authoriza
 	if err != nil {
 		return Page[domain.Stack]{}, err
 	}
-	return pageFrom(stacks, page.Limit, stacksList, func(stack domain.Stack) cursorKey {
+	return PageFrom(stacks, page.Limit, stacksList, func(stack domain.Stack) cursorKey {
 		return StackPageCursor{CreatedAt: stack.CreatedAt, ID: stack.ID}
 	}), nil
 }
@@ -207,7 +201,7 @@ func accessibleStacks(
 			}
 		}
 
-		allowed, err := visibleStackCandidates(ctx, auth, principal.Subject, candidates, administrator)
+		allowed, err := checkStacks(ctx, auth, principal.Subject, administrator, candidates, []authorization.Relation{authorization.RelationCanView})
 		if err != nil {
 			return nil, err
 		}
@@ -229,37 +223,6 @@ func accessibleStacks(
 	}
 }
 
-// visibleStackCandidates answers can_view for each candidate in one
-// BatchCheck. An administrator can view every stack, so needs none.
-func visibleStackCandidates(ctx context.Context, auth *authorization.Authorization, subject string, candidates []domain.Stack, administrator bool) ([]bool, error) {
-	if administrator {
-		allowed := make([]bool, len(candidates))
-		for i := range allowed {
-			allowed[i] = true
-		}
-		return allowed, nil
-	}
-	checks := make([]authorization.Check, len(candidates))
-	for i, candidate := range candidates {
-		object, err := authorization.ObjectFromID(authorization.TypeStack, string(candidate.ID))
-		if errors.Is(err, authorization.ErrInvalidInput) {
-			return nil, fmt.Errorf("stack candidate has invalid ID")
-		}
-		if err != nil {
-			return nil, err
-		}
-		checks[i] = authorization.Check{Relation: authorization.RelationCanView, Object: object}
-	}
-	allowed, err := auth.CanAll(ctx, subject, checks)
-	if err != nil {
-		return nil, err
-	}
-	if len(allowed) != len(candidates) {
-		return nil, fmt.Errorf("batch result count does not match stack candidates")
-	}
-	return allowed, nil
-}
-
 func stackPageOrderBefore(left, right domain.Stack) bool {
 	if !left.CreatedAt.Equal(right.CreatedAt) {
 		return left.CreatedAt.After(right.CreatedAt)
@@ -267,49 +230,159 @@ func stackPageOrderBefore(left, right domain.Stack) bool {
 	return left.ID > right.ID
 }
 
-// authorizedStackTemplate loads a stack template and authorizes relation on the
+// authorizeStackTemplate loads a stack template and authorizes relation on the
 // stack that owns it. A template that doesn't exist is ErrNotFound, the same
 // answer as one the caller can't view, so the two can't be told apart.
-func (service *Service) authorizedStackTemplate(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID, relation authorization.Relation) (domain.StackTemplate, error) {
+func (service *Service) authorizeStackTemplate(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID, relation authorization.Relation) error {
 	// Fails an unauthenticated or unconfigured request before the repository
 	// read; authorizeStack below re-derives the principal for the Check.
 	if _, err := requirePrincipalAndAuthorizer(ctx, service.Authorization); err != nil {
-		return domain.StackTemplate{}, err
+		return err
 	}
 	stackTemplate, err := service.StackTemplates.GetStackTemplate(ctx, tenantID, stackTemplateID)
 	if err != nil {
-		return domain.StackTemplate{}, err
+		return err
 	}
+	return authorizeOwningStack(ctx, service.Authorization, stackTemplate, relation)
+}
+
+// authorizeOwningStack authorizes relation on the stack a loaded stack template
+// belongs to. A stored stack ID that isn't valid is corrupt data rather than a
+// refusal, so it doesn't get authorizeStack's ErrNotFound.
+func authorizeOwningStack(ctx context.Context, auth *authorization.Authorization, stackTemplate domain.StackTemplate, relation authorization.Relation) error {
 	if _, err := authorization.ObjectFromID(authorization.TypeStack, string(stackTemplate.StackID)); errors.Is(err, authorization.ErrInvalidInput) {
-		return domain.StackTemplate{}, fmt.Errorf("stack template has invalid owning stack ID")
+		return fmt.Errorf("stack template has invalid owning stack ID")
 	} else if err != nil {
+		return err
+	}
+	return authorizeStack(ctx, auth, stackTemplate.StackID, relation)
+}
+
+// writeAttempt names a write for the event its refusal records.
+type writeAttempt struct {
+	Operation domain.AuditOperation
+	TenantID  domain.TenantID
+	TargetID  string // empty for a create, which has no target yet
+}
+
+// The guard*Write functions are how every write starts: who's asking, and may
+// they, with a refusal recorded whatever the client is told. Each returns what
+// it had to load so the write doesn't read it again. Reads don't use them,
+// because reads write no audit event. A body is validated after the guard, so a
+// caller with no access can't avoid the record by sending a bad one.
+
+func (service *Service) guardPlatformWrite(ctx context.Context, attempt writeAttempt, relation authorization.Relation) (authentication.Principal, error) {
+	principal, err := requirePrincipalAndAuthorizer(ctx, service.Authorization)
+	if err != nil {
+		return authentication.Principal{}, err
+	}
+	if err := authorizePlatform(ctx, service.Authorization, relation); err != nil {
+		service.auditRefusal(ctx, principal, attempt, "", err)
+		return authentication.Principal{}, err
+	}
+	return principal, nil
+}
+
+func (service *Service) guardStackWrite(ctx context.Context, attempt writeAttempt, stackID domain.StackID, relation authorization.Relation) (authentication.Principal, domain.Stack, error) {
+	principal, err := requirePrincipalAndAuthorizer(ctx, service.Authorization)
+	if err != nil {
+		return authentication.Principal{}, domain.Stack{}, err
+	}
+	stack, err := service.authorizeTenantStack(ctx, attempt.TenantID, stackID, relation)
+	if err != nil {
+		service.auditRefusal(ctx, principal, attempt, stackID, err)
+		return authentication.Principal{}, domain.Stack{}, err
+	}
+	return principal, stack, nil
+}
+
+// authorizeTenantStack authorizes relation on a stack the caller named by ID.
+// OpenFGA's tuples carry no tenant, and a platform role reaches every stack
+// through the parent link, so the stack is first looked up in the request's
+// tenant: one that isn't there is ErrNotFound before any check is made. The
+// order matters: checking first would answer ErrForbidden for another
+// tenant's stack the caller can view, telling them it exists (#741).
+func (service *Service) authorizeTenantStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID, relation authorization.Relation) (domain.Stack, error) {
+	if _, err := requirePrincipalAndAuthorizer(ctx, service.Authorization); err != nil {
+		return domain.Stack{}, err
+	}
+	stack, err := service.Stacks.GetStack(ctx, tenantID, stackID)
+	if err != nil {
+		return domain.Stack{}, err
+	}
+	if err := authorizeStack(ctx, service.Authorization, stackID, relation); err != nil {
+		return domain.Stack{}, err
+	}
+	return stack, nil
+}
+
+func (service *Service) guardStackTemplateWrite(ctx context.Context, attempt writeAttempt, stackTemplateID domain.StackTemplateID, relation authorization.Relation) (authentication.Principal, domain.StackTemplate, error) {
+	principal, err := requirePrincipalAndAuthorizer(ctx, service.Authorization)
+	if err != nil {
+		return authentication.Principal{}, domain.StackTemplate{}, err
+	}
+	stackTemplate, err := service.guardLoadedStackTemplate(ctx, principal, attempt, stackTemplateID, relation)
+	if err != nil {
+		return authentication.Principal{}, domain.StackTemplate{}, err
+	}
+	return principal, stackTemplate, nil
+}
+
+func (service *Service) guardRunWrite(ctx context.Context, attempt writeAttempt, runID domain.TemplateRunID, relation authorization.Relation) (authentication.Principal, domain.TemplateRun, domain.StackTemplate, error) {
+	principal, err := requirePrincipalAndAuthorizer(ctx, service.Authorization)
+	if err != nil {
+		return authentication.Principal{}, domain.TemplateRun{}, domain.StackTemplate{}, err
+	}
+	run, err := service.TemplateRuns.GetTemplateRun(ctx, attempt.TenantID, runID)
+	if err != nil {
+		service.auditRefusal(ctx, principal, attempt, "", err)
+		return authentication.Principal{}, domain.TemplateRun{}, domain.StackTemplate{}, err
+	}
+	stackTemplate, err := service.guardLoadedStackTemplate(ctx, principal, attempt, run.StackTemplateID, relation)
+	if err != nil {
+		return authentication.Principal{}, domain.TemplateRun{}, domain.StackTemplate{}, err
+	}
+	return principal, run, stackTemplate, nil
+}
+
+// guardLoadedStackTemplate loads the row first so a refusal can name its stack.
+// The event isn't shown to the caller, so naming a stack they can't see is safe.
+func (service *Service) guardLoadedStackTemplate(ctx context.Context, principal authentication.Principal, attempt writeAttempt, stackTemplateID domain.StackTemplateID, relation authorization.Relation) (domain.StackTemplate, error) {
+	stackTemplate, err := service.StackTemplates.GetStackTemplate(ctx, attempt.TenantID, stackTemplateID)
+	if err != nil {
+		service.auditRefusal(ctx, principal, attempt, "", err)
 		return domain.StackTemplate{}, err
 	}
-	if err := authorizeStack(ctx, service.Authorization, stackTemplate.StackID, relation); err != nil {
+	if err := authorizeOwningStack(ctx, service.Authorization, stackTemplate, relation); err != nil {
+		service.auditRefusal(ctx, principal, attempt, stackTemplate.StackID, err)
 		return domain.StackTemplate{}, err
 	}
 	return stackTemplate, nil
 }
 
-// operableStackTemplate is authorizedStackTemplate for the mutating commands:
-// the same lookup, with the refusal recorded and wrapped the one way all of
-// them want it. The read-only callers deliberately do not use it -- they write
-// no audit event. An unseen or missing template is still audited: it is a
-// refused write, whatever the client is told.
-func (service *Service) operableStackTemplate(
-	ctx context.Context,
-	actor domain.UserID,
-	tenantID domain.TenantID,
-	stackTemplateID domain.StackTemplateID,
-) (domain.StackTemplate, error) {
-	stackTemplate, err := service.authorizedStackTemplate(ctx, tenantID, stackTemplateID, authorization.RelationCanOperate)
-	if err != nil {
-		// No StackID: the refusal can precede resolving which stack owns the
-		// template, so naming one here would sometimes be a guess.
-		service.auditFailedAccess(ctx, actor, tenantID, "")
-		return domain.StackTemplate{}, fmt.Errorf("get stack template: %w", err)
+// auditRefusal records err if it's a permission decision. Any other error is an
+// outage or corrupt data, which says nothing about the caller, so recording it
+// as a failed attempt would accuse someone who did nothing wrong.
+func (service *Service) auditRefusal(ctx context.Context, principal authentication.Principal, attempt writeAttempt, stackID domain.StackID, err error) {
+	var reason domain.AuditReason
+	switch {
+	case errors.Is(err, ErrForbidden):
+		reason = domain.AuditReasonForbidden
+	case errors.Is(err, ErrNotFound):
+		reason = domain.AuditReasonNotFound
+	default:
+		return
 	}
-	return stackTemplate, nil
+	service.auditError(ctx, domain.SecurityAuditEvent{
+		ActorSubject: principal.Subject,
+		Action:       domain.AuditActionFailedAccessAttempt,
+		TenantID:     attempt.TenantID,
+		StackID:      stackID,
+		Outcome:      domain.AuditOutcomeFailure,
+		Operation:    attempt.Operation,
+		Reason:       reason,
+		TargetID:     attempt.TargetID,
+	})
 }
 
 // PlatformCapabilities is the global half of what GET /v1/me projects. The
@@ -339,9 +412,10 @@ func platformCapabilitiesFrom(results []bool) PlatformCapabilities {
 	}
 }
 
-// ResolvePlatformCapabilities answers every global question in one BatchCheck.
-// An unauthenticated or unconfigured caller is not an error here: /v1/me is
-// reachable before any tuple exists, and a principal that holds nothing is a
+// ResolvePlatformCapabilities answers every global question in one BatchCheck:
+// the global half of GET /v1/me. An unauthenticated caller or a missing
+// authorizer is an error, as for every check. A principal that holds nothing
+// is not: /v1/me is reachable before any tuple exists, so all-false is a
 // legitimate answer rather than a failure.
 func ResolvePlatformCapabilities(ctx context.Context, auth *authorization.Authorization) (PlatformCapabilities, error) {
 	results, err := batchCheckObject(ctx, auth, authorization.Platform, platformCapabilityRelations)
@@ -397,7 +471,14 @@ func batchCheckObject(
 	for i, relation := range relations {
 		checks[i] = authorization.Check{Relation: relation, Object: object}
 	}
-	results, err := auth.CanAll(ctx, principal.Subject, checks)
+	return canAll(ctx, auth, principal.Subject, checks)
+}
+
+// canAll is auth.CanAll with the answer's length checked. Every caller decodes
+// the answers positionally, so a short or long result would otherwise be read
+// as the wrong permission rather than as a failure.
+func canAll(ctx context.Context, auth *authorization.Authorization, subject string, checks []authorization.Check) ([]bool, error) {
+	results, err := auth.CanAll(ctx, subject, checks)
 	if err != nil {
 		return nil, err
 	}
@@ -405,6 +486,40 @@ func batchCheckObject(
 		return nil, fmt.Errorf("batch result count does not match checks")
 	}
 	return results, nil
+}
+
+// checkStacks asks every relation about every stack in one BatchCheck. The
+// answers come one stack at a time, each stack's in relations order. An
+// administrator holds every relation on every stack, so is answered without a
+// BatchCheck: the callers' stacks come from walking the whole tenant, which
+// would otherwise cost a check per relation per stack only for the model to
+// say yes to each.
+func checkStacks(
+	ctx context.Context,
+	auth *authorization.Authorization,
+	subject string,
+	administrator bool,
+	stacks []domain.Stack,
+	relations []authorization.Relation,
+) ([]bool, error) {
+	if administrator {
+		allowed := make([]bool, len(stacks)*len(relations))
+		for i := range allowed {
+			allowed[i] = true
+		}
+		return allowed, nil
+	}
+	checks := make([]authorization.Check, 0, len(stacks)*len(relations))
+	for _, stack := range stacks {
+		object, err := authorization.ObjectFromID(authorization.TypeStack, string(stack.ID))
+		if err != nil {
+			return nil, err
+		}
+		for _, relation := range relations {
+			checks = append(checks, authorization.Check{Relation: relation, Object: object})
+		}
+	}
+	return canAll(ctx, auth, subject, checks)
 }
 
 func ResolveStackCapabilities(ctx context.Context, auth *authorization.Authorization, stackID domain.StackID) (StackCapabilities, error) {
@@ -437,37 +552,12 @@ func ResolveStacksCapabilities(ctx context.Context, auth *authorization.Authoriz
 	if err != nil {
 		return nil, err
 	}
-	// Kept for the same reason as listAccessibleStacks: stacks arrives from an
-	// unbounded ListStacks, so this collapses four checks per stack in the
-	// tenant into one.
-	if administrator {
-		all := StackCapabilities{CanView: true, CanOperate: true, CanApprove: true, CanManageAccess: true}
-		result := make(map[domain.StackID]StackCapabilities, len(stacks))
-		for _, s := range stacks {
-			result[s.ID] = all
-		}
-		return result, nil
-	}
-	checks := make([]authorization.Check, 0, len(stacks)*len(stackCapabilityRelations))
-	for _, s := range stacks {
-		object, err := authorization.ObjectFromID(authorization.TypeStack, string(s.ID))
-		if err != nil {
-			return nil, err
-		}
-		for _, relation := range stackCapabilityRelations {
-			checks = append(checks, authorization.Check{Relation: relation, Object: object})
-		}
-	}
-	results, err := auth.CanAll(ctx, principal.Subject, checks)
+	results, err := checkStacks(ctx, auth, principal.Subject, administrator, stacks, stackCapabilityRelations)
 	if err != nil {
 		return nil, err
 	}
-	if len(results) != len(checks) {
-		return nil, fmt.Errorf("batch result count does not match checks")
-	}
-	// One stack's relations occupy one contiguous run, in the order they were
-	// appended above, so each run decodes with the same function the
-	// single-stack resolver uses.
+	// Each stack's answers are one contiguous run in stackCapabilityRelations
+	// order, so each decodes with the function the single-stack resolver uses.
 	caps := make(map[domain.StackID]StackCapabilities, len(stacks))
 	for i, s := range stacks {
 		base := i * len(stackCapabilityRelations)
@@ -476,7 +566,7 @@ func ResolveStacksCapabilities(ctx context.Context, auth *authorization.Authoriz
 	return caps, nil
 }
 
-// authorizedTemplateRun is authorizedStackTemplate for a run: a missing run is
+// authorizedTemplateRun is authorizeStackTemplate for a run: a missing run is
 // ErrNotFound, and the run's stack template decides the rest.
 func (service *Service) authorizedTemplateRun(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID, relation authorization.Relation) (domain.TemplateRun, error) {
 	if _, err := requirePrincipalAndAuthorizer(ctx, service.Authorization); err != nil {
@@ -486,7 +576,7 @@ func (service *Service) authorizedTemplateRun(ctx context.Context, tenantID doma
 	if err != nil {
 		return domain.TemplateRun{}, err
 	}
-	if _, err := service.authorizedStackTemplate(ctx, tenantID, run.StackTemplateID, relation); err != nil {
+	if err := service.authorizeStackTemplate(ctx, tenantID, run.StackTemplateID, relation); err != nil {
 		return domain.TemplateRun{}, err
 	}
 	return run, nil

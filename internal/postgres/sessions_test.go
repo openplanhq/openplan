@@ -1,291 +1,169 @@
-package postgres
+package postgres_test
 
 import (
-	"context"
-	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/encryption"
+	"github.com/vishu42/openplan/internal/postgres"
+	"github.com/vishu42/openplan/internal/postgres/postgrestest"
 )
 
-func newSessionTestStore(t *testing.T, ctx context.Context) *Store {
+// signIn is the moment every arranged session signed in; each lasts eight
+// hours from it.
+var signIn = time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+
+const idToken = "header.claims.signature"
+
+func sessionStore(t *testing.T) fixture {
 	t.Helper()
-
-	// openMigratedTestPool, not openTestPool: the latter creates an empty
-	// schema and never applies migrations, so the sessions table would not
-	// exist.
-	pool := openMigratedTestPool(t, ctx)
-	cipher, err := encryption.NewCipher("717cb4d0fd1db07a30442806c2987599580f6d7c6e63b9bddf509bc183a086d3")
-	if err != nil {
-		t.Fatalf("new cipher: %v", err)
-	}
-	return NewStore(pool, WithSessionCipher(cipher))
+	cipher, err := encryption.NewCipher(strings.Repeat("k", 32))
+	require.NoError(t, err)
+	pool := postgrestest.MigratedPool(t)
+	return fixture{t: t, pool: pool, store: postgres.NewStore(pool, postgres.WithSessionCipher(cipher))}
 }
 
-func newTestSession(t *testing.T, now time.Time) (raw string, session authentication.Session) {
-	t.Helper()
-
-	raw, err := authentication.NewRandomToken()
-	if err != nil {
-		t.Fatalf("NewRandomToken: %v", err)
-	}
-	return raw, authentication.Session{
-		IDHash:            authentication.HashSessionID(raw),
-		Subject:           "user-sub-1",
-		Name:              "Ada Lovelace",
-		PreferredUsername: "ada",
-		Email:             "ada@example.test",
-		IDPSessionID:      "idp-sid-1",
-		IDToken:           "header.payload.signature",
-		CreatedAt:         now,
-		LastSeenAt:        now,
-		AbsoluteExpiresAt: now.Add(8 * time.Hour),
+func session(idHash, subject, idpSessionID string) authentication.Session {
+	return authentication.Session{
+		IDHash: idHash, Subject: subject, IDPSessionID: idpSessionID, IDToken: idToken,
+		CreatedAt: signIn, LastSeenAt: signIn, AbsoluteExpiresAt: signIn.Add(8 * time.Hour),
 	}
 }
 
-func TestCreateAndReadSession(t *testing.T) {
-	ctx := context.Background()
-	store := newSessionTestStore(t, ctx)
-	now := time.Now().UTC().Truncate(time.Millisecond)
-
-	_, session := newTestSession(t, now)
-	if err := store.CreateSession(ctx, session); err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
-
-	got, err := store.SessionByHash(ctx, session.IDHash)
-	if err != nil {
-		t.Fatalf("SessionByHash: %v", err)
-	}
-	if got.Subject != session.Subject || got.Email != session.Email {
-		t.Fatalf("identity round trip: got %+v", got)
-	}
-	if got.IDToken != session.IDToken {
-		t.Fatalf("IDToken = %q, want %q — it must decrypt back", got.IDToken, session.IDToken)
-	}
-	if got.IDPSessionID != session.IDPSessionID {
-		t.Fatalf("IDPSessionID = %q, want %q", got.IDPSessionID, session.IDPSessionID)
-	}
-	if !got.RevokedAt.IsZero() {
-		t.Fatalf("RevokedAt = %v, want zero for a new session", got.RevokedAt)
-	}
+func (f fixture) createSession(s authentication.Session) {
+	f.t.Helper()
+	require.NoError(f.t, f.store.CreateSession(f.t.Context(), s))
 }
 
-func TestCreateSessionWithoutSessionCipherErrors(t *testing.T) {
-	ctx := context.Background()
-	// No WithSessionCipher: this is the CREDENTIAL_ENCRYPTION_KEY-unset shape
-	// that used to break sign-in when sessions were encrypted with the
-	// credential cipher. A store with no session cipher configured must fail
-	// closed with a clear error, not panic and not store the token in clear.
-	pool := openMigratedTestPool(t, ctx)
-	store := NewStore(pool)
-	now := time.Now().UTC().Truncate(time.Millisecond)
+func TestASessionsIDTokenIsStoredEncryptedAndReadBackInTheClear(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", "sid-1"))
 
-	_, session := newTestSession(t, now)
-	err := store.CreateSession(ctx, session)
-	if !errors.Is(err, authentication.ErrSessionEncryptionUnavailable) {
-		t.Fatalf("CreateSession err = %v, want authentication.ErrSessionEncryptionUnavailable", err)
-	}
+	read, err := f.store.SessionByHash(t.Context(), "hash-1")
+	require.NoError(t, err)
+
+	assert.Equal(t, idToken, read.IDToken)
+	assert.Equal(t, 0, f.count(`select count(*) from sessions where id_token_ciphertext like '%' || $1 || '%'`, idToken))
 }
 
-func TestIDTokenIsNotStoredInClear(t *testing.T) {
-	ctx := context.Background()
-	store := newSessionTestStore(t, ctx)
-	now := time.Now().UTC()
+func TestCreatingASessionWithoutASessionCipherIsRefusedAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
 
-	_, session := newTestSession(t, now)
-	if err := store.CreateSession(ctx, session); err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
+	err := f.store.CreateSession(t.Context(), session("hash-1", "alice", "sid-1"))
 
-	var stored string
-	if err := store.pool.QueryRow(ctx,
-		`select id_token_ciphertext from sessions where id_hash = $1`, session.IDHash,
-	).Scan(&stored); err != nil {
-		t.Fatalf("read ciphertext: %v", err)
-	}
-	if stored == session.IDToken {
-		t.Fatal("id_token_ciphertext holds the token verbatim")
-	}
+	require.ErrorIs(t, err, authentication.ErrSessionEncryptionUnavailable)
+	assert.Equal(t, 0, f.count(`select count(*) from sessions`))
 }
 
-func TestSessionByHashUnknownIsNotFound(t *testing.T) {
-	ctx := context.Background()
-	store := newSessionTestStore(t, ctx)
+func TestReadingASessionThatDoesNotExistIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
 
-	_, err := store.SessionByHash(ctx, authentication.HashSessionID("never-issued"))
-	if !errors.Is(err, authentication.ErrSessionNotFound) {
-		t.Fatalf("err = %v, want authentication.ErrSessionNotFound", err)
-	}
+	_, err := f.store.SessionByHash(t.Context(), "hash-gone")
+
+	assert.ErrorIs(t, err, authentication.ErrSessionNotFound)
 }
 
-func TestTouchSessionMovesLastSeenAt(t *testing.T) {
-	ctx := context.Background()
-	store := newSessionTestStore(t, ctx)
-	now := time.Now().UTC().Truncate(time.Millisecond)
+func TestTheReaperDeletesOnlySessionsPastTheirAbsoluteBoundBeforeTheCutoff(t *testing.T) {
+	t.Parallel()
+	// Expiring at the cutoff exactly is not before it, so that one stays.
+	f := sessionStore(t)
+	cutoff := signIn.Add(8 * time.Hour)
+	expired := session("hash-expired", "alice", "")
+	expired.AbsoluteExpiresAt = cutoff.Add(-time.Second)
+	f.createSession(expired)
+	f.createSession(session("hash-at-cutoff", "alice", ""))
 
-	_, session := newTestSession(t, now)
-	if err := store.CreateSession(ctx, session); err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
+	deleted, err := f.store.DeleteSessionsExpiredBefore(t.Context(), cutoff)
+	require.NoError(t, err)
 
-	later := now.Add(10 * time.Minute)
-	if err := store.TouchSession(ctx, session.IDHash, later); err != nil {
-		t.Fatalf("TouchSession: %v", err)
-	}
-
-	got, err := store.SessionByHash(ctx, session.IDHash)
-	if err != nil {
-		t.Fatalf("SessionByHash: %v", err)
-	}
-	if !got.LastSeenAt.Equal(later) {
-		t.Fatalf("LastSeenAt = %v, want %v", got.LastSeenAt, later)
-	}
-	if !got.AbsoluteExpiresAt.Equal(session.AbsoluteExpiresAt) {
-		t.Fatal("TouchSession moved the absolute bound; it must be unextendable")
-	}
+	assert.Equal(t, 1, deleted)
+	assert.Equal(t, 0, f.count(`select count(*) from sessions where id_hash = 'hash-expired'`))
+	assert.Equal(t, 1, f.count(`select count(*) from sessions where id_hash = 'hash-at-cutoff'`))
 }
 
-func TestRevokeSession(t *testing.T) {
-	ctx := context.Background()
-	store := newSessionTestStore(t, ctx)
-	now := time.Now().UTC().Truncate(time.Millisecond)
+func TestTouchingASessionMovesItsIdleBoundButNotItsAbsoluteOne(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", ""))
+	seen := signIn.Add(time.Hour)
 
-	_, session := newTestSession(t, now)
-	if err := store.CreateSession(ctx, session); err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
-	if err := store.RevokeSession(ctx, session.IDHash, now); err != nil {
-		t.Fatalf("RevokeSession: %v", err)
-	}
+	require.NoError(t, f.store.TouchSession(t.Context(), "hash-1", seen))
 
-	got, err := store.SessionByHash(ctx, session.IDHash)
-	if err != nil {
-		t.Fatalf("SessionByHash: %v", err)
-	}
-	if got.RevokedAt.IsZero() {
-		t.Fatal("RevokedAt is zero after RevokeSession")
-	}
-	if got.IsLive(now, time.Hour) {
-		t.Fatal("a revoked session reports itself live")
-	}
+	assert.Equal(t, 1, f.count(`select count(*) from sessions where last_seen_at = $1 and absolute_expires_at = $2`,
+		seen, signIn.Add(8*time.Hour)))
 }
 
-func TestRevokeSessionsByIDPSessionIDAndSubject(t *testing.T) {
-	ctx := context.Background()
-	store := newSessionTestStore(t, ctx)
-	now := time.Now().UTC().Truncate(time.Millisecond)
+func TestRevokingBySubjectRevokesThatSubjectsLiveSessionsOnly(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-alice-1", "alice", "sid-1"))
+	f.createSession(session("hash-alice-2", "alice", "sid-2"))
+	f.createSession(session("hash-bob", "bob", "sid-3"))
+	revokedAt := signIn.Add(time.Hour)
 
-	_, first := newTestSession(t, now)
-	_, second := newTestSession(t, now)
-	second.IDHash = authentication.HashSessionID("second-session")
-	second.IDPSessionID = "idp-sid-2"
+	revoked, err := f.store.RevokeSessionsBySubject(t.Context(), "alice", revokedAt)
+	require.NoError(t, err)
 
-	for _, session := range []authentication.Session{first, second} {
-		if err := store.CreateSession(ctx, session); err != nil {
-			t.Fatalf("CreateSession: %v", err)
-		}
-	}
-
-	revoked, err := store.RevokeSessionsByIDPSessionID(ctx, "idp-sid-1", now)
-	if err != nil {
-		t.Fatalf("RevokeSessionsByIDPSessionID: %v", err)
-	}
-	if revoked != 1 {
-		t.Fatalf("revoked = %d, want 1 — only the matching sid", revoked)
-	}
-
-	// Both rows share a subject; the first is already revoked, so only the
-	// second is still revocable.
-	revoked, err = store.RevokeSessionsBySubject(ctx, "user-sub-1", now)
-	if err != nil {
-		t.Fatalf("RevokeSessionsBySubject: %v", err)
-	}
-	if revoked != 1 {
-		t.Fatalf("revoked = %d, want 1 — an already-revoked row must not count again", revoked)
-	}
+	assert.Equal(t, 2, revoked)
+	assert.Equal(t, 0, f.count(`select count(*) from sessions where subject = 'bob' and revoked_at is not null`))
 }
 
-// TestDeleteSessionsExpiredBefore covers the only path that takes a row — and
-// the encrypted ID token in it — back out of the table. Revoking marks a row
-// rather than removing it, so without this sweep the table only ever grows.
-func TestDeleteSessionsExpiredBefore(t *testing.T) {
-	ctx := context.Background()
-	store := newSessionTestStore(t, ctx)
-	now := time.Now().UTC().Truncate(time.Millisecond)
+func TestRevokingASessionAgainKeepsWhenItWasFirstRevoked(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", "sid-1"))
+	first := signIn.Add(time.Hour)
+	require.NoError(t, f.store.RevokeSession(t.Context(), "hash-1", first))
 
-	_, live := newTestSession(t, now)
-	_, expired := newTestSession(t, now)
-	expired.IDHash = authentication.HashSessionID("expired-session")
-	expired.AbsoluteExpiresAt = now.Add(-time.Minute)
-	// Revoked but still inside its absolute bound: dead to IsLive, and
-	// deliberately still here, because one rule for when a row leaves the
-	// table is easier to reason about than two.
-	_, revoked := newTestSession(t, now)
-	revoked.IDHash = authentication.HashSessionID("revoked-session")
-	revoked.RevokedAt = now
+	require.NoError(t, f.store.RevokeSession(t.Context(), "hash-1", first.Add(time.Hour)))
 
-	for _, session := range []authentication.Session{live, expired, revoked} {
-		if err := store.CreateSession(ctx, session); err != nil {
-			t.Fatalf("CreateSession: %v", err)
-		}
-	}
-	if err := store.RevokeSession(ctx, revoked.IDHash, now); err != nil {
-		t.Fatalf("RevokeSession: %v", err)
-	}
-
-	deleted, err := store.DeleteSessionsExpiredBefore(ctx, now)
-	if err != nil {
-		t.Fatalf("DeleteSessionsExpiredBefore: %v", err)
-	}
-	if deleted != 1 {
-		t.Fatalf("deleted = %d, want 1 — only the row past its absolute bound", deleted)
-	}
-	if _, err := store.SessionByHash(ctx, expired.IDHash); !errors.Is(err, authentication.ErrSessionNotFound) {
-		t.Fatalf("SessionByHash(expired) error = %v, want ErrSessionNotFound", err)
-	}
-	for _, session := range []authentication.Session{live, revoked} {
-		if _, err := store.SessionByHash(ctx, session.IDHash); err != nil {
-			t.Fatalf("SessionByHash(%s): %v — a row inside its absolute bound must survive the sweep", session.IDHash, err)
-		}
-	}
+	assert.Equal(t, 1, f.count(`select count(*) from sessions where revoked_at = $1`, first))
 }
 
-// TestRevokeSessionsBySubjectWithoutIDPSession pins the fallback's blast
-// radius. It exists for rows a sid-keyed revoke can never reach, so a row that
-// carries a sid of its own must survive it — otherwise one device's logout
-// would sign the user out everywhere.
-func TestRevokeSessionsBySubjectWithoutIDPSession(t *testing.T) {
-	ctx := context.Background()
-	store := newSessionTestStore(t, ctx)
-	now := time.Now().UTC().Truncate(time.Millisecond)
+func TestRevokingByAnEmptyIDPSessionIDRevokesNothing(t *testing.T) {
+	t.Parallel()
+	// A provider that omits sid stores it empty; an empty sid in a logout
+	// must not match every such session.
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", ""))
 
-	_, keyed := newTestSession(t, now)
-	_, unkeyed := newTestSession(t, now)
-	unkeyed.IDHash = authentication.HashSessionID("unkeyed-session")
-	unkeyed.IDPSessionID = ""
+	revoked, err := f.store.RevokeSessionsByIDPSessionID(t.Context(), "", signIn)
+	require.NoError(t, err)
 
-	for _, session := range []authentication.Session{keyed, unkeyed} {
-		if err := store.CreateSession(ctx, session); err != nil {
-			t.Fatalf("CreateSession: %v", err)
-		}
-	}
+	assert.Zero(t, revoked)
+	assert.Equal(t, 0, f.count(`select count(*) from sessions where revoked_at is not null`))
+}
 
-	revoked, err := store.RevokeSessionsBySubjectWithoutIDPSession(ctx, "user-sub-1", now)
-	if err != nil {
-		t.Fatalf("RevokeSessionsBySubjectWithoutIDPSession: %v", err)
-	}
-	if revoked != 1 {
-		t.Fatalf("revoked = %d, want 1 — only the row with no sid of its own", revoked)
-	}
+func TestRevokingASubjectsSessionsWithoutAnIDPSessionLeavesTheOnesWithOne(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-no-sid", "alice", ""))
+	f.createSession(session("hash-sid", "alice", "sid-1"))
 
-	got, err := store.SessionByHash(ctx, keyed.IDHash)
-	if err != nil {
-		t.Fatalf("SessionByHash(keyed): %v", err)
-	}
-	if !got.RevokedAt.IsZero() {
-		t.Fatal("a session addressable by its own sid was revoked by the fallback")
-	}
+	revoked, err := f.store.RevokeSessionsBySubjectWithoutIDPSession(t.Context(), "alice", signIn)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, revoked)
+	assert.Equal(t, 1, f.count(`select count(*) from sessions where id_hash = 'hash-sid' and revoked_at is null`))
+}
+
+func TestARevokedSessionReadsAsRevoked(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", "sid-1"))
+	revokedAt := signIn.Add(time.Hour)
+	require.NoError(t, f.store.RevokeSession(t.Context(), "hash-1", revokedAt))
+
+	read, err := f.store.SessionByHash(t.Context(), "hash-1")
+	require.NoError(t, err)
+
+	assert.True(t, revokedAt.Equal(read.RevokedAt))
 }

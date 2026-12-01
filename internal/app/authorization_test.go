@@ -1,427 +1,305 @@
-package app
+package app_test
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"strings"
+	"encoding/json"
 	"testing"
-	"time"
 
-	"github.com/vishu42/openplan/internal/authentication"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
 )
 
-func TestGetStackChecksViewPermission(t *testing.T) {
-	t.Parallel()
+// Every write starts with a guard: may this principal do this? A refusal
+// must change nothing and must leave a failed_access_attempt record, whatever
+// the caller is told. These tests pin which permission each write takes by
+// giving the caller the role one rung below it, so a guard loosened by one
+// rung goes red.
 
-	// viewer is the weakest role the model has, and it satisfies can_view and
-	// nothing else. Granting only that proves can_view is the relation GetStack
-	// asks for: any stronger requirement would refuse this principal.
-	auth := newTestAuthorization(t)
-	grantStack(t, auth, "user_123", "stack_123", authorization.RelationViewer)
-	stacks := &recordingStackRepository{view: StackView{Stack: domain.Stack{ID: "stack_123"}}}
-	service := NewService(Service{Authorization: auth, Stacks: stacks})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
+// refused is the caller in every row. They can see the stack (platform
+// viewers see every stack through its parent edge) and hold the row's roles.
+const refused = "rae"
 
-	if _, err := service.GetStack(ctx, GetStackCommand{TenantID: "tenant_123", StackID: "stack_123"}); err != nil {
-		t.Fatalf("GetStack() error = %v", err)
-	}
-}
-
-func TestGetStackDenialReturnsNotFound(t *testing.T) {
-	t.Parallel()
-
-	service := NewService(Service{
-		Authorization: newTestAuthorization(t),
-		Stacks:        &recordingStackRepository{},
-	})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-	_, err := service.GetStack(ctx, GetStackCommand{TenantID: "tenant_123", StackID: "stack_123"})
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("error = %v, want ErrNotFound", err)
-	}
-}
-
-func TestListStacksBatchesCompleteTenantScan(t *testing.T) {
-	t.Parallel()
-
-	all := make([]domain.Stack, 55)
-	for i := range all {
-		all[i] = domain.Stack{ID: domain.StackID(fmt.Sprintf("stack_%02d", i)), CreatedAt: time.Unix(int64(100-i), 0)}
-	}
-	repository := &pagedStackRepository{stacks: all}
-	auth := newTestAuthorization(t)
-	// Every other stack, so the scan has to cross both the page boundary and
-	// the fifty-check batch boundary and still return the right set.
-	for i := 0; i < 55; i += 2 {
-		grantStack(t, auth, "user_123", fmt.Sprintf("stack_%02d", i), authorization.RelationViewer)
-	}
-	service := NewService(Service{Authorization: auth, Stacks: repository})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-	stackPage, err := service.ListStacks(ctx, ListStacksCommand{TenantID: "tenant_123", Page: FirstPage()})
-	stacks := stackPage.Items
-	if err != nil {
-		t.Fatalf("ListStacks() error = %v", err)
-	}
-	if len(stacks) != 28 {
-		t.Fatalf("len(stacks) = %d, want 28", len(stacks))
-	}
-	for _, stack := range stacks {
-		var index int
-		if _, err := fmt.Sscanf(string(stack.ID), "stack_%02d", &index); err != nil {
-			t.Fatalf("unexpected stack id %q", stack.ID)
-		}
-		if index%2 != 0 {
-			t.Fatalf("stack %q is visible but was never granted", stack.ID)
-		}
-	}
-	if repository.pageCalls != 2 {
-		t.Fatalf("page calls = %d, want 2", repository.pageCalls)
-	}
-}
-
-func TestListStacksSkipsAuthorizationForEmptyTenant(t *testing.T) {
-	t.Parallel()
-
-	auth := newTestAuthorization(t)
-	service := NewService(Service{Authorization: auth, Stacks: &pagedStackRepository{}})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-	stackPage, err := service.ListStacks(ctx, ListStacksCommand{TenantID: "tenant_123", Page: FirstPage()})
-	stacks := stackPage.Items
-	if err != nil {
-		t.Fatalf("ListStacks() error = %v", err)
-	}
-	if len(stacks) != 0 {
-		t.Fatalf("stacks = %#v, want none for an empty tenant", stacks)
-	}
-}
-
-func TestListStacksRejectsNonAdvancingPage(t *testing.T) {
-	t.Parallel()
-
-	all := make([]domain.Stack, 50)
-	for i := range all {
-		all[i] = domain.Stack{ID: domain.StackID(fmt.Sprintf("stack_%02d", 50-i)), CreatedAt: time.Unix(100, 0)}
-	}
-	service := NewService(Service{
-		Authorization: newTestAuthorization(t),
-		Stacks:        &pagedStackRepository{stacks: all, repeatPage: true},
-	})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-	_, err := service.ListStacks(ctx, ListStacksCommand{TenantID: "tenant_123", Page: FirstPage()})
-	if err == nil {
-		t.Fatal("error")
-	}
-}
-
-func TestListStacksRejectsOversizedPage(t *testing.T) {
-	t.Parallel()
-
-	all := make([]domain.Stack, 51)
-	for i := range all {
-		all[i] = domain.Stack{ID: domain.StackID(fmt.Sprintf("stack_%02d", 51-i)), CreatedAt: time.Unix(100, 0)}
-	}
-	service := NewService(Service{Authorization: newTestAuthorization(t), Stacks: &pagedStackRepository{stacks: all, ignoreLimit: true}})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-	_, err := service.ListStacks(ctx, ListStacksCommand{TenantID: "tenant_123", Page: FirstPage()})
-	if err == nil {
-		t.Fatal("error")
-	}
-}
-
-func TestListStacksRejectsOutOfOrderPage(t *testing.T) {
-	t.Parallel()
-
-	stacks := []domain.Stack{
-		{ID: "stack_a", CreatedAt: time.Unix(100, 0)},
-		{ID: "stack_b", CreatedAt: time.Unix(100, 0)},
-	}
-	service := NewService(Service{Authorization: newTestAuthorization(t), Stacks: &pagedStackRepository{stacks: stacks}})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-	_, err := service.ListStacks(ctx, ListStacksCommand{TenantID: "tenant_123", Page: FirstPage()})
-	if err == nil {
-		t.Fatal("error")
-	}
-}
-
-func TestListStacksRejectsMalformedCandidateIDAsDependencyFailure(t *testing.T) {
-	t.Parallel()
-
-	service := NewService(Service{Authorization: newTestAuthorization(t), Stacks: &pagedStackRepository{stacks: []domain.Stack{{ID: "bad:id"}}}})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-	_, err := service.ListStacks(ctx, ListStacksCommand{TenantID: "tenant_123", Page: FirstPage()})
-	if err == nil {
-		t.Fatal("error")
-	}
-}
-
-func TestInheritedAuthorizationRequiresPrincipalBeforeRepositoryRead(t *testing.T) {
-	t.Parallel()
-
-	runs := &recordingTemplateRunRepository{}
-	service := NewService(Service{Authorization: newTestAuthorization(t), TemplateRuns: runs})
-
-	_, err := service.GetTemplateRun(context.Background(), GetTemplateRunCommand{TenantID: "tenant_123", RunID: "run_123"})
-	if !errors.Is(err, ErrUnauthenticated) {
-		t.Fatalf("error = %v, want ErrUnauthenticated", err)
-	}
-	if runs.gotGetRunID != "" {
-		t.Fatalf("repository run ID = %q, want no lookup", runs.gotGetRunID)
-	}
-}
-
-// A viewer can see the stack, so the refusal is ErrForbidden rather than the
-// ErrNotFound a caller with no access at all gets.
-func TestStartTemplateRunDenialReturnsForbiddenBeforeMutation(t *testing.T) {
-	t.Parallel()
-
-	templates := &recordingStackTemplateRepository{stackTemplate: domain.StackTemplate{
-		ID:       "stack_template_123",
-		TenantID: "tenant_123",
-		StackID:  "stack_123",
-	}}
-	auth := newTestAuthorization(t)
-	grantStack(t, auth, "user_123", "stack_123", authorization.RelationViewer)
-	service := NewService(Service{
-		Authorization:  auth,
-		StackTemplates: templates,
-	})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-	_, err := service.StartTemplateRun(ctx, StartTemplateRunCommand{
-		TenantID:        "tenant_123",
-		StackTemplateID: "stack_template_123",
-		Operation:       domain.OperationPlan,
-	})
-	if !errors.Is(err, ErrForbidden) {
-		t.Fatalf("error = %v, want ErrForbidden", err)
-	}
-}
-
-// A run that doesn't exist is ErrNotFound on a write, as it is on a read, so
-// the answer matches the one for a run the caller can't see.
-func TestInheritedResourceMissingMutationReturnsNotFound(t *testing.T) {
-	t.Parallel()
-
-	service := NewService(Service{Authorization: newPlatformAuthorizer(t, platformAdmin("user_123")), TemplateRuns: &recordingTemplateRunRepository{getErr: ErrNotFound}})
-
-	_, err := service.ApproveRun(authenticatedContext(), ApproveRunCommand{TenantID: "tenant_123", RunID: "missing_run"})
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("error = %v, want ErrNotFound", err)
-	}
-}
-
-// The three tests below pin the positional mapping from an ordered batch result
-// onto capability fields. The field builds are fixed literals -- CanView from
-// results[0], CanOperate from results[1], and so on -- that trust the checks
-// arrived in the order the relations slice lists them, and do not re-derive
-// position from the relation each answer belongs to. A permuted slice would
-// send the same number of checks at the same indices, so nothing about the
-// count can expose the swap.
-//
-// With a real engine the swap is exposed by the model's cascade instead. One
-// role implies a known set of capabilities -- viewer implies can_view alone,
-// operator adds can_operate, approver adds can_approve, owner reaches all
-// four -- so a permuted slice decodes a correct answer into the wrong fields
-// and the expected set no longer matches.
-
-// capabilitiesFor is the model's cascade, written out independently of the
-// model so a change to either side fails here rather than agreeing silently.
-func capabilitiesFor(relation authorization.Relation) StackCapabilities {
-	switch relation {
-	case authorization.RelationViewer:
-		return StackCapabilities{CanView: true}
-	case authorization.RelationOperator:
-		return StackCapabilities{CanView: true, CanOperate: true}
-	case authorization.RelationApprover:
-		return StackCapabilities{CanView: true, CanOperate: true, CanApprove: true}
-	case authorization.RelationOwner:
-		return StackCapabilities{CanView: true, CanOperate: true, CanApprove: true, CanManageAccess: true}
-	default:
-		panic("capabilitiesFor: unexpected relation " + relation.String())
-	}
-}
-
-var stackRoles = []authorization.Relation{
-	authorization.RelationViewer,
-	authorization.RelationOperator,
-	authorization.RelationApprover,
-	authorization.RelationOwner,
-}
-
-func TestResolveStackCapabilitiesMapsEachRelationPositionally(t *testing.T) {
-	t.Parallel()
-
-	for _, role := range stackRoles {
-		t.Run(role.String(), func(t *testing.T) {
-			t.Parallel()
-
-			auth := newTestAuthorization(t)
-			grantStack(t, auth, "user_123", "stack_123", role)
-			ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-			got, err := ResolveStackCapabilities(ctx, auth, "stack_123")
-			if err != nil {
-				t.Fatalf("ResolveStackCapabilities() error = %v", err)
-			}
-			if want := capabilitiesFor(role); got != want {
-				t.Fatalf("ResolveStackCapabilities(%s) = %+v, want %+v", role, got, want)
-			}
-		})
-	}
-}
-
-// Pins the stride ResolveStacksCapabilities walks from one stack's block of
-// results to the next. Two stacks are required to exercise it at all; with one,
-// base is zero for every case and a broken stride would still pass.
-func TestResolveStacksCapabilitiesMapsEachStackAndRelationPositionally(t *testing.T) {
-	t.Parallel()
-
-	stacks := []domain.Stack{{ID: "stack_a"}, {ID: "stack_b"}}
-
-	for _, stack := range stacks {
-		for _, role := range stackRoles {
-			t.Run(string(stack.ID)+"/"+role.String(), func(t *testing.T) {
-				t.Parallel()
-
-				auth := newTestAuthorization(t)
-				grantStack(t, auth, "user_123", string(stack.ID), role)
-				ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
-
-				got, err := ResolveStacksCapabilities(ctx, auth, stacks)
-				if err != nil {
-					t.Fatalf("ResolveStacksCapabilities() error = %v", err)
-				}
-				for _, other := range stacks {
-					want := StackCapabilities{}
-					if other.ID == stack.ID {
-						want = capabilitiesFor(role)
-					}
-					if got[other.ID] != want {
-						t.Fatalf("caps[%q] = %+v, want %+v", other.ID, got[other.ID], want)
-					}
-				}
-			})
-		}
-	}
-}
-
-// Pins ResolvePlatformCapabilities the way the two stack tests pin theirs. The
-// platform pair had no such test, which is what let a reordering of its
-// relations silently return one capability's answer under another's name.
-func TestResolvePlatformCapabilitiesMapsEachRelationPositionally(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		role authorization.Relation
-		want PlatformCapabilities
-	}{
-		// viewer reaches no capability; editor reaches can_create_stack and
-		// can_manage_templates through can_edit, and admin reaches both
-		// because can_administer satisfies can_edit.
-		{authorization.RelationViewer, PlatformCapabilities{}},
-		{authorization.RelationEditor, PlatformCapabilities{CanCreateStack: true, CanManageTemplates: true}},
-		{
-			authorization.RelationAdmin,
-			PlatformCapabilities{CanCreateStack: true, CanManageTemplates: true, CanManagePlatformAccess: true},
+// guardedWrites is every write the service offers, with the roles that fall
+// one rung short of it.
+var guardedWrites = []struct {
+	name         string
+	stackRole    authorization.Relation
+	platformRole authorization.Relation
+	operation    domain.AuditOperation
+	write        func(context.Context, *app.Service) error
+}{
+	{
+		name: "register template takes template management", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
+		operation: domain.AuditOperationRegisterTemplate,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.RegisterTemplate(ctx, app.RegisterTemplateCommand{TenantID: apptest.Tenant, RepoOwner: "acme", RepoName: "infra", SourceRef: "main", RootPath: "."})
+			return err
 		},
-	}
+	},
+	{
+		name: "sync template takes template management", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
+		operation: domain.AuditOperationStartTemplateSync,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.StartTemplateSync(ctx, app.StartTemplateSyncCommand{TenantID: apptest.Tenant, TemplateID: apptest.TemplateID})
+			return err
+		},
+	},
+	{
+		name: "change template ref takes template management", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
+		operation: domain.AuditOperationChangeTemplateRef,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.ChangeTemplateRef(ctx, app.ChangeTemplateRefCommand{TenantID: apptest.Tenant, TemplateID: apptest.TemplateID, SourceRef: "v2"})
+			return err
+		},
+	},
+	{
+		name: "delete template takes template management", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
+		operation: domain.AuditOperationDeleteTemplate,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.DeleteTemplate(ctx, app.DeleteTemplateCommand{TenantID: apptest.Tenant, TemplateID: apptest.TemplateID})
+		},
+	},
+	{
+		name: "create stack takes platform edit", stackRole: authorization.RelationOwner, platformRole: authorization.RelationViewer,
+		operation: domain.AuditOperationCreateStack,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.CreateStack(ctx, app.CreateStackCommand{TenantID: apptest.Tenant, Name: "Billing"})
+			return err
+		},
+	},
+	{
+		name: "assign platform role takes platform administration", stackRole: authorization.RelationOwner, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationAssignPlatformRole,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.AssignPlatformRole(ctx, app.AssignPlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "pat", Role: "admin"})
+			return err
+		},
+	},
+	{
+		name: "revoke platform role takes platform administration", stackRole: authorization.RelationOwner, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationRevokePlatformRole,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.RevokePlatformRole(ctx, app.RevokePlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "pat"})
+		},
+	},
+	{
+		name: "add template to stack takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationAddTemplateToStack,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.AddTemplateToStack(ctx, app.AddTemplateToStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, TemplateRevisionID: apptest.RevisionID, ConfigJSON: json.RawMessage(`{}`)})
+			return err
+		},
+	},
+	{
+		name: "start run takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationStartTemplateRun,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.StartTemplateRun(ctx, app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
+			return err
+		},
+	},
+	{
+		// Auto-approve is an approval given in advance, so operate is not enough.
+		name: "start auto-approved apply takes approve", stackRole: authorization.RelationOperator, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationStartTemplateRun,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.StartTemplateRun(ctx, app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationApply, AutoApprove: true})
+			return err
+		},
+	},
+	{
+		name: "update config takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationUpdateStackTemplateConfig,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.UpdateStackTemplateConfig(ctx, app.UpdateStackTemplateConfigCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"size":"l"}`)})
+			return err
+		},
+	},
+	{
+		name: "change revision takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationChangeStackTemplateRevision,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.ChangeStackTemplateRevision(ctx, app.ChangeStackTemplateRevisionCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: apptest.RevisionID})
+			return err
+		},
+	},
+	{
+		name: "approve run takes approve", stackRole: authorization.RelationOperator, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationApproveRun,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.ApproveRun(ctx, app.ApproveRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+			return err
+		},
+	},
+	{
+		name: "discard run takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationDiscardRun,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.DiscardRun(ctx, app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+		},
+	},
+	{
+		name: "end run takes operate", stackRole: authorization.RelationViewer, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationEndRun,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.EndRun(ctx, app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+		},
+	},
+	{
+		name: "create stack credential takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationCreateCredential,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.CreateCredential(ctx, app.CreateCredentialCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStack, StackID: apptest.StackID, Name: "AWS_SECRET_ACCESS_KEY", Value: "s3cr3t"})
+			return err
+		},
+	},
+	{
+		name: "create stack template credential takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationCreateCredential,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.CreateCredential(ctx, app.CreateCredentialCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: apptest.StackTemplateID, Name: "TOKEN", Value: "s3cr3t"})
+			return err
+		},
+	},
+	{
+		name: "delete credential takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationDeleteCredential,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.DeleteCredential(ctx, app.DeleteCredentialCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, CredentialID: apptest.CredentialID})
+		},
+	},
+	{
+		name: "delete stack template credential takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationDeleteCredential,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.DeleteCredential(ctx, app.DeleteCredentialCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, CredentialID: "cred-template"})
+		},
+	},
+	{
+		name: "assign stack role takes access management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationAssignStackRole,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "pat", Role: "owner"})
+			return err
+		},
+	},
+	{
+		name: "revoke stack role takes access management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationRevokeStackRole,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.RevokeStackRole(ctx, app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "olive"})
+		},
+	},
+}
 
-	for _, testCase := range cases {
-		t.Run(testCase.role.String(), func(t *testing.T) {
-			t.Parallel()
+// givenEveryTarget is a world in which each guarded write would succeed for
+// someone allowed to make it: a plan waiting approval, a credential, a
+// signed-in person to grant to, and an owner whose role could be revoked.
+// Its credentials are one in each scope.
+func givenEveryTarget(w *apptest.World) {
+	w.GivenPlanWaitingApproval()
+	w.GivenStackCredential(apptest.CredentialID, "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
+	w.GivenStackTemplateCredential("cred-template", "TOKEN", "t0k3n", true)
+	w.SignedIn("pat", "Pat")
+	w.GrantStack("olive", authorization.RelationOwner)
+	w.GrantStack("oscar", authorization.RelationOwner)
+}
 
-			auth := newTestAuthorization(t)
-			grantPlatform(t, auth, "user_123", testCase.role)
-			ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
+func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
+	for _, tc := range guardedWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenEveryTarget(w)
+			w.GrantStack(refused, tc.stackRole)
+			w.GrantPlatform(refused, tc.platformRole)
 
-			got, err := ResolvePlatformCapabilities(ctx, auth)
-			if err != nil {
-				t.Fatalf("ResolvePlatformCapabilities() error = %v", err)
-			}
-			if got != testCase.want {
-				t.Fatalf("ResolvePlatformCapabilities(%s) = %+v, want %+v", testCase.role, got, testCase.want)
-			}
+			err := tc.write(apptest.As(refused), w.Service)
+
+			require.ErrorIs(t, err, app.ErrForbidden)
 		})
 	}
 }
 
-// An unconfigured authorization is an error, not a refusal. "I cannot tell" and
-// "you may not" are different answers, and only one of them is true here.
-func TestMissingAuthorizerIsUnavailable(t *testing.T) {
-	t.Parallel()
+func TestGuardedWrite_RefusalChangesNothing(t *testing.T) {
+	for _, tc := range guardedWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenEveryTarget(w)
+			w.GrantStack(refused, tc.stackRole)
+			w.GrantPlatform(refused, tc.platformRole)
+			before, stackGrants, platformGrants := w.Store.WithoutAudit(), w.StackGrants(), w.PlatformGrants()
 
-	service := NewService(Service{Stacks: &recordingStackRepository{}})
-	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Subject: "user_123"})
+			err := tc.write(apptest.As(refused), w.Service)
 
-	_, err := service.GetStack(ctx, GetStackCommand{TenantID: "tenant_123", StackID: "stack_123"})
-	if err == nil {
-		t.Fatal("GetStack() error = nil, want a failure")
+			require.Error(t, err)
+			assert.Equal(t, before, w.Store.WithoutAudit())
+			assert.Equal(t, stackGrants, w.StackGrants())
+			assert.Equal(t, platformGrants, w.PlatformGrants())
+		})
 	}
-	if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) {
-		t.Fatalf("error = %v, want a failure rather than a refusal", err)
-	}
-}
-
-type pagedStackRepository struct {
-	stacks      []domain.Stack
-	pageCalls   int
-	repeatPage  bool
-	ignoreLimit bool
-	gotQuery    string
 }
 
-func (*pagedStackRepository) CreateStack(context.Context, domain.Stack) error { return nil }
-func (*pagedStackRepository) GetStack(context.Context, domain.TenantID, domain.StackID) (domain.Stack, error) {
-	return domain.Stack{}, nil
-}
-func (*pagedStackRepository) GetStackWithTemplates(context.Context, domain.TenantID, domain.StackID) (StackView, error) {
-	return StackView{}, nil
-}
-func (repository *pagedStackRepository) ListStacks(context.Context, domain.TenantID) ([]domain.Stack, error) {
-	return repository.stacks, nil
-}
-func (repository *pagedStackRepository) ListStacksPage(_ context.Context, _ domain.TenantID, after *StackPageCursor, limit int, query string) ([]domain.Stack, error) {
-	repository.pageCalls++
-	repository.gotQuery = query
-	stacks := matchingStacks(repository.stacks, query)
-	start := 0
-	if after != nil && !repository.repeatPage {
-		start = len(stacks)
-		for i, stack := range stacks {
-			if stackPageOrderBefore(domain.Stack{ID: after.ID, CreatedAt: after.CreatedAt}, stack) {
-				start = i
-				break
-			}
-		}
+func TestGuardedWrite_RefusalIsAuditedAsAFailedAccessAttempt(t *testing.T) {
+	for _, tc := range guardedWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenEveryTarget(w)
+			w.GrantStack(refused, tc.stackRole)
+			w.GrantPlatform(refused, tc.platformRole)
+
+			err := tc.write(apptest.As(refused), w.Service)
+
+			require.Error(t, err)
+			require.Len(t, w.Store.Audit, 1)
+			event := w.Store.Audit[0]
+			assert.Equal(t, refused, event.ActorSubject)
+			assert.Equal(t, domain.AuditActionFailedAccessAttempt, event.Action)
+			assert.Equal(t, domain.AuditOutcomeFailure, event.Outcome)
+			assert.Equal(t, tc.operation, event.Operation)
+			assert.Equal(t, domain.AuditReasonForbidden, event.Reason)
+		})
 	}
-	end := len(stacks)
-	if !repository.ignoreLimit {
-		end = min(start+limit, end)
-	}
-	return append([]domain.Stack(nil), stacks[start:end]...), nil
 }
 
-// matchingStacks is the store's name-or-slug filter, for fakes.
-func matchingStacks(stacks []domain.Stack, query string) []domain.Stack {
-	if query == "" {
-		return stacks
-	}
-	query = strings.ToLower(query)
-	var matched []domain.Stack
-	for _, stack := range stacks {
-		if strings.Contains(strings.ToLower(stack.Name), query) || strings.Contains(strings.ToLower(stack.Slug), query) {
-			matched = append(matched, stack)
-		}
-	}
-	return matched
+// The rows above refuse for want of permission, not because the fixture is
+// broken: the same write by someone holding the next rung goes through.
+func TestGuardedWrite_NextRungUpIsAllowed(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack("olly", authorization.RelationOperator)
+
+	_, err := w.Service.StartTemplateRun(apptest.As("olly"), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
+
+	require.NoError(t, err)
+}
+
+func TestStackWrite_CallerWhoCannotSeeTheStackIsToldItIsNotThere(t *testing.T) {
+	// A refused write must not confirm that a stack the caller can't see
+	// exists, so it answers as for a stack that doesn't.
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+
+	_, err := w.Service.StartTemplateRun(apptest.As("stranger"), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Empty(t, w.Store.Runs)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, domain.AuditReasonNotFound, w.Store.Audit[0].Reason)
+}
+
+func TestWrite_UnauthenticatedCallerIsRefusedWithoutARecord(t *testing.T) {
+	// Nobody is asking, so there is nobody to record an attempt against.
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	before := w.Store.Clone()
+
+	_, err := w.Service.StartTemplateRun(context.Background(), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
+
+	require.ErrorIs(t, err, app.ErrUnauthenticated)
+	assert.Equal(t, before, w.Store.Clone())
 }

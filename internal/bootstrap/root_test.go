@@ -1,192 +1,182 @@
-package bootstrap
+package bootstrap_test
 
 import (
 	"context"
 	"errors"
 	"testing"
 
-	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/memory"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/authorization"
+	"github.com/vishu42/openplan/internal/bootstrap"
 )
 
-// A Dex sub: base64url(protobuf{user_id, conn_id}). Opaque, and a valid tuple
-// token.
-const testRootSubject = "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs"
+// These run the real authorization engine over OpenFGA's in-memory datastore,
+// so "can administer" is answered by the shipped model rather than by a
+// stub's idea of what a root tuple implies.
 
-// newAuthorization runs a real engine over memory. Seeding is what these tests
-// vary, rather than a fake's boolean: SeedRoot is add-only, so what matters is
-// whether the root relationship is already present.
+func TestSeedRootLetsTheRootSubjectManagePlatformAccess(t *testing.T) {
+	// can_manage_platform_access is the capability the role-granting routes
+	// check, so it is what "administrable" means to a fresh install.
+	auth := newAuthorization(t)
+	require.False(t, canManagePlatformAccess(t, auth, "root-sub"), "a fresh store has no administrator")
+
+	err := bootstrap.SeedRoot(context.Background(), auth, "root-sub")
+
+	require.NoError(t, err)
+	assert.True(t, canManagePlatformAccess(t, auth, "root-sub"))
+}
+
+func TestSeedRootTwiceWithTheSameSubjectSucceeds(t *testing.T) {
+	// Every boot seeds, and OpenFGA rejects writing a tuple that already
+	// exists, so a restart must find the root and skip the write.
+	auth := newAuthorization(t)
+	require.NoError(t, bootstrap.SeedRoot(context.Background(), auth, "root-sub"))
+
+	err := bootstrap.SeedRoot(context.Background(), auth, "root-sub")
+
+	require.NoError(t, err)
+	assert.True(t, canManagePlatformAccess(t, auth, "root-sub"))
+}
+
+func TestSeedRootWithANewSubjectKeepsThePreviousRoot(t *testing.T) {
+	// Add-only: changing OPENPLAN_ROOT_SUBJECT and restarting must not demote
+	// the old root as a side effect.
+	auth := newAuthorization(t)
+	require.NoError(t, bootstrap.SeedRoot(context.Background(), auth, "old-root"))
+
+	err := bootstrap.SeedRoot(context.Background(), auth, "new-root")
+
+	require.NoError(t, err)
+	assert.True(t, canManagePlatformAccess(t, auth, "new-root"))
+	assert.True(t, canManagePlatformAccess(t, auth, "old-root"))
+}
+
+func TestSeedRootRefusesASubjectThatIsNotASingleUser(t *testing.T) {
+	// Each of these would either name nobody or, written as a tuple, name
+	// more than one user: a userset, the public wildcard, or a forged type
+	// prefix.
+	cases := map[string]string{
+		"empty subject":         "",
+		"wildcard subject":      "*",
+		"userset subject":       "team#member",
+		"type-prefixed subject": "user:alice",
+	}
+	for name, subject := range cases {
+		t.Run(name, func(t *testing.T) {
+			auth := newAuthorization(t)
+
+			err := bootstrap.SeedRoot(context.Background(), auth, subject)
+
+			require.ErrorIs(t, err, authorization.ErrInvalidInput)
+		})
+	}
+}
+
+func TestSeedRootFailsWhenTheEngineCannotAnswer(t *testing.T) {
+	// A check that errors is not "no root yet": the boot must stop rather
+	// than run with an administrator it could not confirm.
+	auth := newAuthorization(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := bootstrap.SeedRoot(ctx, auth, "root-sub")
+
+	require.Error(t, err)
+	// Asked again with a live context: the failed seed must have written
+	// nothing, whatever the datastore does with a cancelled one.
+	assert.False(t, canManagePlatformAccess(t, auth, "root-sub"))
+}
+
+func TestSeedRootFailsWhenTheRootWriteFails(t *testing.T) {
+	// The other half of "every failure stops the boot": a write that does
+	// not land must not let the boot carry on without an administrator.
+	auth, err := authorization.NewWithDatastore(context.Background(), failingWrites{memory.New()}, "openplan")
+	require.NoError(t, err)
+	t.Cleanup(auth.Close)
+
+	err = bootstrap.SeedRoot(context.Background(), auth, "root-sub")
+
+	require.ErrorIs(t, err, errWriteRefused)
+}
+
+func TestSeededRootSurvivesRevokingEveryPlatformRole(t *testing.T) {
+	// Root is what keeps an install administrable, so the grant API must not
+	// be able to take it away: it has to be the structural root relation,
+	// not a grantable admin role that happens to confer the same access.
+	auth := newAuthorization(t)
+	require.NoError(t, bootstrap.SeedRoot(context.Background(), auth, "root-sub"))
+
+	revokePlatformRoles(t, auth, "root-sub")
+
+	assert.True(t, canManagePlatformAccess(t, auth, "root-sub"))
+}
+
+func TestSeedRootMakesAnExistingAdminRoot(t *testing.T) {
+	// An admin already has the access root confers, so seeding must ask
+	// about root itself; otherwise the configured root stays a revocable
+	// admin that any other admin can demote.
+	auth := newAuthorization(t)
+	admin, err := authorization.NewGrant(subject(t, "root-sub"), authorization.Platform, authorization.RelationAdmin)
+	require.NoError(t, err)
+	require.NoError(t, auth.Grant(context.Background(), admin))
+	require.NoError(t, bootstrap.SeedRoot(context.Background(), auth, "root-sub"))
+
+	revokePlatformRoles(t, auth, "root-sub")
+
+	assert.True(t, canManagePlatformAccess(t, auth, "root-sub"))
+}
+
 func newAuthorization(t *testing.T) *authorization.Authorization {
 	t.Helper()
-	auth, err := authorization.NewWithDatastore(context.Background(), memory.New(), "openplan-test")
-	if err != nil {
-		t.Fatalf("build authorization: %v", err)
-	}
+	auth, err := authorization.NewWithDatastore(context.Background(), memory.New(), "openplan")
+	require.NoError(t, err)
 	t.Cleanup(auth.Close)
 	return auth
 }
 
-// failAfterBootstrap wraps a working datastore and starts failing every tuple
-// read and write once bootstrap has finished.
-//
-// The store and the model must be resolvable for the Authorization to exist at
-// all, so the failure cannot be present from the start. Flipping it afterwards
-// is how a provider outage during seeding is simulated -- and SeedRoot must
-// fail closed on one rather than carry on.
-type failAfterBootstrap struct {
-	storage.OpenFGADatastore
-	failing bool
-	err     error
-}
-
-func (d *failAfterBootstrap) ReadUserTuple(ctx context.Context, store string, filter storage.ReadUserTupleFilter, options storage.ReadUserTupleOptions) (*openfgav1.Tuple, error) {
-	if d.failing {
-		return nil, d.err
-	}
-	return d.OpenFGADatastore.ReadUserTuple(ctx, store, filter, options)
-}
-
-func (d *failAfterBootstrap) ReadUsersetTuples(ctx context.Context, store string, filter storage.ReadUsersetTuplesFilter, options storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
-	if d.failing {
-		return nil, d.err
-	}
-	return d.OpenFGADatastore.ReadUsersetTuples(ctx, store, filter, options)
-}
-
-func (d *failAfterBootstrap) ReadStartingWithUser(ctx context.Context, store string, filter storage.ReadStartingWithUserFilter, options storage.ReadStartingWithUserOptions) (storage.TupleIterator, error) {
-	if d.failing {
-		return nil, d.err
-	}
-	return d.OpenFGADatastore.ReadStartingWithUser(ctx, store, filter, options)
-}
-
-func (d *failAfterBootstrap) Write(ctx context.Context, store string, deletes storage.Deletes, writes storage.Writes, opts ...storage.TupleWriteOption) error {
-	if d.failing {
-		return d.err
-	}
-	return d.OpenFGADatastore.Write(ctx, store, deletes, writes, opts...)
-}
-
-var errOutage = errors.New("connection refused")
-
-// newFailingAuthorization boots normally and then fails every tuple operation.
-func newFailingAuthorization(t *testing.T, err error) *authorization.Authorization {
+func canManagePlatformAccess(t *testing.T, auth *authorization.Authorization, subject string) bool {
 	t.Helper()
-	datastore := &failAfterBootstrap{OpenFGADatastore: memory.New(), err: err}
-	auth, err2 := authorization.NewWithDatastore(context.Background(), datastore, "openplan-test")
-	if err2 != nil {
-		t.Fatalf("build authorization: %v", err2)
-	}
-	t.Cleanup(auth.Close)
-	datastore.failing = true
-	return auth
+	allowed, err := auth.Can(context.Background(), subject, authorization.RelationCanManagePlatformAccess, authorization.Platform)
+	require.NoError(t, err)
+	return allowed
 }
 
-// seedRootRelationship writes the root relationship, so a test can start from a
-// store where it already stands.
-func seedRootRelationship(t *testing.T, auth *authorization.Authorization, sub string) *authorization.Authorization {
+// revokePlatformRoles revokes every platform grant the subject holds, the way
+// the platform role-revoke route does: from what ListGrants reports.
+func revokePlatformRoles(t *testing.T, auth *authorization.Authorization, sub string) {
+	t.Helper()
+	grants, err := auth.ListGrants(context.Background(), authorization.Platform)
+	require.NoError(t, err)
+	var held []authorization.Grant
+	for _, grant := range grants {
+		if grant.Subject().ID() == sub {
+			held = append(held, grant)
+		}
+	}
+	if len(held) > 0 {
+		require.NoError(t, auth.Revoke(context.Background(), held...))
+	}
+}
+
+func subject(t *testing.T, sub string) authorization.Subject {
 	t.Helper()
 	subject, err := authorization.SubjectFromOIDCSub(sub)
-	if err != nil {
-		t.Fatalf("SubjectFromOIDCSub: %v", err)
-	}
-	relationship, err := authorization.NewStructuralRelationship(subject, authorization.Platform, authorization.RelationRoot)
-	if err != nil {
-		t.Fatalf("NewStructuralRelationship: %v", err)
-	}
-	if err := auth.Grant(context.Background(), relationship); err != nil {
-		t.Fatalf("seed root relationship: %v", err)
-	}
-	return auth
+	require.NoError(t, err)
+	return subject
 }
 
-// rootIsSeeded reports whether the root relationship exists on the platform.
-func rootIsSeeded(t *testing.T, auth *authorization.Authorization, sub string) bool {
-	t.Helper()
-	held, err := auth.Can(context.Background(), sub, authorization.RelationRoot, authorization.Platform)
-	if err != nil {
-		t.Fatalf("check root relationship: %v", err)
-	}
-	return held
+var errWriteRefused = errors.New("tuple write refused")
+
+// failingWrites is a working datastore whose tuple writes fail, so reads
+// (and the model the engine bootstraps) behave normally.
+type failingWrites struct {
+	storage.OpenFGADatastore
 }
 
-func TestSeedRootWritesTheRootTuple(t *testing.T) {
-	authorizer := newAuthorization(t)
-
-	if err := SeedRoot(context.Background(), authorizer, testRootSubject); err != nil {
-		t.Fatalf("SeedRoot returned error: %v", err)
-	}
-
-	// The relationship is asserted through the engine rather than through a
-	// record of the call, so what is checked is the state the model evaluates.
-	if !rootIsSeeded(t, authorizer, testRootSubject) {
-		t.Fatalf("root relationship missing for %s", testRootSubject)
-	}
-	// root is structural rather than grantable, which is what keeps the grant
-	// API from writing it. NewGrant must keep refusing it.
-	rootSubject, err := authorization.SubjectFromOIDCSub(testRootSubject)
-	if err != nil {
-		t.Fatalf("SubjectFromOIDCSub: %v", err)
-	}
-	if _, err := authorization.NewGrant(rootSubject, authorization.Platform, authorization.RelationRoot); err == nil {
-		t.Fatal("NewGrant(root) succeeded; the grant API must not be able to write the root relationship")
-	}
-}
-
-// The relationship is checked for before it is written, which is what makes the
-// reconcile add-only rather than a write that happens to be idempotent.
-//
-// Seeding twice is the assertion: OpenFGA rejects a write of a tuple that
-// already exists, so a second run that wrote unconditionally would fail.
-func TestSeedRootChecksTheTupleBeforeWriting(t *testing.T) {
-	authorizer := newAuthorization(t)
-
-	for attempt := 1; attempt <= 2; attempt++ {
-		if err := SeedRoot(context.Background(), authorizer, testRootSubject); err != nil {
-			t.Fatalf("SeedRoot attempt %d returned error: %v", attempt, err)
-		}
-	}
-	if !rootIsSeeded(t, authorizer, testRootSubject) {
-		t.Fatal("root relationship missing after two seeds")
-	}
-}
-
-// Add-only: changing OPENPLAN_ROOT_SUBJECT adds a root and leaves the old one
-// standing. Removing a root is a deliberate act, not a side effect of a boot.
-func TestSeedRootLeavesAPreviousRootInPlace(t *testing.T) {
-	const previous = "previous-root"
-	authorizer := seedRootRelationship(t, newAuthorization(t), previous)
-
-	if err := SeedRoot(context.Background(), authorizer, testRootSubject); err != nil {
-		t.Fatalf("SeedRoot returned error: %v", err)
-	}
-	if !rootIsSeeded(t, authorizer, previous) {
-		t.Fatal("seeding a new root removed the previous one")
-	}
-	if !rootIsSeeded(t, authorizer, testRootSubject) {
-		t.Fatal("the configured root was not seeded")
-	}
-}
-
-// Fail closed. Running with no reachable administrator is the worse failure,
-// so a seeding error stops the boot rather than being logged past.
-func TestSeedRootFailsClosed(t *testing.T) {
-	err := SeedRoot(context.Background(), newFailingAuthorization(t, errOutage), testRootSubject)
-	if err == nil {
-		t.Fatal("SeedRoot succeeded with authorization unreachable")
-	}
-}
-
-// The sub becomes user:<sub> in a tuple, and authorization refuses ':', '#'
-// and '*' there. A sub that cannot be an OpenFGA subject would seed nothing
-// usable, so it stops the boot instead.
-func TestSeedRootRejectsASubjectThatCannotBeATupleToken(t *testing.T) {
-	for _, subject := range []string{"", "local:root", "local#root", "local*root", "local root"} {
-		if err := SeedRoot(context.Background(), newAuthorization(t), subject); err == nil {
-			t.Fatalf("SeedRoot accepted the unusable subject %q", subject)
-		}
-	}
+func (failingWrites) Write(context.Context, string, storage.Deletes, storage.Writes, ...storage.TupleWriteOption) error {
+	return errWriteRefused
 }

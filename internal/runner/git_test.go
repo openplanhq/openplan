@@ -1,253 +1,271 @@
-package runner
+package runner_test
 
 import (
 	"context"
 	"errors"
-	"reflect"
-	"strings"
+	"fmt"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/runner"
 )
 
-func TestLocalGitRunnerClonesRef(t *testing.T) {
-	t.Parallel()
+const (
+	repoURL = "https://github.com/acme/infra.git"
+	dest    = "/work/tenant-a/run-1/src"
+	token   = "ghs_exampletoken123"
+	// basicAuth is token as it travels on the wire, worked out by hand:
+	// printf 'x-access-token:ghs_exampletoken123' | base64
+	basicAuth = "eC1hY2Nlc3MtdG9rZW46Z2hzX2V4YW1wbGV0b2tlbjEyMw=="
+	commitSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+)
 
-	executor := &recordingCommandExecutor{}
-	runner := NewLocalGitRunnerWithExecutor(executor)
+// anonymousEnv is every git command's environment: no prompt that would hang
+// until the activity times out, and no trace that would print a header.
+var anonymousEnv = []string{
+	"GIT_TERMINAL_PROMPT=0",
+	"GIT_ASKPASS=true",
+	"GIT_TRACE=",
+	"GIT_TRACE_PACKET=",
+	"GIT_TRACE_CURL=",
+	"GIT_TRACE_REDACT=1",
+}
 
-	err := runner.Clone(context.Background(), "https://github.com/acme/infra-templates.git", "main", "/tmp/repo", GitCredential{})
-	if err != nil {
-		t.Fatalf("Clone returned error: %v", err)
+// credentialEnv is anonymousEnv plus the token as an Authorization header
+// scoped to github.com, after an empty value that clears any extraheader a
+// host's gitconfig set.
+var credentialEnv = []string{
+	"GIT_TERMINAL_PROMPT=0",
+	"GIT_ASKPASS=true",
+	"GIT_TRACE=",
+	"GIT_TRACE_PACKET=",
+	"GIT_TRACE_CURL=",
+	"GIT_TRACE_REDACT=1",
+	"GIT_CONFIG_COUNT=2",
+	"GIT_CONFIG_KEY_0=http.extraheader",
+	"GIT_CONFIG_VALUE_0=",
+	"GIT_CONFIG_KEY_1=http.https://github.com/.extraheader",
+	"GIT_CONFIG_VALUE_1=Authorization: Basic " + basicAuth,
+}
+
+func TestCloneFetchesOneShallowRefWithTheTokenOnlyInTheEnvironment(t *testing.T) {
+	// The token travels as a header through GIT_CONFIG_*, never in the URL
+	// or argv, where any process on the host could read it.
+	executor := newFakeExecutor()
+
+	err := runner.NewLocalGitRunnerWithExecutor(executor).Clone(context.Background(), repoURL, "main", dest, runner.NewGitCredential(token))
+
+	require.NoError(t, err)
+	assert.Equal(t, []call{{
+		Env:  credentialEnv,
+		Name: "git",
+		Args: []string{"clone", "--depth", "1", "--branch", "main", "https://github.com/acme/infra.git", "/work/tenant-a/run-1/src"},
+	}}, executor.calls)
+}
+
+func TestCloneWithoutACredentialSendsNoAuthorizationHeader(t *testing.T) {
+	executor := newFakeExecutor()
+
+	err := runner.NewLocalGitRunnerWithExecutor(executor).Clone(context.Background(), repoURL, "main", dest, runner.NewGitCredential(""))
+
+	require.NoError(t, err)
+	require.Len(t, executor.calls, 1)
+	assert.Equal(t, anonymousEnv, executor.calls[0].Env)
+}
+
+func TestCloneFailureIsAGitCommandErrorCarryingGitsExplanation(t *testing.T) {
+	executor := newFakeExecutor(printing("Cloning into '/work/tenant-a/run-1/src'...\n", "fatal: Remote branch main not found in upstream origin\n", exitError{code: 128}))
+
+	err := runner.NewLocalGitRunnerWithExecutor(executor).Clone(context.Background(), repoURL, "main", dest, runner.GitCredential{})
+
+	var gitErr *runner.GitCommandError
+	require.ErrorAs(t, err, &gitErr)
+	assert.Equal(t, runner.GitCommandClone, gitErr.Command)
+	assert.Equal(t, "Cloning into '/work/tenant-a/run-1/src'...\nfatal: Remote branch main not found in upstream origin", gitErr.Output)
+	assert.ErrorIs(t, err, exitError{code: 128})
+}
+
+func TestCheckoutCommitFetchesExactlyThatCommitWithoutRecordingTheURL(t *testing.T) {
+	// The URL is fetched positionally, not added as a remote, so it never
+	// lands in .git/config of the directory tofu later runs in. Every step
+	// gets the credential: a git-LFS checkout fetches too.
+	executor := newFakeExecutor()
+
+	err := runner.NewLocalGitRunnerWithExecutor(executor).CheckoutCommit(context.Background(), repoURL, commitSHA, dest, runner.NewGitCredential(token))
+
+	require.NoError(t, err)
+	assert.Equal(t, []call{
+		{Env: credentialEnv, Name: "git", Args: []string{"init", "--quiet", "/work/tenant-a/run-1/src"}},
+		{Env: credentialEnv, Name: "git", Args: []string{"-C", "/work/tenant-a/run-1/src", "fetch", "--depth", "1", "https://github.com/acme/infra.git", "4b825dc642cb6eb9a060e54bf8d69288fbee4904"}},
+		{Env: credentialEnv, Name: "git", Args: []string{"-C", "/work/tenant-a/run-1/src", "checkout", "--quiet", "FETCH_HEAD"}},
+	}, executor.calls)
+}
+
+func TestCheckoutCommitStopsAtTheFirstFailingStepAndNamesIt(t *testing.T) {
+	tests := []struct {
+		name      string
+		steps     []step
+		wantCalls int
+		want      runner.GitCommand
+	}{
+		{name: "init", steps: []step{fail(exitError{code: 128})}, wantCalls: 1, want: runner.GitCommandInit},
+		{name: "fetch", steps: []step{succeed(), fail(exitError{code: 128})}, wantCalls: 2, want: runner.GitCommandFetch},
+		{name: "checkout", steps: []step{succeed(), succeed(), fail(exitError{code: 128})}, wantCalls: 3, want: runner.GitCommandCheckout},
 	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			executor := newFakeExecutor(test.steps...)
 
-	want := []recordedCommand{
+			err := runner.NewLocalGitRunnerWithExecutor(executor).CheckoutCommit(context.Background(), repoURL, commitSHA, dest, runner.NewGitCredential(token))
+
+			var gitErr *runner.GitCommandError
+			require.ErrorAs(t, err, &gitErr)
+			assert.Equal(t, test.want, gitErr.Command)
+			assert.ErrorIs(t, err, exitError{code: 128})
+			assert.Len(t, executor.calls, test.wantCalls)
+		})
+	}
+}
+
+func TestGitFailureOutputHasEveryFormOfTheTokenScrubbed(t *testing.T) {
+	// Output is stored as a template sync's error summary and shown in the
+	// UI, so neither the raw token nor its Basic form may survive into it.
+	output := "fatal: unable to access 'https://x-access-token:ghs_exampletoken123@github.com/acme/infra.git/': " +
+		"The requested URL returned error: 403\n" +
+		"> Authorization: Basic eC1hY2Nlc3MtdG9rZW46Z2hzX2V4YW1wbGV0b2tlbjEyMw==\n"
+	executor := newFakeExecutor(succeed(), printing("", output, exitError{code: 128}))
+
+	err := runner.NewLocalGitRunnerWithExecutor(executor).CheckoutCommit(context.Background(), repoURL, commitSHA, dest, runner.NewGitCredential(token))
+
+	var gitErr *runner.GitCommandError
+	require.ErrorAs(t, err, &gitErr)
+	assert.Equal(t, "fatal: unable to access 'https://x-access-token:******@github.com/acme/infra.git/': "+
+		"The requested URL returned error: 403\n"+
+		"> Authorization: Basic ******", gitErr.Output)
+	assert.NotContains(t, err.Error(), token)
+	assert.NotContains(t, err.Error(), basicAuth)
+}
+
+func TestResolveHeadReadsTheSHAAndSubjectFromStdoutAlone(t *testing.T) {
+	// The SHA is stored and every later run checks it out, so a warning on
+	// stderr must not reach it.
+	executor := newFakeExecutor(printing(
+		"4b825dc642cb6eb9a060e54bf8d69288fbee4904\nfix: pin the aws provider\n",
+		"warning: refname 'HEAD' is ambiguous.\n",
+		nil,
+	))
+
+	commit, err := runner.NewLocalGitRunnerWithExecutor(executor).ResolveHead(context.Background(), dest)
+
+	require.NoError(t, err)
+	assert.Equal(t, runner.Commit{SHA: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", Subject: "fix: pin the aws provider"}, commit)
+}
+
+func TestResolveHeadReadsTheLocalCloneWithoutACredentialOrSignatureCheck(t *testing.T) {
+	// --no-show-signature: a host's log.showSignature would print a
+	// signature check ahead of the SHA.
+	executor := newFakeExecutor(printing(commitSHA+"\nfix: pin the aws provider\n", "", nil))
+
+	_, err := runner.NewLocalGitRunnerWithExecutor(executor).ResolveHead(context.Background(), dest)
+
+	require.NoError(t, err)
+	assert.Equal(t, []call{{
+		Env:  anonymousEnv,
+		Name: "git",
+		Args: []string{"-C", "/work/tenant-a/run-1/src", "log", "-1", "--no-show-signature", "--format=%H%n%s"},
+	}}, executor.calls)
+}
+
+func TestResolveHeadOfACommitWithAnEmptyMessageHasAnEmptySubject(t *testing.T) {
+	// git prints "%H%n%s" of an empty message as the SHA and a blank line.
+	executor := newFakeExecutor(printing(commitSHA+"\n\n", "", nil))
+
+	commit, err := runner.NewLocalGitRunnerWithExecutor(executor).ResolveHead(context.Background(), dest)
+
+	require.NoError(t, err)
+	assert.Equal(t, runner.Commit{SHA: commitSHA}, commit)
+}
+
+func TestResolveHeadFailureReportsBothStreams(t *testing.T) {
+	executor := newFakeExecutor(printing("partial\n", "fatal: your current branch 'main' does not have any commits yet\n", exitError{code: 128}))
+
+	commit, err := runner.NewLocalGitRunnerWithExecutor(executor).ResolveHead(context.Background(), dest)
+
+	var gitErr *runner.GitCommandError
+	require.ErrorAs(t, err, &gitErr)
+	assert.Equal(t, runner.GitCommandResolveHead, gitErr.Command)
+	assert.Equal(t, "partial\nfatal: your current branch 'main' does not have any commits yet", gitErr.Output)
+	assert.Equal(t, runner.Commit{}, commit)
+}
+
+func TestCancellingTheCallerStopsEveryGitCommand(t *testing.T) {
+	// A cancelled sync or fetch must stop git, not leave it fetching.
+	ctx := cancelled()
+	// Clone, then CheckoutCommit's init, fetch and checkout, then ResolveHead.
+	executor := newFakeExecutor(append(succeedTimes(4), printing(commitSHA+"\nfix: pin the aws provider\n", "", nil))...)
+	git := runner.NewLocalGitRunnerWithExecutor(executor)
+
+	errClone := git.Clone(ctx, repoURL, "main", dest, runner.NewGitCredential(token))
+	errCheckout := git.CheckoutCommit(ctx, repoURL, commitSHA, dest, runner.NewGitCredential(token))
+	_, errResolve := git.ResolveHead(ctx, dest)
+
+	require.NoError(t, errClone)
+	require.NoError(t, errCheckout)
+	require.NoError(t, errResolve)
+	require.Len(t, executor.calls, 5)
+	assertEveryCallCouldBeCancelled(t, executor)
+}
+
+func TestGitCommandErrorReadsAsCommandErrorThenOutput(t *testing.T) {
+	tests := []struct {
+		name string
+		err  *runner.GitCommandError
+		want string
+	}{
 		{
-			dir:  "",
-			name: "git",
-			args: []string{"clone", "--depth", "1", "--branch", "main", "https://github.com/acme/infra-templates.git", "/tmp/repo"},
-			env:  gitEnvironment(GitCredential{}),
+			name: "with output",
+			err:  &runner.GitCommandError{Command: runner.GitCommandFetch, Output: "fatal: couldn't find remote ref", Err: errors.New("exit status 128")},
+			want: "fetch: exit status 128: fatal: couldn't find remote ref",
+		},
+		{
+			name: "without output",
+			err:  &runner.GitCommandError{Command: runner.GitCommandFetch, Err: errors.New("signal: killed")},
+			want: "fetch: signal: killed",
 		},
 	}
-	if !reflect.DeepEqual(executor.commands, want) {
-		t.Fatalf("commands = %#v, want %#v", executor.commands, want)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, test.err.Error())
+		})
 	}
 }
 
-// A run must materialise one exact commit. `git clone --branch` cannot do it —
-// that flag takes a branch or tag name, not a SHA — so the commit is fetched
-// directly, and shallowly.
-func TestLocalGitRunnerChecksOutExactCommit(t *testing.T) {
-	t.Parallel()
-
-	executor := &recordingCommandExecutor{}
-	runner := NewLocalGitRunnerWithExecutor(executor)
-
-	err := runner.CheckoutCommit(context.Background(), "https://github.com/acme/infra-templates.git", "a1b2c3d", "/tmp/repo", GitCredential{})
-	if err != nil {
-		t.Fatalf("CheckoutCommit returned error: %v", err)
+func TestGitCredentialNeverFormatsItsToken(t *testing.T) {
+	// A struct holding a credential can be logged with any verb.
+	holder := struct{ Credential runner.GitCredential }{runner.NewGitCredential(token)}
+	tests := []struct {
+		name string
+		verb string
+	}{
+		{name: "v", verb: "%v"},
+		{name: "plus v", verb: "%+v"},
+		{name: "sharp v", verb: "%#v"},
+		{name: "s", verb: "%s"},
 	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			formatted := fmt.Sprintf(test.verb, holder)
 
-	want := []recordedCommand{
-		{name: "git", args: []string{"init", "--quiet", "/tmp/repo"}, env: gitEnvironment(GitCredential{})},
-		{name: "git", args: []string{"-C", "/tmp/repo", "fetch", "--depth", "1", "https://github.com/acme/infra-templates.git", "a1b2c3d"}, env: gitEnvironment(GitCredential{})},
-		{name: "git", args: []string{"-C", "/tmp/repo", "checkout", "--quiet", "FETCH_HEAD"}, env: gitEnvironment(GitCredential{})},
-	}
-	if !reflect.DeepEqual(executor.commands, want) {
-		t.Fatalf("commands = %#v, want %#v", executor.commands, want)
+			assert.NotContains(t, formatted, token)
+			assert.Contains(t, formatted, "[REDACTED]")
+		})
 	}
 }
 
-func TestLocalGitRunnerReportsWhichCheckoutStepFailed(t *testing.T) {
-	t.Parallel()
-
-	commandErr := errors.New("exit status 128")
-	executor := &recordingCommandExecutor{
-		stdout: "fatal: could not read Username\n",
-		// init succeeds; the fetch is what fails.
-		errs: []error{nil, commandErr},
-	}
-	runner := NewLocalGitRunnerWithExecutor(executor)
-
-	err := runner.CheckoutCommit(context.Background(), "https://github.com/acme/infra-templates.git", "a1b2c3d", "/tmp/repo", GitCredential{})
-	if !errors.Is(err, commandErr) {
-		t.Fatalf("error = %v, want commandErr", err)
-	}
-	var cmdErr *GitCommandError
-	if !errors.As(err, &cmdErr) {
-		t.Fatalf("error = %v, want *GitCommandError", err)
-	}
-	if cmdErr.Command != GitCommandFetch {
-		t.Fatalf("cmdErr.Command = %q, want %q", cmdErr.Command, GitCommandFetch)
-	}
-	// It stops at the failing step rather than running checkout on an empty repo.
-	if len(executor.commands) != 2 {
-		t.Fatalf("commands = %d, want 2", len(executor.commands))
-	}
-	if !strings.Contains(cmdErr.Output, "could not read Username") {
-		t.Fatalf("cmdErr.Output = %q, want command output", cmdErr.Output)
-	}
-}
-
-func TestLocalGitRunnerResolvesHead(t *testing.T) {
-	t.Parallel()
-
-	executor := &recordingCommandExecutor{stdout: "abc123\nBump the EKS module\n"}
-	runner := NewLocalGitRunnerWithExecutor(executor)
-
-	got, err := runner.ResolveHead(context.Background(), "/tmp/repo")
-	if err != nil {
-		t.Fatalf("ResolveHead returned error: %v", err)
-	}
-
-	if want := (Commit{SHA: "abc123", Subject: "Bump the EKS module"}); got != want {
-		t.Fatalf("commit = %#v, want %#v", got, want)
-	}
-	// --no-show-signature: a host gitconfig with log.showSignature=true would
-	// otherwise print the signature check first, and it would be read as the SHA.
-	want := []recordedCommand{
-		{
-			dir:  "",
-			name: "git",
-			args: []string{"-C", "/tmp/repo", "log", "-1", "--no-show-signature", "--format=%H%n%s"},
-			env:  gitEnvironment(GitCredential{}),
-		},
-	}
-	if !reflect.DeepEqual(executor.commands, want) {
-		t.Fatalf("commands = %#v, want %#v", executor.commands, want)
-	}
-}
-
-// A warning git prints on stderr must never become part of the SHA or the
-// subject: both are stored and the SHA is checked out by every later run.
-func TestLocalGitRunnerResolveHeadReadsStdoutOnly(t *testing.T) {
-	t.Parallel()
-
-	executor := &recordingCommandExecutor{stdout: "abc123\nBump\n", stderr: "warning: refname is ambiguous\n"}
-	runner := NewLocalGitRunnerWithExecutor(executor)
-
-	got, err := runner.ResolveHead(context.Background(), "/tmp/repo")
-	if err != nil {
-		t.Fatalf("ResolveHead returned error: %v", err)
-	}
-	if want := (Commit{SHA: "abc123", Subject: "Bump"}); got != want {
-		t.Fatalf("commit = %#v, want %#v", got, want)
-	}
-}
-
-func TestLocalGitRunnerResolveHeadWithAnEmptySubject(t *testing.T) {
-	t.Parallel()
-
-	executor := &recordingCommandExecutor{stdout: "abc123\n\n"}
-	runner := NewLocalGitRunnerWithExecutor(executor)
-
-	got, err := runner.ResolveHead(context.Background(), "/tmp/repo")
-	if err != nil {
-		t.Fatalf("ResolveHead returned error: %v", err)
-	}
-	if want := (Commit{SHA: "abc123"}); got != want {
-		t.Fatalf("commit = %#v, want %#v", got, want)
-	}
-}
-
-// git explains a failure on stderr, so the error keeps it even though a
-// success reads stdout alone.
-func TestLocalGitRunnerResolveHeadFailureKeepsBothStreams(t *testing.T) {
-	t.Parallel()
-
-	commandErr := errors.New("exit status 128")
-	executor := &recordingCommandExecutor{stderr: "fatal: not a git repository\n", errs: []error{commandErr}}
-	runner := NewLocalGitRunnerWithExecutor(executor)
-
-	_, err := runner.ResolveHead(context.Background(), "/tmp/repo")
-	var cmdErr *GitCommandError
-	if !errors.As(err, &cmdErr) {
-		t.Fatalf("error = %v, want *GitCommandError", err)
-	}
-	if cmdErr.Command != GitCommandResolveHead {
-		t.Fatalf("cmdErr.Command = %q, want %q", cmdErr.Command, GitCommandResolveHead)
-	}
-	if !strings.Contains(cmdErr.Output, "fatal: not a git repository") {
-		t.Fatalf("cmdErr.Output = %q, want git's stderr", cmdErr.Output)
-	}
-}
-
-func TestLocalGitRunnerWrapsCloneErrorsWithCommandOutput(t *testing.T) {
-	t.Parallel()
-
-	commandErr := errors.New("exit status 128")
-	executor := &recordingCommandExecutor{
-		stdout: "fatal: repository not found\n",
-		errs:   []error{commandErr},
-	}
-	runner := NewLocalGitRunnerWithExecutor(executor)
-
-	err := runner.Clone(context.Background(), "https://github.com/acme/missing.git", "main", "/tmp/repo", GitCredential{})
-	if !errors.Is(err, commandErr) {
-		t.Fatalf("error = %v, want commandErr", err)
-	}
-	var cmdErr *GitCommandError
-	if !errors.As(err, &cmdErr) {
-		t.Fatalf("error = %v, want *GitCommandError", err)
-	}
-	if cmdErr.Command != GitCommandClone {
-		t.Fatalf("cmdErr.Command = %q, want %q", cmdErr.Command, GitCommandClone)
-	}
-	if !strings.Contains(cmdErr.Output, "fatal: repository not found") {
-		t.Fatalf("cmdErr.Output = %q, want command output", cmdErr.Output)
-	}
-}
-
-// The credential reaches git only through the environment. Anything in argv is
-// visible to every process on the host, and anything in the URL is written into
-// the workspace .git/config that Terraform then runs from.
-func TestLocalGitRunnerPassesCredentialOnlyThroughEnvironment(t *testing.T) {
-	t.Parallel()
-
-	executor := &recordingCommandExecutor{}
-	runner := NewLocalGitRunnerWithExecutor(executor)
-	credential := NewGitCredential("ghs_supersecrettoken")
-
-	err := runner.CheckoutCommit(context.Background(), "https://github.com/acme/private.git", "a1b2c3d", "/tmp/repo", credential)
-	if err != nil {
-		t.Fatalf("CheckoutCommit returned error: %v", err)
-	}
-
-	if len(executor.commands) != 3 {
-		t.Fatalf("commands = %d, want 3", len(executor.commands))
-	}
-	for _, command := range executor.commands {
-		for _, arg := range command.args {
-			if strings.Contains(arg, "ghs_supersecrettoken") {
-				t.Fatalf("arg %q carries the token; it must travel in the environment", arg)
-			}
-		}
-		joined := strings.Join(command.env, "\n")
-		if !strings.Contains(joined, "GIT_CONFIG_KEY_1=http.https://github.com/.extraheader") {
-			t.Fatalf("env = %#v, want the scoped extraheader key", command.env)
-		}
-		if !strings.Contains(joined, "GIT_TERMINAL_PROMPT=0") {
-			t.Fatalf("env = %#v, want prompts disabled", command.env)
-		}
-	}
-}
-
-// Without a credential the argv is exactly what it was before authentication
-// existed, so public repositories keep working unchanged.
-func TestLocalGitRunnerWithoutCredentialLeavesArgsUnchanged(t *testing.T) {
-	t.Parallel()
-
-	executor := &recordingCommandExecutor{}
-	runner := NewLocalGitRunnerWithExecutor(executor)
-
-	err := runner.Clone(context.Background(), "https://github.com/acme/public.git", "main", "/tmp/repo", GitCredential{})
-	if err != nil {
-		t.Fatalf("Clone returned error: %v", err)
-	}
-
-	wantArgs := []string{"clone", "--depth", "1", "--branch", "main", "https://github.com/acme/public.git", "/tmp/repo"}
-	if !reflect.DeepEqual(executor.commands[0].args, wantArgs) {
-		t.Fatalf("args = %#v, want %#v", executor.commands[0].args, wantArgs)
-	}
-	if strings.Contains(strings.Join(executor.commands[0].env, "\n"), "GIT_CONFIG_COUNT") {
-		t.Fatalf("env = %#v, want no git config keys", executor.commands[0].env)
-	}
+func TestGitCredentialIsEmptyExactlyWhenItHasNoToken(t *testing.T) {
+	assert.True(t, runner.NewGitCredential("").Empty())
+	assert.True(t, runner.GitCredential{}.Empty())
+	assert.False(t, runner.NewGitCredential(token).Empty())
 }

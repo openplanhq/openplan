@@ -85,12 +85,12 @@ docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint sh "$helm_image" scripts/
 step "site (build)"
 in_node site 'npm ci && npm run build'
 
-step "web (test, build)"
-in_node web 'npm ci && npm test && npm run build'
+step "web (build, test)"
+in_node web 'npm ci && npm run build && npm test'
 
 step "backend (go build, vet, test)"
 until docker exec "$run-pg" pg_isready -U openplan -d openplan_test >/dev/null 2>&1; do sleep 1; done
-in_go sh -c 'go build ./... && go vet ./... && go test ./...'
+in_go sh -c 'go build ./... && go vet ./... && go test -race ./...'
 
 step "lint (golangci-lint)"
 in_go go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run ./...

@@ -1,106 +1,100 @@
-package authentication
+package authentication_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/authentication"
 )
 
-func TestVerifyLogoutTokenAcceptsAWellFormedToken(t *testing.T) {
-	s := newKeyedOIDCTestServer(t)
-	verifier := startVerifier(t, s.config(time.Now()))
-	events := map[string]any{backchannelLogoutEvent: map[string]any{}}
+func TestVerifyLogoutTokenReturnsTheSubjectAndSessionToRevoke(t *testing.T) {
+	provider := newIdentityProvider(t)
 
-	for _, test := range []struct {
+	token, err := provider.verifier(t).VerifyLogoutToken(context.Background(), provider.sign(t, logoutClaims()))
+
+	require.NoError(t, err)
+	assert.Equal(t, authentication.LogoutToken{Subject: "user-1", SessionID: "idp-session-1"}, token)
+}
+
+func TestVerifyLogoutTokenAcceptsATokenNamingOnlyTheSubject(t *testing.T) {
+	// §2.4 requires sub or sid, not both; a sub-only token revokes by user.
+	provider := newIdentityProvider(t)
+	claims := logoutClaims()
+	delete(claims, "sid")
+
+	token, err := provider.verifier(t).VerifyLogoutToken(context.Background(), provider.sign(t, claims))
+
+	require.NoError(t, err)
+	assert.Equal(t, authentication.LogoutToken{Subject: "user-1"}, token)
+}
+
+func TestVerifyLogoutTokenAcceptsATokenExactlyTwoMinutesOld(t *testing.T) {
+	// logoutTokenMaxAge is 2 minutes and the bound is inclusive.
+	provider := newIdentityProvider(t)
+	claims := logoutClaims()
+	claims["iat"] = verifierNow.Add(-2 * time.Minute)
+
+	_, err := provider.verifier(t).VerifyLogoutToken(context.Background(), provider.sign(t, claims))
+
+	assert.NoError(t, err)
+}
+
+func TestVerifyLogoutTokenAcceptsATokenDatedWithinClockSkewAhead(t *testing.T) {
+	// 30s is the clock skew the verifier tolerates; an IdP clock that far
+	// ahead must not drop a logout.
+	provider := newIdentityProvider(t)
+	claims := logoutClaims()
+	claims["iat"] = verifierNow.Add(30 * time.Second)
+
+	_, err := provider.verifier(t).VerifyLogoutToken(context.Background(), provider.sign(t, claims))
+
+	assert.NoError(t, err)
+}
+
+func TestVerifyLogoutTokenRefusesAnInvalidToken(t *testing.T) {
+	// Each row breaks one rule of OIDC Back-Channel Logout 1.0 §2.4 or of
+	// "any token from this provider" (signature, issuer, audience), starting
+	// from an otherwise valid token.
+	tests := []struct {
 		name   string
-		claims map[string]any
-		want   LogoutToken
+		mutate func(map[string]any)
 	}{
-		{
-			name:   "sub and sid",
-			claims: map[string]any{"sub": "user-1", "sid": "idp-sid-1", "events": events},
-			want:   LogoutToken{Subject: "user-1", SessionID: "idp-sid-1"},
-		},
-		{
-			// A provider is not required to send sid at all — optionalStringClaim's
-			// absent-vs-wrong-type distinction exists precisely so this still
-			// verifies, with SessionID left empty rather than the whole token
-			// rejected.
-			name:   "sub without sid",
-			claims: map[string]any{"sub": "user-1", "events": events},
-			want:   LogoutToken{Subject: "user-1"},
-		},
-	} {
+		{"older than two minutes", func(c map[string]any) { c["iat"] = verifierNow.Add(-2*time.Minute - time.Second) }},
+		{"dated past clock skew into the future", func(c map[string]any) { c["iat"] = verifierNow.Add(31 * time.Second) }},
+		{"without iat", func(c map[string]any) { delete(c, "iat") }},
+		{"carrying a nonce, as a replayed ID token would", func(c map[string]any) { c["nonce"] = "nonce-example" }},
+		{"without the events claim", func(c map[string]any) { delete(c, "events") }},
+		{"with events but not the logout event", func(c map[string]any) {
+			c["events"] = map[string]any{"http://schemas.openid.net/event/other": map[string]any{}}
+		}},
+		{"for another audience", func(c map[string]any) { c["aud"] = []string{"another-client"} }},
+		{"from another issuer", func(c map[string]any) { c["iss"] = "https://evil.example" }},
+		{"naming neither subject nor session", func(c map[string]any) { delete(c, "sub"); delete(c, "sid") }},
+	}
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := verifier.VerifyLogoutToken(context.Background(), s.signLogout(t, "key-a", test.claims))
-			if err != nil || got != test.want {
-				t.Fatalf("VerifyLogoutToken() = %+v, %v; want %+v", got, err, test.want)
-			}
+			provider := newIdentityProvider(t)
+			claims := logoutClaims()
+			test.mutate(claims)
+
+			_, err := provider.verifier(t).VerifyLogoutToken(context.Background(), provider.sign(t, claims))
+
+			assert.ErrorIs(t, err, authentication.ErrInvalidLogoutToken)
 		})
 	}
 }
 
-func TestVerifyLogoutTokenRejections(t *testing.T) {
-	s := newKeyedOIDCTestServer(t)
-	verifier := startVerifier(t, s.config(time.Now()))
-	validEvents := map[string]any{backchannelLogoutEvent: map[string]any{}}
+func TestVerifyLogoutTokenRefusesATokenSignedByAnotherKey(t *testing.T) {
+	// An attacker's key under the provider's key ID: only the signature
+	// tells it apart.
+	provider := newIdentityProvider(t)
+	attacker := newSigningKey(t, testKeyID)
 
-	tests := map[string]map[string]any{
-		"no events claim": {
-			"sub": "user-1", "sid": "idp-sid-1",
-		},
-		"wrong event": {
-			"sub": "user-1", "sid": "idp-sid-1",
-			"events": map[string]any{"http://example.test/other": map[string]any{}},
-		},
-		"neither sub nor sid": {
-			"events": validEvents,
-		},
-		"carries a nonce": {
-			// OIDC Back-Channel Logout 1.0 §2.4 forbids nonce. Its presence
-			// means an ID token is being replayed as a logout token, which
-			// would let anyone holding one revoke sessions.
-			"sub": "user-1", "sid": "idp-sid-1", "events": validEvents, "nonce": "n-1",
-		},
-		"stale iat": {
-			"sub": "user-1", "sid": "idp-sid-1", "events": validEvents,
-			"iat": time.Now().Add(-10 * time.Minute).Unix(),
-		},
-		"future iat": {
-			// Not itself a forgery vector — verifiedPayload has already checked
-			// the signature by this point — but the freshness bound should be
-			// symmetric rather than only ever looking backward.
-			"sub": "user-1", "sid": "idp-sid-1", "events": validEvents,
-			"iat": time.Now().Add(10 * time.Minute).Unix(),
-		},
-	}
+	_, err := provider.verifier(t).VerifyLogoutToken(context.Background(), attacker.sign(t, logoutClaims()))
 
-	for name, claims := range tests {
-		t.Run(name, func(t *testing.T) {
-			_, err := verifier.VerifyLogoutToken(context.Background(), s.signLogout(t, "key-a", claims))
-			// Every post-signature rejection must collapse to the one opaque
-			// sentinel: this endpoint is reachable by an attacker, and leaking
-			// the underlying jwt.Parse error would hand them a probe.
-			if !errors.Is(err, ErrInvalidLogoutToken) {
-				t.Fatalf("VerifyLogoutToken() error = %v, want ErrInvalidLogoutToken", err)
-			}
-		})
-	}
-}
-
-func TestVerifyLogoutTokenRejectsAForeignSignature(t *testing.T) {
-	s := newKeyedOIDCTestServer(t)
-	verifier := startVerifier(t, s.config(time.Now()))
-	// A key the provider holds but never publishes, so its JWKS cannot
-	// validate anything signed with it.
-	s.addRSAKey(t, "foreign-key")
-
-	raw := s.signLogout(t, "foreign-key", map[string]any{
-		"sub": "user-1", "sid": "idp-sid-1",
-		"events": map[string]any{backchannelLogoutEvent: map[string]any{}},
-	})
-	if _, err := verifier.VerifyLogoutToken(context.Background(), raw); err == nil {
-		t.Fatal("a token signed by an unknown key was accepted")
-	}
+	assert.ErrorIs(t, err, authentication.ErrInvalidToken)
 }

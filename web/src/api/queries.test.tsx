@@ -1,506 +1,372 @@
-// @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Template, TemplateRun, TemplateRunStatus, TemplateSyncStatus } from "./types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildRun, buildStackView, buildTemplate } from "../test/builders";
+import { json, noContent, problem, stubFetch } from "../test/fetch";
+import { testQueryClient } from "../test/render";
 import {
-  POLL_INTERVAL_MS,
-  runRefetchInterval,
-  runsRefetchInterval,
+  cachedTemplateRuns,
   useAddTemplateToStackMutation,
   useApproveRunMutation,
-  useDiscardRunMutation,
+  useAttentionQuery,
   useCreateStackMutation,
+  useCredentials,
   useDeleteTemplateMutation,
-  useRegisterTemplateMutation,
-  useStacksQuery,
+  useDiscardRunMutation,
+  useSearchUsersQuery,
   useStackQuery,
-  useStartTemplateRunMutation,
+  useStacksQuery,
   useSyncTemplateMutation,
   useTemplateQuery,
-  useTemplateRevisionVariablesQuery,
-  useTemplateRevisionsQuery,
-  useTemplateRunLogQuery,
   useTemplateRunLogsQuery,
   useTemplateRunQuery,
   useTemplateRunsQuery,
   useTemplatesQuery,
-  templateRefetchInterval,
-  templatesRefetchInterval,
-  useUpdateStackTemplateConfigMutation,
-  useChangeStackTemplateRevisionMutation
+  useUpdateStackTemplateConfigMutation
 } from "./queries";
 import { queryKeys } from "./queryKeys";
-import { asListBody } from "./listTestSupport";
+import type { Template, TemplateSyncStatus } from "./types";
 
-function wrapper(queryClient: QueryClient) {
-  return function Wrapper({ children }: { children: ReactNode }) {
-    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
-  };
+const T = "t1";
+
+function wrapperFor(queryClient: QueryClient) {
+  return ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
 
-// A template whose latest sync reads status.
-function syncingTemplate(status: TemplateSyncStatus): Template {
-  return {
-    id: "tpl_1",
-    tenant_id: "tenant_123",
-    repo_owner: "acme",
-    repo_name: "infra",
-    source_ref: "main",
-    root_path: ".",
-    name: "infra",
-    description: "",
-    tags: [],
-    latest_template_revision_id: "rev_1",
-    latest_sync: { status, error_summary: "", resolved_commit_sha: "", requested_at: "2026-10-21T09:00:00Z" },
-    created_at: "2026-10-21T09:00:00Z"
-  };
+function hook<R>(use: () => R, queryClient: QueryClient = testQueryClient()) {
+  return { queryClient, ...renderHook(use, { wrapper: wrapperFor(queryClient) }) };
 }
 
-function testQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function syncing(status: TemplateSyncStatus, overrides: Partial<Template> = {}): Template {
+  return buildTemplate({
+    latest_sync: { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T05:00:00Z" },
+    ...overrides
+  });
 }
 
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(asListBody(body)), { status: 200, headers: { "content-type": "application/json" } });
+const page = <T,>(items: T[], next_cursor: string | null = null) => json({ items, next_cursor });
+
+function isInvalidated(queryClient: QueryClient, key: readonly unknown[]) {
+  return queryClient.getQueryState(key)?.isInvalidated;
 }
 
-describe("read-only query hooks", () => {
+describe("polling", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  });
+
   afterEach(() => {
-    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
-  it("fetches the tenant's stacks", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse([{ id: "stack_1" }]));
-    const { result } = renderHook(() => useStacksQuery("tenant_123"), { wrapper: wrapper(testQueryClient()) });
+  async function advance(ms: number) {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+  }
 
-    await waitFor(() => expect(result.current.data).toEqual([{ id: "stack_1" }]));
-    expect(fetch).toHaveBeenCalledWith("/v1/tenants/tenant_123/stacks", expect.objectContaining({ method: "GET" }));
+  it("follows a template's sync every 1.5s until it settles", async () => {
+    const requests = stubFetch(json(syncing("syncing")), json(syncing("syncing")), json(syncing("synced")));
+    hook(() => useTemplateQuery(T, "tpl-1"));
+    await advance(0);
+
+    // Reads at 0, 1.5s and 3s; the third finds the sync settled.
+    await advance(10_000);
+
+    expect(requests.length).toBe(3);
   });
 
-  it("fetches the tenant's templates", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse([{ id: "tpl_1" }]));
-    const { result } = renderHook(() => useTemplatesQuery("tenant_123"), { wrapper: wrapper(testQueryClient()) });
+  it("does not read a template with no id", async () => {
+    const requests = stubFetch();
+    hook(() => useTemplateQuery(T, ""));
 
-    await waitFor(() => expect(result.current.data).toEqual([{ id: "tpl_1" }]));
-    expect(fetch).toHaveBeenCalledWith("/v1/tenants/tenant_123/templates?limit=100", expect.objectContaining({ method: "GET" }));
+    await advance(5000);
+
+    expect(requests.length).toBe(0);
   });
 
-  it("fetches a template's revisions only when a template id is given", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse([{ id: "rev_1" }]));
-    const { result, rerender } = renderHook(({ templateID }: { templateID: string }) => useTemplateRevisionsQuery("tenant_123", templateID), {
-      wrapper: wrapper(testQueryClient()),
-      initialProps: { templateID: "" }
-    });
+  it("polls the template list while any template in it is syncing", async () => {
+    const requests = stubFetch(page([syncing("synced"), syncing("syncing")]), page([syncing("synced"), syncing("failed")]));
+    hook(() => useTemplatesQuery(T));
+    await advance(0);
 
-    expect(result.current.fetchStatus).toBe("idle");
-    expect(fetchMock).not.toHaveBeenCalled();
+    await advance(10_000);
 
-    rerender({ templateID: "tpl_1" });
-    await waitFor(() => expect(result.current.data).toEqual([{ id: "rev_1" }]));
-    expect(fetchMock).toHaveBeenCalledWith("/v1/tenants/tenant_123/templates/tpl_1/revisions?limit=100", expect.objectContaining({ method: "GET" }));
+    // Read at 0 and 1.5s; the second read finds every sync settled.
+    expect(requests.length).toBe(2);
   });
 
-  it("fetches stack detail only when a stack id is given", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ stack: { id: "stack_1" }, templates: [] }));
-    const { result, rerender } = renderHook(({ stackID }: { stackID: string }) => useStackQuery("tenant_123", stackID), {
-      wrapper: wrapper(testQueryClient()),
-      initialProps: { stackID: "" }
-    });
+  it("follows a run every 1.5s until it ends", async () => {
+    const requests = stubFetch(json(buildRun({ status: "running" })), json(buildRun({ status: "completed" })));
+    hook(() => useTemplateRunQuery(T, "run-1", { poll: true }));
+    await advance(0);
 
-    expect(result.current.fetchStatus).toBe("idle");
-    expect(fetchMock).not.toHaveBeenCalled();
+    await advance(10_000);
 
-    rerender({ stackID: "stack_1" });
-    await waitFor(() => expect(result.current.data).toEqual({ stack: { id: "stack_1" }, templates: [] }));
-    expect(fetchMock).toHaveBeenCalledWith("/v1/tenants/tenant_123/stacks/stack_1", expect.objectContaining({ method: "GET" }));
+    expect(requests.length).toBe(2);
   });
 
-  it("fetches template revision variables only when a revision id is given", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse([{ name: "region" }]));
-    const { result } = renderHook(() => useTemplateRevisionVariablesQuery("tenant_123", ""), {
-      wrapper: wrapper(testQueryClient())
-    });
+  it("reads a run once when told not to poll", async () => {
+    const requests = stubFetch(json(buildRun({ status: "running" })));
+    hook(() => useTemplateRunQuery(T, "run-1", { poll: false }));
+    await advance(0);
 
-    expect(result.current.fetchStatus).toBe("idle");
-    expect(fetchMock).not.toHaveBeenCalled();
+    await advance(10_000);
+
+    expect(requests.length).toBe(1);
   });
 
-  it("fetches runs for a stack template", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse([{ id: "run_1", status: "waiting_approval" }]));
-    const { result } = renderHook(() => useTemplateRunsQuery("tenant_123", "stpl_1"), { wrapper: wrapper(testQueryClient()) });
+  it("polls a runs list every 1.5s while a run in it moves", async () => {
+    const moving = page([buildRun({ status: "running" })]);
+    const requests = stubFetch(moving, page([buildRun({ status: "running" })]), page([buildRun({ status: "running" })]));
+    hook(() => useTemplateRunsQuery(T, "st-1"));
+    await advance(0);
 
-    await waitFor(() => expect(result.current.data).toEqual([{ id: "run_1", status: "waiting_approval" }]));
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/v1/tenants/tenant_123/stack-templates/stpl_1/runs",
-      expect.objectContaining({ method: "GET" })
-    );
+    await advance(3000);
+
+    expect(requests.length).toBe(3);
   });
 
-  it("does not fetch runs when the stack template id is empty", () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse([]));
-    const { result } = renderHook(() => useTemplateRunsQuery("tenant_123", ""), { wrapper: wrapper(testQueryClient()) });
+  it("polls a settled runs list only every 30s", async () => {
+    const requests = stubFetch(page([buildRun({ status: "completed" })]), page([buildRun({ status: "completed" })]));
+    hook(() => useTemplateRunsQuery(T, "st-1"));
+    await advance(0);
 
-    expect(result.current.fetchStatus).toBe("idle");
-    expect(fetchMock).not.toHaveBeenCalled();
+    await advance(29_000);
+    const beforeThirty = requests.length;
+    await advance(1000);
+
+    expect([beforeThirty, requests.length]).toEqual([1, 2]);
+  });
+
+  it("stops polling a runs list whose first load failed, so it doesn't swing between loading and failed", async () => {
+    const requests = stubFetch(problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500));
+    hook(() => useTemplateRunsQuery(T, "st-1"));
+    await advance(0);
+
+    await advance(60_000);
+
+    expect(requests.length).toBe(1);
+  });
+
+  it("polls attention every 30s", async () => {
+    const requests = stubFetch(page([]), page([]), page([]));
+    hook(() => useAttentionQuery(T));
+    await advance(0);
+
+    await advance(60_000);
+
+    expect(requests.length).toBe(3);
   });
 });
 
-describe("polling-aware query hooks", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+describe("paged lists", () => {
+  it("gives the stacks list's loaded pages as one list", async () => {
+    stubFetch(page([{ id: "s1" }], "c1"), page([{ id: "s2" }]));
+    const { result } = hook(() => useStacksQuery(T));
+    await waitFor(() => expect(result.current.data).toBeDefined());
+
+    await act(() => result.current.fetchNextPage());
+
+    await waitFor(() => expect(result.current.data?.map((stack) => stack.id)).toEqual(["s1", "s2"]));
   });
 
-  it("does not fetch a template until it is given an id", () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ id: "tpl_1" }));
-    const { result } = renderHook(() => useTemplateQuery("tenant_123", ""), { wrapper: wrapper(testQueryClient()) });
+  it("asks for the next page by its cursor", async () => {
+    const requests = stubFetch(page([{ id: "s1" }], "c1"), page([{ id: "s2" }]));
+    const { result } = hook(() => useStacksQuery(T, "pay"));
+    await waitFor(() => expect(result.current.data).toBeDefined());
 
-    expect(result.current.fetchStatus).toBe("idle");
-    expect(fetchMock).not.toHaveBeenCalled();
+    await act(() => result.current.fetchNextPage());
+
+    expect(requests[1].url).toBe("/v1/tenants/t1/stacks?q=pay&cursor=c1");
   });
 
-  // One case per status a sync can settle on, stalled included: the hook
-  // reads syncing, then the settled status, then never asks again.
-  it.each<TemplateSyncStatus>(["synced", "up_to_date", "invalid", "failed", "stalled"])(
-    "polls a template while it syncs and stops once it reads %s",
-    async (settled) => {
-      const fetchMock = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(jsonResponse(syncingTemplate("syncing")))
-        .mockResolvedValue(jsonResponse(syncingTemplate(settled)));
-      const { result } = renderHook(() => useTemplateQuery("tenant_123", "tpl_1"), { wrapper: wrapper(testQueryClient()) });
+  it("reads the runs in the cache at click time", async () => {
+    stubFetch(page([buildRun({ id: "r2" })], "c1"));
+    const { queryClient, result } = hook(() => useTemplateRunsQuery(T, "st-1"));
+    await waitFor(() => expect(result.current.data).toBeDefined());
 
-      await waitFor(() => expect(result.current.data?.latest_sync?.status).toBe(settled), { timeout: POLL_INTERVAL_MS * 3 });
-      expect(fetchMock).toHaveBeenCalledWith("/v1/tenants/tenant_123/templates/tpl_1", expect.objectContaining({ method: "GET" }));
-      // Two intervals more without a third request.
-      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS * 2));
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-    },
-    POLL_INTERVAL_MS * 8
-  );
+    expect(cachedTemplateRuns(queryClient, T, "st-1")?.map((run) => run.id)).toEqual(["r2"]);
+  });
+});
 
-  it("polls the templates list while a template syncs and stops once none does", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(jsonResponse([syncingTemplate("syncing")]))
-      .mockResolvedValue(jsonResponse([syncingTemplate("failed")]));
-    const { result } = renderHook(() => useTemplatesQuery("tenant_123"), { wrapper: wrapper(testQueryClient()) });
-
-    await waitFor(() => expect(result.current.data?.[0].latest_sync?.status).toBe("failed"), { timeout: POLL_INTERVAL_MS * 3 });
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS * 2));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  }, POLL_INTERVAL_MS * 8);
-
-  it("fetches a template run's status regardless of poll option", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
-      Promise.resolve(jsonResponse({ id: "run_1", status: "running" }))
-    );
-    const { result: polled } = renderHook(() => useTemplateRunQuery("tenant_123", "run_1", { poll: true }), {
-      wrapper: wrapper(testQueryClient())
+describe("placeholders", () => {
+  it("keeps a run's log list on screen while it reloads for that run's next step", async () => {
+    stubFetch(page([{ name: "plan-1" }]), () => new Promise<Response>(() => {}));
+    const { result, rerender } = renderHook(({ tag }) => useTemplateRunLogsQuery(T, "run-1", tag), {
+      wrapper: wrapperFor(testQueryClient()),
+      initialProps: { tag: "running:planning" }
     });
-    await waitFor(() => expect(polled.current.data).toEqual({ id: "run_1", status: "running" }));
+    await waitFor(() => expect(result.current.data).toBeDefined());
 
-    const { result: unpolled } = renderHook(() => useTemplateRunQuery("tenant_123", "run_1", { poll: false }), {
-      wrapper: wrapper(testQueryClient())
-    });
-    await waitFor(() => expect(unpolled.current.data).toEqual({ id: "run_1", status: "running" }));
+    rerender({ tag: "running:saving_plan" });
+
+    expect(result.current.data).toEqual([{ name: "plan-1" }]);
   });
 
-  describe("refetch interval selectors", () => {
-    it("polls a template only while its latest sync is syncing", () => {
-      expect(templateRefetchInterval(syncingTemplate("syncing"))).toBe(1500);
-      for (const settled of ["synced", "up_to_date", "invalid", "failed", "stalled"] as const) {
-        expect(templateRefetchInterval(syncingTemplate(settled))).toBe(false);
-      }
-      // Nothing to follow: not read yet, or never synced.
-      expect(templateRefetchInterval(undefined)).toBe(false);
-      expect(templateRefetchInterval({ ...syncingTemplate("syncing"), latest_sync: null })).toBe(false);
+  it("drops the log list when another run's is loading", async () => {
+    stubFetch(page([{ name: "plan-1" }]), () => new Promise<Response>(() => {}));
+    const { result, rerender } = renderHook(({ runID }) => useTemplateRunLogsQuery(T, runID, "running:planning"), {
+      wrapper: wrapperFor(testQueryClient()),
+      initialProps: { runID: "run-1" }
     });
+    await waitFor(() => expect(result.current.data).toBeDefined());
 
-    // Any one template still syncing keeps the list polled, so a reload in
-    // the middle of a sync keeps following it.
-    it("polls the templates list while any template syncs", () => {
-      expect(templatesRefetchInterval([syncingTemplate("synced"), syncingTemplate("syncing")])).toBe(1500);
-      expect(templatesRefetchInterval([syncingTemplate("synced"), syncingTemplate("stalled")])).toBe(false);
-      expect(templatesRefetchInterval([{ ...syncingTemplate("syncing"), latest_sync: null }])).toBe(false);
-      expect(templatesRefetchInterval([])).toBe(false);
-      expect(templatesRefetchInterval(undefined)).toBe(false);
-    });
+    rerender({ runID: "run-2" });
 
-    it("only polls a run when told to, and stops on terminal status", () => {
-      expect(runRefetchInterval("running", true)).toBe(1500);
-      expect(runRefetchInterval("completed", true)).toBe(false);
-      expect(runRefetchInterval("running", false)).toBe(false);
-    });
-
-    // Polling a list that never loaded would put it back to pending on every
-    // poll, so its failure would flicker in and out instead of staying put.
-    it("polls a runs list unless its first load failed", () => {
-      expect(runsRefetchInterval({ data: undefined, fetchFailureCount: 0 })).toBe(1500);
-      expect(runsRefetchInterval({ data: undefined, fetchFailureCount: 1 })).toBe(false);
-      expect(runsRefetchInterval({ data: [], fetchFailureCount: 0 })).toBe(30_000);
-      expect(runsRefetchInterval({ data: [], fetchFailureCount: 2 })).toBe(30_000);
-    });
-
-    // Settled runs cannot change, so a list of only those need not be asked
-    // for every 1.5s; one run still moving brings the fast poll back.
-    it("polls a runs list fast only while a run in it is moving", () => {
-      const run = (status: TemplateRunStatus) => ({ status }) as TemplateRun;
-      expect(runsRefetchInterval({ data: [run("completed"), run("failed"), run("canceled")], fetchFailureCount: 0 })).toBe(30_000);
-      expect(runsRefetchInterval({ data: [run("completed"), run("running")], fetchFailureCount: 0 })).toBe(1500);
-      expect(runsRefetchInterval({ data: [run("queued")], fetchFailureCount: 0 })).toBe(1500);
-      expect(runsRefetchInterval({ data: [run("approved")], fetchFailureCount: 0 })).toBe(1500);
-      expect(runsRefetchInterval({ data: [run("waiting_approval")], fetchFailureCount: 0 })).toBe(30_000);
-    });
-  });
-
-  it("keys run logs by status so a status change produces a refetch", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse([{ phase: "plan" }]));
-    const queryClient = testQueryClient();
-    const { result, rerender } = renderHook(
-      ({ statusTag }: { statusTag: string }) => useTemplateRunLogsQuery("tenant_123", "run_1", statusTag),
-      { wrapper: wrapper(queryClient), initialProps: { statusTag: "running" } }
-    );
-    await waitFor(() => expect(result.current.data).toEqual([{ phase: "plan" }]));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    rerender({ statusTag: "completed" });
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      "/v1/tenants/tenant_123/template-runs/run_1/logs",
-      expect.objectContaining({ method: "GET" })
-    );
-  });
-
-  it("keeps showing the previous status's logs while the new status's fetch is in flight", async () => {
-    let resolveSecondFetch: ((response: Response) => void) | undefined;
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementationOnce(() =>
-      Promise.resolve(jsonResponse([{ phase: "plan" }]))
-    );
-    const queryClient = testQueryClient();
-    const { result, rerender } = renderHook(
-      ({ statusTag }: { statusTag: string }) => useTemplateRunLogsQuery("tenant_123", "run_1", statusTag),
-      { wrapper: wrapper(queryClient), initialProps: { statusTag: "running" } }
-    );
-    await waitFor(() => expect(result.current.data).toEqual([{ phase: "plan" }]));
-
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveSecondFetch = resolve;
-        })
-    );
-    rerender({ statusTag: "completed" });
-
-    // The new status key's fetch is now in flight; without keepPreviousData this would
-    // momentarily be undefined, causing the logs panel to flash empty.
-    await waitFor(() => expect(result.current.isFetching).toBe(true));
-    expect(result.current.data).toEqual([{ phase: "plan" }]);
-    expect(result.current.isPlaceholderData).toBe(true);
-
-    resolveSecondFetch?.(jsonResponse([{ phase: "apply" }]));
-    await waitFor(() => expect(result.current.data).toEqual([{ phase: "apply" }]));
-    expect(result.current.isPlaceholderData).toBe(false);
-  });
-
-  it("does not carry one run's logs over to another run while its fetch is in flight", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementationOnce(() =>
-      Promise.resolve(jsonResponse([{ phase: "plan" }]))
-    );
-    const queryClient = testQueryClient();
-    const { result, rerender } = renderHook(
-      ({ runID }: { runID: string }) => useTemplateRunLogsQuery("tenant_123", runID, "completed"),
-      { wrapper: wrapper(queryClient), initialProps: { runID: "run_1" } }
-    );
-    await waitFor(() => expect(result.current.data).toEqual([{ phase: "plan" }]));
-
-    fetchMock.mockImplementationOnce(() => new Promise(() => {}));
-    rerender({ runID: "run_2" });
-
-    await waitFor(() => expect(result.current.isFetching).toBe(true));
     expect(result.current.data).toBeUndefined();
   });
 
-  // A command's log is uploaded once (its activity never retries), so one
-  // name is one body, whenever the list learns its uploaded_at.
-  it("fetches a single log's body as text, once per log", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
-      Promise.resolve(new Response("plan output\n", { status: 200, headers: { "content-type": "text/plain" } }))
-    );
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { result } = renderHook(() => useTemplateRunLogQuery("tenant_123", "run_1", "plan"), {
-      wrapper: wrapper(queryClient)
+  it("keeps the people found while a narrower search loads", async () => {
+    stubFetch(page([{ sub: "u1" }]), () => new Promise<Response>(() => {}));
+    const { result, rerender } = renderHook(({ q }) => useSearchUsersQuery(T, "stack-1", q), {
+      wrapper: wrapperFor(testQueryClient()),
+      initialProps: { q: "ad" }
     });
+    await waitFor(() => expect(result.current.data).toBeDefined());
 
-    await waitFor(() => expect(result.current.data).toBe("plan output\n"));
-    // Opening the same log again reads the cache, although the client's
-    // default staleTime would refetch on mount.
-    const reopened = renderHook(() => useTemplateRunLogQuery("tenant_123", "run_1", "plan"), {
-      wrapper: wrapper(queryClient)
+    rerender({ q: "ada" });
+
+    expect(result.current.data).toEqual([{ sub: "u1" }]);
+  });
+
+  it("drops the people found when the search changes to something else", async () => {
+    stubFetch(page([{ sub: "u1" }]), () => new Promise<Response>(() => {}));
+    const { result, rerender } = renderHook(({ q }) => useSearchUsersQuery(T, "stack-1", q), {
+      wrapper: wrapperFor(testQueryClient()),
+      initialProps: { q: "ada" }
     });
-    expect(reopened.result.current.data).toBe("plan output\n");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(result.current.data).toBeDefined());
+
+    rerender({ q: "bob" });
+
+    expect(result.current.data).toBeUndefined();
+  });
+
+  it("does not search for fewer than two characters", () => {
+    const requests = stubFetch();
+
+    hook(() => useSearchUsersQuery(T, "stack-1", "a"));
+
+    expect(requests.length).toBe(0);
   });
 });
 
-describe("mutation hooks", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+describe("mutations", () => {
+  it("put the template a sync answers with into its own read and the list", async () => {
+    stubFetch(json(syncing("syncing", { id: "tpl-1" })));
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.templates(T), [syncing("synced", { id: "tpl-1" }), syncing("synced", { id: "tpl-2" })]);
+    const { result } = hook(() => useSyncTemplateMutation(T), queryClient);
+
+    await act(() => result.current.mutateAsync("tpl-1"));
+
+    const statuses = (queryClient.getQueryData<Template[]>(queryKeys.templates(T)) ?? []).map((t) => t.latest_sync?.status);
+    expect([queryClient.getQueryData<Template>(queryKeys.template(T, "tpl-1"))?.latest_sync?.status, statuses]).toEqual(["syncing", ["syncing", "synced"]]);
   });
 
-  it("registers a template and seeds its query with the sync it queued", async () => {
-    const registered = syncingTemplate("syncing");
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(registered));
+  it("drop a deleted template's own reads and refresh the list", async () => {
+    stubFetch(noContent());
     const queryClient = testQueryClient();
-    const { result } = renderHook(() => useRegisterTemplateMutation("tenant_123"), { wrapper: wrapper(queryClient) });
+    queryClient.setQueryData(queryKeys.templates(T), []);
+    queryClient.setQueryData(queryKeys.template(T, "tpl-1"), buildTemplate());
+    queryClient.setQueryData(queryKeys.templateRevisions(T, "tpl-1"), []);
+    const { result } = hook(() => useDeleteTemplateMutation(T), queryClient);
 
-    await act(async () => {
-      await result.current.mutateAsync({ repo_owner: "acme", repo_name: "infra", source_ref: "main", root_path: "." });
-    });
+    await act(() => result.current.mutateAsync("tpl-1"));
 
-    expect(queryClient.getQueryData(queryKeys.template("tenant_123", "tpl_1"))).toEqual(registered);
+    expect([
+      queryClient.getQueryState(queryKeys.template(T, "tpl-1")),
+      queryClient.getQueryState(queryKeys.templateRevisions(T, "tpl-1")),
+      isInvalidated(queryClient, queryKeys.templates(T))
+    ]).toEqual([undefined, undefined, true]);
   });
 
-  it("syncs a template and seeds its query with the sync it queued", async () => {
-    const synced = syncingTemplate("syncing");
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(synced));
+  it("refresh every page of the stacks list after creating a stack", async () => {
+    stubFetch(json({ id: "s9" }, { status: 201 }));
     const queryClient = testQueryClient();
-    queryClient.setQueryData(queryKeys.template("tenant_123", "tpl_1"), syncingTemplate("failed"));
-    const { result } = renderHook(() => useSyncTemplateMutation("tenant_123"), { wrapper: wrapper(queryClient) });
+    queryClient.setQueryData(queryKeys.stackList(T, "pay"), { pages: [], pageParams: [] });
+    const { result } = hook(() => useCreateStackMutation(T), queryClient);
 
-    await act(async () => {
-      await result.current.mutateAsync("tpl_1");
-    });
+    await act(() => result.current.mutateAsync({ name: "Payments", slug: "payments", tags: {} }));
 
-    expect(fetchMock).toHaveBeenCalledWith("/v1/tenants/tenant_123/templates/tpl_1/syncs", expect.objectContaining({ method: "POST" }));
-    expect(queryClient.getQueryData(queryKeys.template("tenant_123", "tpl_1"))).toEqual(synced);
+    expect(isInvalidated(queryClient, queryKeys.stackList(T, "pay"))).toBe(true);
   });
 
-  it("deletes a template, drops its reads and refetches the list", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+  it("resolve adding a template only once the stack has reloaded with it", async () => {
+    let answerReload: (response: Response) => void = () => {};
+    const reload = new Promise<Response>((resolve) => (answerReload = resolve));
+    // The stack's first read, the add, then the reload, held open.
+    const requests = stubFetch(json(buildStackView()), json({ id: "st-9" }, { status: 201 }), () => reload);
     const queryClient = testQueryClient();
-    queryClient.setQueryData(queryKeys.template("tenant_123", "tpl_1"), syncingTemplate("synced"));
-    queryClient.setQueryData(queryKeys.templateRevisions("tenant_123", "tpl_1"), []);
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    const { result } = renderHook(() => useDeleteTemplateMutation("tenant_123"), { wrapper: wrapper(queryClient) });
+    const stack = hook(() => useStackQuery(T, "stack-1"), queryClient);
+    await waitFor(() => expect(stack.result.current.data).toBeDefined());
+    const { result } = hook(() => useAddTemplateToStackMutation(T, "stack-1"), queryClient);
+    let added = false;
 
-    await act(async () => {
-      await result.current.mutateAsync("tpl_1");
-    });
+    const adding = result.current.mutateAsync({ template_revision_id: "rev-1", config: {} }).then(() => (added = true));
+    await waitFor(() => expect(requests.length).toBe(3));
 
-    expect(fetch).toHaveBeenCalledWith("/v1/tenants/tenant_123/templates/tpl_1", expect.objectContaining({ method: "DELETE" }));
-    expect(queryClient.getQueryData(queryKeys.template("tenant_123", "tpl_1"))).toBeUndefined();
-    expect(queryClient.getQueryData(queryKeys.templateRevisions("tenant_123", "tpl_1"))).toBeUndefined();
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.templates("tenant_123"), exact: true });
+    expect(added).toBe(false);
+    answerReload(json(buildStackView()));
+    await act(() => adding);
   });
 
-  it("creates a stack and invalidates the stacks list", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ id: "stack_1" }));
+  it("refresh the stack after a config update", async () => {
+    stubFetch(json({}));
     const queryClient = testQueryClient();
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    const { result } = renderHook(() => useCreateStackMutation("tenant_123"), { wrapper: wrapper(queryClient) });
+    queryClient.setQueryData(queryKeys.stack(T, "stack-1"), buildStackView());
+    const { result } = hook(() => useUpdateStackTemplateConfigMutation(T, "stack-1"), queryClient);
 
-    await act(async () => {
-      await result.current.mutateAsync({ name: "Acme Prod", slug: "", tags: {}, default_credential_ids: [] });
-    });
+    await act(() => result.current.mutateAsync({ stackTemplateID: "st-1", body: { config: {} } }));
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.stacks("tenant_123") });
+    expect(isInvalidated(queryClient, queryKeys.stack(T, "stack-1"))).toBe(true);
   });
 
-  it("installs a template on a stack and invalidates that stack's detail and the stacks list", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ id: "stack_template_1" }));
+  it("put the approved run on screen and refresh attention and the template's runs", async () => {
+    const approved = buildRun({ id: "run-1", stack_template_id: "st-1", status: "approved" });
+    stubFetch(json(approved));
     const queryClient = testQueryClient();
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    const { result } = renderHook(() => useAddTemplateToStackMutation("tenant_123", "stack_1"), {
-      wrapper: wrapper(queryClient)
-    });
+    queryClient.setQueryData(queryKeys.attention(T), []);
+    queryClient.setQueryData(queryKeys.templateRuns(T, "st-1"), { pages: [], pageParams: [] });
+    const { result } = hook(() => useApproveRunMutation(T), queryClient);
 
-    await act(async () => {
-      await result.current.mutateAsync({ template_revision_id: "rev_1", config: {} });
-    });
+    await act(() => result.current.mutateAsync("run-1"));
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.stack("tenant_123", "stack_1") });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.stacks("tenant_123") });
+    expect([
+      queryClient.getQueryData(queryKeys.templateRun(T, "run-1")),
+      isInvalidated(queryClient, queryKeys.attention(T)),
+      isInvalidated(queryClient, queryKeys.templateRuns(T, "st-1"))
+    ]).toEqual([approved, true, true]);
   });
 
-  it("saves stack template config and invalidates that stack's detail", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ id: "stack_template_1" }));
+  it("refresh the discarded run, attention, and the runs of the template it belongs to", async () => {
+    stubFetch(noContent());
     const queryClient = testQueryClient();
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    const { result } = renderHook(() => useUpdateStackTemplateConfigMutation("tenant_123", "stack_1"), {
-      wrapper: wrapper(queryClient)
-    });
+    queryClient.setQueryData(queryKeys.templateRun(T, "run-1"), buildRun({ id: "run-1", stack_template_id: "st-7" }));
+    queryClient.setQueryData(queryKeys.attention(T), []);
+    queryClient.setQueryData(queryKeys.templateRuns(T, "st-7"), { pages: [], pageParams: [] });
+    const { result } = hook(() => useDiscardRunMutation(T), queryClient);
 
-    await act(async () => {
-      await result.current.mutateAsync({ stackTemplateID: "stack_template_1", body: { config: { region: "us-west-2" } } });
-    });
+    await act(() => result.current.mutateAsync({ runID: "run-1", body: { reason: "" } }));
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.stack("tenant_123", "stack_1") });
+    expect([
+      isInvalidated(queryClient, queryKeys.templateRun(T, "run-1")),
+      isInvalidated(queryClient, queryKeys.attention(T)),
+      isInvalidated(queryClient, queryKeys.templateRuns(T, "st-7"))
+    ]).toEqual([true, true, true]);
   });
 
-  it("changes a stack template's revision and invalidates that stack's detail", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ id: "stack_template_1" }));
-    const queryClient = testQueryClient();
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    const { result } = renderHook(() => useChangeStackTemplateRevisionMutation("tenant_123", "stack_1"), {
-      wrapper: wrapper(queryClient)
-    });
+  it("refresh an owner's credentials after one is stored", async () => {
+    // The list's first read, the store, then the list's reload.
+    const requests = stubFetch(page([]), json({ id: "c1" }, { status: 201 }), page([{ id: "c1" }]));
+    const owner = { scope: "stacks", id: "stack-1" } as const;
+    const { result } = hook(() => useCredentials(T, owner));
+    await waitFor(() => expect(result.current.list.data).toBeDefined());
 
-    await act(async () => {
-      await result.current.mutateAsync({ stackTemplateID: "stack_template_1", body: { target_template_revision_id: "rev_2" } });
-    });
+    await act(() => result.current.create.mutateAsync({ name: "AWS_REGION", value: "eu-west-1", sensitive: false }));
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.stack("tenant_123", "stack_1") });
-  });
-
-  it("starts a run and seeds that run's query cache", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ id: "run_1", status: "queued" }));
-    const queryClient = testQueryClient();
-    const { result } = renderHook(() => useStartTemplateRunMutation("tenant_123"), { wrapper: wrapper(queryClient) });
-
-    await act(async () => {
-      await result.current.mutateAsync({ stackTemplateID: "stack_template_1", body: { operation: "plan" } });
-    });
-
-    expect(queryClient.getQueryData(queryKeys.templateRun("tenant_123", "run_1"))).toEqual({
-      id: "run_1",
-      status: "queued"
-    });
-  });
-
-  it("approves a run and seeds that run's query cache with the approved run", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ id: "run_1", stack_template_id: "st_1", status: "approved" }));
-    const queryClient = testQueryClient();
-    queryClient.setQueryData(queryKeys.templateRun("tenant_123", "run_1"), { id: "run_1", status: "waiting_approval" });
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    const { result } = renderHook(() => useApproveRunMutation("tenant_123"), { wrapper: wrapper(queryClient) });
-
-    await act(async () => {
-      await result.current.mutateAsync("run_1");
-    });
-
-    expect(queryClient.getQueryData(queryKeys.templateRun("tenant_123", "run_1"))).toEqual({
-      id: "run_1",
-      stack_template_id: "st_1",
-      status: "approved"
-    });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.attention("tenant_123") });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.templateRuns("tenant_123", "st_1") });
-  });
-
-  it("discards a run and invalidates that run's query and its template's runs", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
-    const queryClient = testQueryClient();
-    queryClient.setQueryData(queryKeys.templateRun("tenant_123", "run_1"), { id: "run_1", stack_template_id: "st_1", status: "waiting_approval" });
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    const { result } = renderHook(() => useDiscardRunMutation("tenant_123"), { wrapper: wrapper(queryClient) });
-
-    await act(async () => {
-      await result.current.mutateAsync({ runID: "run_1", body: { reason: "manual stop" } });
-    });
-
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.templateRun("tenant_123", "run_1") });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.templateRuns("tenant_123", "st_1") });
+    await waitFor(() => expect(result.current.list.data).toEqual([{ id: "c1" }]));
+    expect(requests.map((r) => r.method)).toEqual(["GET", "POST", "GET"]);
   });
 });

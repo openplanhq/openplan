@@ -1,12 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { LoaderCircle, Plus, RefreshCw } from "lucide-react";
+import { Plus } from "lucide-react";
 import type { GrantView, UserProfile } from "../../api/types";
 import { apiErrorMessage } from "../../api/problems";
 import ErrorLine from "../../shared/ErrorLine";
-import RequestIdNote from "../../shared/RequestIdNote";
 import SearchField from "../../shared/SearchField";
 import { buttonClass } from "../../shared/buttonClass";
+import EmptyState from "../../shared/EmptyState";
+import LoadError from "../../shared/LoadError";
+import LoadingLine from "../../shared/LoadingLine";
+import BusyIcon from "../../shared/BusyIcon";
 import { cn } from "@/lib/utils";
 import GrantRow from "./GrantRow";
 import PersonPicker from "./PersonPicker";
@@ -18,7 +21,7 @@ import type { RoleDefinition } from "./roles";
 const FILTER_FROM = 10;
 
 /** The words that differ between a stack's access and the platform's. */
-export interface AccessCopy {
+interface AccessCopy {
   /** What a grant gives: "access to prod", "platform access". */
   access: string;
   /** Where a role applies: "on prod", "on the platform". */
@@ -189,7 +192,7 @@ export default function AccessList({
     // The row is about to go with the button that has focus: hand focus to
     // the next row's Remove, else the one before, else the search.
     const buttons = [...(listRef.current?.querySelectorAll<HTMLButtonElement>("[data-remove]") ?? [])];
-    const at = buttons.findIndex((button) => button.closest("li")?.dataset.testid === `grant-${sub}`);
+    const at = buttons.findIndex((button) => button.dataset.remove === sub);
     const heir = buttons[at + 1] ?? buttons[at - 1];
     try {
       await revoke(sub);
@@ -263,7 +266,6 @@ export default function AccessList({
               label="Role for the new person"
               variant="field"
               disabled={!ready || granting}
-              testId="new-role"
             />
           </div>
           <button
@@ -272,7 +274,7 @@ export default function AccessList({
             disabled={!ready || !picked || granting}
             onClick={grantPicked}
           >
-            {granting ? <LoaderCircle data-icon="inline-start" aria-hidden="true" className="animate-spin" /> : <Plus data-icon="inline-start" aria-hidden="true" />}
+            <BusyIcon busy={granting} icon={Plus} />
             Grant access
           </button>
         </div>
@@ -281,33 +283,23 @@ export default function AccessList({
 
       {ready && rows.length > FILTER_FROM && (
         <div className="border-b border-divider px-5 py-3">
-          <SearchField label="Filter people" value={filter} onChange={setFilter} testId="access-filter" />
+          <SearchField label="Filter people" value={filter} onChange={setFilter} />
         </div>
       )}
 
       {status === "pending" && (
-        <p className="flex items-center gap-2 px-5 py-4 text-meta text-muted-foreground" data-testid="access-loading">
-          <LoaderCircle aria-hidden="true" strokeWidth={2.25} className="size-3.5 animate-spin" />
-          Loading who has access…
-        </p>
+        <LoadingLine className="px-5 py-4">Loading who has access…</LoadingLine>
       )}
 
       {status === "error" && (
-        <div className="flex flex-col items-start gap-3 px-5 pt-4 pb-5" data-testid="access-error">
-          <ErrorLine>{copy.loadError}</ErrorLine>
-          <RequestIdNote error={error} />
-          <button type="button" className={cn(buttonClass("outline"), "pointer-coarse:h-11")} onClick={onRetry}>
-            <RefreshCw data-icon="inline-start" aria-hidden="true" />
-            Retry
-          </button>
-        </div>
+        <LoadError live className="px-5 pt-4 pb-5" error={error} onRetry={onRetry}>
+          {copy.loadError}
+        </LoadError>
       )}
 
       {ready && rows.length === 0 && !lead && (
         <div className="p-5">
-          <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-dashed-border px-5 py-10 text-center" data-testid="access-empty">
-            <p className="text-label">{copy.emptyTitle}</p>
-          </div>
+          <EmptyState title={copy.emptyTitle} />
         </div>
       )}
 

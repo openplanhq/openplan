@@ -1,9 +1,11 @@
 import { loginLoopDetected } from "../auth/loginAttempts";
+import { parseExact, stringifyExact } from "./exactJSON";
 import type { Me } from "../auth/types";
 import type {
   ApiProblem,
   AttentionItem,
   CredentialMetadata,
+  CredentialOwner,
   CredentialRequest,
   GrantView,
   ListPage,
@@ -56,7 +58,6 @@ interface CreateStackRequest {
   name: string;
   slug: string;
   tags: Record<string, string>;
-  default_credential_ids: string[];
 }
 
 interface AddTemplateToStackRequest {
@@ -81,7 +82,8 @@ interface StartRunRequest {
   auto_approve?: boolean;
 }
 
-interface DiscardRunRequest {
+// The optional body of a discard or an end: why, recorded with the run.
+interface RunReasonRequest {
   reason: string;
 }
 
@@ -89,46 +91,55 @@ export function getMe(): Promise<Me> {
   return requestJSON("/v1/me");
 }
 
-function templatePath(tenantID: string, templateID: string): string {
-  return `/v1/tenants/${encodeURIComponent(tenantID)}/templates/${encodeURIComponent(templateID)}`;
+// Encodes every segment, fixed ones included (they encode to themselves).
+function tenantPath(tenantID: string, ...segments: string[]): string {
+  return ["/v1/tenants", ...[tenantID, ...segments].map((segment) => encodeURIComponent(segment))].join("/");
 }
 
 // Registering answers with the template, whose latest_sync is the sync it
 // queued. A source registered already answers with its template, syncing
 // again.
 export function registerTemplate(tenantID: string, body: RegisterTemplateRequest): Promise<Template> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/templates`, {
+  return requestJSON(tenantPath(tenantID, "templates"), {
     method: "POST",
     body: JSON.stringify(body)
   });
 }
 
 export function getTemplate(tenantID: string, templateID: string): Promise<Template> {
-  return requestJSON(templatePath(tenantID, templateID));
+  return requestJSON(tenantPath(tenantID, "templates", templateID));
 }
 
 // Answers with the template, whose latest_sync is the sync just queued.
 export function syncTemplate(tenantID: string, templateID: string): Promise<Template> {
-  return requestJSON(`${templatePath(tenantID, templateID)}/syncs`, {
+  return requestJSON(tenantPath(tenantID, "templates", templateID, "syncs"), {
     method: "POST",
     body: JSON.stringify({})
   });
 }
 
+// Points the template at another ref of its repository. Answers with the
+// template on its new ref, whose latest_sync is the sync of that ref just
+// queued.
+export function changeTemplateRef(tenantID: string, templateID: string, sourceRef: string): Promise<Template> {
+  return requestJSON(tenantPath(tenantID, "templates", templateID), {
+    method: "PATCH",
+    body: JSON.stringify({ source_ref: sourceRef })
+  });
+}
+
 // Refused with template-in-use while any stack uses the template.
 export function deleteTemplate(tenantID: string, templateID: string): Promise<void> {
-  return requestNoContent(templatePath(tenantID, templateID), { method: "DELETE" });
+  return requestNoContent(tenantPath(tenantID, "templates", templateID), { method: "DELETE" });
 }
 
 export async function getTemplateRevisionVariables(tenantID: string, templateRevisionID: string): Promise<TemplateVariable[]> {
-  return listItems<TemplateVariable>(
-    `/v1/tenants/${encodeURIComponent(tenantID)}/template-revisions/${encodeURIComponent(templateRevisionID)}/variables`
-  );
+  return listItems<TemplateVariable>(tenantPath(tenantID, "template-revisions", templateRevisionID, "variables"));
 }
 
 // Where a list starts and how much of it to read. cursor is the previous
 // page's next_cursor; without one, the first page.
-export interface PageOptions {
+interface PageOptions {
   cursor?: string;
   limit?: number;
 }
@@ -152,7 +163,7 @@ function pageQuery(options: PageOptions & { q?: string }): string {
 const MAX_PAGE_LIMIT = 100;
 
 /** Follows next_cursor from the first page to the last and returns every item. */
-export async function listAll<T>(fetchPage: (cursor: string | undefined) => Promise<ListPage<T>>): Promise<T[]> {
+async function listAll<T>(fetchPage: (cursor: string | undefined) => Promise<ListPage<T>>): Promise<T[]> {
   const items: T[] = [];
   let cursor: string | undefined;
   do {
@@ -161,6 +172,10 @@ export async function listAll<T>(fetchPage: (cursor: string | undefined) => Prom
     cursor = page.next_cursor ?? undefined;
   } while (cursor !== undefined);
   return items;
+}
+
+function listEvery<T>(path: string): Promise<T[]> {
+  return listAll((cursor) => requestJSON<ListPage<T>>(`${path}${pageQuery({ cursor, limit: MAX_PAGE_LIMIT })}`));
 }
 
 // A list that is always one page: its items, never null.
@@ -172,20 +187,16 @@ async function listItems<T>(path: string): Promise<T[]> {
 // Every template, read a page at a time: the registry sorts them by name
 // and filters them as someone types, which needs the whole set.
 export function listTemplates(tenantID: string): Promise<Template[]> {
-  return listAll((cursor) =>
-    requestJSON<ListPage<Template>>(`/v1/tenants/${encodeURIComponent(tenantID)}/templates${pageQuery({ cursor, limit: MAX_PAGE_LIMIT })}`)
-  );
+  return listEvery(tenantPath(tenantID, "templates"));
 }
 
 // Every revision of one template, newest first, read a page at a time.
 export function listTemplateRevisions(tenantID: string, templateID: string): Promise<TemplateRevision[]> {
-  return listAll((cursor) =>
-    requestJSON<ListPage<TemplateRevision>>(`${templatePath(tenantID, templateID)}/revisions${pageQuery({ cursor, limit: MAX_PAGE_LIMIT })}`)
-  );
+  return listEvery(tenantPath(tenantID, "templates", templateID, "revisions"));
 }
 
 export function createStack(tenantID: string, body: CreateStackRequest): Promise<Stack> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks`, {
+  return requestJSON(tenantPath(tenantID, "stacks"), {
     method: "POST",
     body: JSON.stringify(body)
   });
@@ -193,119 +204,111 @@ export function createStack(tenantID: string, body: CreateStackRequest): Promise
 
 /** One page of the stacks the caller can view, newest first; q matches name or slug. */
 export function listStacks(tenantID: string, options: PageOptions & { q?: string } = {}): Promise<ListPage<StackListItem>> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks${pageQuery(options)}`);
+  return requestJSON(`${tenantPath(tenantID, "stacks")}${pageQuery(options)}`);
 }
 
 /** Lists plans waiting for approval and failed destroys on every visible stack. */
 export function listAttention(tenantID: string): Promise<AttentionItem[]> {
-  return listItems(`/v1/tenants/${encodeURIComponent(tenantID)}/attention`);
+  return listItems(tenantPath(tenantID, "attention"));
 }
 
-export function getStack(tenantID: string, stackID: string): Promise<StackView> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks/${encodeURIComponent(stackID)}`);
+// Each template's config keeps its numbers exact (#734): the screens show it
+// and send it back, so a number float64 cannot hold would change unasked.
+export async function getStack(tenantID: string, stackID: string): Promise<StackView> {
+  return parseExact(await requestText(tenantPath(tenantID, "stacks", stackID)), "config") as StackView;
 }
 
-/** Lists Stack credentials; a value comes back only for a credential that is not sensitive. */
-export function listStackCredentials(tenantID: string, stackID: string): Promise<CredentialMetadata[]> {
-  return listItems(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks/${encodeURIComponent(stackID)}/credentials`);
+function credentialsPath(tenantID: string, owner: CredentialOwner, ...segments: string[]): string {
+  return tenantPath(tenantID, owner.scope, owner.id, "credentials", ...segments);
 }
 
-/** Stores one Stack-scoped credential; the answer carries the value only when it is not sensitive. */
-export function createStackCredential(tenantID: string, stackID: string, body: CredentialRequest): Promise<CredentialMetadata> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks/${encodeURIComponent(stackID)}/credentials`, { method: "POST", body: JSON.stringify(body) });
+/** Lists an owner's credentials; a value comes back only for a credential that is not sensitive. */
+export function listCredentials(tenantID: string, owner: CredentialOwner): Promise<CredentialMetadata[]> {
+  return listItems(credentialsPath(tenantID, owner));
 }
 
-/** Deletes one Stack-scoped credential. */
-export function deleteStackCredential(tenantID: string, stackID: string, credentialID: string): Promise<void> {
-  return requestNoContent(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks/${encodeURIComponent(stackID)}/credentials/${encodeURIComponent(credentialID)}`, { method: "DELETE" });
+/** Stores one credential; the answer carries the value only when it is not sensitive. */
+export function createCredential(tenantID: string, owner: CredentialOwner, body: CredentialRequest): Promise<CredentialMetadata> {
+  return requestJSON(credentialsPath(tenantID, owner), { method: "POST", body: JSON.stringify(body) });
 }
 
-/** Lists StackTemplate credentials; a value comes back only for a credential that is not sensitive. */
-export function listStackTemplateCredentials(tenantID: string, stackTemplateID: string): Promise<CredentialMetadata[]> {
-  return listItems(`/v1/tenants/${encodeURIComponent(tenantID)}/stack-templates/${encodeURIComponent(stackTemplateID)}/credentials`);
-}
-
-/** Stores one StackTemplate-scoped credential; the answer carries the value only when it is not sensitive. */
-export function createStackTemplateCredential(tenantID: string, stackTemplateID: string, body: CredentialRequest): Promise<CredentialMetadata> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stack-templates/${encodeURIComponent(stackTemplateID)}/credentials`, { method: "POST", body: JSON.stringify(body) });
-}
-
-/** Deletes one StackTemplate-scoped credential. */
-export function deleteStackTemplateCredential(tenantID: string, stackTemplateID: string, credentialID: string): Promise<void> {
-  return requestNoContent(`/v1/tenants/${encodeURIComponent(tenantID)}/stack-templates/${encodeURIComponent(stackTemplateID)}/credentials/${encodeURIComponent(credentialID)}`, { method: "DELETE" });
+export function deleteCredential(tenantID: string, owner: CredentialOwner, credentialID: string): Promise<void> {
+  return requestNoContent(credentialsPath(tenantID, owner, credentialID), { method: "DELETE" });
 }
 
 export function addTemplateToStack(tenantID: string, stackID: string, body: AddTemplateToStackRequest): Promise<StackTemplate> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks/${encodeURIComponent(stackID)}/templates`, {
+  return requestJSON(tenantPath(tenantID, "stacks", stackID, "templates"), {
     method: "POST",
-    body: JSON.stringify(body)
+    body: stringifyExact(body)
   });
 }
 
 export function updateStackTemplateConfig(tenantID: string, stackTemplateID: string, body: UpdateStackTemplateConfigRequest): Promise<StackTemplate> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stack-templates/${encodeURIComponent(stackTemplateID)}/config`, {
+  return requestJSON(tenantPath(tenantID, "stack-templates", stackTemplateID, "config"), {
     method: "PUT",
-    body: JSON.stringify(body)
+    body: stringifyExact(body)
   });
 }
 
 export function changeStackTemplateRevision(tenantID: string, stackTemplateID: string, body: ChangeStackTemplateRevisionRequest): Promise<StackTemplate> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stack-templates/${encodeURIComponent(stackTemplateID)}/change-revision`, {
+  return requestJSON(tenantPath(tenantID, "stack-templates", stackTemplateID, "change-revision"), {
     method: "POST",
-    body: JSON.stringify(body)
+    body: stringifyExact(body)
   });
 }
 
 export function startTemplateRun(tenantID: string, stackTemplateID: string, body: StartRunRequest): Promise<TemplateRun> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stack-templates/${encodeURIComponent(stackTemplateID)}/runs`, {
+  return requestJSON(tenantPath(tenantID, "stack-templates", stackTemplateID, "runs"), {
     method: "POST",
     body: JSON.stringify(body)
   });
 }
 
 export function getTemplateRun(tenantID: string, runID: string): Promise<TemplateRun> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/template-runs/${encodeURIComponent(runID)}`);
+  return requestJSON(tenantPath(tenantID, "template-runs", runID));
 }
 
 /** One page of a template's runs, newest first. */
 export function listTemplateRuns(tenantID: string, stackTemplateID: string, options: PageOptions = {}): Promise<ListPage<TemplateRun>> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stack-templates/${encodeURIComponent(stackTemplateID)}/runs${pageQuery(options)}`);
+  return requestJSON(`${tenantPath(tenantID, "stack-templates", stackTemplateID, "runs")}${pageQuery(options)}`);
 }
 
 // A run's page is addressed by its number, which the runs list may not reach
 // on its first page, so the run is read by number rather than found in it.
 export function getTemplateRunByNumber(tenantID: string, stackTemplateID: string, runNumber: string): Promise<TemplateRun> {
-  return requestJSON(
-    `/v1/tenants/${encodeURIComponent(tenantID)}/stack-templates/${encodeURIComponent(stackTemplateID)}/runs/${encodeURIComponent(runNumber)}`
-  );
+  return requestJSON(tenantPath(tenantID, "stack-templates", stackTemplateID, "runs", runNumber));
 }
 
-// A run's plan's resource changes, a page at a time, removals first. One
-// run lists at most 1,000, so a caller can read them all with listAll.
-export function listTemplateRunChanges(tenantID: string, runID: string, options: PageOptions = {}): Promise<ListPage<PlanResourceChange>> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/template-runs/${encodeURIComponent(runID)}/changes${pageQuery(options)}`);
+// Every resource change of a run's plan, removals first. One run lists at
+// most 1,000, so every page is read.
+export function listTemplateRunChanges(tenantID: string, runID: string): Promise<PlanResourceChange[]> {
+  return listEvery(tenantPath(tenantID, "template-runs", runID, "changes"));
 }
 
 export function listTemplateRunLogs(tenantID: string, runID: string): Promise<TemplateRunLog[]> {
-  return listItems(`/v1/tenants/${encodeURIComponent(tenantID)}/template-runs/${encodeURIComponent(runID)}/logs`);
+  return listItems(tenantPath(tenantID, "template-runs", runID, "logs"));
 }
 
 // name is the log's name from the run's log list, such as "plan-1", not a
 // run phase: one phase can write several logs.
 export function getTemplateRunLog(tenantID: string, runID: string, name: string): Promise<string> {
-  return requestText(`/v1/tenants/${encodeURIComponent(tenantID)}/template-runs/${encodeURIComponent(runID)}/logs/${encodeURIComponent(name)}`);
+  return requestText(templateRunLogPath(tenantID, runID, name));
 }
 
 // A live log's server-sent events, for an EventSource rather than fetch: the
 // browser holds the stream open and reconnects it on its own.
 export function templateRunLogEventsURL(tenantID: string, runID: string, name: string): string {
-  return `/v1/tenants/${encodeURIComponent(tenantID)}/template-runs/${encodeURIComponent(runID)}/logs/${encodeURIComponent(name)}/events`;
+  return `${templateRunLogPath(tenantID, runID, name)}/events`;
+}
+
+function templateRunLogPath(tenantID: string, runID: string, name: string): string {
+  return tenantPath(tenantID, "template-runs", runID, "logs", name);
 }
 
 // approveRun answers with the run, already approved, while its apply waits for
 // an executor.
 export function approveRun(tenantID: string, runID: string): Promise<TemplateRun> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/template-runs/${encodeURIComponent(runID)}/approve`, {
+  return requestJSON(tenantPath(tenantID, "template-runs", runID, "approve"), {
     method: "POST",
     body: JSON.stringify({})
   });
@@ -313,8 +316,18 @@ export function approveRun(tenantID: string, runID: string): Promise<TemplateRun
 
 // discardRun throws away a plan waiting for approval. A run that is planning
 // or applying cannot be stopped.
-export function discardRun(tenantID: string, runID: string, body: DiscardRunRequest): Promise<void> {
-  return requestNoContent(`/v1/tenants/${encodeURIComponent(tenantID)}/template-runs/${encodeURIComponent(runID)}/discard`, {
+export function discardRun(tenantID: string, runID: string, body: RunReasonRequest): Promise<void> {
+  return requestNoContent(tenantPath(tenantID, "template-runs", runID, "discard"), {
+    method: "POST",
+    body: JSON.stringify(body)
+  });
+}
+
+// endRun ends a queued or running run whose workflow is gone, as failed. A
+// run that is still working cannot be stopped: the server refuses while its
+// workflow runs (409), and when it can't ask Temporal (503).
+export function endRun(tenantID: string, runID: string, body: RunReasonRequest): Promise<void> {
+  return requestNoContent(tenantPath(tenantID, "template-runs", runID, "end"), {
     method: "POST",
     body: JSON.stringify(body)
   });
@@ -325,20 +338,20 @@ interface AssignStackRoleBody {
 }
 
 export function listStackGrants(tenantID: string, stackID: string): Promise<GrantView[]> {
-  return listItems(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks/${encodeURIComponent(stackID)}/grants`);
+  return listItems(tenantPath(tenantID, "stacks", stackID, "grants"));
 }
 
 // assignStackRole sets userSub's role on the stack, creating the grant or
 // replacing the role they hold.
 export function assignStackRole(tenantID: string, stackID: string, userSub: string, body: AssignStackRoleBody): Promise<GrantView> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks/${encodeURIComponent(stackID)}/grants/${encodeURIComponent(userSub)}`, {
+  return requestJSON(tenantPath(tenantID, "stacks", stackID, "grants", userSub), {
     method: "PUT",
     body: JSON.stringify(body)
   });
 }
 
 export function revokeStackRole(tenantID: string, stackID: string, userSub: string): Promise<void> {
-  return requestNoContent(`/v1/tenants/${encodeURIComponent(tenantID)}/stacks/${encodeURIComponent(stackID)}/grants/${encodeURIComponent(userSub)}`, {
+  return requestNoContent(tenantPath(tenantID, "stacks", stackID, "grants", userSub), {
     method: "DELETE"
   });
 }
@@ -346,20 +359,20 @@ export function revokeStackRole(tenantID: string, stackID: string, userSub: stri
 // Who holds a platform role. Root isn't among them: the server sets it from
 // OPENPLAN_ROOT_SUBJECT and never lists it as a grant.
 export function listPlatformGrants(tenantID: string): Promise<GrantView[]> {
-  return listItems(`/v1/tenants/${encodeURIComponent(tenantID)}/platform/grants`);
+  return listItems(tenantPath(tenantID, "platform", "grants"));
 }
 
 // assignPlatformRole sets userSub's platform role, creating the grant or
 // replacing the role they hold, as assignStackRole does for a stack.
 export function assignPlatformRole(tenantID: string, userSub: string, body: AssignStackRoleBody): Promise<GrantView> {
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/platform/grants/${encodeURIComponent(userSub)}`, {
+  return requestJSON(tenantPath(tenantID, "platform", "grants", userSub), {
     method: "PUT",
     body: JSON.stringify(body)
   });
 }
 
 export function revokePlatformRole(tenantID: string, userSub: string): Promise<void> {
-  return requestNoContent(`/v1/tenants/${encodeURIComponent(tenantID)}/platform/grants/${encodeURIComponent(userSub)}`, {
+  return requestNoContent(tenantPath(tenantID, "platform", "grants", userSub), {
     method: "DELETE"
   });
 }
@@ -373,17 +386,20 @@ export function revokePlatformRole(tenantID: string, userSub: string): Promise<v
 export function searchUsers(tenantID: string, stackID: string, q: string, options: PageOptions = {}): Promise<ListPage<UserProfile>> {
   const query = pageQuery({ ...options, q });
   const stack = stackID === "" ? "" : `${query === "" ? "?" : "&"}stack_id=${encodeURIComponent(stackID)}`;
-  return requestJSON(`/v1/tenants/${encodeURIComponent(tenantID)}/users/search${query}${stack}`);
+  return requestJSON(`${tenantPath(tenantID, "users", "search")}${query}${stack}`);
 }
 
 // The app's own sign-in screen. Not a server route: it is a page with one
 // button that starts the OIDC flow, so a lost session lands somewhere the user
 // chooses to leave rather than bouncing straight to the identity provider.
-export const signInPath = "/signin";
+const signInPath = "/signin";
 
-export function loginURL(): string {
+// A full navigation rather than a router push: fetchWithAuth runs outside
+// React, and a reload is also what re-reads the session state from scratch.
+// The current page rides along as return_to so sign-in lands back on it.
+export function goToSignIn(): void {
   const returnTo = `${globalThis.location.pathname}${globalThis.location.search}`;
-  return `${signInPath}?return_to=${encodeURIComponent(returnTo)}`;
+  globalThis.location.assign(`${signInPath}?return_to=${encodeURIComponent(returnTo)}`);
 }
 
 // The OIDC authorization request, reached by a full navigation from the
@@ -425,12 +441,11 @@ async function fetchWithAuth(path: string, init: RequestInit): Promise<Response>
     // is looking at.
     globalThis.location.pathname !== signInPath
   ) {
-    // A full navigation rather than a router push: this runs outside React, and
-    // a reload is also what re-reads the session state from scratch. Once the
-    // loop guard has tripped the navigation is skipped and the 401 surfaces as
-    // an error instead, so the browser stops bouncing and SessionProvider can
-    // explain what went wrong.
-    globalThis.location.assign(loginURL());
+    // The one place a lost session is handled. Once the loop guard has tripped
+    // the navigation is skipped and the 401 surfaces as an error instead, so
+    // the browser stops bouncing and SessionProvider can explain what went
+    // wrong.
+    goToSignIn();
   }
 
   return response;

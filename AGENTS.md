@@ -25,11 +25,12 @@ Run frontend checks from `web/`:
 
 ```bash
 npm install
-npm test
 npm run build
+npm test
 ```
 
-`npm test` runs Vitest; `npm run build` type-checks and builds the Vite app.
+`npm run build` type-checks and builds the Vite app, tests included; `npm test`
+runs them (Node 22, as CI does).
 For local integration work, copy `.env.example` to `.env`, start the
 dependencies as described in `README.md`, then run `go run ./cmd/api`. The
 executor runs only in its Linux image, so keep it in Compose. Start the UI with
@@ -41,16 +42,44 @@ Use standard Go formatting (`gofmt`) and idiomatic Go names: exported symbols
 use PascalCase and unexported symbols use camelCase. Keep packages focused on
 their boundary and place interfaces near the consumer. Frontend code uses
 TypeScript/React conventions: components and types use PascalCase, hooks use
-`use...`, and tests sit beside the code they cover.
+`use...`.
 
 ## Testing Guidelines
 
-Go tests use the standard `testing` package with Testify helpers; frontend
-tests use Vitest and Testing Library.
+Tests use the standard `testing` package with Testify helpers. There are two
+kinds.
 
-Name Go tests `Test...` and frontend
-tests `*.test.ts`/`*.test.tsx`. Add focused unit tests for behavior changes and
-run the relevant package test before the full suite.
+**Unit tests** cover a package through its exported contract (issue #685 tracks
+adding them package by package). They test the contract, not the
+implementation: a refactor that keeps behaviour must not break them, so never
+assert internal state or call order unless the interaction is the contract.
+Each test makes one claim, named after it, with arrange/act/assert and no logic
+in the body; expected values are literals worked out by hand (say how in a
+comment), never recomputed with the production code. Mock only the boundaries
+we don't own (clock, network, filesystem, Temporal, exec); use real
+collaborators otherwise. No real time, network or sleeps. Failure paths are
+tested too. When a behaviour change makes a test wrong, change the test with
+the code instead of adding new code beside the old.
+
+The web app (`web/`) follows the same rules with Vitest and Testing Library
+(`npm test`; issue #737 tracks adding them). Components are tested through
+what a user sees and does (roles, labels, text), never through props, state or
+class names; `fetch`, the clock and `EventSource` are the boundaries to fake,
+and the router, query client and components stay real.
+
+**Guard tests** check behaviour that would otherwise fail silently, in
+production: the authorization model matrix and the differential test
+(`internal/authorization`), the sandbox tests (`internal/sandbox/sandboxtest`,
+`make sandbox-test`) and the workflow replay test (`internal/workflows`,
+`make workflow-replay`).
+
+Code whose contract is what Postgres does (`internal/postgres`,
+`internal/migrationlock`) is tested against a real Postgres, not a mock of pgx:
+`internal/postgres/postgrestest` gives each test a schema of its own (`Pool`,
+`MigratedPool`, or `Config` for code that opens its own connections), dropped
+when the test ends. It uses the database `OPENPLAN_POSTGRES_TEST_DSN` names,
+which CI and `make check` set; without it those tests are skipped with the
+reason.
 
 `make differential-test` runs the authorization tests that need a real Postgres
 (`docker compose up -d postgres` first). They skip silently without one, and one

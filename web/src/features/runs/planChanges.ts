@@ -1,5 +1,6 @@
 import type { PlanChangeAction, PlanResourceChange, TemplateRun } from "../../api/types";
-import { isTerminalRunStatus } from "../../api/polling";
+import { isMovingRun, isTerminalRunStatus } from "../../api/polling";
+import { pluralWord } from "../../shared/plural";
 
 export type RunView = "changes" | "logs";
 
@@ -52,7 +53,7 @@ export function isApplied(run: TemplateRun): boolean {
  * nothing to change, the log says so as plainly as the Changes view would.
  */
 export function defaultRunView(run: TemplateRun): RunView {
-  if (run.status === "failed" || (run.status !== "waiting_approval" && !isTerminalRunStatus(run.status))) {
+  if (run.status === "failed" || isMovingRun(run)) {
     return "logs";
   }
   const state = run.plan_changes?.state;
@@ -111,7 +112,7 @@ export function changeReason(change: PlanResourceChange): string {
   const parts: string[] = [];
   if (change.action === "replace" && change.replace_paths && change.replace_paths.length > 0) {
     const paths = change.replace_paths.map(pathText);
-    parts.push(`${paths.join(", ")} ${paths.length === 1 ? "forces" : "force"} replacement`);
+    parts.push(`${paths.join(", ")} ${pluralWord(paths.length, "forces", "force")} replacement`);
   } else if (change.action === "update") {
     const changed = changedAttributes(change);
     if (changed.length === 1 && isShortScalar(changed[0].before) && isShortScalar(changed[0].after)) {
@@ -150,7 +151,7 @@ function same(a: unknown, b: unknown): boolean {
 }
 
 /** The top-level attributes whose value the change alters, by name. */
-export function changedAttributes(change: PlanResourceChange): Attribute[] {
+function changedAttributes(change: PlanResourceChange): Attribute[] {
   const before = asObject(change.before);
   const after = asObject(change.after);
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
@@ -165,7 +166,7 @@ function isShortScalar(value: unknown): boolean {
 const MASKS = new Set(["(sensitive)", "(known after apply)", "(too large to show)"]);
 
 /** One value as tofu writes it: strings quoted, masks and absent values bare. */
-export function valueText(value: unknown): string {
+function valueText(value: unknown): string {
   if (value === undefined || value === null) {
     return "null";
   }
@@ -175,7 +176,7 @@ export function valueText(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export interface DiffLine {
+interface DiffLine {
   sign: "+" | "-" | "~" | " ";
   key: string;
   text: string;

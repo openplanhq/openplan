@@ -1,20 +1,12 @@
-import { LoaderCircle, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { useParams } from "react-router-dom";
-import {
-  useCreateStackCredentialMutation,
-  useDeleteStackCredentialMutation,
-  useStackCredentialsQuery,
-  useStackQuery
-} from "../../api/queries";
+import { useCredentials, useStackQuery } from "../../api/queries";
 import { useTenantID } from "../../auth/useTenantID";
-import { buttonClass } from "../../shared/buttonClass";
-import ErrorLine from "../../shared/ErrorLine";
 import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import EnvironmentTabs from "./EnvironmentTabs";
-import RequestIdNote from "../../shared/RequestIdNote";
-import { cn } from "@/lib/utils";
+import LoadError from "../../shared/LoadError";
+import LoadingLine from "../../shared/LoadingLine";
 
 // A stack's Environment page, on openplan UI: its header and trail on the
 // canvas, and the Secrets and Variables tabs in one card, centred at the
@@ -24,40 +16,27 @@ export default function EnvironmentScreen() {
   const tenantID = useTenantID();
   const { stackId = "" } = useParams<{ stackId: string }>();
   const stackName = useStackQuery(tenantID, stackId).data?.stack.name ?? stackId;
-  const credentialsQuery = useStackCredentialsQuery(tenantID, stackId);
-  const createMutation = useCreateStackCredentialMutation(tenantID, stackId);
-  const deleteMutation = useDeleteStackCredentialMutation(tenantID, stackId);
-  const boundary = useQueryErrorBoundary(credentialsQuery.error);
+  const { list, create, remove } = useCredentials(tenantID, { scope: "stacks", id: stackId });
+  const boundary = useQueryErrorBoundary(list.error);
+  // A list that never arrived is not an empty one, so the tabs and their form
+  // wait for it rather than invite a second copy of an entry. A failed refetch
+  // keeps the list it had.
+  const failed = list.status === "error" && list.data === undefined;
 
-  if (credentialsQuery.status === "error" && boundary !== null) {
+  if (failed && boundary !== null) {
     return <>{boundary}</>;
   }
 
   let content: ReactNode;
-  if (credentialsQuery.status === "pending") {
+  if (list.status === "pending") {
     content = (
-      <p className="flex items-center gap-2 text-meta text-muted-foreground" data-testid="environment-loading">
-        <LoaderCircle aria-hidden="true" strokeWidth={2.25} className="size-3.5 animate-spin" />
-        Loading environment…
-      </p>
+      <LoadingLine>Loading environment…</LoadingLine>
     );
-  } else if (credentialsQuery.status === "error") {
-    // A list that never arrived is not an empty one, so the tabs and their
-    // form wait for it rather than invite a second copy of an entry.
+  } else if (failed) {
     content = (
-      <div className="flex flex-col items-start gap-3" data-testid="environment-error">
-        <ErrorLine live={false}>Something went wrong while loading the environment.</ErrorLine>
-        <RequestIdNote error={credentialsQuery.error} />
-        <button
-          type="button"
-          className={cn(buttonClass("outline"), "pointer-coarse:h-11")}
-          data-testid="environment-retry"
-          onClick={() => void credentialsQuery.refetch()}
-        >
-          <RefreshCw data-icon="inline-start" aria-hidden="true" />
-          Retry
-        </button>
-      </div>
+      <LoadError error={list.error} onRetry={() => void list.refetch()}>
+        Something went wrong while loading the environment.
+      </LoadError>
     );
   } else {
     content = (
@@ -70,19 +49,19 @@ export default function EnvironmentScreen() {
           emptyTitle: "No variables in this environment",
           emptyDescription: "Variables added here are available to every template in this stack."
         }}
-        credentials={credentialsQuery.data ?? []}
-        loading={credentialsQuery.isPending}
-        busy={createMutation.isPending || deleteMutation.isPending}
+        credentials={list.data ?? []}
+        loading={list.isPending}
+        busy={create.isPending || remove.isPending}
         onCreate={async (credential) => {
-          await createMutation.mutateAsync(credential);
+          await create.mutateAsync(credential);
         }}
-        onDelete={(id) => deleteMutation.mutateAsync(id)}
+        onDelete={(id) => remove.mutateAsync(id)}
       />
     );
   }
 
   return (
-    <section className="mx-auto max-w-260" data-testid="environment-screen">
+    <section className="mx-auto max-w-260">
       <PageHeader
         title="Environment"
         trail={[
@@ -90,7 +69,7 @@ export default function EnvironmentScreen() {
           { label: stackName, to: `/stacks/${stackId}` }
         ]}
       />
-      <div className="rounded-panel border bg-card px-7 pt-6 pb-7" data-testid="environment-card">
+      <div className="rounded-panel border bg-card px-7 pt-6 pb-7">
         {content}
       </div>
     </section>

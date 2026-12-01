@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, Loader2, LoaderCircle, Minus, RefreshCw } from "lucide-react";
+import { Check, LoaderCircle, Minus, RefreshCw } from "lucide-react";
 import { isSyncSettled } from "../../api/polling";
 import { apiErrorMessage } from "../../api/problems";
 import { queryKeys } from "../../api/queryKeys";
@@ -13,6 +13,7 @@ import { buttonClass } from "../../shared/buttonClass";
 import ErrorPanel from "../../shared/ErrorPanel";
 import { formatDateTime } from "../../shared/formatTimestamp";
 import StatusLabel from "../../shared/StatusLabel";
+import BusyIcon from "../../shared/BusyIcon";
 import { cn } from "@/lib/utils";
 import { shortCommitSHA } from "./templateWorkflow";
 
@@ -68,6 +69,15 @@ export default function TemplateSync({
   // Once Sync is pressed, the outcome shown is that sync's alone.
   const [pressed, setPressed] = useState(false);
   const [requestError, setRequestError] = useState("");
+  // Changing the template's ref (Change ref) queues a sync of the new ref:
+  // follow it as a pressed Sync is followed.
+  const [followedRef, setFollowedRef] = useState(template.source_ref);
+  if (followedRef !== template.source_ref) {
+    setFollowedRef(template.source_ref);
+    setRequestError("");
+    setPressed(true);
+    setFollowing(true);
+  }
   const templateQuery = useTemplateQuery(tenantID, following ? template.id : "");
 
   // Until the first read answers, the list's copy of the template says where
@@ -81,6 +91,7 @@ export default function TemplateSync({
   const syncing = syncTemplateMutation.isPending || (following && !settled && pollError === "");
   const completed = status === "synced" || status === "up_to_date";
   const somethingNew = status === "synced";
+  const otherRef = sync && sync.source_ref !== template.source_ref ? sync.source_ref : null;
   // Stalled is a failure too: the sync did not finish, and pressing Sync
   // again is the way on.
   const failed = settled && !completed;
@@ -148,13 +159,8 @@ export default function TemplateSync({
                   className={cn(buttonClass("subtle", "sm"), "pointer-coarse:h-11")}
                   aria-disabled={syncing ? "true" : undefined}
                   onClick={() => void handleSync()}
-                  data-testid="template-sync"
                 >
-                  {syncing ? (
-                    <Loader2 data-icon="inline-start" aria-hidden="true" strokeWidth={2.42} className="size-3.25 animate-spin" />
-                  ) : (
-                    <RefreshCw data-icon="inline-start" aria-hidden="true" strokeWidth={2.42} className="size-3.25" />
-                  )}
+                  <BusyIcon busy={syncing} icon={RefreshCw} strokeWidth={2.42} className="size-3.25" />
                   Sync
                 </button>
               </RequireCapability>
@@ -164,7 +170,7 @@ export default function TemplateSync({
         </div>
         {about}
       </div>
-      <div className="-mt-5 flex flex-col" role="status" aria-live="polite" data-testid="template-sync-result">
+      <div className="-mt-5 flex flex-col" role="status" aria-live="polite">
         {syncing ? (
           <p className="mt-5">
             <StatusLabel icon={LoaderCircle} tone="settled" className="text-caption">
@@ -180,9 +186,21 @@ export default function TemplateSync({
               {/* One run of text, so the time follows the words at a space,
                   not at the label's wider icon gap. */}
               <span>
+                {/* A sync of another branch registered into the template
+                    (#747) names it, so it never reads as the template's own. */}
                 {somethingNew ? (
                   <>
                     synced commit <span className="font-mono text-foreground">{shortCommitSHA(sync?.resolved_commit_sha ?? "")}</span>
+                    {otherRef && (
+                      <>
+                        {" "}
+                        from <span className="font-mono text-foreground">{otherRef}</span>
+                      </>
+                    )}
+                  </>
+                ) : otherRef ? (
+                  <>
+                    <span className="font-mono text-foreground">{otherRef}</span> up to date
                   </>
                 ) : (
                   "up to date"
@@ -195,7 +213,7 @@ export default function TemplateSync({
           // No sync to speak of (none requested, or one that ended without
           // a revision): the template simply has nothing to install yet.
           <p className="mt-5">
-            <StatusLabel icon={Minus} tone="idle" className="text-caption" data-testid="template-no-revision">
+            <StatusLabel icon={Minus} tone="idle" className="text-caption">
               no revision
             </StatusLabel>
           </p>
@@ -203,13 +221,13 @@ export default function TemplateSync({
       </div>
       {showError && (
         <ErrorPanel
-          testId="template-sync-error"
           title={
             unchecked ? (
               "Could not check on this sync"
             ) : (
               <>
-                {stalled ? "Sync stalled" : "Sync failed"}
+                {/* Another branch's sync names it, so it never reads as the template's own. */}
+                {otherRef ? `Sync of ${otherRef} ${stalled ? "stalled" : "failed"}` : stalled ? "Sync stalled" : "Sync failed"}
                 <When at={when} />
               </>
             )
@@ -252,7 +270,7 @@ function When({ at }: { at: { at: string; started: boolean } | null }) {
     return null;
   }
   return (
-    <span className="font-normal text-muted-foreground" data-testid="template-sync-when">
+    <span className="font-normal text-muted-foreground">
       {" · "}
       {at.started && "started "}
       <time dateTime={at.at} title={at.at}>

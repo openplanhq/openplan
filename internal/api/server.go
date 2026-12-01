@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,8 +91,6 @@ type AuthConfig struct {
 	// LogoutTokenVerifier authenticates back-channel logout notifications.
 	// *authentication.OIDCVerifier satisfies it in production.
 	LogoutTokenVerifier LogoutTokenVerifier
-	// Clock is time.Now when nil. Tests set it.
-	Clock func() time.Time
 }
 
 // WithAuth enables the browser login routes.
@@ -169,6 +169,8 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("GET", "/templates", server.handleListTemplates)
 	// Reads one template.
 	server.handleTenantRoute("GET", "/templates/{template_id}", server.handleGetTemplate)
+	// Points a template at another ref of its repository and syncs it from there.
+	server.handleTenantRoute("PATCH", "/templates/{template_id}", server.handleUpdateTemplate)
 	// Deletes a template no stack has installed.
 	server.handleTenantRoute("DELETE", "/templates/{template_id}", server.handleDeleteTemplate)
 	// Syncs a template again, to pick up a new commit or retry a failed sync.
@@ -181,6 +183,8 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("GET", "/template-revisions/{template_revision_id}/variables", server.handleGetTemplateRevisionVariables)
 
 	// Stack routes.
+	stackCredentials := credentialRoutes{server: server, scope: domain.CredentialScopeStack}
+	stackTemplateCredentials := credentialRoutes{server: server, scope: domain.CredentialScopeStackTemplate}
 	// Creates a logical infrastructure stack.
 	server.handleTenantRoute("POST", "/stacks", server.handleCreateStack)
 	// Lists tenant-owned stacks.
@@ -190,9 +194,9 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("GET", "/attention", server.handleListAttention)
 	// Reads one stack with installed templates.
 	server.handleTenantRoute("GET", "/stacks/{stack_id}", server.handleGetStack)
-	server.handleTenantRoute("POST", "/stacks/{stack_id}/credentials", server.handleCreateStackCredential)
-	server.handleTenantRoute("GET", "/stacks/{stack_id}/credentials", server.handleListStackCredentials)
-	server.handleTenantRoute("DELETE", "/stacks/{stack_id}/credentials/{credential_id}", server.handleDeleteStackCredential)
+	server.handleTenantRoute("POST", "/stacks/{stack_id}/credentials", stackCredentials.create)
+	server.handleTenantRoute("GET", "/stacks/{stack_id}/credentials", stackCredentials.list)
+	server.handleTenantRoute("DELETE", "/stacks/{stack_id}/credentials/{credential_id}", stackCredentials.delete)
 	// Installs a registered template into a stack.
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/templates", server.handleAddTemplateToStack)
 	// Replaces the whole desired config for an installed stack template.
@@ -203,9 +207,9 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	// Template run routes.
 	// Starts a Terraform operation for an installed stack template.
 	server.handleTenantRoute("POST", "/stack-templates/{stack_template_id}/runs", server.handleStartTemplateRun)
-	server.handleTenantRoute("POST", "/stack-templates/{stack_template_id}/credentials", server.handleCreateStackTemplateCredential)
-	server.handleTenantRoute("GET", "/stack-templates/{stack_template_id}/credentials", server.handleListStackTemplateCredentials)
-	server.handleTenantRoute("DELETE", "/stack-templates/{stack_template_id}/credentials/{credential_id}", server.handleDeleteStackTemplateCredential)
+	server.handleTenantRoute("POST", "/stack-templates/{stack_template_id}/credentials", stackTemplateCredentials.create)
+	server.handleTenantRoute("GET", "/stack-templates/{stack_template_id}/credentials", stackTemplateCredentials.list)
+	server.handleTenantRoute("DELETE", "/stack-templates/{stack_template_id}/credentials/{credential_id}", stackTemplateCredentials.delete)
 	// Lists runs for an installed stack template, most recent first, a page at a time.
 	server.handleTenantRoute("GET", "/stack-templates/{stack_template_id}/runs", server.handleListTemplateRuns)
 	// Reads one run by its number within the stack template, which is how a
@@ -252,6 +256,8 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("POST", "/template-runs/{run_id}/approve", server.handleApproveRun)
 	// Discards a template run's plan waiting for approval.
 	server.handleTenantRoute("POST", "/template-runs/{run_id}/discard", server.handleDiscardRun)
+	// Ends a queued or running template run whose workflow is gone.
+	server.handleTenantRoute("POST", "/template-runs/{run_id}/end", server.handleEndRun)
 	server.handler = withErrorEnvelope(server.mux)
 	return server
 }
@@ -306,7 +312,8 @@ func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debu
 	server.handler = authentication.RequireAuthentication(
 		server.auth.Sessions,
 		server.auth.SessionIdleTTL,
-		server.auth.Clock,
+		// One clock for the whole server: sessions age by the time handlers stamp.
+		server.service.Clock.Now,
 		// Sign-in has to be reachable before there is a session.
 		"/healthz", "/v1/auth/login", "/v1/auth/callback", "/v1/auth/logout", "/v1/auth/backchannel-logout",
 	)(server.handler)
@@ -317,20 +324,16 @@ func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debu
 // and the configured tenant ID.
 func (server *Server) handleMe(response http.ResponseWriter, request *http.Request) {
 	principal, ok := authentication.PrincipalFromContext(request.Context())
-	if !ok || principal.Subject == "" {
+	if !ok {
 		writeAppError(response, app.ErrUnauthenticated)
 		return
 	}
-	capabilities, err := server.service.PlatformCapabilities(request.Context())
+	capabilities, err := app.ResolvePlatformCapabilities(request.Context(), server.service.Authorization)
 	if err != nil {
 		writeAppError(response, err)
 		return
 	}
-	writeJSON(response, http.StatusOK, meFromPrincipal(principal, server.tenantID, globalCapabilities{
-		CanCreateStack:          capabilities.CanCreateStack,
-		CanManageTemplates:      capabilities.CanManageTemplates,
-		CanManagePlatformAccess: capabilities.CanManagePlatformAccess,
-	}))
+	writeJSON(response, http.StatusOK, meFromPrincipal(principal, server.tenantID, globalCapabilities(capabilities)))
 }
 
 // tenantPrefix roots every tenant route. handleTenantRoute adds it, so no
@@ -354,13 +357,6 @@ func (server *Server) requireConfiguredTenant(next http.Handler) http.Handler {
 func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	server.debugf("%s %s", request.Method, request.URL.Path)
 	withRequestID(server.handler).ServeHTTP(response, request)
-}
-
-func (server *Server) now() time.Time {
-	if server.auth.Clock != nil {
-		return server.auth.Clock()
-	}
-	return time.Now().UTC()
 }
 
 func (server *Server) debugf(format string, args ...any) {
@@ -486,13 +482,7 @@ func (server *Server) handleCreateTemplate(response http.ResponseWriter, request
 		SourceRef: body.SourceRef,
 		RootPath:  body.RootPath,
 	})
-	if err != nil {
-		writeAppError(response, err)
-		return
-	}
-
-	setLocation(response, request, "templates", string(started.Template.ID))
-	writeJSON(response, http.StatusAccepted, newTemplateResponse(started.Template, server.service.Clock.Now()))
+	server.writeSyncStarted(response, request, started, err)
 }
 
 func (server *Server) handleListTemplates(response http.ResponseWriter, request *http.Request) {
@@ -527,17 +517,29 @@ func (server *Server) handleGetTemplate(response http.ResponseWriter, request *h
 	writeJSON(response, http.StatusOK, newTemplateResponse(template, server.service.Clock.Now()))
 }
 
+// handleUpdateTemplate answers 202 with the template on its new ref, whose
+// latest_sync is the sync of that ref just queued. The ref is the only field
+// that changes; the decoder refuses any other.
+func (server *Server) handleUpdateTemplate(response http.ResponseWriter, request *http.Request) {
+	var body updateTemplateRequest
+	if !decodeRequestBody(response, request, &body) {
+		return
+	}
+
+	started, err := server.service.ChangeTemplateRef(request.Context(), app.ChangeTemplateRefCommand{
+		TenantID:   domain.TenantID(request.PathValue("tenant_id")),
+		TemplateID: domain.TemplateID(request.PathValue("template_id")),
+		SourceRef:  body.SourceRef,
+	})
+	server.writeSyncStarted(response, request, started, err)
+}
+
 func (server *Server) handleDeleteTemplate(response http.ResponseWriter, request *http.Request) {
 	err := server.service.DeleteTemplate(request.Context(), app.DeleteTemplateCommand{
 		TenantID:   domain.TenantID(request.PathValue("tenant_id")),
 		TemplateID: domain.TemplateID(request.PathValue("template_id")),
 	})
-	if err != nil {
-		writeAppError(response, err)
-		return
-	}
-
-	response.WriteHeader(http.StatusNoContent)
+	writeNoContent(response, err)
 }
 
 // handleStartTemplateSync answers 202 with the template, not the sync: a sync
@@ -553,13 +555,7 @@ func (server *Server) handleStartTemplateSync(response http.ResponseWriter, requ
 		TenantID:   domain.TenantID(request.PathValue("tenant_id")),
 		TemplateID: domain.TemplateID(request.PathValue("template_id")),
 	})
-	if err != nil {
-		writeAppError(response, err)
-		return
-	}
-
-	setLocation(response, request, "templates", string(started.Template.ID))
-	writeJSON(response, http.StatusAccepted, newTemplateResponse(started.Template, server.service.Clock.Now()))
+	server.writeSyncStarted(response, request, started, err)
 }
 
 func (server *Server) handleListTemplateRevisionsForTemplate(response http.ResponseWriter, request *http.Request) {
@@ -600,17 +596,11 @@ func (server *Server) handleCreateStack(response http.ResponseWriter, request *h
 		return
 	}
 
-	credentialIDs := make([]domain.CredentialID, 0, len(body.DefaultCredentialIDs))
-	for _, id := range body.DefaultCredentialIDs {
-		credentialIDs = append(credentialIDs, domain.CredentialID(id))
-	}
-
 	stack, err := server.service.CreateStack(request.Context(), app.CreateStackCommand{
-		TenantID:             domain.TenantID(request.PathValue("tenant_id")),
-		Name:                 body.Name,
-		Slug:                 body.Slug,
-		Tags:                 body.Tags,
-		DefaultCredentialIDs: credentialIDs,
+		TenantID: domain.TenantID(request.PathValue("tenant_id")),
+		Name:     body.Name,
+		Slug:     body.Slug,
+		Tags:     body.Tags,
 	})
 	if err != nil {
 		writeAppError(response, err)
@@ -689,115 +679,91 @@ func (server *Server) handleGetStack(response http.ResponseWriter, request *http
 	writeJSON(response, http.StatusOK, newStackViewResponse(view))
 }
 
-// handleCreateStackCredential stores a Stack-scoped credential value; only a
-// value marked not sensitive comes back.
-func (server *Server) handleCreateStackCredential(response http.ResponseWriter, request *http.Request) {
+// credentialRoutes serves one scope's credentials: a stack's, or a stack
+// template's. The two scopes differ only in which path parameter names the
+// owner, so one set of handlers serves both.
+type credentialRoutes struct {
+	server *Server
+	scope  domain.CredentialScope
+}
+
+// ownerParam is the path parameter naming the credential's owner: stack_id or
+// stack_template_id.
+func (routes credentialRoutes) ownerParam() string {
+	return string(routes.scope) + "_id"
+}
+
+// owner reads the owning stack or stack template's id from the path; the
+// other stays empty, which is how the service tells the scopes apart.
+func (routes credentialRoutes) owner(request *http.Request) (domain.StackID, domain.StackTemplateID) {
+	id := request.PathValue(routes.ownerParam())
+	if routes.scope == domain.CredentialScopeStack {
+		return domain.StackID(id), ""
+	}
+	return "", domain.StackTemplateID(id)
+}
+
+// debugf logs one credential request event, prefixed with the scope and the
+// owner so every line names what it acted on.
+func (routes credentialRoutes) debugf(request *http.Request, event string, format string, args ...any) {
+	routes.server.debugf("credential %s scope=%s tenant_id=%s %s=%s"+format,
+		append([]any{event, routes.scope, request.PathValue("tenant_id"), routes.ownerParam(), request.PathValue(routes.ownerParam())}, args...)...)
+}
+
+// create stores a credential value; only a value marked not sensitive comes back.
+func (routes credentialRoutes) create(response http.ResponseWriter, request *http.Request) {
 	var body credentialRequest
 	if !decodeRequestBody(response, request, &body) {
 		return
 	}
-	server.debugf("credential create request scope=stack tenant_id=%s stack_id=%s name=%s value_present=%t", request.PathValue("tenant_id"), request.PathValue("stack_id"), body.Name, body.Value != "")
-	credential, err := server.service.CreateCredential(request.Context(), app.CreateCredentialCommand{
-		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: domain.CredentialScopeStack,
-		StackID: domain.StackID(request.PathValue("stack_id")), Name: body.Name, Value: body.Value, Sensitive: body.Sensitive,
+	routes.debugf(request, "create request", " name=%s value_present=%t", body.Name, body.Value != "")
+	stackID, stackTemplateID := routes.owner(request)
+	credential, err := routes.server.service.CreateCredential(request.Context(), app.CreateCredentialCommand{
+		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: routes.scope,
+		StackID: stackID, StackTemplateID: stackTemplateID, Name: body.Name, Value: body.Value, Sensitive: body.Sensitive,
 	})
 	if err != nil {
-		server.debugf("credential create failed scope=stack tenant_id=%s stack_id=%s name=%s error=%v", request.PathValue("tenant_id"), request.PathValue("stack_id"), body.Name, err)
+		routes.debugf(request, "create failed", " name=%s error=%v", body.Name, err)
 		writeAppError(response, err)
 		return
 	}
-	server.debugf("credential create succeeded scope=stack tenant_id=%s stack_id=%s credential_id=%s name=%s", request.PathValue("tenant_id"), request.PathValue("stack_id"), credential.ID, credential.Name)
+	routes.debugf(request, "create succeeded", " credential_id=%s name=%s", credential.ID, credential.Name)
 	writeJSON(response, http.StatusCreated, credential)
 }
 
-// handleListStackCredentials returns Stack credential metadata, with values
-// only for credentials that are not sensitive.
-func (server *Server) handleListStackCredentials(response http.ResponseWriter, request *http.Request) {
-	server.debugf("credential list request scope=stack tenant_id=%s stack_id=%s", request.PathValue("tenant_id"), request.PathValue("stack_id"))
-	credentials, err := server.service.ListCredentials(request.Context(), app.ListCredentialsCommand{
-		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: domain.CredentialScopeStack,
-		StackID: domain.StackID(request.PathValue("stack_id")),
+// list returns credential metadata, with values only for credentials that are
+// not sensitive.
+func (routes credentialRoutes) list(response http.ResponseWriter, request *http.Request) {
+	routes.debugf(request, "list request", "")
+	stackID, stackTemplateID := routes.owner(request)
+	credentials, err := routes.server.service.ListCredentials(request.Context(), app.ListCredentialsCommand{
+		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: routes.scope,
+		StackID: stackID, StackTemplateID: stackTemplateID,
 	})
 	if err != nil {
-		server.debugf("credential list failed scope=stack tenant_id=%s stack_id=%s error=%v", request.PathValue("tenant_id"), request.PathValue("stack_id"), err)
+		routes.debugf(request, "list failed", " error=%v", err)
 		writeAppError(response, err)
 		return
 	}
-	server.debugf("credential list succeeded scope=stack tenant_id=%s stack_id=%s count=%d", request.PathValue("tenant_id"), request.PathValue("stack_id"), len(credentials))
+	routes.debugf(request, "list succeeded", " count=%d", len(credentials))
 	writeJSON(response, http.StatusOK, newListResponse(credentials, ""))
 }
 
-// handleDeleteStackCredential deletes one Stack-scoped credential after authorization.
-//
-//nolint:dupl // Stack and stack-template scopes stay separate handlers, like their routes.
-func (server *Server) handleDeleteStackCredential(response http.ResponseWriter, request *http.Request) {
-	server.debugf("credential delete request scope=stack tenant_id=%s stack_id=%s credential_id=%s", request.PathValue("tenant_id"), request.PathValue("stack_id"), request.PathValue("credential_id"))
-	err := server.service.DeleteCredential(request.Context(), app.DeleteCredentialCommand{
-		TenantID: domain.TenantID(request.PathValue("tenant_id")), StackID: domain.StackID(request.PathValue("stack_id")),
-		CredentialID: domain.CredentialID(request.PathValue("credential_id")),
+// delete deletes one credential after authorization.
+func (routes credentialRoutes) delete(response http.ResponseWriter, request *http.Request) {
+	credentialID := request.PathValue("credential_id")
+	routes.debugf(request, "delete request", " credential_id=%s", credentialID)
+	stackID, stackTemplateID := routes.owner(request)
+	err := routes.server.service.DeleteCredential(request.Context(), app.DeleteCredentialCommand{
+		TenantID: domain.TenantID(request.PathValue("tenant_id")), StackID: stackID, StackTemplateID: stackTemplateID,
+		CredentialID: domain.CredentialID(credentialID),
 	})
 	if err != nil {
-		server.debugf("credential delete failed scope=stack tenant_id=%s stack_id=%s credential_id=%s error=%v", request.PathValue("tenant_id"), request.PathValue("stack_id"), request.PathValue("credential_id"), err)
+		routes.debugf(request, "delete failed", " credential_id=%s error=%v", credentialID, err)
 		writeAppError(response, err)
 		return
 	}
-	server.debugf("credential delete succeeded scope=stack tenant_id=%s stack_id=%s credential_id=%s", request.PathValue("tenant_id"), request.PathValue("stack_id"), request.PathValue("credential_id"))
-	response.WriteHeader(http.StatusNoContent)
-}
-
-// handleCreateStackTemplateCredential stores a StackTemplate-scoped credential
-// value; only a value marked not sensitive comes back.
-func (server *Server) handleCreateStackTemplateCredential(response http.ResponseWriter, request *http.Request) {
-	var body credentialRequest
-	if !decodeRequestBody(response, request, &body) {
-		return
-	}
-	server.debugf("credential create request scope=stack_template tenant_id=%s stack_template_id=%s name=%s value_present=%t", request.PathValue("tenant_id"), request.PathValue("stack_template_id"), body.Name, body.Value != "")
-	credential, err := server.service.CreateCredential(request.Context(), app.CreateCredentialCommand{
-		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: domain.CredentialScopeStackTemplate,
-		StackTemplateID: domain.StackTemplateID(request.PathValue("stack_template_id")), Name: body.Name, Value: body.Value, Sensitive: body.Sensitive,
-	})
-	if err != nil {
-		server.debugf("credential create failed scope=stack_template tenant_id=%s stack_template_id=%s name=%s error=%v", request.PathValue("tenant_id"), request.PathValue("stack_template_id"), body.Name, err)
-		writeAppError(response, err)
-		return
-	}
-	server.debugf("credential create succeeded scope=stack_template tenant_id=%s stack_template_id=%s credential_id=%s name=%s", request.PathValue("tenant_id"), request.PathValue("stack_template_id"), credential.ID, credential.Name)
-	writeJSON(response, http.StatusCreated, credential)
-}
-
-// handleListStackTemplateCredentials returns StackTemplate credential metadata,
-// with values only for credentials that are not sensitive.
-func (server *Server) handleListStackTemplateCredentials(response http.ResponseWriter, request *http.Request) {
-	server.debugf("credential list request scope=stack_template tenant_id=%s stack_template_id=%s", request.PathValue("tenant_id"), request.PathValue("stack_template_id"))
-	credentials, err := server.service.ListCredentials(request.Context(), app.ListCredentialsCommand{
-		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: domain.CredentialScopeStackTemplate,
-		StackTemplateID: domain.StackTemplateID(request.PathValue("stack_template_id")),
-	})
-	if err != nil {
-		server.debugf("credential list failed scope=stack_template tenant_id=%s stack_template_id=%s error=%v", request.PathValue("tenant_id"), request.PathValue("stack_template_id"), err)
-		writeAppError(response, err)
-		return
-	}
-	server.debugf("credential list succeeded scope=stack_template tenant_id=%s stack_template_id=%s count=%d", request.PathValue("tenant_id"), request.PathValue("stack_template_id"), len(credentials))
-	writeJSON(response, http.StatusOK, newListResponse(credentials, ""))
-}
-
-// handleDeleteStackTemplateCredential deletes one StackTemplate-scoped credential after authorization.
-//
-//nolint:dupl // Stack and stack-template scopes stay separate handlers, like their routes.
-func (server *Server) handleDeleteStackTemplateCredential(response http.ResponseWriter, request *http.Request) {
-	server.debugf("credential delete request scope=stack_template tenant_id=%s stack_template_id=%s credential_id=%s", request.PathValue("tenant_id"), request.PathValue("stack_template_id"), request.PathValue("credential_id"))
-	err := server.service.DeleteCredential(request.Context(), app.DeleteCredentialCommand{
-		TenantID: domain.TenantID(request.PathValue("tenant_id")), StackTemplateID: domain.StackTemplateID(request.PathValue("stack_template_id")),
-		CredentialID: domain.CredentialID(request.PathValue("credential_id")),
-	})
-	if err != nil {
-		server.debugf("credential delete failed scope=stack_template tenant_id=%s stack_template_id=%s credential_id=%s error=%v", request.PathValue("tenant_id"), request.PathValue("stack_template_id"), request.PathValue("credential_id"), err)
-		writeAppError(response, err)
-		return
-	}
-	server.debugf("credential delete succeeded scope=stack_template tenant_id=%s stack_template_id=%s credential_id=%s", request.PathValue("tenant_id"), request.PathValue("stack_template_id"), request.PathValue("credential_id"))
+	routes.debugf(request, "delete succeeded", " credential_id=%s", credentialID)
 	response.WriteHeader(http.StatusNoContent)
 }
 
@@ -835,13 +801,9 @@ func (server *Server) handleUpdateStackTemplateConfig(response http.ResponseWrit
 	// The edit replaces the whole config, so a missing one would wipe every
 	// value rather than leave them alone; it is sent on as empty, and the
 	// app refuses it. Send {} to clear the config on purpose.
-	var configJSON json.RawMessage
-	if body.Config != nil {
-		var ok bool
-		configJSON, ok = stackTemplateConfigJSON(response, body.Config)
-		if !ok {
-			return
-		}
+	configJSON, ok := stackTemplateConfigJSON(response, body.Config)
+	if !ok {
+		return
 	}
 
 	stackTemplate, err := server.service.UpdateStackTemplateConfig(request.Context(), app.UpdateStackTemplateConfigCommand{
@@ -863,13 +825,9 @@ func (server *Server) handleChangeStackTemplateRevision(response http.ResponseWr
 		return
 	}
 
-	var configJSON json.RawMessage
-	if body.Config != nil {
-		var ok bool
-		configJSON, ok = stackTemplateConfigJSON(response, body.Config)
-		if !ok {
-			return
-		}
+	configJSON, ok := stackTemplateConfigJSON(response, body.Config)
+	if !ok {
+		return
 	}
 
 	stackTemplate, err := server.service.ChangeStackTemplateRevision(request.Context(), app.ChangeStackTemplateRevisionCommand{
@@ -898,13 +856,7 @@ func (server *Server) handleStartTemplateRun(response http.ResponseWriter, reque
 		Operation:       domain.OperationType(body.Operation),
 		AutoApprove:     body.AutoApprove,
 	})
-	if err != nil {
-		writeAppError(response, err)
-		return
-	}
-
-	setLocation(response, request, "template-runs", string(run.ID))
-	writeJSON(response, http.StatusAccepted, newTemplateRunResponse(run))
+	writeRunQueued(response, request, run, err)
 }
 
 func (server *Server) handleGetTemplateRun(response http.ResponseWriter, request *http.Request) {
@@ -1018,18 +970,11 @@ func (server *Server) handleApproveRun(response http.ResponseWriter, request *ht
 		TenantID: domain.TenantID(request.PathValue("tenant_id")),
 		RunID:    domain.TemplateRunID(request.PathValue("run_id")),
 	})
-	if err != nil {
-		writeAppError(response, err)
-		return
-	}
-
-	// The apply is queued, not done: the client follows it at the run.
-	setLocation(response, request, "template-runs", string(run.ID))
-	writeJSON(response, http.StatusAccepted, newTemplateRunResponse(run))
+	writeRunQueued(response, request, run, err)
 }
 
 func (server *Server) handleDiscardRun(response http.ResponseWriter, request *http.Request) {
-	var body discardRunRequest
+	var body runReasonRequest
 	if !decodeOptionalRequestBody(response, request, &body) {
 		return
 	}
@@ -1039,12 +984,21 @@ func (server *Server) handleDiscardRun(response http.ResponseWriter, request *ht
 		RunID:    domain.TemplateRunID(request.PathValue("run_id")),
 		Reason:   body.Reason,
 	})
-	if err != nil {
-		writeAppError(response, err)
+	writeNoContent(response, err)
+}
+
+func (server *Server) handleEndRun(response http.ResponseWriter, request *http.Request) {
+	var body runReasonRequest
+	if !decodeOptionalRequestBody(response, request, &body) {
 		return
 	}
 
-	response.WriteHeader(http.StatusNoContent)
+	err := server.service.EndRun(request.Context(), app.EndRunCommand{
+		TenantID: domain.TenantID(request.PathValue("tenant_id")),
+		RunID:    domain.TemplateRunID(request.PathValue("run_id")),
+		Reason:   body.Reason,
+	})
+	writeNoContent(response, err)
 }
 
 // setLocation points a 201 or 202 at the URL that reads back the resource it
@@ -1054,18 +1008,104 @@ func setLocation(response http.ResponseWriter, request *http.Request, collection
 	response.Header().Set("Location", "/v1/tenants/"+url.PathEscape(request.PathValue("tenant_id"))+"/"+collection+"/"+url.PathEscape(id))
 }
 
-func stackTemplateConfigJSON(response http.ResponseWriter, config map[string]any) (json.RawMessage, bool) {
-	if config == nil {
-		config = map[string]any{}
+// writeSyncStarted answers a request that queued a template sync: 202 with
+// the template, its Location the template the client follows the sync at.
+func (server *Server) writeSyncStarted(response http.ResponseWriter, request *http.Request, started app.StartedTemplateSync, err error) {
+	if err != nil {
+		writeAppError(response, err)
+		return
 	}
-	// config was decoded from JSON into a map, so encoding it again can't
-	// fail on anything the caller sent: a failure is the server's.
-	configJSON, err := json.Marshal(config)
+	setLocation(response, request, "templates", string(started.Template.ID))
+	writeJSON(response, http.StatusAccepted, newTemplateResponse(started.Template, server.service.Clock.Now()))
+}
+
+// writeRunQueued answers a request that queued a run's plan or apply: 202
+// with the run, which is queued, not done, so the client follows it at its
+// Location.
+func writeRunQueued(response http.ResponseWriter, request *http.Request, run domain.TemplateRun, err error) {
+	if err != nil {
+		writeAppError(response, err)
+		return
+	}
+	setLocation(response, request, "template-runs", string(run.ID))
+	writeJSON(response, http.StatusAccepted, newTemplateRunResponse(run))
+}
+
+// stackTemplateConfigJSON prepares a request's config for the app. It decodes
+// the config with UseNumber and encodes it again: decoding cleans what
+// Postgres would refuse (invalid UTF-8 and lone surrogates become U+FFFD; a
+// key written twice keeps its last value), and json.Number keeps each number
+// as written, where float64 rounded any past 2^53 before tofu saw it (#694).
+// A config the request left out, or sent as null, stays nil: an install reads
+// that as {}, while an edit or a revision change decides for itself what a
+// missing config means. One that isn't an object, or holds a number out of
+// bounds, is a body the schema refuses.
+func stackTemplateConfigJSON(response http.ResponseWriter, config json.RawMessage) (json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(config)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil || !configNumbersInBounds(object) {
+		writeMalformedBody(response, schemaMismatch)
+		return nil, false
+	}
+	// Encoding what was just decoded can't fail on anything the caller sent:
+	// a failure is the server's.
+	configJSON, err := json.Marshal(object)
 	if err != nil {
 		writeAppError(response, fmt.Errorf("encode stack template config: %w", err))
 		return nil, false
 	}
 	return configJSON, true
+}
+
+// maxConfigNumberLength bounds a config number's text. Checking a value
+// against its variable's type and comparing configs at the apply gate both
+// cost time that grows with a number's digits, and tofu keeps only about 154
+// of them; 1000 characters is far past any real value.
+const maxConfigNumberLength = 1000
+
+// configNumbersInBounds reports whether every number in a decoded config is
+// at most maxConfigNumberLength characters and within float64's range, too
+// large and too small alike. Past it the config was refused (too large) or
+// stored as 0 (too small) when it decoded to float64. A number kept exactly
+// past that range is a hazard: Postgres stores 1e-16383 compactly but writes
+// it out as 16,385 characters, so a list of them runs every read of the stack
+// out of memory, and its numeric overflows not far beyond.
+func configNumbersInBounds(value any) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		for _, item := range value {
+			if !configNumbersInBounds(item) {
+				return false
+			}
+		}
+	case []any:
+		for _, item := range value {
+			if !configNumbersInBounds(item) {
+				return false
+			}
+		}
+	case json.Number:
+		if len(value) > maxConfigNumberLength {
+			return false
+		}
+		// ParseFloat fails only past the largest float64; past the smallest
+		// it rounds to 0, which is only right for a zero.
+		number, err := strconv.ParseFloat(string(value), 64)
+		return err == nil && (number != 0 || isZeroLiteral(value))
+	}
+	return true
+}
+
+// isZeroLiteral reports whether a JSON number is written as zero: no digit of
+// its mantissa is anything but 0, whatever its sign and exponent.
+func isZeroLiteral(number json.Number) bool {
+	mantissa, _, _ := strings.Cut(strings.ToLower(string(number)), "e")
+	return strings.Trim(mantissa, "-0.") == ""
 }
 
 type registerTemplateRequest struct {
@@ -1076,25 +1116,24 @@ type registerTemplateRequest struct {
 }
 
 type createStackRequest struct {
-	Name                 string            `json:"name"`
-	Slug                 string            `json:"slug"`
-	Tags                 map[string]string `json:"tags"`
-	DefaultCredentialIDs []string          `json:"default_credential_ids"`
+	Name string            `json:"name"`
+	Slug string            `json:"slug"`
+	Tags map[string]string `json:"tags"`
 }
 
 type addTemplateToStackRequest struct {
-	TemplateRevisionID string         `json:"template_revision_id"`
-	Key                string         `json:"key"`
-	Config             map[string]any `json:"config"`
+	TemplateRevisionID string          `json:"template_revision_id"`
+	Key                string          `json:"key"`
+	Config             json.RawMessage `json:"config"`
 }
 
 type updateStackTemplateConfigRequest struct {
-	Config map[string]any `json:"config"`
+	Config json.RawMessage `json:"config"`
 }
 
 type changeStackTemplateRevisionRequest struct {
-	TargetTemplateRevisionID string         `json:"target_template_revision_id"`
-	Config                   map[string]any `json:"config"`
+	TargetTemplateRevisionID string          `json:"target_template_revision_id"`
+	Config                   json.RawMessage `json:"config"`
 }
 
 type startTemplateRunRequest struct {
@@ -1118,7 +1157,13 @@ type approveRunRequest struct{}
 
 type startTemplateSyncRequest struct{}
 
-type discardRunRequest struct {
+type updateTemplateRequest struct {
+	SourceRef string `json:"source_ref"`
+}
+
+// runReasonRequest is the optional body of a discard or an end: why, in the
+// caller's words, recorded with the run.
+type runReasonRequest struct {
 	Reason string `json:"reason"`
 }
 
@@ -1137,7 +1182,6 @@ type stackResponse struct {
 	SlugIsDerived         bool                      `json:"slug_is_derived"`
 	Status                string                    `json:"status"`
 	Tags                  map[string]string         `json:"tags"`
-	DefaultCredentialIDs  []string                  `json:"default_credential_ids"`
 	CreatedBy             string                    `json:"created_by"`
 	CreatedAt             string                    `json:"created_at"`
 	EffectiveCapabilities stackCapabilitiesResponse `json:"effective_capabilities"`
@@ -1218,14 +1262,14 @@ type stackTemplateResponse struct {
 	LastAppliedTemplateRevisionID string `json:"last_applied_template_revision_id"`
 	// SourceRef is the desired revision's ref, resolved per request. It is a
 	// label, not stack template state — an installed template does not own a ref.
-	SourceRef        string         `json:"source_ref"`
-	WorkspaceName    string         `json:"workspace_name"`
-	DisplayName      string         `json:"display_name"`
-	Config           map[string]any `json:"config"`
-	LastAppliedRunID string         `json:"last_applied_run_id"`
-	LastAppliedAt    string         `json:"last_applied_at,omitempty"`
-	PendingPlanRunID string         `json:"pending_plan_run_id"`
-	PendingPlanAt    string         `json:"pending_plan_at,omitempty"`
+	SourceRef        string          `json:"source_ref"`
+	WorkspaceName    string          `json:"workspace_name"`
+	DisplayName      string          `json:"display_name"`
+	Config           json.RawMessage `json:"config"`
+	LastAppliedRunID string          `json:"last_applied_run_id"`
+	LastAppliedAt    string          `json:"last_applied_at,omitempty"`
+	PendingPlanRunID string          `json:"pending_plan_run_id"`
+	PendingPlanAt    string          `json:"pending_plan_at,omitempty"`
 	// PlanState and LiveState are the two derived comparisons. The snapshot
 	// configs they are derived from are deliberately not returned: the client
 	// re-deriving the comparison is the mistake this replaced.
@@ -1247,11 +1291,6 @@ func newStackViewResponse(view app.StackView) stackViewResponse {
 }
 
 func newStackResponse(stack domain.Stack, capabilities app.StackCapabilities) stackResponse {
-	credentialIDs := make([]string, 0, len(stack.DefaultCredentialIDs))
-	for _, id := range stack.DefaultCredentialIDs {
-		credentialIDs = append(credentialIDs, string(id))
-	}
-
 	tags := stack.Tags
 	if tags == nil {
 		tags = map[string]string{}
@@ -1265,22 +1304,16 @@ func newStackResponse(stack domain.Stack, capabilities app.StackCapabilities) st
 	}
 
 	return stackResponse{
-		ID:                   string(stack.ID),
-		TenantID:             string(stack.TenantID),
-		Name:                 stack.Name,
-		Slug:                 stack.Slug,
-		SlugIsDerived:        app.SlugIsDerived(stack.Name, stack.Slug),
-		Status:               status,
-		Tags:                 tags,
-		DefaultCredentialIDs: credentialIDs,
-		CreatedBy:            string(stack.CreatedBy),
-		CreatedAt:            stack.CreatedAt.Format(time.RFC3339Nano),
-		EffectiveCapabilities: stackCapabilitiesResponse{
-			CanView:         capabilities.CanView,
-			CanOperate:      capabilities.CanOperate,
-			CanApprove:      capabilities.CanApprove,
-			CanManageAccess: capabilities.CanManageAccess,
-		},
+		ID:                    string(stack.ID),
+		TenantID:              string(stack.TenantID),
+		Name:                  stack.Name,
+		Slug:                  stack.Slug,
+		SlugIsDerived:         app.SlugIsDerived(stack.Name, stack.Slug),
+		Status:                status,
+		Tags:                  tags,
+		CreatedBy:             string(stack.CreatedBy),
+		CreatedAt:             stack.CreatedAt.Format(time.RFC3339Nano),
+		EffectiveCapabilities: stackCapabilitiesResponse(capabilities),
 	}
 }
 
@@ -1289,13 +1322,13 @@ func newStackResponse(stack domain.Stack, capabilities app.StackCapabilities) st
 // from the desired revision and are not stack template state.
 func newStackTemplateResponse(view app.StackTemplateView) stackTemplateResponse {
 	stackTemplate := view.StackTemplate
-	var config map[string]any
-	configJSON := stackTemplate.DesiredConfig()
-	if len(configJSON) > 0 {
-		_ = json.Unmarshal(configJSON, &config)
-	}
-	if config == nil {
-		config = map[string]any{}
+	// The stored config goes out as stored, so its numbers keep every digit
+	// (#694). A stored config is a validated object; anything else would be
+	// a corrupt row, answered as no config, as it was when config decoded
+	// into a map.
+	config := stackTemplate.DesiredConfig()
+	if trimmed := bytes.TrimSpace(config); len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		config = json.RawMessage(`{}`)
 	}
 
 	response := stackTemplateResponse{
@@ -1350,12 +1383,17 @@ func (server *Server) handleAssignStackRole(response http.ResponseWriter, reques
 		UserSub:  request.PathValue("user_sub"),
 		Role:     body.Role,
 	})
+	writeAssignedRole(response, result, err)
+}
+
+// writeAssignedRole answers an assign on a stack or the platform: 201 when
+// the person held no role there before, 200 when an existing grant changed.
+// No Location: the grant's URL is the one just requested.
+func writeAssignedRole(response http.ResponseWriter, result app.AssignRoleResult, err error) {
 	if err != nil {
 		writeAppError(response, err)
 		return
 	}
-
-	// No Location: the grant's URL is the one just requested.
 	status := http.StatusOK
 	if result.Created {
 		status = http.StatusCreated
@@ -1376,12 +1414,7 @@ func (server *Server) handleRevokeStackRole(response http.ResponseWriter, reques
 		StackID:  domain.StackID(request.PathValue("stack_id")),
 		UserSub:  request.PathValue("user_sub"),
 	})
-	if err != nil {
-		writeAppError(response, err)
-		return
-	}
-
-	response.WriteHeader(http.StatusNoContent)
+	writeNoContent(response, err)
 }
 
 func (server *Server) handleListPlatformGrants(response http.ResponseWriter, request *http.Request) {
@@ -1407,17 +1440,7 @@ func (server *Server) handleAssignPlatformRole(response http.ResponseWriter, req
 		UserSub:  request.PathValue("user_sub"),
 		Role:     body.Role,
 	})
-	if err != nil {
-		writeAppError(response, err)
-		return
-	}
-
-	// No Location: the grant's URL is the one just requested.
-	status := http.StatusOK
-	if result.Created {
-		status = http.StatusCreated
-	}
-	writeJSON(response, status, result.Grant)
+	writeAssignedRole(response, result, err)
 }
 
 func (server *Server) handleRevokePlatformRole(response http.ResponseWriter, request *http.Request) {
@@ -1425,11 +1448,16 @@ func (server *Server) handleRevokePlatformRole(response http.ResponseWriter, req
 		TenantID: domain.TenantID(request.PathValue("tenant_id")),
 		UserSub:  request.PathValue("user_sub"),
 	})
+	writeNoContent(response, err)
+}
+
+// writeNoContent ends a write that has nothing to return: 204, or err's
+// problem.
+func writeNoContent(response http.ResponseWriter, err error) {
 	if err != nil {
 		writeAppError(response, err)
 		return
 	}
-
 	response.WriteHeader(http.StatusNoContent)
 }
 
@@ -1455,7 +1483,7 @@ type queueItemResponse struct {
 // their own items.
 func (server *Server) handleListQueue(response http.ResponseWriter, request *http.Request) {
 	principal, ok := authentication.PrincipalFromContext(request.Context())
-	if !ok || principal.Subject == "" {
+	if !ok {
 		writeAppError(response, app.ErrUnauthenticated)
 		return
 	}
@@ -1481,36 +1509,26 @@ func (server *Server) handleListQueue(response http.ResponseWriter, request *htt
 		return
 	}
 
-	// One more than the page, which only proves a next page exists.
 	statuses, err := server.queue.ListByActor(request.Context(), request.PathValue("tenant_id"), principal.Subject, after, page.Limit+1)
 	if err != nil {
 		writeAppError(response, fmt.Errorf("list queue: %w", err))
 		return
 	}
-	nextCursor := ""
-	if len(statuses) > page.Limit {
-		statuses = statuses[:page.Limit]
-		last := statuses[len(statuses)-1]
-		nextCursor = app.EncodeCursor(queueList, queue.Cursor{CreatedAt: last.CreatedAt, ID: last.ID})
-	}
-
-	items := make([]queueItemResponse, 0, len(statuses))
-	for _, status := range statuses {
-		summary := status.Summary
-		if summary == "" {
-			summary = string(status.Kind)
-		}
-		items = append(items, queueItemResponse{
+	listed := app.PageFrom(statuses, page.Limit, queueList, func(status queue.Status) queue.Cursor {
+		return queue.Cursor{CreatedAt: status.CreatedAt, ID: status.ID}
+	})
+	items := mapItems(listed.Items, func(status queue.Status) queueItemResponse {
+		return queueItemResponse{
 			Kind:        string(status.Kind),
 			State:       string(status.State),
-			Summary:     summary,
+			Summary:     cmp.Or(status.Summary, string(status.Kind)),
 			Attempts:    status.Attempts,
 			LastError:   status.LastError,
 			CreatedAt:   status.CreatedAt,
 			DeliveredAt: status.DeliveredAt,
-		})
-	}
-	writeJSON(response, http.StatusOK, newListResponse(items, nextCursor))
+		}
+	})
+	writeJSON(response, http.StatusOK, newListResponse(items, listed.NextCursor))
 }
 
 // queueList names the queue list's cursors.

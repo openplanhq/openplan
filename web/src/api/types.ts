@@ -54,6 +54,8 @@ export const problemTypes = {
   malformedBody: `${problemBase}malformed-body`,
   invalidQuery: `${problemBase}invalid-query`,
   validationFailed: `${problemBase}validation-failed`,
+  // The run controls lock while a run is in flight, so a caller that gets
+  // this has stale run history (another tab or person started one): refetch.
   runInFlight: `${problemBase}run-in-flight`,
   planStale: `${problemBase}plan-stale`,
   runNotApprovable: `${problemBase}run-not-approvable`,
@@ -109,13 +111,16 @@ export interface ApiProblem {
 // A template's newest sync. completed_at is left out until it ends.
 export interface TemplateLatestSync {
   status: TemplateSyncStatus;
+  // The ref synced: the template's own, or another ref of its path a
+  // register named, whose commit never becomes latest.
+  source_ref: string;
   error_summary: string;
   resolved_commit_sha: string;
   requested_at: string;
   completed_at?: string;
 }
 
-// A registered source: one repository, ref and root path. Name, description
+// A registered source: one repository and root path, following one ref. Name, description
 // and tags are its latest revision's; before a sync records one, the name is
 // the server's fallback and latest_template_revision_id is "".
 export interface Template {
@@ -172,7 +177,6 @@ export interface Stack {
   // without one; screens show the slug only when someone chose it.
   slug_is_derived: boolean;
   tags: Record<string, string>;
-  default_credential_ids: string[];
   created_by: string;
   created_at: string;
   // Per-stack authorization booleans resolved by the backend for AUTH-017; see auth/types.ts.
@@ -197,6 +201,9 @@ export interface StackTemplate {
   source_ref: string;
   workspace_name: string;
   display_name: string;
+  // As getStack reads it, its numbers are ExactNumbers (api/exactJSON.ts).
+  // The config writes answer with a stack template too, but parsed plainly:
+  // read config from the stack, never from those answers.
   config: Record<string, unknown>;
   last_applied_run_id: string;
   last_applied_at?: string;
@@ -231,6 +238,12 @@ export interface CredentialMetadata {
   /** Present only when `sensitive` is false. */
   value?: string;
   created_at: string;
+}
+
+/** What a credential belongs to, named by its path segment: a stack, or one template on a stack. */
+export interface CredentialOwner {
+  scope: "stacks" | "stack-templates";
+  id: string;
 }
 
 /** One new credential. The server treats a missing `sensitive` as true. */

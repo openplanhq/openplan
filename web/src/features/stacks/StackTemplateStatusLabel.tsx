@@ -3,14 +3,14 @@ import type { AttentionItem, StackTemplate } from "../../api/types";
 import { formatDateTime, formatTimestamp } from "../../shared/formatTimestamp";
 import StatusLabel from "../../shared/StatusLabel";
 import type { StatusIndicator } from "../../shared/StatusLabel";
-import type { StatusTone } from "../../shared/statusTone";
 import { failedOperation } from "./attention";
 import { stackTemplateStatus } from "./stackWorkflow";
+import type { StatusTone } from "./stackWorkflow";
 
 const BY_TONE: Record<StatusTone, Omit<StatusIndicator, "label">> = {
   settled: { icon: Check, tone: "settled", strong: false },
   waiting: { icon: Diff, tone: "attention", strong: false },
-  canceled: { icon: Minus, tone: "idle", strong: false },
+  unapplied: { icon: Minus, tone: "idle", strong: false },
   failed: { icon: TriangleAlert, tone: "failed", strong: true },
   progress: { icon: LoaderCircle, tone: "settled", strong: false }
 };
@@ -29,7 +29,7 @@ function isWaiting(attention: AttentionItem | undefined): attention is Attention
  * approval outranks the live state: it is the one thing a person can act on.
  * Everything else is stackTemplateStatus, drawn with an icon instead of a dot.
  */
-export function stackTemplateIndicator(stackTemplate: StackTemplate, attention: AttentionItem | undefined): StatusIndicator {
+function stackTemplateIndicator(stackTemplate: StackTemplate, attention: AttentionItem | undefined): StatusIndicator {
   if (isWaiting(attention)) {
     return { label: "waiting for approval", icon: Hourglass, tone: "attention", strong: true };
   }
@@ -66,10 +66,5 @@ export default function StackTemplateStatusLabel({
   stackTemplate: StackTemplate;
   attention: AttentionItem | undefined;
 }) {
-  const indicator = stackTemplateIndicator(stackTemplate, attention);
-  return (
-    <StatusLabel icon={indicator.icon} tone={indicator.tone} strong={indicator.strong} data-testid={`stack-template-status-${stackTemplate.id}`}>
-      {indicator.label}
-    </StatusLabel>
-  );
+  return <StatusLabel indicator={stackTemplateIndicator(stackTemplate, attention)} />;
 }

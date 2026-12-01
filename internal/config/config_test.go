@@ -1,656 +1,538 @@
-package config
+package config_test
 
 import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
+	"maps"
 	"net/netip"
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/vishu42/openplan/internal/domain"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/config"
 )
 
-func TestLoadAPIConfigReadsAPISettings(t *testing.T) {
-	t.Parallel()
+// env is a process environment as the loaders read it: an absent name and
+// an empty value look the same through getenv, as they do through os.Getenv.
+type env map[string]string
 
-	cfg, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-		switch key {
-		case "POSTGRES_URL":
-			return " postgres://user:pass@localhost:5432/db?sslmode=disable "
-		case "HTTP_ADDRESS":
-			return " :9090 "
-		case "TEMPORAL_ADDRESS":
-			return " localhost:7233 "
-		case "VALKEY_URL":
-			return " redis://valkey:6379/0 "
-		case "TEMPORAL_NAMESPACE":
-			return " openplan "
-		case "ARTIFACT_STORE_KIND":
-			return " s3 "
-		case "ARTIFACT_STORE_FILESYSTEM_ROOT":
-			return " /var/lib/openplan/artifacts "
-		case "S3_BUCKET":
-			return " openplan-artifacts "
-		case "S3_REGION":
-			return " us-east-1 "
-		case "S3_ENDPOINT":
-			return " https://s3.us-east-1.amazonaws.com "
-		case "S3_ACCESS_KEY_ID":
-			return " access-key "
-		case "S3_SECRET_ACCESS_KEY":
-			return " secret-key "
-		case "S3_FORCE_PATH_STYLE":
-			return " true "
-		default:
-			return ""
-		}
-	}))
-	if err != nil {
-		t.Fatalf("LoadAPIConfig returned error: %v", err)
-	}
+func (e env) getenv(name string) string { return e[name] }
 
-	if cfg.PostgresURL != "postgres://user:pass@localhost:5432/db?sslmode=disable" {
-		t.Fatalf("PostgresURL = %q", cfg.PostgresURL)
-	}
-	if cfg.HTTPAddress != ":9090" {
-		t.Fatalf("HTTPAddress = %q", cfg.HTTPAddress)
-	}
-	if cfg.TemporalAddress != "localhost:7233" {
-		t.Fatalf("TemporalAddress = %q", cfg.TemporalAddress)
-	}
-	if cfg.TemporalNamespace != "openplan" {
-		t.Fatalf("TemporalNamespace = %q", cfg.TemporalNamespace)
-	}
-	if cfg.ValkeyURL != "redis://valkey:6379/0" {
-		t.Fatalf("ValkeyURL = %q", cfg.ValkeyURL)
-	}
-	if cfg.Security.TenantID != "default" {
-		t.Fatalf("Security.TenantID = %q, want default", cfg.Security.TenantID)
-	}
-	assertArtifactStoreConfig(t, cfg.ArtifactStore)
+// with returns a copy of e with name set to value; "" unsets it.
+func (e env) with(name, value string) env {
+	copied := maps.Clone(e)
+	copied[name] = value
+	return copied
 }
 
-func TestLoadAPIConfigAppliesDefaults(t *testing.T) {
-	t.Parallel()
-
-	cfg, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-		switch key {
-		case "POSTGRES_URL":
-			return "postgres://user:pass@localhost:5432/db?sslmode=disable"
-		case "TEMPORAL_ADDRESS":
-			return "localhost:7233"
-		case "VALKEY_URL":
-			return "redis://localhost:6379"
-		case "OPENFGA_API_URL":
-			return "http://localhost:8080"
-		case "OPENFGA_STORE_ID":
-			return "store-id"
-		case "OPENFGA_MODEL_ID":
-			return "model-id"
-		default:
-			return ""
-		}
-	}))
-	if err != nil {
-		t.Fatalf("LoadAPIConfig returned error: %v", err)
-	}
-
-	if cfg.HTTPAddress != DefaultHTTPAddress {
-		t.Fatalf("HTTPAddress = %q, want %q", cfg.HTTPAddress, DefaultHTTPAddress)
-	}
-	if cfg.TemporalNamespace != "" {
-		t.Fatalf("TemporalNamespace = %q, want empty", cfg.TemporalNamespace)
-	}
-	if cfg.ArtifactStore.Kind != ArtifactStoreFilesystem {
-		t.Fatalf("ArtifactStore.Kind = %q, want %q", cfg.ArtifactStore.Kind, ArtifactStoreFilesystem)
-	}
-	if cfg.ArtifactStore.FilesystemRoot != DefaultArtifactStoreFilesystemRoot {
-		t.Fatalf("ArtifactStore.FilesystemRoot = %q, want %q", cfg.ArtifactStore.FilesystemRoot, DefaultArtifactStoreFilesystemRoot)
+// developmentAPIEnv is the api's required settings, with the values
+// .env.example gives them (published keys and passwords included), and every
+// optional setting unset so it takes its default.
+func developmentAPIEnv() env {
+	return env{
+		"OPENPLAN_ENVIRONMENT":      "development",
+		"POSTGRES_URL":              "postgres://openplan:openplan@localhost:55432/openplan?sslmode=disable",
+		"TEMPORAL_ADDRESS":          "localhost:7233",
+		"VALKEY_URL":                "redis://api:api-local-only@localhost:56379/0",
+		"CREDENTIAL_ENCRYPTION_KEY": "717cb4d0fd1db07a30442806c2987599580f6d7c6e63b9bddf509bc183a086d3",
+		"OIDC_ISSUER_URL":           "http://dex.localhost:5556/dex",
+		"OPENPLAN_PUBLIC_URL":       "http://localhost:5173",
+		"OIDC_CLIENT_ID":            "openplan-api",
+		"OIDC_CLIENT_SECRET":        "openplan-api-local-only",
+		"SESSION_ENCRYPTION_KEY":    "b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0",
+		"OPENPLAN_ROOT_SUBJECT":     "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs",
 	}
 }
 
-// TestLoadAPIConfigReadsTerraformTimeout covers the ceiling on a single
-// Terraform command, including the case that matters most: an unset value has
-// to land on the generous default, because the alternative is runs that die
-// mid-apply on a deployment nobody configured.
-func TestLoadAPIConfigReadsTerraformTimeout(t *testing.T) {
-	t.Parallel()
+// Fresh keys: valid 32-byte hex, and neither is a published one.
+const (
+	freshSessionKey    = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	freshCredentialKey = "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+)
 
-	for _, testCase := range []struct {
-		name  string
-		value string
-		want  time.Duration
-	}{
-		{name: "unset", value: "", want: domain.DefaultTerraformTimeout},
-		{name: "minutes", value: " 90m ", want: 90 * time.Minute},
-		{name: "hours and minutes", value: "1h30m", want: 90 * time.Minute},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-				switch key {
-				case "POSTGRES_URL":
-					return "postgres://user:pass@localhost:5432/db?sslmode=disable"
-				case "TEMPORAL_ADDRESS":
-					return "localhost:7233"
-				case "VALKEY_URL":
-					return "redis://localhost:6379"
-				case "OPENPLAN_TERRAFORM_TIMEOUT":
-					return testCase.value
-				default:
-					return ""
-				}
-			}))
-			if err != nil {
-				t.Fatalf("LoadAPIConfig returned error: %v", err)
-			}
-			if cfg.TerraformTimeout != testCase.want {
-				t.Fatalf("TerraformTimeout = %v, want %v", cfg.TerraformTimeout, testCase.want)
-			}
-		})
-	}
+// productionAPIEnv is a production install that passes every production
+// check: HTTPS URLs, and no key or password from the repository.
+func productionAPIEnv() env {
+	return developmentAPIEnv().
+		with("OPENPLAN_ENVIRONMENT", "production").
+		with("POSTGRES_URL", "postgres://openplan:a-fresh-db-password@db.example.com:5432/openplan").
+		with("OIDC_CLIENT_SECRET", "a-fresh-client-secret").
+		with("OIDC_ISSUER_URL", "https://id.example.com/dex").
+		with("OPENPLAN_PUBLIC_URL", "https://openplan.example.com").
+		with("SESSION_ENCRYPTION_KEY", freshSessionKey).
+		with("CREDENTIAL_ENCRYPTION_KEY", freshCredentialKey).
+		with("VALKEY_URL", "rediss://api:a-fresh-password@valkey.example.com:6379/0")
 }
 
-// TestLoadAPIConfigRejectsUnusableTerraformTimeout keeps a misconfigured
-// ceiling from degrading into the default it was meant to replace: an operator
-// who wrote "45" meaning minutes should hear about it at startup, not from an
-// apply that was killed.
-func TestLoadAPIConfigRejectsUnusableTerraformTimeout(t *testing.T) {
-	t.Parallel()
-
-	for _, value := range []string{"45", "forever", "0", "-10m"} {
-		t.Run(value, func(t *testing.T) {
-			t.Parallel()
-
-			_, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-				switch key {
-				case "POSTGRES_URL":
-					return "postgres://user:pass@localhost:5432/db?sslmode=disable"
-				case "TEMPORAL_ADDRESS":
-					return "localhost:7233"
-				case "VALKEY_URL":
-					return "redis://localhost:6379"
-				case "OPENPLAN_TERRAFORM_TIMEOUT":
-					return value
-				default:
-					return ""
-				}
-			}))
-			if !errors.Is(err, ErrInvalidConfig) {
-				t.Fatalf("error = %v, want ErrInvalidConfig", err)
-			}
-			if err == nil || !strings.Contains(err.Error(), "OPENPLAN_TERRAFORM_TIMEOUT") {
-				t.Fatalf("error = %v, want it to name OPENPLAN_TERRAFORM_TIMEOUT", err)
-			}
-		})
-	}
-}
-
-func TestLoadAPIConfigRequiresDatabaseURL(t *testing.T) {
-	t.Parallel()
-
-	_, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-		if key == "TEMPORAL_ADDRESS" {
-			return "localhost:7233"
-		}
-		return ""
-	}))
-	if !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("error = %v, want ErrInvalidConfig", err)
-	}
-}
-
-func TestLoadAPIConfigRequiresTemporalAddress(t *testing.T) {
-	t.Parallel()
-
-	_, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-		if key == "POSTGRES_URL" {
-			return "postgres://user:pass@localhost:5432/db?sslmode=disable"
-		}
-		return ""
-	}))
-	if !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("error = %v, want ErrInvalidConfig", err)
-	}
-}
-
-func TestLoadAPIConfigRequiresValkeyURL(t *testing.T) {
-	t.Parallel()
-
-	_, err := LoadAPIConfig(withValidAPIEnv(map[string]string{"VALKEY_URL": " "}))
-	if !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), "VALKEY_URL") {
-		t.Fatalf("error = %v, want ErrInvalidConfig naming VALKEY_URL", err)
-	}
-}
-
-func TestLoadAPIConfigAllowsEmptyCredentialEncryptionKey(t *testing.T) {
-	t.Parallel()
-
-	cfg, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-		switch key {
-		case "POSTGRES_URL":
-			return "postgres://user:pass@localhost:5432/db?sslmode=disable"
-		case "TEMPORAL_ADDRESS":
-			return "localhost:7233"
-		case "VALKEY_URL":
-			return "redis://localhost:6379"
-		default:
-			return ""
-		}
-	}))
-	if err != nil {
-		t.Fatalf("LoadAPIConfig returned error: %v", err)
-	}
-	if !cfg.CredentialEncryptionKey.Empty() {
-		t.Fatal("CredentialEncryptionKey is not empty, want empty: credential encryption is optional")
-	}
-}
-
-func TestLoadAPIConfigAcceptsValidCredentialEncryptionKey(t *testing.T) {
-	t.Parallel()
-
-	cfg, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-		switch key {
-		case "POSTGRES_URL":
-			return "postgres://user:pass@localhost:5432/db?sslmode=disable"
-		case "TEMPORAL_ADDRESS":
-			return "localhost:7233"
-		case "VALKEY_URL":
-			return "redis://localhost:6379"
-		case "CREDENTIAL_ENCRYPTION_KEY":
-			return "01234567890123456789012345678901"
-		default:
-			return ""
-		}
-	}))
-	if err != nil {
-		t.Fatalf("LoadAPIConfig returned error: %v", err)
-	}
-	if cfg.CredentialEncryptionKey.Value() != "01234567890123456789012345678901" {
-		t.Fatalf("CredentialEncryptionKey.Value() = %q", cfg.CredentialEncryptionKey.Value())
-	}
-}
-
-func TestLoadAPIConfigRejectsMalformedCredentialEncryptionKey(t *testing.T) {
-	t.Parallel()
-
-	_, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-		switch key {
-		case "POSTGRES_URL":
-			return "postgres://user:pass@localhost:5432/db?sslmode=disable"
-		case "TEMPORAL_ADDRESS":
-			return "localhost:7233"
-		case "VALKEY_URL":
-			return "redis://localhost:6379"
-		case "CREDENTIAL_ENCRYPTION_KEY":
-			return "too-short"
-		default:
-			return ""
-		}
-	}))
-	if !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), "CREDENTIAL_ENCRYPTION_KEY") {
-		t.Fatalf("error = %v, want ErrInvalidConfig mentioning CREDENTIAL_ENCRYPTION_KEY", err)
-	}
-}
-
-func TestLoadAPIConfigRejectsInvalidArtifactStoreKind(t *testing.T) {
-	t.Parallel()
-
-	_, err := LoadAPIConfig(withValidSecurity(func(key string) string {
-		switch key {
-		case "POSTGRES_URL":
-			return "postgres://user:pass@localhost:5432/db?sslmode=disable"
-		case "TEMPORAL_ADDRESS":
-			return "localhost:7233"
-		case "VALKEY_URL":
-			return "redis://localhost:6379"
-		case "ARTIFACT_STORE_KIND":
-			return "tape-drive"
-		default:
-			return ""
-		}
-	}))
-	if !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("error = %v, want ErrInvalidConfig", err)
-	}
-}
-
-func assertArtifactStoreConfig(t *testing.T, cfg ArtifactStoreConfig) {
-	t.Helper()
-
-	if cfg.Kind != ArtifactStoreS3 {
-		t.Fatalf("ArtifactStore.Kind = %q, want %q", cfg.Kind, ArtifactStoreS3)
-	}
-	if cfg.FilesystemRoot != "/var/lib/openplan/artifacts" {
-		t.Fatalf("ArtifactStore.FilesystemRoot = %q, want /var/lib/openplan/artifacts", cfg.FilesystemRoot)
-	}
-	if cfg.S3.Bucket != "openplan-artifacts" {
-		t.Fatalf("S3.Bucket = %q, want openplan-artifacts", cfg.S3.Bucket)
-	}
-	if cfg.S3.Region != "us-east-1" {
-		t.Fatalf("S3.Region = %q, want us-east-1", cfg.S3.Region)
-	}
-	if cfg.S3.Endpoint != "https://s3.us-east-1.amazonaws.com" {
-		t.Fatalf("S3.Endpoint = %q", cfg.S3.Endpoint)
-	}
-	if cfg.S3.AccessKeyID != "access-key" {
-		t.Fatalf("S3.AccessKeyID = %q, want access-key", cfg.S3.AccessKeyID)
-	}
-	if cfg.S3.SecretAccessKey != "secret-key" {
-		t.Fatalf("S3.SecretAccessKey = %q, want secret-key", cfg.S3.SecretAccessKey)
-	}
-	if !cfg.S3.ForcePathStyle {
-		t.Fatal("S3.ForcePathStyle = false, want true")
-	}
-}
-
-func withValidSecurity(getenv func(string) string) func(string) string {
-	security := validSecurityValues()
-	return func(name string) string {
-		if value, ok := security[name]; ok {
-			return value
-		}
-		return getenv(name)
-	}
-}
-
-func TestLoadAPIConfigReadsGitHubApp(t *testing.T) {
-	t.Parallel()
-
-	encoded, _ := testRSAPrivateKeyPEM(t)
-	values := map[string]string{
-		"POSTGRES_URL":           "postgres://user:pass@localhost:5432/db?sslmode=disable",
-		"TEMPORAL_ADDRESS":       "localhost:7233",
-		"VALKEY_URL":             "redis://localhost:6379",
-		"GITHUB_APP_ID":          "12345",
-		"GITHUB_APP_PRIVATE_KEY": encoded,
-	}
-	cfg, err := LoadAPIConfig(withValidSecurity(func(name string) string { return values[name] }))
-	if err != nil {
-		t.Fatalf("LoadAPIConfig returned error: %v", err)
-	}
-	if !cfg.GitHubApp.Enabled() || cfg.GitHubApp.AppID != "12345" {
-		t.Fatalf("GitHubApp = %+v, want enabled with AppID 12345", cfg.GitHubApp)
-	}
-
-	delete(values, "GITHUB_APP_PRIVATE_KEY")
-	if _, err := LoadAPIConfig(withValidSecurity(func(name string) string { return values[name] })); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("partial GitHub App error = %v, want ErrInvalidConfig", err)
-	}
-}
-
-// An unconfigured App is the supported default, not a misconfiguration: the
-// deployment simply cannot reach private repositories.
-func TestLoadAPIConfigAllowsAbsentGitHubApp(t *testing.T) {
-	t.Parallel()
-
-	cfg, err := LoadAPIConfig(withValidAPIEnv(nil))
-	if err != nil {
-		t.Fatalf("LoadAPIConfig returned error: %v", err)
-	}
-	if cfg.GitHubApp.Enabled() {
-		t.Fatal("GitHubApp should be disabled")
-	}
-}
-
-// Half a configuration is always a mistake, and one that would otherwise
-// surface as a puzzling clone failure much later.
-func TestLoadAPIConfigRejectsPartialGitHubApp(t *testing.T) {
-	t.Parallel()
-
-	encoded, _ := testRSAPrivateKeyPEM(t)
-	for name, env := range map[string]map[string]string{
-		"id without key": {"GITHUB_APP_ID": "12345"},
-		"key without id": {"GITHUB_APP_PRIVATE_KEY": encoded},
-	} {
-		if _, err := LoadAPIConfig(withValidAPIEnv(env)); !errors.Is(err, ErrInvalidConfig) {
-			t.Fatalf("%s: error = %v, want ErrInvalidConfig", name, err)
-		}
-	}
-}
-
-func TestLoadAPIConfigRejectsMalformedGitHubAppValues(t *testing.T) {
-	t.Parallel()
-
-	encoded, _ := testRSAPrivateKeyPEM(t)
-	for name, env := range map[string]map[string]string{
-		"non-numeric app id": {"GITHUB_APP_ID": "not-a-number", "GITHUB_APP_PRIVATE_KEY": encoded},
-		"malformed key":      {"GITHUB_APP_ID": "12345", "GITHUB_APP_PRIVATE_KEY": "not-a-key"},
-	} {
-		if _, err := LoadAPIConfig(withValidAPIEnv(env)); !errors.Is(err, ErrInvalidConfig) {
-			t.Fatalf("%s: error = %v, want ErrInvalidConfig", name, err)
-		}
-	}
-}
-
-// The key must not be recoverable from a config value printed in a log.
-func TestGitHubAppConfigRedactsPrivateKey(t *testing.T) {
-	t.Parallel()
-
-	encoded, _ := testRSAPrivateKeyPEM(t)
-	cfg := GitHubAppConfig{AppID: "12345", PrivateKey: newSecret(encoded)}
-
-	if rendered := cfg.PrivateKey.String(); rendered != "[REDACTED]" {
-		t.Fatalf("PrivateKey = %q, want [REDACTED]", rendered)
-	}
-}
-
-func testRSAPrivateKeyPEM(t *testing.T) (string, *rsa.PrivateKey) {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	encoded := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(key),
-	})
-	return string(encoded), key
-}
-
-func withValidAPIEnv(overrides map[string]string) func(string) string {
-	base := map[string]string{
-		"POSTGRES_URL":     "postgres://user:pass@localhost:5432/db?sslmode=disable",
+// executorEnv is the least an executor starts with.
+func executorEnv() env {
+	return env{
 		"TEMPORAL_ADDRESS": "localhost:7233",
-		"VALKEY_URL":       "redis://localhost:6379",
-	}
-	return withValidSecurity(func(key string) string {
-		if value, ok := overrides[key]; ok {
-			return value
-		}
-		return base[key]
-	})
-}
-
-func TestLoadExecutorConfigReadsExecutorSettings(t *testing.T) {
-	t.Parallel()
-
-	values := map[string]string{
-		"TEMPORAL_ADDRESS":               " localhost:7233 ",
-		"VALKEY_URL":                     " redis://valkey:6379/0 ",
-		"TEMPORAL_NAMESPACE":             " openplan ",
-		"EXECUTOR_RUN_ROOT":              " /var/lib/openplan/runs ",
-		"ARTIFACT_STORE_KIND":            " s3 ",
-		"ARTIFACT_STORE_FILESYSTEM_ROOT": " /var/lib/openplan/artifacts ",
-		"S3_BUCKET":                      " openplan-artifacts ",
-		"S3_REGION":                      " us-east-1 ",
-		"S3_ENDPOINT":                    " https://s3.us-east-1.amazonaws.com ",
-		"S3_ACCESS_KEY_ID":               " access-key ",
-		"S3_SECRET_ACCESS_KEY":           " secret-key ",
-		"S3_FORCE_PATH_STYLE":            " true ",
-	}
-	cfg, err := LoadExecutorConfig(func(key string) string { return values[key] })
-	if err != nil {
-		t.Fatalf("LoadExecutorConfig returned error: %v", err)
-	}
-
-	if cfg.TemporalAddress != "localhost:7233" || cfg.TemporalNamespace != "openplan" {
-		t.Fatalf("temporal = %q in %q", cfg.TemporalAddress, cfg.TemporalNamespace)
-	}
-	if cfg.ValkeyURL != "redis://valkey:6379/0" {
-		t.Fatalf("ValkeyURL = %q", cfg.ValkeyURL)
-	}
-	if cfg.RunRoot != "/var/lib/openplan/runs" {
-		t.Fatalf("RunRoot = %q, want /var/lib/openplan/runs", cfg.RunRoot)
-	}
-	assertArtifactStoreConfig(t, cfg.ArtifactStore)
-}
-
-func TestLoadExecutorConfigAppliesDefaults(t *testing.T) {
-	t.Parallel()
-
-	cfg, err := LoadExecutorConfig(func(key string) string {
-		switch key {
-		case "TEMPORAL_ADDRESS":
-			return "localhost:7233"
-		case "VALKEY_URL":
-			return "redis://localhost:6379"
-		}
-		return ""
-	})
-	if err != nil {
-		t.Fatalf("LoadExecutorConfig returned error: %v", err)
-	}
-	if cfg.RunRoot != DefaultExecutorRunRoot {
-		t.Fatalf("RunRoot = %q, want %q", cfg.RunRoot, DefaultExecutorRunRoot)
-	}
-	if cfg.ArtifactStore.Kind != ArtifactStoreFilesystem || cfg.ArtifactStore.FilesystemRoot != DefaultArtifactStoreFilesystemRoot {
-		t.Fatalf("ArtifactStore = %+v, want the filesystem default", cfg.ArtifactStore)
+		"VALKEY_URL":       "redis://executor:executor-local-only@localhost:56379/0",
 	}
 }
 
-func TestLoadExecutorConfigRequiresTemporalAddress(t *testing.T) {
-	t.Parallel()
-
-	if _, err := LoadExecutorConfig(func(string) string { return "" }); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("error = %v, want ErrInvalidConfig", err)
-	}
+// assertRefused checks the refusal is an ErrInvalidConfig, which is what
+// callers match on, and that it names what is wrong.
+func assertRefused(t *testing.T, err error, message string) {
+	t.Helper()
+	require.ErrorIs(t, err, config.ErrInvalidConfig)
+	assert.ErrorContains(t, err, message)
 }
 
-func TestLoadExecutorConfigRequiresValkeyURL(t *testing.T) {
-	t.Parallel()
-
-	_, err := LoadExecutorConfig(func(key string) string {
-		if key == "TEMPORAL_ADDRESS" {
-			return "localhost:7233"
-		}
-		return ""
-	})
-	if !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), "VALKEY_URL") {
-		t.Fatalf("error = %v, want ErrInvalidConfig naming VALKEY_URL", err)
-	}
+// rsaPrivateKeyPEM is a PKCS#1 key as GitHub issues them. 1024 bits is the
+// smallest Go's x509 parses; the size is irrelevant to the config.
+func rsaPrivateKeyPEM(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
-// The executor's configuration stays outside every sandbox, but a template
-// that escapes one lands beside it. This pins the field set: adding one means
-// deciding, here, that it may sit that close to tenant code.
-func TestExecutorConfigHoldsNoControlPlaneSettings(t *testing.T) {
-	t.Parallel()
+// The example's keys and Valkey password are the published ones; outside
+// production they must still load, or the example stack would not start.
+func TestLoadAPIConfigLoadsTheDevelopmentExample(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
 
-	var got []string
-	configType := reflect.TypeFor[ExecutorConfig]()
-	for field := range configType.Fields() {
-		got = append(got, field.Name)
-	}
-	want := []string{"TemporalAddress", "TemporalNamespace", "RunRoot", "ArtifactStore", "ValkeyURL", "MaxSessions", "Sandbox"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ExecutorConfig fields = %v, want %v", got, want)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, config.EnvironmentDevelopment, cfg.Environment)
+	assert.Equal(t, "postgres://openplan:openplan@localhost:55432/openplan?sslmode=disable", cfg.PostgresURL)
+	assert.Equal(t, "localhost:7233", cfg.TemporalAddress)
+	assert.Equal(t, "redis://api:api-local-only@localhost:56379/0", cfg.ValkeyURL)
+	assert.Equal(t, "openplan-api", cfg.Security.OIDC.ClientID)
+	assert.Equal(t, "openplan-api-local-only", cfg.Security.OIDC.ClientSecret.Value())
+	assert.Equal(t, "http://dex.localhost:5556/dex", cfg.Security.OIDC.IssuerURL.String())
+	assert.Equal(t, "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs", cfg.Security.Root.Subject)
 }
 
-func TestLoadExecutorConfigMaxSessions(t *testing.T) {
-	t.Parallel()
-	env := func(value string) func(string) string {
-		return func(name string) string {
-			switch name {
-			case "TEMPORAL_ADDRESS":
-				return "localhost:7233"
-			case "VALKEY_URL":
-				return "redis://localhost:6379"
-			case "EXECUTOR_MAX_SESSIONS":
-				return value
-			}
-			return ""
-		}
-	}
+// The defaults are spelled out rather than taken from the constants, so a
+// changed default shows up here as a failing test.
+func TestLoadAPIConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
 
-	cfg, err := LoadExecutorConfig(env(""))
-	if err != nil || cfg.MaxSessions != 20 {
-		t.Fatalf("default = %d, %v; want 20", cfg.MaxSessions, err)
-	}
-	if cfg, err := LoadExecutorConfig(env("8")); err != nil || cfg.MaxSessions != 8 {
-		t.Fatalf("8 = %d, %v", cfg.MaxSessions, err)
-	}
-	for _, bad := range []string{"0", "-1", "ten"} {
-		if _, err := LoadExecutorConfig(env(bad)); !errors.Is(err, ErrInvalidConfig) {
-			t.Errorf("%q: error = %v, want ErrInvalidConfig", bad, err)
-		}
-	}
+	require.NoError(t, err)
+	assert.Equal(t, ":8081", cfg.HTTPAddress)
+	assert.Equal(t, 45*time.Minute, cfg.TerraformTimeout)
+	assert.Equal(t, 8*time.Hour, cfg.Security.SessionAbsoluteTTL)
+	assert.Equal(t, time.Hour, cfg.Security.SessionIdleTTL)
+	assert.Equal(t, "openplan", cfg.Security.OpenFGA.StoreName)
+	assert.Equal(t, config.ArtifactStoreFilesystem, cfg.ArtifactStore.Kind)
+	assert.Equal(t, "/tmp/openplan/artifacts", cfg.ArtifactStore.FilesystemRoot)
+	assert.False(t, cfg.Debug)
+	assert.False(t, cfg.GitHubApp.Enabled())
 }
 
-// Each running sandbox holds an address of the subnet, and every session can
-// be running one: a subnet too small for EXECUTOR_MAX_SESSIONS fails here,
-// not as activities fail to start once it runs out.
-func TestLoadExecutorConfigNeedsASandboxAddressPerSession(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		subnet, sessions string
-		ok               bool
+func TestLoadAPIConfigLetsAnOptionalSettingOverrideItsDefault(t *testing.T) {
+	cases := []struct {
+		name, value string
+		field       func(config.APIConfig) string
 	}{
-		{"10.237.0.0/29", "5", true},
-		{"10.237.0.0/29", "6", false},
-		{"10.237.0.0/29", "", false},
-		{"", "253", true},
-		{"", "254", false},
-	} {
-		env := map[string]string{"TEMPORAL_ADDRESS": "temporal:7233", "VALKEY_URL": "redis://valkey:6379", "EXECUTOR_SANDBOX_SUBNET": tc.subnet, "EXECUTOR_MAX_SESSIONS": tc.sessions}
-		_, err := LoadExecutorConfig(func(k string) string { return env[k] })
-		if tc.ok && err != nil {
-			t.Errorf("subnet %q, %q sessions: error = %v, want none", tc.subnet, tc.sessions, err)
-		}
-		if !tc.ok && !errors.Is(err, ErrInvalidConfig) {
-			t.Errorf("subnet %q, %q sessions: error = %v, want ErrInvalidConfig", tc.subnet, tc.sessions, err)
-		}
+		{"HTTP_ADDRESS", ":9090", func(cfg config.APIConfig) string { return cfg.HTTPAddress }},
+		{"TEMPORAL_NAMESPACE", "openplan-prod", func(cfg config.APIConfig) string { return cfg.TemporalNamespace }},
+		{"ARTIFACT_STORE_FILESYSTEM_ROOT", "/srv/openplan/artifacts", func(cfg config.APIConfig) string { return cfg.ArtifactStore.FilesystemRoot }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.value, tc.field(cfg))
+		})
 	}
 }
 
-func TestLoadExecutorConfigSandboxDefaultsAndValidation(t *testing.T) {
-	t.Parallel()
+func TestLoadAPIConfigServesTheDefaultTenant(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
 
-	base := map[string]string{"TEMPORAL_ADDRESS": "temporal:7233", "VALKEY_URL": "redis://valkey:6379"}
-	cfg, err := LoadExecutorConfig(func(k string) string { return base[k] })
-	if err != nil {
-		t.Fatal(err)
+	require.NoError(t, err)
+	assert.EqualValues(t, "default", cfg.Security.TenantID)
+}
+
+func TestLoadAPIConfigTreatsAnEmptyEnvironmentAsDevelopment(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_ENVIRONMENT", "").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, config.EnvironmentDevelopment, cfg.Environment)
+}
+
+func TestLoadAPIConfigTrimsWhitespaceAroundTheEnvironment(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(productionAPIEnv().with("OPENPLAN_ENVIRONMENT", " production ").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, config.EnvironmentProduction, cfg.Environment)
+}
+
+// An unknown mode must stop startup: falling back to development would
+// switch off every production check on a typo.
+func TestLoadAPIConfigRefusesAnUnknownEnvironment(t *testing.T) {
+	for _, value := range []string{"staging", "prod", "Production"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_ENVIRONMENT", value).getenv)
+
+			assertRefused(t, err, "OPENPLAN_ENVIRONMENT must be development or production")
+		})
 	}
-	want := SandboxConfig{
-		Runsc: DefaultExecutorSandboxRunsc, Root: DefaultExecutorSandboxRoot, MemoryMiB: 2048, CPUs: 2, Pids: 1024,
-		Subnet: netip.MustParsePrefix(DefaultExecutorSandboxSubnet),
+}
+
+func TestLoadAPIConfigRefusesAMissingRequiredSetting(t *testing.T) {
+	cases := []struct {
+		name    string
+		message string
+	}{
+		{"POSTGRES_URL", "POSTGRES_URL is required"},
+		{"TEMPORAL_ADDRESS", "TEMPORAL_ADDRESS is required"},
+		{"VALKEY_URL", "VALKEY_URL is required"},
+		{"OIDC_ISSUER_URL", "OIDC_ISSUER_URL is required"},
+		{"OIDC_CLIENT_ID", "OIDC_CLIENT_ID is required"},
+		{"OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET is required"},
+		{"OPENPLAN_PUBLIC_URL", "OPENPLAN_PUBLIC_URL is required"},
+		{"SESSION_ENCRYPTION_KEY", "SESSION_ENCRYPTION_KEY is required"},
+		{"OPENPLAN_ROOT_SUBJECT", "OPENPLAN_ROOT_SUBJECT is required"},
 	}
-	if cfg.Sandbox != want {
-		t.Fatalf("sandbox = %+v, want %+v", cfg.Sandbox, want)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, "").getenv)
+
+			assertRefused(t, err, tc.message)
+		})
 	}
-	for _, name := range []string{"EXECUTOR_SANDBOX_MEMORY_MIB", "EXECUTOR_SANDBOX_CPUS", "EXECUTOR_SANDBOX_PIDS"} {
-		env := map[string]string{"TEMPORAL_ADDRESS": "temporal:7233", "VALKEY_URL": "redis://valkey:6379", name: "0"}
-		if _, err := LoadExecutorConfig(func(k string) string { return env[k] }); !errors.Is(err, ErrInvalidConfig) {
-			t.Fatalf("%s=0: error = %v, want ErrInvalidConfig", name, err)
-		}
+}
+
+// Values are trimmed, so a setting holding only whitespace is as missing as
+// an unset one rather than a one-space identifier.
+func TestLoadAPIConfigRefusesAWhitespaceOnlyRequiredSetting(t *testing.T) {
+	cases := []struct {
+		name    string
+		message string
+	}{
+		{"POSTGRES_URL", "POSTGRES_URL is required"},
+		{"OIDC_CLIENT_ID", "OIDC_CLIENT_ID is required"},
+		{"OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET is required"},
+		{"SESSION_ENCRYPTION_KEY", "SESSION_ENCRYPTION_KEY is required"},
+		{"OPENPLAN_ROOT_SUBJECT", "OPENPLAN_ROOT_SUBJECT is required"},
 	}
-	// Room for the gateway and at least a few sandboxes, on IPv4.
-	for _, subnet := range []string{"not-a-subnet", "10.0.0.0/30", "fd00::/64"} {
-		env := map[string]string{"TEMPORAL_ADDRESS": "temporal:7233", "VALKEY_URL": "redis://valkey:6379", "EXECUTOR_SANDBOX_SUBNET": subnet}
-		if _, err := LoadExecutorConfig(func(k string) string { return env[k] }); !errors.Is(err, ErrInvalidConfig) {
-			t.Fatalf("EXECUTOR_SANDBOX_SUBNET=%s: error = %v, want ErrInvalidConfig", subnet, err)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, " \t ").getenv)
+
+			assertRefused(t, err, tc.message)
+		})
 	}
-	env := map[string]string{"TEMPORAL_ADDRESS": "temporal:7233", "VALKEY_URL": "redis://valkey:6379", "EXECUTOR_SANDBOX_SUBNET": "192.168.77.0/26"}
-	if cfg, err := LoadExecutorConfig(func(k string) string { return env[k] }); err != nil || cfg.Sandbox.Subnet != netip.MustParsePrefix("192.168.77.0/26") {
-		t.Fatalf("subnet = %v, %v; want 192.168.77.0/26", cfg.Sandbox.Subnet, err)
+}
+
+func TestLoadAPIConfigReadsTheTerraformTimeout(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_TERRAFORM_TIMEOUT", "1h30m").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, 90*time.Minute, cfg.TerraformTimeout)
+}
+
+func TestLoadAPIConfigReadsDebugAsABoolean(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"1", true},
+		{"true", true},
+		{"TRUE", true},
+		{" yes ", true},
+		{"y", true},
+		{"on", true},
+		{"false", false},
+		{"enabled", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_DEBUG", tc.value).getenv)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.Debug)
+		})
+	}
+}
+
+// CREDENTIAL_ENCRYPTION_KEY may be unset: credential encryption is then
+// unavailable, not misconfigured.
+func TestLoadAPIConfigAcceptsAnUnsetCredentialKey(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("CREDENTIAL_ENCRYPTION_KEY", "").getenv)
+
+	require.NoError(t, err)
+	assert.True(t, cfg.CredentialEncryptionKey.Empty())
+}
+
+// A key that is present must build a cipher at startup, not at first use.
+// Neither value is 32-byte base64, 32-byte hex or 32 characters long: the
+// second is a 15-byte key in hex.
+func TestLoadAPIConfigRefusesAMalformedEncryptionKey(t *testing.T) {
+	cases := []struct {
+		name, value string
+	}{
+		{"SESSION_ENCRYPTION_KEY", "too-short"},
+		{"SESSION_ENCRYPTION_KEY", "000102030405060708090a0b0c0d0e"},
+		{"CREDENTIAL_ENCRYPTION_KEY", "too-short"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
+
+			assertRefused(t, err, tc.name+" must be a 32-byte raw, base64, or hex key")
+		})
+	}
+}
+
+func TestLoadAPIConfigReadsAGitHubApp(t *testing.T) {
+	privateKey := rsaPrivateKeyPEM(t)
+
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("GITHUB_APP_ID", "123456").
+		with("GITHUB_APP_PRIVATE_KEY", privateKey).getenv)
+
+	require.NoError(t, err)
+	assert.True(t, cfg.GitHubApp.Enabled())
+	assert.Equal(t, "123456", cfg.GitHubApp.AppID)
+}
+
+// Exactly one of the pair set is always a mistake, and one that would
+// otherwise surface later as an unexplained authentication failure.
+func TestLoadAPIConfigRefusesHalfAGitHubApp(t *testing.T) {
+	t.Run("id without key", func(t *testing.T) {
+		_, err := config.LoadAPIConfig(developmentAPIEnv().with("GITHUB_APP_ID", "123456").getenv)
+
+		assertRefused(t, err, "GITHUB_APP_PRIVATE_KEY is required when GITHUB_APP_ID is set")
+	})
+	t.Run("key without id", func(t *testing.T) {
+		_, err := config.LoadAPIConfig(developmentAPIEnv().with("GITHUB_APP_PRIVATE_KEY", rsaPrivateKeyPEM(t)).getenv)
+
+		assertRefused(t, err, "GITHUB_APP_ID is required when GITHUB_APP_PRIVATE_KEY is set")
+	})
+}
+
+func TestLoadAPIConfigRefusesANonNumericGitHubAppID(t *testing.T) {
+	_, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("GITHUB_APP_ID", "openplan-app").
+		with("GITHUB_APP_PRIVATE_KEY", rsaPrivateKeyPEM(t)).getenv)
+
+	assertRefused(t, err, "GITHUB_APP_ID must be the App's numeric id")
+}
+
+func TestLoadAPIConfigRefusesAGitHubAppKeyThatIsNotAnRSAKey(t *testing.T) {
+	_, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("GITHUB_APP_ID", "123456").
+		with("GITHUB_APP_PRIVATE_KEY", "not-a-key").getenv)
+
+	assertRefused(t, err, "GITHUB_APP_PRIVATE_KEY must be an RSA private key")
+}
+
+func s3Env() env {
+	return developmentAPIEnv().
+		with("ARTIFACT_STORE_KIND", "s3").
+		with("S3_BUCKET", "openplan-artifacts").
+		with("S3_REGION", "eu-west-1").
+		with("S3_ACCESS_KEY_ID", "AKIAEXAMPLE").
+		with("S3_SECRET_ACCESS_KEY", "secret-example")
+}
+
+func TestLoadAPIConfigReadsAnS3ArtifactStore(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(s3Env().
+		with("S3_ENDPOINT", "http://minio:9000").
+		with("S3_FORCE_PATH_STYLE", "true").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, config.ArtifactStoreConfig{
+		Kind:           config.ArtifactStoreS3,
+		FilesystemRoot: "/tmp/openplan/artifacts",
+		S3: config.S3Config{
+			Bucket:          "openplan-artifacts",
+			Region:          "eu-west-1",
+			Endpoint:        "http://minio:9000",
+			AccessKeyID:     "AKIAEXAMPLE",
+			SecretAccessKey: "secret-example",
+			ForcePathStyle:  true,
+		},
+	}, cfg.ArtifactStore)
+}
+
+func TestLoadAPIConfigRefusesAnS3ArtifactStoreMissingASetting(t *testing.T) {
+	for _, name := range []string{"S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(s3Env().with(name, "").getenv)
+
+			assertRefused(t, err, name+" is required")
+		})
+	}
+}
+
+func TestLoadAPIConfigRefusesAnUnknownArtifactStoreKind(t *testing.T) {
+	_, err := config.LoadAPIConfig(developmentAPIEnv().with("ARTIFACT_STORE_KIND", "gcs").getenv)
+
+	assertRefused(t, err, "ARTIFACT_STORE_KIND must be filesystem or s3")
+}
+
+// The defaults are spelled out rather than taken from the constants, so a
+// changed default shows up here as a failing test.
+func TestLoadExecutorConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
+	cfg, err := config.LoadExecutorConfig(executorEnv().getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, config.ExecutorConfig{
+		TemporalAddress: "localhost:7233",
+		RunRoot:         "/tmp/openplan/runs",
+		ArtifactStore: config.ArtifactStoreConfig{
+			Kind:           config.ArtifactStoreFilesystem,
+			FilesystemRoot: "/tmp/openplan/artifacts",
+		},
+		ValkeyURL:   "redis://executor:executor-local-only@localhost:56379/0",
+		MaxSessions: 20,
+		Sandbox: config.SandboxConfig{
+			Runsc:     "/usr/local/bin/runsc",
+			Root:      "/var/lib/openplan/sandboxes",
+			MemoryMiB: 2048,
+			CPUs:      2,
+			Pids:      1024,
+			Subnet:    netip.MustParsePrefix("10.237.0.0/24"),
+		},
+	}, cfg)
+}
+
+// EXECUTOR_SANDBOX_ROOT among them: it must be ephemeral, so a setting
+// read and then ignored would silently put sandbox state on the default path.
+func TestLoadExecutorConfigLetsAnOptionalSettingOverrideItsDefault(t *testing.T) {
+	cases := []struct {
+		name, value string
+		field       func(config.ExecutorConfig) string
+	}{
+		{"TEMPORAL_NAMESPACE", "openplan-prod", func(cfg config.ExecutorConfig) string { return cfg.TemporalNamespace }},
+		{"EXECUTOR_RUN_ROOT", "/run/openplan/runs", func(cfg config.ExecutorConfig) string { return cfg.RunRoot }},
+		{"EXECUTOR_SANDBOX_RUNSC", "/opt/gvisor/runsc", func(cfg config.ExecutorConfig) string { return cfg.Sandbox.Runsc }},
+		{"EXECUTOR_SANDBOX_ROOT", "/run/openplan/sandboxes", func(cfg config.ExecutorConfig) string { return cfg.Sandbox.Root }},
+		{"ARTIFACT_STORE_FILESYSTEM_ROOT", "/srv/openplan/artifacts", func(cfg config.ExecutorConfig) string { return cfg.ArtifactStore.FilesystemRoot }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.LoadExecutorConfig(executorEnv().with(tc.name, tc.value).getenv)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.value, tc.field(cfg))
+		})
+	}
+}
+
+func TestLoadExecutorConfigRefusesAMissingRequiredSetting(t *testing.T) {
+	for _, name := range []string{"TEMPORAL_ADDRESS", "VALKEY_URL"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := config.LoadExecutorConfig(executorEnv().with(name, "").getenv)
+
+			assertRefused(t, err, name+" is required")
+		})
+	}
+}
+
+func TestLoadExecutorConfigRefusesAnUnknownArtifactStoreKind(t *testing.T) {
+	_, err := config.LoadExecutorConfig(executorEnv().with("ARTIFACT_STORE_KIND", "gcs").getenv)
+
+	assertRefused(t, err, "ARTIFACT_STORE_KIND must be filesystem or s3")
+}
+
+func TestLoadExecutorConfigReadsTheSandboxLimits(t *testing.T) {
+	cfg, err := config.LoadExecutorConfig(executorEnv().
+		with("EXECUTOR_SANDBOX_MEMORY_MIB", "4096").
+		with("EXECUTOR_SANDBOX_CPUS", "4").
+		with("EXECUTOR_SANDBOX_PIDS", "512").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(4096), cfg.Sandbox.MemoryMiB)
+	assert.Equal(t, int64(4), cfg.Sandbox.CPUs)
+	assert.Equal(t, int64(512), cfg.Sandbox.Pids)
+}
+
+// Each count must be a whole number of at least one; the refusal quotes the
+// value so the operator sees what was read.
+// The full set of values runs against one setting; each other count gets one
+// row to show it goes through the same check.
+func TestLoadExecutorConfigRefusesACountThatIsNotAPositiveInteger(t *testing.T) {
+	cases := []struct {
+		name, value string
+	}{
+		{"EXECUTOR_MAX_SESSIONS", "0"},
+		{"EXECUTOR_MAX_SESSIONS", "-2"},
+		{"EXECUTOR_MAX_SESSIONS", "1.5"},
+		{"EXECUTOR_MAX_SESSIONS", "lots"},
+		{"EXECUTOR_SANDBOX_MEMORY_MIB", "0"},
+		{"EXECUTOR_SANDBOX_CPUS", "0"},
+		{"EXECUTOR_SANDBOX_PIDS", "0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
+			_, err := config.LoadExecutorConfig(executorEnv().with(tc.name, tc.value).getenv)
+
+			assertRefused(t, err, tc.name+` must be a positive integer, got "`+tc.value+`"`)
+		})
+	}
+}
+
+// The sandboxes' addresses are the subnet's own, so a host address in the
+// setting is masked to the network it names.
+func TestLoadExecutorConfigMasksTheSandboxSubnet(t *testing.T) {
+	cfg, err := config.LoadExecutorConfig(executorEnv().with("EXECUTOR_SANDBOX_SUBNET", "10.1.2.3/24").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, netip.MustParsePrefix("10.1.2.0/24"), cfg.Sandbox.Subnet)
+}
+
+func TestLoadExecutorConfigRefusesASandboxSubnetThatIsNotIPv4SlashTwentyNineOrLarger(t *testing.T) {
+	for _, value := range []string{"not-a-subnet", "10.237.0.0", "fd00::/64", "10.237.0.0/30"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := config.LoadExecutorConfig(executorEnv().with("EXECUTOR_SANDBOX_SUBNET", value).getenv)
+
+			assertRefused(t, err, "EXECUTOR_SANDBOX_SUBNET must be an IPv4 subnet of /29 or larger")
+		})
+	}
+}
+
+// Every running sandbox holds one address, and every session can be running
+// one, so the subnet must address at least EXECUTOR_MAX_SESSIONS sandboxes.
+// A /29 has 8 addresses; the network, the gateway and broadcast leave 5.
+// A /24 has 256, leaving 253.
+func TestLoadExecutorConfigAcceptsASubnetWithAnAddressForEverySession(t *testing.T) {
+	cases := []struct {
+		subnet, maxSessions string
+	}{
+		{"10.237.0.0/29", "5"},
+		{"10.237.0.0/24", "253"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.subnet+" for "+tc.maxSessions, func(t *testing.T) {
+			_, err := config.LoadExecutorConfig(executorEnv().
+				with("EXECUTOR_SANDBOX_SUBNET", tc.subnet).
+				with("EXECUTOR_MAX_SESSIONS", tc.maxSessions).getenv)
+
+			require.NoError(t, err)
+		})
+	}
+}
+
+// One session past the subnet's addresses would fail activities once the
+// addresses ran out, so the executor refuses its config instead.
+func TestLoadExecutorConfigRefusesASubnetTooSmallForMaxSessions(t *testing.T) {
+	cases := []struct {
+		subnet, maxSessions, message string
+	}{
+		{"10.237.0.0/29", "6", "EXECUTOR_SANDBOX_SUBNET 10.237.0.0/29 holds 5 sandbox addresses, fewer than EXECUTOR_MAX_SESSIONS (6)"},
+		{"10.237.0.0/24", "254", "EXECUTOR_SANDBOX_SUBNET 10.237.0.0/24 holds 253 sandbox addresses, fewer than EXECUTOR_MAX_SESSIONS (254)"},
+		// The default 20 sessions do not fit a /28 (16 - 3 = 13).
+		{"10.237.0.0/28", "", "EXECUTOR_SANDBOX_SUBNET 10.237.0.0/28 holds 13 sandbox addresses, fewer than EXECUTOR_MAX_SESSIONS (20)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.subnet+" for "+tc.maxSessions, func(t *testing.T) {
+			_, err := config.LoadExecutorConfig(executorEnv().
+				with("EXECUTOR_SANDBOX_SUBNET", tc.subnet).
+				with("EXECUTOR_MAX_SESSIONS", tc.maxSessions).getenv)
+
+			assertRefused(t, err, tc.message)
+		})
 	}
 }

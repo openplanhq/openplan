@@ -1,25 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Outlet } from "react-router-dom";
 import { useIsMutating } from "@tanstack/react-query";
-import { ApiRequestError, apiRequestsMade, loginURL, logout as postLogout } from "../api/client";
+import { apiRequestsMade, goToSignIn, logout as postLogout } from "../api/client";
 import { AuthContext } from "./AuthContext";
 import { clearLoginAttempts, loginLoopDetected } from "./loginAttempts";
 import { useMeQuery } from "./useMeQuery";
-import AuthCard, { AuthCardTitle } from "./AuthCard";
+import AuthCard from "./AuthCard";
+import CookiesBlockedCard from "./CookiesBlockedCard";
+import { classifyQueryError } from "../api/problems";
 import { Button } from "@/components/ui/button";
-import { CardContent, CardHeader } from "@/components/ui/card";
+import { CardContent } from "@/components/ui/card";
 
 // How long before expiry to re-authenticate. Long enough that the round trip
 // completes with room to spare, short enough that it is rare.
 const REAUTH_LEAD_MS = 60_000;
 // How often to retry when re-authentication is deferred because work is in
 // flight. Deferral delays re-auth; it never skips it.
-export const REAUTH_RETRY_MS = 5_000;
+const REAUTH_RETRY_MS = 5_000;
 // How long re-authentication may be deferred while work is in flight. Past
 // this, the session is closer to expiring than the deferral is to helping:
 // waiting longer only guarantees the 401 path takes the same navigation with
 // no warning at all.
-export const REAUTH_DEFER_LIMIT_MS = 120_000;
+const REAUTH_DEFER_LIMIT_MS = 120_000;
 
 export default function SessionProvider() {
   const [status, setStatus] = useState<"loading" | "error" | "loop">("loading");
@@ -43,7 +45,7 @@ export default function SessionProvider() {
       return;
     }
     navigated.current = true;
-    globalThis.location.assign(loginURL());
+    goToSignIn();
   }, []);
 
   // Reaching /v1/me with an identity proves the cookie survived the round
@@ -56,7 +58,7 @@ export default function SessionProvider() {
     clearLoginAttempts();
     setStatus("loading");
     navigated.current = true;
-    globalThis.location.assign(loginURL());
+    goToSignIn();
   }, []);
 
   const logout = useCallback(() => {
@@ -81,7 +83,7 @@ export default function SessionProvider() {
       setStatus((current) => (current === "error" ? "loading" : current));
       return;
     }
-    if (meError instanceof ApiRequestError && meError.status === 401) {
+    if (classifyQueryError(meError) === 401) {
       login();
       return;
     }
@@ -183,25 +185,7 @@ export default function SessionProvider() {
 
   if (status === "loop") {
     return (
-      <AuthCard data-testid="auth-loop-error">
-        <CardHeader>
-          <AuthCardTitle>We could not keep you signed in</AuthCardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-4">
-          <p className="text-muted-foreground">
-            Sign-in worked, but this browser did not hold on to the session, so every page load
-            started it over. That happens when cookies are blocked for this site — by browser
-            settings, an extension, or a privacy mode that clears them between page loads.
-          </p>
-          <p className="text-muted-foreground">
-            Allow cookies for this site and try again. If it keeps failing, contact your
-            administrator.
-          </p>
-          <Button className="w-full pointer-coarse:h-11" onClick={retryLogin} data-testid="auth-loop-retry-button">
-            Try again
-          </Button>
-        </CardContent>
-      </AuthCard>
+      <CookiesBlockedCard onRetry={retryLogin} />
     );
   }
 
@@ -209,10 +193,10 @@ export default function SessionProvider() {
 
   if (status === "error") {
     return (
-      <AuthCard data-testid="auth-error">
+      <AuthCard>
         <CardContent className="grid gap-4">
           <p>Authentication failed. The identity service may be unavailable.</p>
-          <Button className="w-full pointer-coarse:h-11" onClick={retryMe} data-testid="auth-retry-button">
+          <Button className="w-full pointer-coarse:h-11" onClick={retryMe}>
             Retry
           </Button>
         </CardContent>

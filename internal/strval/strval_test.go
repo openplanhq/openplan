@@ -1,87 +1,91 @@
-package strval
+package strval_test
 
-import "testing"
+import (
+	"testing"
 
-func TestFirstNonEmpty(t *testing.T) {
-	t.Parallel()
+	"github.com/stretchr/testify/assert"
 
-	tests := []struct {
-		name   string
-		values []string
-		want   string
-	}{
-		{"first wins", []string{"alice", "bob"}, "alice"},
-		{"skips leading empties", []string{"", "", "alice"}, "alice"},
-		{"all empty", []string{"", ""}, ""},
-		{"no values", nil, ""},
-		{"whitespace is not empty", []string{"", " "}, " "},
+	"github.com/vishu42/openplan/internal/strval"
+)
+
+// SafeOpaque gates identifiers and credentials before they go into a URL path,
+// a header or a request body (config/auth.go, authorization/bootstrap.go). A
+// false "true" lets a value split a header or a request, so the rejecting
+// claims carry the weight here.
+
+func TestSafeOpaqueAcceptsIdentifiersWithoutWhitespaceOrControls(t *testing.T) {
+	cases := map[string]string{
+		"ulid":                      "01H8XVZ3K9QJ5M7N2P4R6T8W0Y",
+		"single character":          "a",
+		"token punctuation":         "ghp_abc-123.xyz/=+~",
+		"base64 with padding":       "dG9rZW4=",
+		"non-ASCII letters":         "ключ",
+		"astral-plane symbol":       "id\U0001F511",
+		"header-hostile but no gap": "a:b;c,d",
 	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := FirstNonEmpty(test.values...); got != test.want {
-				t.Fatalf("FirstNonEmpty(%q) = %q, want %q", test.values, got, test.want)
-			}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.True(t, strval.SafeOpaque(value))
 		})
 	}
 }
 
-func TestSafeOpaque(t *testing.T) {
-	t.Parallel()
+func TestSafeOpaqueRejectsEmpty(t *testing.T) {
+	// "No value" must never pass as a usable identifier.
+	assert.False(t, strval.SafeOpaque(""))
+}
 
-	tests := []struct {
-		name  string
-		value string
-		want  bool
-	}{
-		{"identifier", "01H8XVQ3", true},
-		{"punctuation is allowed", "store-id_1.2:3", true},
-		{"empty", "", false},
-		{"space", "has space", false},
-		{"leading space", " leading", false},
-		{"newline", "has\nnewline", false},
-		{"tab", "has\ttab", false},
-		{"carriage return", "has\rreturn", false},
-		{"null byte", "has\x00null", false},
-		{"non-breaking space", "has space", false},
+func TestSafeOpaqueRejectsWhitespaceAnywhere(t *testing.T) {
+	// Position matters to an attacker (a trailing CRLF ends a header, a leading
+	// one starts a new line), so each position is its own case.
+	cases := map[string]string{
+		"only a space":          " ",
+		"leading space":         " abc",
+		"trailing space":        "abc ",
+		"inner space":           "has space",
+		"tab":                   "a\tb",
+		"line feed":             "has\nnewline",
+		"carriage return":       "a\rb",
+		"trailing CRLF":         "token\r\n",
+		"header injection":      "token\r\nX-Injected: 1",
+		"vertical tab":          "a\vb",
+		"form feed":             "a\fb",
+		"no-break space U+00A0": "a\u00a0b",
+		"line separator U+2028": "a\u2028b",
+		"ideographic space":     "a\u3000b",
+		"en quad U+2000":        "a\u2000b",
+		"whitespace only, many": " \t\r\n",
 	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := SafeOpaque(test.value); got != test.want {
-				t.Fatalf("SafeOpaque(%q) = %t, want %t", test.value, got, test.want)
-			}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.False(t, strval.SafeOpaque(value))
 		})
 	}
 }
 
-func TestRedact(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		value  string
-		secret string
-		want   string
-	}{
-		{"replaces the secret", "token abc leaked", "abc", "token [REDACTED] leaked"},
-		{"replaces every occurrence", "abc and abc", "abc", "[REDACTED] and [REDACTED]"},
-		{"absent secret", "nothing here", "abc", "nothing here"},
-		{"empty secret changes nothing", "anything", "", "anything"},
-		{"empty value", "", "abc", ""},
+func TestSafeOpaqueRejectsControlCharacters(t *testing.T) {
+	// These are controls but not whitespace, so only the control check catches
+	// them: NUL truncates C strings, ESC and CSI drive terminals that render
+	// logs, DEL and the C1 range are controls in Unicode's Cc category.
+	cases := map[string]string{
+		"NUL":              "a\x00b",
+		"trailing NUL":     "abc\x00",
+		"bell":             "a\x07b",
+		"escape":           "a\x1b[31mb",
+		"delete":           "a\x7fb",
+		"C1 U+0080":        "a\u0080b",
+		"C1 CSI U+009B":    "a\u009bb",
+		"next line U+0085": "a\u0085b",
 	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := Redact(test.value, test.secret); got != test.want {
-				t.Fatalf("Redact(%q, %q) = %q, want %q", test.value, test.secret, got, test.want)
-			}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.False(t, strval.SafeOpaque(value))
 		})
 	}
+}
+
+func TestSafeOpaqueRejectsLineFeedAfterInvalidUTF8(t *testing.T) {
+	// "\xff" decodes as U+FFFD; the decoder must resynchronise on the next byte
+	// so a newline hidden behind malformed bytes is still seen.
+	assert.False(t, strval.SafeOpaque("\xff\xfe\nX-Injected: 1"))
 }

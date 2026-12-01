@@ -1,10 +1,8 @@
 import { useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
 import { useTemplateRevisionVariablesQuery, useUpdateStackTemplateConfigMutation } from "../../api/queries";
 import { apiErrorMessage, fieldsShown } from "../../api/problems";
 import { useStackCapabilities } from "../../auth/useStackCapabilities";
 import { useTenantID } from "../../auth/useTenantID";
-import { buttonClass } from "../../shared/buttonClass";
 import ErrorLine from "../../shared/ErrorLine";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import { useFieldErrors } from "../../shared/useFieldErrors";
@@ -13,8 +11,8 @@ import StackTemplateConfigPanel from "./StackTemplateConfigPanel";
 import { useStackTemplate } from "./stackTemplateContext";
 import { canSaveInstalledTemplateConfig, configFromVariableValues, variableValuesFromConfig } from "./stackWorkflow";
 import { stackTemplatePath } from "./templateSelection";
-import RequestIdNote from "../../shared/RequestIdNote";
-import { cn } from "@/lib/utils";
+import LoadError from "../../shared/LoadError";
+import LoadingLine from "../../shared/LoadingLine";
 
 // /stacks/:stackId/templates/:stackTemplateId/variables — the installed
 // template's configuration. Choosing another revision is a separate view
@@ -73,9 +71,7 @@ export default function TemplateVariablesTab() {
 
   if (variablesQuery.status === "pending") {
     return (
-      <p className="flex items-center gap-2 text-meta text-muted-foreground" data-testid="template-variables-loading">
-        <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> Loading variables…
-      </p>
+      <LoadingLine>Loading variables…</LoadingLine>
     );
   }
 
@@ -84,24 +80,14 @@ export default function TemplateVariablesTab() {
       return <>{boundary}</>;
     }
     return (
-      <div className="flex flex-col items-start gap-3" data-testid="template-variables-error">
-        <ErrorLine live={false}>Something went wrong while loading the template's variables.</ErrorLine>
-        <RequestIdNote error={variablesQuery.error} />
-        <button
-          type="button"
-          className={cn(buttonClass("outline"), "pointer-coarse:h-11")}
-          data-testid="template-variables-retry"
-          onClick={() => void variablesQuery.refetch()}
-        >
-          <RefreshCw data-icon="inline-start" aria-hidden="true" />
-          Retry
-        </button>
-      </div>
+      <LoadError error={variablesQuery.error} onRetry={() => void variablesQuery.refetch()}>
+        Something went wrong while loading the template's variables.
+      </LoadError>
     );
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-testid="template-variables-tab" data-unsaved={hasUnsavedConfig ? "true" : undefined}>
+    <div className="flex min-w-0 flex-col gap-3" data-unsaved={hasUnsavedConfig ? "true" : undefined}>
       <StackTemplateConfigPanel
         variables={variables}
         variableValues={variableValues}

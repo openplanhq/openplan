@@ -10,9 +10,10 @@ import { useRegisterTemplateMutation, useTemplateQuery, useTemplatesQuery } from
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorPanel from "../../shared/ErrorPanel";
-import { fieldLabelClass, inputClass } from "../../shared/fieldClass";
+import Field from "../../shared/Field";
+import { inputClass } from "../../shared/fieldClass";
+import BusyIcon from "../../shared/BusyIcon";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { rootPathOf } from "./templateLinks";
 import { templatePath } from "./templateRoutes";
@@ -52,9 +53,9 @@ export default function RegisterTemplatePanel() {
   // revision yet, so it cannot open: still registering, as far as anyone can
   // tell.
   //
-  // One refetch is enough to end it. The sync writes the revision before it
-  // records itself done, so a list fetched after this poll reads synced holds
-  // it. A refetch that fails puts the list query in error, and TemplatesPage
+  // One refetch is enough to end it. The sync records its revision and
+  // itself done in one transaction, so a list fetched after this poll reads
+  // synced holds it. A refetch that fails puts the list query in error, and TemplatesPage
   // draws its error and Retry in place of this panel.
   const opening = succeeded && !opened;
 
@@ -106,13 +107,13 @@ export default function RegisterTemplatePanel() {
   }
 
   return (
-    <section className="flex min-w-0 flex-col" data-testid="register-template-panel" data-unsaved={hasUnsaved ? "true" : undefined}>
+    <section className="flex min-w-0 flex-col" data-unsaved={hasUnsaved ? "true" : undefined}>
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-b border-divider px-7 py-6">
         <div className="flex min-w-0 flex-col gap-2">
           <h2 className="font-heading text-title">Register template</h2>
           <p className="text-meta text-muted-foreground">from a Git repository</p>
         </div>
-        <Link to="/templates" className={cn(buttonClass("outline", "lg"), "pointer-coarse:h-11")} data-testid="register-template-cancel">
+        <Link to="/templates" className={cn(buttonClass("outline", "lg"), "pointer-coarse:h-11")}>
           Cancel
         </Link>
       </div>
@@ -121,39 +122,34 @@ export default function RegisterTemplatePanel() {
           openplan clones the repository, reads the module's variables and its <span className="font-mono text-code-foreground">template.yaml</span>, and
           registers the commit the ref points at.
         </p>
+        {/* Owner and Repository grow side by side, and wrap on a phone. */}
         <div className="flex flex-wrap gap-x-2 gap-y-4">
-          <Field id="template-repo-owner" label="Owner" hint="The GitHub organization or user." value={repoOwner} onChange={setRepoOwner} disabled={busy} grow />
-          <Field id="template-repo-name" label="Repository" hint="The repository name." value={repoName} onChange={setRepoName} disabled={busy} grow />
+          <Field id="template-repo-owner" label="Owner" hint="The GitHub organization or user." className="flex-1 basis-50">
+            {(control) => <Input {...control} value={repoOwner} onChange={(event) => setRepoOwner(event.target.value)} disabled={busy} className={inputClass} />}
+          </Field>
+          <Field id="template-repo-name" label="Repository" hint="The repository name." className="flex-1 basis-50">
+            {(control) => <Input {...control} value={repoName} onChange={(event) => setRepoName(event.target.value)} disabled={busy} className={inputClass} />}
+          </Field>
         </div>
-        <Field
-          id="template-source-ref"
-          label="Ref"
-          hint="A branch or a tag. On a branch, Sync picks up new commits."
-          value={sourceRef}
-          onChange={setSourceRef}
-          disabled={busy}
-        />
-        <Field
-          id="template-root-path"
-          label="Root path"
-          hint="The module's directory in the repository, or . when the module is at its root."
-          value={rootPath}
-          onChange={setRootPath}
-          disabled={busy}
-        />
+        <Field id="template-source-ref" label="Ref" hint="A branch or a tag. On a branch, Sync picks up new commits.">
+          {(control) => <Input {...control} value={sourceRef} onChange={(event) => setSourceRef(event.target.value)} disabled={busy} className={inputClass} />}
+        </Field>
+        <Field id="template-root-path" label="Root path" hint="The module's directory in the repository, or . when the module is at its root.">
+          {(control) => <Input {...control} value={rootPath} onChange={(event) => setRootPath(event.target.value)} disabled={busy} className={inputClass} />}
+        </Field>
         {/* The status region is always mounted, empty while idle, so the
             progress row is announced when it arrives, as a region inserted
             with its words already in it may not be. It shares a column with
             the button, and the row's top margin stands in for the form's gap,
             so the empty region adds no space. */}
         <div className="flex flex-col">
-          <button type="submit" className={cn(buttonClass("primary"), "self-start pointer-coarse:h-11")} disabled={busy} data-testid="register-template-submit">
-            {busy ? <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" /> : <Plus data-icon="inline-start" aria-hidden="true" />}
+          <button type="submit" className={cn(buttonClass("primary"), "self-start pointer-coarse:h-11")} disabled={busy}>
+            <BusyIcon busy={busy} icon={Plus} />
             Register template
           </button>
           <div role="status">
             {busy && (
-              <div className="mt-5 flex items-start gap-3 rounded-lg border px-5 py-4" data-testid="register-template-progress">
+              <div className="mt-5 flex items-start gap-3 rounded-lg border px-5 py-4">
                 <Loader2 aria-hidden="true" className="mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground" />
                 <span className="flex min-w-0 flex-col gap-1">
                   <span className="text-label">
@@ -169,7 +165,6 @@ export default function RegisterTemplatePanel() {
         </div>
         {failure !== "" && !busy && (
           <ErrorPanel
-            testId="register-template-error"
             title={unchecked ? "Could not check on this registration" : "Could not register this template"}
             details={failure}
           >
@@ -178,37 +173,5 @@ export default function RegisterTemplatePanel() {
         )}
       </form>
     </section>
-  );
-}
-
-// openplan UI's Field: a label over its control over what it is for. Owner
-// and Repository grow side by side and wrap on a phone.
-function Field({
-  id,
-  label,
-  hint,
-  value,
-  onChange,
-  disabled,
-  grow = false
-}: {
-  id: string;
-  label: string;
-  hint: string;
-  value: string;
-  onChange: (value: string) => void;
-  disabled: boolean;
-  grow?: boolean;
-}) {
-  return (
-    <div className={cn("flex min-w-0 flex-col gap-1.5", grow && "flex-1 basis-50")}>
-      <Label htmlFor={id} className={fieldLabelClass}>
-        {label}
-      </Label>
-      <Input id={id} value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled} aria-describedby={`${id}-hint`} className={inputClass} />
-      <p id={`${id}-hint`} className="text-caption text-muted-foreground">
-        {hint}
-      </p>
-    </div>
   );
 }

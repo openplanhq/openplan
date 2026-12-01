@@ -1,0 +1,307 @@
+package postgres_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/postgres"
+	"github.com/vishu42/openplan/internal/queue"
+)
+
+// Every id below belongs to tenant A. Tenant B knows the ids (they show up in
+// URLs and logs) and asks for them with its own tenant: it must neither read
+// nor change any of them. Each write test also checks the row is unchanged,
+// since a write that reported not found after writing would still leak.
+
+const (
+	tenantStack      domain.StackID      = "stack-1"
+	tenantTemplate   domain.TemplateID   = "tmpl-1"
+	tenantCredential domain.CredentialID = "cred-1"
+)
+
+// tenantARows arranges one of each of tenant A's main rows: a stack with a
+// credential, a template with a revision, and st-web installed in the stack
+// with a run waiting for approval as its pending plan.
+func tenantARows(t *testing.T) fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.exec(`insert into stacks (id, tenant_id, name, slug, created_by, created_at)
+		values ($1, $2, 'web', 'web', 'user-1', now())`, tenantStack, tenantA)
+	f.exec(`insert into scoped_credentials (id, tenant_id, stack_id, name, ciphertext, created_at)
+		values ($1, $2, $3, 'AWS_KEY', 'sealed', now())`, tenantCredential, tenantA, tenantStack)
+	f.exec(`insert into templates (id, tenant_id, repo_owner, repo_name, source_ref, root_path)
+		values ($1, $2, 'acme', 'infra', 'main', 'web')`, tenantTemplate, tenantA)
+	f.exec(`insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref,
+			resolved_commit_sha, root_path, name, status)
+		values ($1, $2, $3, 'acme', 'infra', 'main', 'abc123', 'web', 'web', 'active')`, desiredRevision, tenantA, tenantTemplate)
+	f.stackTemplate(tenantA, webTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunWaitingApproval, revision: desiredRevision, config: desiredConfig, number: 1})
+	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded)
+	f.pendingPlan(webTemplate, webRun)
+	return f
+}
+
+func TestAnotherTenantCannotReadATenantsRow(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+	reads := []struct {
+		name string
+		read func(context.Context, *postgres.Store) error
+	}{
+		{"stack", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetStack(ctx, tenantB, tenantStack)
+			return err
+		}},
+		{"stack with its templates", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetStackWithTemplates(ctx, tenantB, tenantStack)
+			return err
+		}},
+		{"stack template", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetStackTemplate(ctx, tenantB, webTemplate)
+			return err
+		}},
+		{"template", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetTemplate(ctx, tenantB, tenantTemplate)
+			return err
+		}},
+		{"template revision", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetTemplateRevision(ctx, tenantB, desiredRevision)
+			return err
+		}},
+		{"template revision variables", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetTemplateRevisionVariables(ctx, tenantB, desiredRevision)
+			return err
+		}},
+		{"run", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetTemplateRun(ctx, tenantB, webRun)
+			return err
+		}},
+		{"run by number", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetTemplateRunByNumber(ctx, tenantB, webTemplate, 1)
+			return err
+		}},
+		{"plan key", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.PlanKey(ctx, tenantB, webRun)
+			return err
+		}},
+	}
+	for _, tc := range reads {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.ErrorIs(t, tc.read(t.Context(), f.store), app.ErrNotFound)
+		})
+	}
+}
+
+func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+	lists := []struct {
+		name string
+		list func(context.Context, *postgres.Store) (int, error)
+	}{
+		{"stacks", func(ctx context.Context, store *postgres.Store) (int, error) {
+			stacks, err := store.ListStacks(ctx, tenantB)
+			return len(stacks), err
+		}},
+		{"stack page", func(ctx context.Context, store *postgres.Store) (int, error) {
+			stacks, err := store.ListStacksPage(ctx, tenantB, nil, 10, "")
+			return len(stacks), err
+		}},
+		{"stack templates", func(ctx context.Context, store *postgres.Store) (int, error) {
+			stackTemplates, err := store.ListTenantStackTemplates(ctx, tenantB)
+			return len(stackTemplates), err
+		}},
+		{"stack credentials", func(ctx context.Context, store *postgres.Store) (int, error) {
+			credentials, err := store.ListCredentials(ctx, tenantB, domain.CredentialScopeStack, string(tenantStack))
+			return len(credentials), err
+		}},
+		{"runtime credentials", func(ctx context.Context, store *postgres.Store) (int, error) {
+			credentials, err := store.ListCredentialsForStackTemplate(ctx, tenantB, webTemplate)
+			return len(credentials), err
+		}},
+		{"templates", func(ctx context.Context, store *postgres.Store) (int, error) {
+			templates, err := store.ListTemplatesPage(ctx, tenantB, nil, 10)
+			return len(templates), err
+		}},
+		{"template revisions", func(ctx context.Context, store *postgres.Store) (int, error) {
+			revisions, err := store.ListTemplateRevisions(ctx, tenantB)
+			return len(revisions), err
+		}},
+		{"runs", func(ctx context.Context, store *postgres.Store) (int, error) {
+			runs, err := store.ListTemplateRuns(ctx, tenantB, webTemplate)
+			return len(runs), err
+		}},
+		{"runs waiting for approval", func(ctx context.Context, store *postgres.Store) (int, error) {
+			runs, err := store.ListTemplateRunsByStatus(ctx, tenantB, domain.TemplateRunWaitingApproval)
+			return len(runs), err
+		}},
+		{"latest runs", func(ctx context.Context, store *postgres.Store) (int, error) {
+			runs, err := store.ListLatestTemplateRuns(ctx, tenantB)
+			return len(runs), err
+		}},
+	}
+	for _, tc := range lists {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := tc.list(t.Context(), f.store)
+			require.NoError(t, err)
+			assert.Zero(t, n)
+		})
+	}
+}
+
+func TestAnotherTenantCannotChangeATenantsStackTemplateConfig(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+
+	_, err := f.store.UpdateStackTemplateConfig(t.Context(), tenantB, webTemplate, json.RawMessage(`{"size": "xl"}`))
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, 1, f.count(`select count(*) from stack_templates where id = $1 and desired_config_json = $2::jsonb`, webTemplate, desiredConfig))
+}
+
+func TestAnotherTenantCannotChangeATenantsStackTemplateRevision(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+
+	_, err := f.store.UpdateStackTemplateDesiredRevision(t.Context(), tenantB, webTemplate, olderRevision, json.RawMessage(olderConfig))
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, 1, f.count(`select count(*) from stack_templates where id = $1 and desired_template_revision_id = $2`, webTemplate, desiredRevision))
+}
+
+func TestAnotherTenantCannotDeleteATenantsCredential(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+
+	err := f.store.DeleteCredential(t.Context(), tenantB, tenantCredential)
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, 1, f.count(`select count(*) from scoped_credentials where id = $1`, tenantCredential))
+}
+
+func TestAnotherTenantCannotDeleteATenantsTemplate(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+
+	err := f.store.DeleteTemplate(t.Context(), tenantB, tenantTemplate)
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, 1, f.count(`select count(*) from templates where id = $1`, tenantTemplate))
+}
+
+func TestAnotherTenantCannotMoveATenantsTemplateToAnotherRef(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+
+	_, err := f.store.ChangeTemplateRef(t.Context(), tenantB, tenantTemplate, "release")
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, 1, f.count(`select count(*) from templates where id = $1 and source_ref = 'main'`, tenantTemplate))
+}
+
+func TestAnotherTenantCannotInstallIntoATenantsStack(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+
+	err := f.store.CreateStackTemplate(t.Context(), domain.StackTemplate{
+		ID: "st-intruder", TenantID: tenantB, StackID: tenantStack, TemplateID: tenantTemplate,
+		WorkspaceName: "default", Lifecycle: domain.StackTemplateActive,
+	})
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, 0, f.count(`select count(*) from stack_templates where id = 'st-intruder'`))
+}
+
+func TestAnotherTenantCannotApproveATenantsRun(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+
+	err := f.store.ApproveTemplateRun(t.Context(), domain.TemplateRunApproval{
+		RunID: webRun, TenantID: tenantB, ApprovedBy: "intruder", ApprovedAt: time.Now(),
+	})
+
+	require.ErrorIs(t, err, app.ErrRunNotApprovable)
+	assert.Equal(t, "waiting_approval", f.runStatus(webRun))
+	assert.Equal(t, 0, f.count(`select count(*) from template_run_approvals`))
+}
+
+func TestAnotherTenantCannotDiscardATenantsPlan(t *testing.T) {
+	t.Parallel()
+	f := tenantARows(t)
+
+	var discarded bool
+	err := f.store.InTx(t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {
+		var err error
+		discarded, err = repo.DiscardTemplateRun(ctx, domain.TemplateRunDiscard{RunID: webRun, TenantID: tenantB, RequestedBy: "intruder"})
+		return err
+	})
+	require.NoError(t, err)
+
+	assert.False(t, discarded)
+	assert.Equal(t, "waiting_approval", f.runStatus(webRun))
+	assert.Equal(t, string(webRun), f.snapshots(webTemplate).pendingRunID)
+}
+
+func TestAnotherTenantCannotEndATenantsRun(t *testing.T) {
+	t.Parallel()
+	// st-web's apply is running and still its pending plan.
+	f := awaitingApply(t)
+
+	var ended bool
+	err := f.store.InTx(t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {
+		var err error
+		ended, err = repo.EndTemplateRun(ctx, domain.TemplateRunEnd{
+			RunID: webRun, TenantID: tenantB, EndedBy: "intruder", Summary: "ended", WorkflowID: "workflow-apply",
+		})
+		return err
+	})
+	require.NoError(t, err)
+
+	assert.False(t, ended)
+	assert.Equal(t, "running", f.runStatus(webRun))
+	assert.Equal(t, string(webRun), f.snapshots(webTemplate).pendingRunID)
+}
+
+func TestAnotherTenantCannotClaimATenantsApprovedRun(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunApproved)
+
+	claimed, err := f.store.BeginTemplateApply(t.Context(), tenantB, webRun, false, "workflow-apply")
+	require.NoError(t, err)
+
+	assert.False(t, claimed)
+	assert.Equal(t, "approved", f.runStatus(webRun))
+	assert.Equal(t, 0, f.count(`select count(*) from template_run_workflow_executions where phase = 'apply'`))
+}
+
+func TestAnotherTenantCannotRecordATenantsPlan(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+
+	_, err := f.store.FinishTemplatePlan(t.Context(), domain.FinishPlanActivityInput{
+		TenantID: tenantB, RunID: webRun, StackTemplateID: webTemplate,
+		Operation: domain.OperationApply, HasChanges: true,
+	}, nil)
+
+	require.ErrorIs(t, err, postgres.ErrNotFound)
+	assert.Equal(t, "running", f.runStatus(webRun))
+	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
+}
+
+func TestAnotherTenantCannotRecordATenantsApply(t *testing.T) {
+	t.Parallel()
+	f := applying(t, desiredRevision, desiredConfig)
+
+	err := appliedEvent(f, tenantB, domain.OperationApply)
+
+	require.ErrorIs(t, err, postgres.ErrNotFound)
+	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
+}

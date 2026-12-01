@@ -1,32 +1,26 @@
-package temporal
+package temporal_test
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/vishu42/openplan/internal/temporal"
 )
 
-func TestDialRejectsMissingAddress(t *testing.T) {
-	t.Parallel()
+func TestDialWithoutAnAddressIsAnInvalidConfig(t *testing.T) {
+	// Whitespace is no address: a blank env var must not dial localhost.
+	_, err := temporal.Dial(context.Background(), temporal.Config{Address: "  "})
 
-	_, err := Dial(context.Background(), Config{})
-	if !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("error = %v, want ErrInvalidConfig", err)
-	}
+	assert.ErrorIs(t, err, temporal.ErrInvalidConfig)
 }
 
-func TestDialReturnsContextErrorBeforeSDKDial(t *testing.T) {
-	t.Parallel()
-
+func TestDialWithACanceledContextFailsWithoutDialing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := Dial(ctx, Config{Address: "localhost:7233"})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want context.Canceled", err)
-	}
-	if !strings.Contains(err.Error(), "dial temporal") {
-		t.Fatalf("error = %q, want dial temporal context", err.Error())
-	}
+	_, err := temporal.Dial(ctx, temporal.Config{Address: "temporal.invalid:7233"})
+
+	assert.ErrorIs(t, err, context.Canceled)
 }

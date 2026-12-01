@@ -1,123 +1,121 @@
 import { describe, expect, it } from "vitest";
-import type { TemplateRun } from "../../api/types";
-import {
-  destroyLockReason,
-  revisionLockReason,
-  runInFlightReason,
-  startRunLockReason,
-  variablesLockReason
-} from "./lockReasons";
-import type { LockState } from "./lockReasons";
+import { buildRun } from "../../test/builders";
+import { destroyLockReason, lifecycleLockReason, revisionLockReason, startRunLockReason, variablesLockReason } from "./lockReasons";
 
-function run(status: TemplateRun["status"]): TemplateRun {
-  return {
-    id: "run_7",
-    tenant_id: "tenant_123",
-    stack_template_id: "st_1",
-    template_revision_id: "rev_1",
-    operation: "apply",
-    source_ref: "main",
-    resolved_commit_sha: "abcdef1234567890",
-    status,
-    step: "",
-    trigger_actor: "user_123",
-    trigger_actor_display_name: "user_123",
-    created_at: "2026-10-03T00:00:00Z",
-    error_summary: "",
-    command_error: "",
-    run_number: 7,
-    auto_approve: false,
-    plan_summary: null,
-    plan_changes: null,
-  };
+type LockState = Parameters<typeof startRunLockReason>[0];
+
+// An operator on an active template whose runs loaded with none in flight:
+// every control is usable. Each test changes the one fact its claim is about.
+function lockState(overrides: Partial<LockState> = {}): LockState {
+  return { canOperate: true, lifecycle: "active", runs: "success", activeRun: null, ...overrides };
 }
 
-const free: LockState = { canOperate: true, lifecycle: "active", runs: "success", activeRun: null };
+describe("lifecycleLockReason", () => {
+  it("is empty for an active template", () => {
+    expect(lifecycleLockReason("active", "config")).toBe("");
+  });
 
-describe("runInFlightReason", () => {
-  it("asks for a decision on a waiting plan and patience otherwise, as a sentence", () => {
-    expect(runInFlightReason(run("waiting_approval"), "changing the config")).toBe("Apply or discard run #7 before changing the config.");
-    expect(runInFlightReason(run("running"), "destroying")).toBe("Wait for run #7 before destroying.");
+  it("says a destroy is in progress", () => {
+    expect(lifecycleLockReason("destroying", "run")).toBe("Destroy in progress.");
+  });
+
+  it("refuses a destroy after a failed destroy as it refuses any run", () => {
+    expect(lifecycleLockReason("failed", "destroy")).toBe("A template whose destroy failed cannot start runs.");
+  });
+
+  it("names the change refused after a failed destroy", () => {
+    expect(lifecycleLockReason("failed", "revision")).toBe("A template whose destroy failed cannot change revision.");
+  });
+
+  it("refuses any change to a template in a lifecycle it doesn't know", () => {
+    expect(lifecycleLockReason("archived", "config")).toBe("Only an active template can change its config.");
+  });
+
+  it("says only an active template can be destroyed", () => {
+    expect(lifecycleLockReason("archived", "destroy")).toBe("Only an active template can be destroyed.");
   });
 });
 
-describe("lock reasons", () => {
-  it("leave every control free when nothing stands in the way", () => {
-    for (const reason of [startRunLockReason, variablesLockReason, revisionLockReason, destroyLockReason]) {
-      expect(reason(free)).toBe("");
-    }
+describe("startRunLockReason", () => {
+  it("is empty when nothing locks it", () => {
+    expect(startRunLockReason(lockState())).toBe("");
   });
 
-  // Columns: what locks, then the reason for Plan and Apply, Save variables,
-  // Change revision and Destroy. "" means that control stays free. The
-  // server refuses every one of them for a template that is not active.
-  it.each([
-    [
-      "missing operator access",
-      { canOperate: false, lifecycle: "destroying", activeRun: run("running") },
-      "Starting a run requires operator access.",
-      "Editing requires operator access.",
-      "Changing the revision requires operator access.",
-      "Destroying requires operator access."
-    ],
-    [
-      "a destroy in progress",
-      { lifecycle: "destroying", activeRun: run("running") },
-      "Destroy in progress.",
-      "Destroy in progress.",
-      "Destroy in progress.",
-      "Destroy in progress."
-    ],
-    [
-      "a failed destroy",
-      { lifecycle: "failed" },
-      "A template whose destroy failed cannot start runs.",
-      "A template whose destroy failed cannot change its config.",
-      "A template whose destroy failed cannot change revision.",
-      "A template whose destroy failed cannot start runs."
-    ],
-    [
-      "an orphaned template",
-      { lifecycle: "orphaned" },
-      "Only an active template can start runs.",
-      "Only an active template can change its config.",
-      "Only an active template can change revision.",
-      "Only an active template can be destroyed."
-    ],
-    ["runs still loading", { runs: "pending" }, "Loading runs…", "", "", "Loading runs…"],
-    // On the Runs tab the history says the runs failed, with Retry; the
-    // toolbar says what that means for Plan and Apply.
-    [
-      "runs that failed to load",
-      { runs: "error" },
-      "Plan and Apply wait until the runs load.",
-      "",
-      "",
-      "This template's runs could not be loaded."
-    ],
-    [
-      "a plan waiting for approval",
-      { activeRun: run("waiting_approval") },
-      "Apply or discard run #7 before starting another run.",
-      "Apply or discard run #7 before changing the config.",
-      "Apply or discard run #7 before changing the revision.",
-      "Apply or discard run #7 before destroying."
-    ],
-    [
-      "a run still working",
-      { activeRun: run("running") },
-      "Wait for run #7 before starting another run.",
-      "Wait for run #7 before changing the config.",
-      "Wait for run #7 before changing the revision.",
-      "Wait for run #7 before destroying."
-    ]
-  ] as const)("say why for %s", (_, overrides, startRun, variables, revision, destroy) => {
-    const state: LockState = { ...free, ...overrides };
-    expect([startRunLockReason(state), variablesLockReason(state), revisionLockReason(state), destroyLockReason(state)]).toEqual([
-      startRun,
-      variables,
-      revision,
-      destroy
-    ]);
+  it("asks for operator access first, over every other lock", () => {
+    const state = lockState({ canOperate: false, lifecycle: "destroying", runs: "error", activeRun: buildRun({ status: "running" }) });
+
+    expect(startRunLockReason(state)).toBe("Starting a run requires operator access.");
+  });
+
+  it("gives the lifecycle's reason over the runs'", () => {
+    expect(startRunLockReason(lockState({ lifecycle: "destroying", runs: "pending" }))).toBe("Destroy in progress.");
+  });
+
+  it("waits while the runs load", () => {
+    expect(startRunLockReason(lockState({ runs: "pending" }))).toBe("Loading runs…");
+  });
+
+  it("waits when the runs could not be loaded, in the toolbar's words", () => {
+    expect(startRunLockReason(lockState({ runs: "error" }))).toBe("Plan and Apply wait until the runs load.");
+  });
+
+  it("asks to wait for a run in flight", () => {
+    const state = lockState({ activeRun: buildRun({ status: "running", run_number: 7 }) });
+
+    expect(startRunLockReason(state)).toBe("Wait for run #7 before starting another run.");
+  });
+
+  it("asks to apply or discard a plan waiting for approval", () => {
+    const state = lockState({ activeRun: buildRun({ status: "waiting_approval", run_number: 7 }) });
+
+    expect(startRunLockReason(state)).toBe("Apply or discard run #7 before starting another run.");
+  });
+});
+
+describe("variablesLockReason", () => {
+  it("asks for operator access to edit", () => {
+    expect(variablesLockReason(lockState({ canOperate: false }))).toBe("Editing requires operator access.");
+  });
+
+  it("does not wait for the runs to load", () => {
+    expect(variablesLockReason(lockState({ runs: "pending" }))).toBe("");
+  });
+
+  it("locks while a run is in flight", () => {
+    const state = lockState({ activeRun: buildRun({ status: "queued", run_number: 3 }) });
+
+    expect(variablesLockReason(state)).toBe("Wait for run #3 before changing the config.");
+  });
+});
+
+describe("revisionLockReason", () => {
+  it("asks for operator access to change revision", () => {
+    expect(revisionLockReason(lockState({ canOperate: false }))).toBe("Changing the revision requires operator access.");
+  });
+
+  it("does not wait for runs that could not be loaded", () => {
+    expect(revisionLockReason(lockState({ runs: "error" }))).toBe("");
+  });
+
+  it("locks while a run is in flight", () => {
+    const state = lockState({ activeRun: buildRun({ status: "approved", run_number: 2 }) });
+
+    expect(revisionLockReason(state)).toBe("Wait for run #2 before changing the revision.");
+  });
+});
+
+describe("destroyLockReason", () => {
+  it("asks for operator access to destroy", () => {
+    expect(destroyLockReason(lockState({ canOperate: false }))).toBe("Destroying requires operator access.");
+  });
+
+  it("says the runs could not be loaded, outside the toolbar", () => {
+    expect(destroyLockReason(lockState({ runs: "error" }))).toBe("This template's runs could not be loaded.");
+  });
+
+  it("locks while a run is in flight", () => {
+    const state = lockState({ activeRun: buildRun({ status: "running", run_number: 4 }) });
+
+    expect(destroyLockReason(state)).toBe("Wait for run #4 before destroying.");
   });
 });

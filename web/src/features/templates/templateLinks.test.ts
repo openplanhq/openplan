@@ -1,39 +1,49 @@
 import { describe, expect, it } from "vitest";
+import { buildRevision } from "../../test/builders";
 import { githubLinks, rootPathOf } from "./templateLinks";
-import { revision } from "./testSupport";
+
+const sha = "0123456789abcdef0123456789abcdef01234567";
 
 describe("githubLinks", () => {
-  it("links the repository, the module's folder at the ref, the ref and the commit", () => {
-    expect(githubLinks(revision())).toEqual({
-      repository: "https://github.com/acme/infra-modules",
-      tree: "https://github.com/acme/infra-modules/tree/main/aws/eks",
-      ref: "https://github.com/acme/infra-modules/tree/main",
-      commit: "https://github.com/acme/infra-modules/commit/3f9c2a1d8e7b6a5c4d3e2f1a0b9c8d7e6f5a4b3c"
+  it("links the repository, its ref, the module's folder and the commit", () => {
+    const revision = buildRevision({ repo_owner: "acme", repo_name: "infra", source_ref: "main", root_path: "modules/eks", resolved_commit_sha: sha });
+
+    expect(githubLinks(revision)).toEqual({
+      repository: "https://github.com/acme/infra",
+      ref: "https://github.com/acme/infra/tree/main",
+      tree: "https://github.com/acme/infra/tree/main/modules/eks",
+      commit: `https://github.com/acme/infra/commit/${sha}`
     });
   });
 
-  it.each([".", "", "./", " . "])("points a module at the root (%j) at the ref itself", (rootPath) => {
-    const links = githubLinks(revision({ root_path: rootPath }));
-    expect(links.tree).toBe("https://github.com/acme/infra-modules/tree/main");
+  it("links the ref itself as the tree of a module at the root", () => {
+    const links = githubLinks(buildRevision({ source_ref: "main", root_path: "." }));
+
+    expect(links.tree).toBe(links.ref);
   });
 
-  it("keeps the slashes of a ref and a path, and drops . segments", () => {
-    const links = githubLinks(revision({ source_ref: "release/1.2", root_path: "./modules/eks/" }));
-    expect(links.ref).toBe("https://github.com/acme/infra-modules/tree/release/1.2");
-    expect(links.tree).toBe("https://github.com/acme/infra-modules/tree/release/1.2/modules/eks");
+  it("keeps a ref's slashes while encoding each segment", () => {
+    // "#" would end the URL early and " " is not allowed in one.
+    expect(githubLinks(buildRevision({ source_ref: "release/1.2 #3", root_path: "" })).ref).toBe("https://github.com/acme/infra/tree/release/1.2%20%233");
   });
 
-  it("encodes each segment, so a # or a space cannot end the URL early", () => {
-    const links = githubLinks(revision({ source_ref: "feature#1", root_path: "my module" }));
-    expect(links.tree).toBe("https://github.com/acme/infra-modules/tree/feature%231/my%20module");
+  it("drops the . and empty segments of a root path", () => {
+    expect(githubLinks(buildRevision({ source_ref: "main", root_path: "./modules//eks/" })).tree).toBe("https://github.com/acme/infra/tree/main/modules/eks");
+  });
+
+  it("trims the owner, name and commit", () => {
+    const links = githubLinks(buildRevision({ repo_owner: " acme ", repo_name: " infra ", resolved_commit_sha: ` ${sha} ` }));
+
+    expect(links.commit).toBe(`https://github.com/acme/infra/commit/${sha}`);
   });
 });
 
 describe("rootPathOf", () => {
-  it("returns the path, or null for a module at the repository root", () => {
-    expect(rootPathOf("aws/eks")).toBe("aws/eks");
-    expect(rootPathOf(" aws/eks ")).toBe("aws/eks");
-    expect(rootPathOf(".")).toBeNull();
-    expect(rootPathOf("")).toBeNull();
+  it.each(["", ".", "  .  "])("is null for a module at the root, written %j", (rootPath) => {
+    expect(rootPathOf(rootPath)).toBeNull();
+  });
+
+  it("is the path as written, trimmed", () => {
+    expect(rootPathOf(" modules/eks ")).toBe("modules/eks");
   });
 });

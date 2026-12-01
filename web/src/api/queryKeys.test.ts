@@ -1,31 +1,63 @@
+import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { queryKeys } from "./queryKeys";
 
+// The keys' contract is what invalidating one reaches, so these go through a
+// real QueryClient rather than comparing arrays.
+function cacheWith(...keys: (readonly unknown[])[]): QueryClient {
+  const client = new QueryClient();
+  for (const key of keys) {
+    client.setQueryData(key, "cached");
+  }
+  return client;
+}
+
+function isInvalidated(client: QueryClient, key: readonly unknown[]): boolean | undefined {
+  return client.getQueryState(key)?.isInvalidated;
+}
+
 describe("queryKeys", () => {
-  it("builds tenant-scoped list keys", () => {
-    expect(queryKeys.stacks("tenant_123")).toEqual(["stacks", "tenant_123"]);
-    expect(queryKeys.templates("tenant_123")).toEqual(["templates", "tenant_123"]);
+  it("invalidating a tenant's stacks reaches every filtered page of its list", async () => {
+    const client = cacheWith(queryKeys.stackList("t1", ""), queryKeys.stackList("t1", "pay"));
+
+    await client.invalidateQueries({ queryKey: queryKeys.stacks("t1") });
+
+    expect([isInvalidated(client, queryKeys.stackList("t1", "")), isInvalidated(client, queryKeys.stackList("t1", "pay"))]).toEqual([true, true]);
   });
 
-  it("builds resource detail keys", () => {
-    expect(queryKeys.stack("tenant_123", "stack_1")).toEqual(["stack", "tenant_123", "stack_1"]);
-    expect(queryKeys.template("tenant_123", "tpl_1")).toEqual(["templates", "tenant_123", "tpl_1"]);
-    expect(queryKeys.templateRevisions("tenant_123", "tpl_1")).toEqual(["templateRevisions", "tenant_123", "tpl_1"]);
-    expect(queryKeys.templateRevisionVariables("tenant_123", "rev_1")).toEqual(["templateRevisionVariables", "tenant_123", "rev_1"]);
-    expect(queryKeys.templateRun("tenant_123", "run_1")).toEqual(["templateRun", "tenant_123", "run_1"]);
-    expect(queryKeys.templateRuns("tenant_123", "stpl_1")).toEqual(["templateRuns", "tenant_123", "stpl_1"]);
+  it("invalidating one tenant's stacks leaves another tenant's alone", async () => {
+    const client = cacheWith(queryKeys.stackList("t2", ""));
+
+    await client.invalidateQueries({ queryKey: queryKeys.stacks("t1") });
+
+    expect(isInvalidated(client, queryKeys.stackList("t2", ""))).toBe(false);
   });
 
-  it("builds status-tagged log keys so a status change produces a new key", () => {
-    expect(queryKeys.templateRunLogs("tenant_123", "run_1", "planned")).toEqual([
-      "templateRunLogs", "tenant_123", "run_1", "planned"
-    ]);
-    expect(queryKeys.templateRunLogs("tenant_123", "run_1", "completed")).not.toEqual(
-      queryKeys.templateRunLogs("tenant_123", "run_1", "planned")
-    );
+  it("invalidating a tenant's templates reaches each template under the list", async () => {
+    const client = cacheWith(queryKeys.template("t1", "tpl-1"));
+
+    await client.invalidateQueries({ queryKey: queryKeys.templates("t1") });
+
+    expect(isInvalidated(client, queryKeys.template("t1", "tpl-1"))).toBe(true);
   });
 
-  it("keys a log body by its name: a command's log is uploaded once", () => {
-    expect(queryKeys.templateRunLog("tenant_123", "run_1", "plan")).toEqual(["templateRunLog", "tenant_123", "run_1", "plan"]);
+  it("invalidating the templates list exactly leaves each template alone", async () => {
+    const client = cacheWith(queryKeys.templates("t1"), queryKeys.template("t1", "tpl-1"));
+
+    await client.invalidateQueries({ queryKey: queryKeys.templates("t1"), exact: true });
+
+    expect(isInvalidated(client, queryKeys.template("t1", "tpl-1"))).toBe(false);
+  });
+
+  it("invalidating one stack leaves the stacks list alone", async () => {
+    const client = cacheWith(queryKeys.stackList("t1", ""));
+
+    await client.invalidateQueries({ queryKey: queryKeys.stack("t1", "stack-1") });
+
+    expect(isInvalidated(client, queryKeys.stackList("t1", ""))).toBe(false);
+  });
+
+  it("keeps a user search's query at index 2, where the search's placeholder reads it", () => {
+    expect(queryKeys.userSearch("t1", "stack-1", "ada")[2]).toBe("ada");
   });
 });

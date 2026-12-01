@@ -1,486 +1,448 @@
-package logsink
+package logsink_test
 
 import (
 	"context"
 	"errors"
-	"strconv"
-	"strings"
-	"sync"
+	"fmt"
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/logsink"
 )
 
-const registryTestKey = "runlog:{run_123}:plan-1"
+const logKey = "runlog:{run-1}:plan-1"
 
-// recvTimeout bounds every wait on a subscription, so a missing entry fails
-// the test instead of hanging it.
-const recvTimeout = 5 * time.Second
+// receiveDeadline bounds every wait on a subscriber's channel: a test that
+// expects an entry or a close and gets neither fails instead of hanging.
+const receiveDeadline = 5 * time.Second
 
-func newTestRegistry(t *testing.T) (*Registry, *redis.Client) {
+var endComplete = logsink.Entry{Kind: logsink.KindEnd, State: domain.TemplateRunLogComplete}
+
+// drain reads ch until it closes, returning the entries without their ids
+// so tests compare content and order.
+func drain(t *testing.T, ch <-chan logsink.Entry) []logsink.Entry {
 	t.Helper()
-	server := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	return NewRegistry(client), client
-}
-
-// addPiece appends a piece to the test stream, as the flusher does, and
-// returns its id.
-func addPiece(t *testing.T, client *redis.Client, offset int64, data string) string {
-	t.Helper()
-	return addEntry(t, client, Entry{Kind: KindPiece, Offset: offset, Data: []byte(data)})
-}
-
-func addEntry(t *testing.T, client *redis.Client, entry Entry) string {
-	t.Helper()
-	id, err := client.XAdd(context.Background(), &redis.XAddArgs{Stream: registryTestKey, Values: entry.Values()}).Result()
-	if err != nil {
-		t.Fatalf("XADD: %v", err)
-	}
-	return id
-}
-
-// recv takes the subscription's next entry.
-func recv(t *testing.T, entries <-chan Entry) Entry {
-	t.Helper()
-	select {
-	case entry, ok := <-entries:
-		if !ok {
-			t.Fatal("subscription closed, want an entry")
-		}
-		return entry
-	case <-time.After(recvTimeout):
-		t.Fatal("no entry arrived")
-	}
-	return Entry{}
-}
-
-// waitClosed drains the subscription until it closes and returns how many
-// entries it still held.
-func waitClosed(t *testing.T, entries <-chan Entry) int {
-	t.Helper()
-	held := 0
-	deadline := time.After(recvTimeout)
+	deadline := time.After(receiveDeadline)
+	var got []logsink.Entry
 	for {
 		select {
-		case _, ok := <-entries:
+		case entry, ok := <-ch:
 			if !ok {
-				return held
+				return got
 			}
-			held++
+			entry.ID = ""
+			got = append(got, entry)
 		case <-deadline:
-			t.Fatalf("subscription still open after %d entries", held)
+			require.FailNow(t, "subscriber channel did not close", "received so far: %v", got)
 		}
 	}
 }
 
-// assertNothingArrives checks the subscription holds nothing yet. A short
-// wait is the only way to see an absence; it never makes a test pass.
-func assertNothingArrives(t *testing.T, entries <-chan Entry) {
+// receive reads the next n entries from ch, without their ids.
+func receive(t *testing.T, ch <-chan logsink.Entry, n int) []logsink.Entry {
 	t.Helper()
-	select {
-	case entry, ok := <-entries:
-		t.Fatalf("got entry %+v (open=%v), want nothing yet", entry, ok)
-	case <-time.After(100 * time.Millisecond):
-	}
-}
-
-func tailerCount(reg *Registry) int {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	return len(reg.tailers)
-}
-
-func TestSubscribeReplaysTheBacklogThenFollows(t *testing.T) {
-	t.Parallel()
-	reg, client := newTestRegistry(t)
-	first := addPiece(t, client, 0, "hello\n")
-	second := addPiece(t, client, 6, "world\n")
-
-	entries, err := reg.Subscribe(t.Context(), registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe: %v", err)
-	}
-	if got := recv(t, entries); got.ID != first || string(got.Data) != "hello\n" || got.Offset != 0 {
-		t.Fatalf("first entry = %+v, want %s hello at 0", got, first)
-	}
-	if got := recv(t, entries); got.ID != second || string(got.Data) != "world\n" || got.Offset != 6 {
-		t.Fatalf("second entry = %+v, want %s world at 6", got, second)
-	}
-
-	third := addPiece(t, client, 12, "again\n")
-	if got := recv(t, entries); got.ID != third || string(got.Data) != "again\n" {
-		t.Fatalf("live entry = %+v, want %s again", got, third)
-	}
-}
-
-func TestSubscribeAfterAnIDSkipsWhatTheClientHas(t *testing.T) {
-	t.Parallel()
-	reg, client := newTestRegistry(t)
-	first := addPiece(t, client, 0, "hello\n")
-	second := addPiece(t, client, 6, "world\n")
-
-	entries, err := reg.Subscribe(t.Context(), registryTestKey, first)
-	if err != nil {
-		t.Fatalf("Subscribe: %v", err)
-	}
-	if got := recv(t, entries); got.ID != second {
-		t.Fatalf("first entry = %+v, want %s: the client already has %s", got, second, first)
-	}
-	assertNothingArrives(t, entries)
-}
-
-func TestSubscribeClosesAfterTheEndEntry(t *testing.T) {
-	t.Parallel()
-	reg, client := newTestRegistry(t)
-
-	entries, err := reg.Subscribe(t.Context(), registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe: %v", err)
-	}
-	addPiece(t, client, 0, "hello\n")
-	addEntry(t, client, Entry{Kind: KindEnd, State: domain.TemplateRunLogComplete})
-	// A retried RecordTemplateRunLog appends a second end; nobody sees it.
-	addEntry(t, client, Entry{Kind: KindEnd, State: domain.TemplateRunLogLost})
-
-	if got := recv(t, entries); got.Kind != KindPiece {
-		t.Fatalf("first entry = %+v, want the piece", got)
-	}
-	if got := recv(t, entries); got.Kind != KindEnd || got.State != domain.TemplateRunLogComplete {
-		t.Fatalf("second entry = %+v, want the first end, complete", got)
-	}
-	if held := waitClosed(t, entries); held != 0 {
-		t.Fatalf("subscription carried %d entries past the end", held)
-	}
-	if n := tailerCount(reg); n != 0 {
-		t.Fatalf("%d tailers left after the end, want 0", n)
-	}
-}
-
-// countingReader passes through to a real Reader, counting the XREADs in
-// flight at once.
-type countingReader struct {
-	Reader
-
-	mu          sync.Mutex
-	inFlight    int
-	maxInFlight int
-}
-
-func (r *countingReader) XRead(ctx context.Context, a *redis.XReadArgs) *redis.XStreamSliceCmd {
-	r.mu.Lock()
-	r.inFlight++
-	r.maxInFlight = max(r.maxInFlight, r.inFlight)
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		r.inFlight--
-		r.mu.Unlock()
-	}()
-	return r.Reader.XRead(ctx, a)
-}
-
-func (r *countingReader) max() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.maxInFlight
-}
-
-func TestSubscribersShareOneTailer(t *testing.T) {
-	t.Parallel()
-	_, client := newTestRegistry(t)
-	reader := &countingReader{Reader: client}
-	reg := NewRegistry(reader)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	first, err := reg.Subscribe(ctx, registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe first: %v", err)
-	}
-	second, err := reg.Subscribe(ctx, registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe second: %v", err)
-	}
-	id := addPiece(t, client, 0, "hello\n")
-	if got := recv(t, first); got.ID != id {
-		t.Fatalf("first subscriber got %+v, want %s", got, id)
-	}
-	if got := recv(t, second); got.ID != id {
-		t.Fatalf("second subscriber got %+v, want %s", got, id)
-	}
-	if got := reader.max(); got != 1 {
-		t.Fatalf("%d XREADs in flight at once, want 1 shared tailer", got)
-	}
-
-	// The last subscriber leaving stops the tailer.
-	cancel()
-	waitClosed(t, first)
-	waitClosed(t, second)
-	if n := tailerCount(reg); n != 0 {
-		t.Fatalf("%d tailers left after every subscriber left, want 0", n)
-	}
-}
-
-func TestSubscribeDropsASlowSubscriber(t *testing.T) {
-	t.Parallel()
-	reg, client := newTestRegistry(t)
-
-	slow, err := reg.Subscribe(t.Context(), registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe slow: %v", err)
-	}
-	// A subscriber that keeps up shows when the tailer has fanned out every
-	// entry: entries go to every subscriber in order, so once it has the
-	// last one, the slow one was offered them all.
-	fast, err := reg.Subscribe(t.Context(), registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe fast: %v", err)
-	}
-	const added = 70
-	for i := range added {
-		id := addPiece(t, client, int64(i), strconv.Itoa(i%10))
-		if got := recv(t, fast); got.ID != id {
-			t.Fatalf("fast subscriber got %+v, want %s", got, id)
+	deadline := time.After(receiveDeadline)
+	got := make([]logsink.Entry, 0, n)
+	for len(got) < n {
+		select {
+		case entry, ok := <-ch:
+			require.True(t, ok, "subscriber channel closed after %v", got)
+			entry.ID = ""
+			got = append(got, entry)
+		case <-deadline:
+			require.FailNow(t, "subscriber received too few entries", "received: %v", got)
 		}
 	}
-
-	if held := waitClosed(t, slow); held >= added {
-		t.Fatalf("slow subscriber received all %d entries without reading, want it dropped", held)
-	}
-	assertNothingArrives(t, fast)
+	return got
 }
 
-// Falling behind is also measured in bytes: a burst of full-size pieces must
-// not pin megabytes per slow viewer while it is still under subscriberBuffer
-// entries behind.
-func TestSubscribeDropsASubscriberHoldingTooManyBytes(t *testing.T) {
-	t.Parallel()
-	reg, client := newTestRegistry(t)
-
-	slow, err := reg.Subscribe(t.Context(), registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe slow: %v", err)
-	}
-	fast, err := reg.Subscribe(t.Context(), registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe fast: %v", err)
-	}
-	// Enough full pieces to pass the byte bound with one in the slow
-	// subscriber's forwarder, well under the entry bound.
-	added := int(subscriberBufferBytes/PieceSize) + 2
-	if added >= subscriberBuffer {
-		t.Fatalf("added = %d pieces would also pass the entry bound of %d", added, subscriberBuffer)
-	}
-	data := strings.Repeat("x", int(PieceSize))
-	for i := range added {
-		id := addPiece(t, client, int64(i)*PieceSize, data)
-		if got := recv(t, fast); got.ID != id {
-			t.Fatalf("fast subscriber got %s, want %s", got.ID, id)
-		}
-	}
-
-	if held := waitClosed(t, slow); held >= added {
-		t.Fatalf("slow subscriber received all %d pieces without reading, want it dropped", held)
-	}
-	assertNothingArrives(t, fast)
+func subscribe(t *testing.T, reg *logsink.Registry, key, afterID string) <-chan logsink.Entry {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ch, err := reg.Subscribe(ctx, key, afterID)
+	require.NoError(t, err)
+	return ch
 }
 
-func TestSubscribeOnAMissingStreamWaitsForIt(t *testing.T) {
-	t.Parallel()
-	reg, client := newTestRegistry(t)
-
-	entries, err := reg.Subscribe(t.Context(), registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe: %v", err)
-	}
-	assertNothingArrives(t, entries)
-
-	id := addPiece(t, client, 0, "hello\n")
-	if got := recv(t, entries); got.ID != id {
-		t.Fatalf("entry = %+v, want %s", got, id)
+// fillTailers subscribes to n distinct logs, each needing its own tailer.
+func fillTailers(ctx context.Context, t *testing.T, reg *logsink.Registry, n int) {
+	t.Helper()
+	for i := range n {
+		_, err := reg.Subscribe(ctx, fmt.Sprintf("runlog:{run-%d}:plan-1", i), "")
+		require.NoError(t, err)
 	}
 }
 
-// blockingReader has no streams: every XREAD waits for its context and every
-// XRANGE is empty, so a tailer costs nothing but its goroutine.
-type blockingReader struct{}
-
-func (blockingReader) XRead(ctx context.Context, _ *redis.XReadArgs) *redis.XStreamSliceCmd {
-	<-ctx.Done()
-	return redis.NewXStreamSliceCmdResult(nil, ctx.Err())
-}
-
-func (blockingReader) XRange(context.Context, string, string, string) *redis.XMessageSliceCmd {
-	return redis.NewXMessageSliceCmdResult(nil, nil)
-}
-
-func (blockingReader) XRevRangeN(context.Context, string, string, string, int64) *redis.XMessageSliceCmd {
-	return redis.NewXMessageSliceCmdResult(nil, nil)
-}
-
-func TestSubscribeRefusesBeyondMaxTailers(t *testing.T) {
-	t.Parallel()
-	reg := NewRegistry(blockingReader{})
-
-	for i := range MaxTailers {
-		if _, err := reg.Subscribe(t.Context(), "runlog:{run_"+strconv.Itoa(i)+"}:plan-1", ""); err != nil {
-			t.Fatalf("Subscribe %d: %v", i, err)
-		}
-	}
-	// Another subscriber of a key already tailed costs no tailer.
-	if _, err := reg.Subscribe(t.Context(), "runlog:{run_0}:plan-1", ""); err != nil {
-		t.Fatalf("Subscribe to a tailed key: %v", err)
-	}
-	if _, err := reg.Subscribe(t.Context(), "runlog:{run_new}:plan-1", ""); !errors.Is(err, ErrTooManyTailers) {
-		t.Fatalf("Subscribe beyond MaxTailers = %v, want ErrTooManyTailers", err)
-	}
-}
-
-// lingeringReader is go-redis's blocking read as the tailer meets it: an
-// XREAD ignores its context and holds its connection until released. It
-// counts the reads in flight, which is the connections tailers hold.
-type lingeringReader struct {
-	blockingReader
-
-	release chan struct{}
-
-	mu          sync.Mutex
-	inFlight    int
-	maxInFlight int
-}
-
-func (r *lingeringReader) XRead(context.Context, *redis.XReadArgs) *redis.XStreamSliceCmd {
-	r.mu.Lock()
-	r.inFlight++
-	r.maxInFlight = max(r.maxInFlight, r.inFlight)
-	r.mu.Unlock()
-	<-r.release
-	r.mu.Lock()
-	r.inFlight--
-	r.mu.Unlock()
-	return redis.NewXStreamSliceCmdResult(nil, redis.Nil)
-}
-
-// A viewer that opens and closes the stream in a loop leaves each stopped
-// tailer's read in flight. Those still count, so the reads one replica
-// holds stay within MaxTailers however fast the loop runs.
-func TestSubscribeCountsStoppedTailersStillReading(t *testing.T) {
-	t.Parallel()
-	reader := &lingeringReader{release: make(chan struct{})}
-	reg := NewRegistry(reader)
-
-	refused := false
-	for range MaxTailers + 10 {
-		ctx, cancel := context.WithCancel(t.Context())
-		entries, err := reg.Subscribe(ctx, registryTestKey, "")
-		if errors.Is(err, ErrTooManyTailers) {
-			refused = true
-			cancel()
-			continue
-		}
-		if err != nil {
-			t.Fatalf("Subscribe: %v", err)
-		}
-		cancel()
-		waitClosed(t, entries)
-	}
-	if !refused {
-		t.Fatal("never refused, though every stopped tailer's read was still in flight")
-	}
-	reader.mu.Lock()
-	maxInFlight := reader.maxInFlight
-	reader.mu.Unlock()
-	if maxInFlight > MaxTailers {
-		t.Fatalf("%d reads in flight at once, want at most %d", maxInFlight, MaxTailers)
-	}
-
-	// Once the reads return, their slots are free again.
-	close(reader.release)
-	deadline := time.Now().Add(recvTimeout)
+// subscribeOnceASlotFrees subscribes to key, retrying while every tailer
+// slot is taken: slots come back asynchronously, as each stopped tailer's
+// read loop returns.
+func subscribeOnceASlotFrees(ctx context.Context, t *testing.T, reg *logsink.Registry, key string) {
+	t.Helper()
+	deadline := time.After(receiveDeadline)
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
 	for {
-		ctx, cancel := context.WithCancel(t.Context())
-		_, err := reg.Subscribe(ctx, registryTestKey, "")
-		cancel()
-		if err == nil {
-			break
+		_, err := reg.Subscribe(ctx, key, "")
+		if !errors.Is(err, logsink.ErrTooManyTailers) {
+			require.NoError(t, err)
+			return
 		}
-		if !errors.Is(err, ErrTooManyTailers) || time.Now().After(deadline) {
-			t.Fatalf("Subscribe after the reads returned: %v", err)
+		select {
+		case <-poll.C:
+		case <-deadline:
+			require.FailNow(t, "no tailer slot came back", "subscribing to %s", key)
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
-// The first subscriber's Last-Event-ID must not decide where the shared
-// tailer reads from: one far past the stream would leave every other viewer
-// waiting for entries no generated id ever reaches.
-func TestSubscribeIgnoresAnAfterIDPastTheStream(t *testing.T) {
-	t.Parallel()
-	reg, client := newTestRegistry(t)
-	first := addPiece(t, client, 0, "hello\n")
-
-	if _, err := reg.Subscribe(t.Context(), registryTestKey, "99999999999999-0"); err != nil {
-		t.Fatalf("Subscribe past the stream: %v", err)
-	}
-	entries, err := reg.Subscribe(t.Context(), registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe: %v", err)
-	}
-	if got := recv(t, entries); got.ID != first {
-		t.Fatalf("backlog entry = %+v, want %s", got, first)
-	}
-	second := addPiece(t, client, 6, "world\n")
-	if got := recv(t, entries); got.ID != second {
-		t.Fatalf("live entry = %+v, want %s", got, second)
-	}
-	addEntry(t, client, Entry{Kind: KindEnd, State: domain.TemplateRunLogComplete})
-	if got := recv(t, entries); got.Kind != KindEnd {
-		t.Fatalf("entry = %+v, want the end", got)
-	}
-	waitClosed(t, entries)
-}
-
-func TestSubscribeIgnoresAnAfterIDPastAMissingStream(t *testing.T) {
-	t.Parallel()
-	reg, client := newTestRegistry(t)
-
-	if _, err := reg.Subscribe(t.Context(), registryTestKey, "99999999999999-0"); err != nil {
-		t.Fatalf("Subscribe past the stream: %v", err)
-	}
-	entries, err := reg.Subscribe(t.Context(), registryTestKey, "")
-	if err != nil {
-		t.Fatalf("Subscribe: %v", err)
-	}
-	id := addPiece(t, client, 0, "hello\n")
-	if got := recv(t, entries); got.ID != id {
-		t.Fatalf("entry = %+v, want %s", got, id)
+// refillTailers subscribes to n distinct new logs as slots come back.
+func refillTailers(ctx context.Context, t *testing.T, reg *logsink.Registry, n int) {
+	t.Helper()
+	for i := range n {
+		subscribeOnceASlotFrees(ctx, t, reg, fmt.Sprintf("runlog:{refill-%d}:plan-1", i))
 	}
 }
 
-func TestEntryReadsOneEntryByID(t *testing.T) {
-	t.Parallel()
-	reg, client := newTestRegistry(t)
-	addPiece(t, client, 0, "abc")
-	second := addPiece(t, client, 3, "defg")
+// failSubscribes makes n subscribes to key whose backlog read fails.
+func failSubscribes(t *testing.T, valkey *fakeValkey, reg *logsink.Registry, key string, n int) {
+	t.Helper()
+	failures := make([]error, n)
+	for i := range failures {
+		failures[i] = errValkeyDown
+	}
+	valkey.failXRange(failures...)
+	for range n {
+		_, err := reg.Subscribe(context.Background(), key, "")
+		require.ErrorIs(t, err, errValkeyDown)
+	}
+}
 
-	entry, found, err := reg.Entry(t.Context(), registryTestKey, second)
-	if err != nil || !found {
-		t.Fatalf("Entry(%s) = found %v, error %v; want the piece", second, found, err)
+// addPiecesReadBy appends n one-byte pieces to key one at a time, each
+// received by reader before the next goes in, so reader never falls behind.
+// It returns the pieces in order.
+func addPiecesReadBy(t *testing.T, valkey *fakeValkey, key string, reader <-chan logsink.Entry, n int) []logsink.Entry {
+	t.Helper()
+	pieces := make([]logsink.Entry, n)
+	for i := range pieces {
+		pieces[i] = piece(int64(i), "x")
+		valkey.add(key, pieces[i])
+		require.Equal(t, pieces[i:i+1], receive(t, reader, 1))
 	}
-	if entry.Kind != KindPiece || entry.Offset != 3 || string(entry.Data) != "defg" {
-		t.Fatalf("Entry(%s) = %+v, want the piece at 3", second, entry)
-	}
+	return pieces
+}
 
-	// An id the stream no longer holds, or one that is not an id at all,
-	// is nothing the reader can be said to have.
-	for _, id := range []string{"9999999999999-0", "not-an-id", ""} {
-		if _, found, err := reg.Entry(t.Context(), registryTestKey, id); err != nil || found {
-			t.Fatalf("Entry(%q) = found %v, error %v; want not found", id, found, err)
-		}
-	}
+func TestSubscribeToAnEndedLogDeliversItWholeThenCloses(t *testing.T) {
+	valkey := newValkey()
+	valkey.add(logKey, piece(0, "first\n"))
+	valkey.add(logKey, piece(6, "second\n"))
+	valkey.add(logKey, endComplete)
+
+	got := drain(t, subscribe(t, logsink.NewRegistry(valkey), logKey, ""))
+
+	assert.Equal(t, []logsink.Entry{piece(0, "first\n"), piece(6, "second\n"), endComplete}, got)
+}
+
+func TestSubscribeAfterAnIDDeliversOnlyTheEntriesAfterIt(t *testing.T) {
+	// A reconnecting client sends the last id it saw; repeating that entry
+	// would duplicate its bytes on screen.
+	valkey := newValkey()
+	seen := valkey.add(logKey, piece(0, "first\n"))
+	valkey.add(logKey, piece(6, "second\n"))
+	valkey.add(logKey, endComplete)
+
+	got := drain(t, subscribe(t, logsink.NewRegistry(valkey), logKey, seen))
+
+	assert.Equal(t, []logsink.Entry{piece(6, "second\n"), endComplete}, got)
+}
+
+func TestSubscribeAfterAnIDThatIsNotAStreamIDReplaysTheLog(t *testing.T) {
+	valkey := newValkey()
+	valkey.add(logKey, piece(0, "first\n"))
+	valkey.add(logKey, endComplete)
+
+	got := drain(t, subscribe(t, logsink.NewRegistry(valkey), logKey, "not-an-id"))
+
+	assert.Equal(t, []logsink.Entry{piece(0, "first\n"), endComplete}, got)
+}
+
+func TestSubscriberStopsAtTheFirstEndOfTheBacklog(t *testing.T) {
+	// A retried RecordTemplateRunLog can append a second end, which may say
+	// something else: only the first counts.
+	valkey := newValkey()
+	valkey.add(logKey, piece(0, "first\n"))
+	valkey.add(logKey, endComplete)
+	valkey.add(logKey, logsink.Entry{Kind: logsink.KindEnd, State: domain.TemplateRunLogLost})
+
+	got := drain(t, subscribe(t, logsink.NewRegistry(valkey), logKey, ""))
+
+	assert.Equal(t, []logsink.Entry{piece(0, "first\n"), endComplete}, got)
+}
+
+func TestSubscriberReceivesLiveOutputInOrderUntilTheEnd(t *testing.T) {
+	valkey := newValkey()
+	ch := subscribe(t, logsink.NewRegistry(valkey), logKey, "")
+
+	valkey.add(logKey, piece(0, "first\n"))
+	valkey.add(logKey, piece(6, "second\n"))
+	valkey.add(logKey, endComplete)
+
+	assert.Equal(t, []logsink.Entry{piece(0, "first\n"), piece(6, "second\n"), endComplete}, drain(t, ch))
+}
+
+func TestLiveSubscriberStopsAtTheFirstEnd(t *testing.T) {
+	valkey := newValkey()
+	ch := subscribe(t, logsink.NewRegistry(valkey), logKey, "")
+
+	valkey.add(logKey, piece(0, "first\n"))
+	valkey.add(logKey, endComplete)
+	valkey.add(logKey, logsink.Entry{Kind: logsink.KindEnd, State: domain.TemplateRunLogLost})
+
+	assert.Equal(t, []logsink.Entry{piece(0, "first\n"), endComplete}, drain(t, ch))
+}
+
+func TestLiveSubscriberSkipsAnEntryItCannotParseAndCarriesOn(t *testing.T) {
+	// Stopping on a bad entry would leave every reconnecting client stuck
+	// on it.
+	valkey := newValkey()
+	ch := subscribe(t, logsink.NewRegistry(valkey), logKey, "")
+
+	valkey.add(logKey, piece(0, "first\n"))
+	valkey.addRaw(logKey, map[string]any{"kind": "chunk"})
+	valkey.add(logKey, piece(6, "second\n"))
+	valkey.add(logKey, endComplete)
+
+	assert.Equal(t, []logsink.Entry{piece(0, "first\n"), piece(6, "second\n"), endComplete}, drain(t, ch))
+}
+
+func TestSubscriberJoiningALiveLogGetsEveryEntryOnceWithNoGap(t *testing.T) {
+	// The joiner shares the first viewer's tailer. Held reads make the two
+	// overlap: the joiner's backlog holds the first two pieces, and the
+	// tailer, released, fans the same two out to it. They must reach it
+	// once, and nothing after them may reach it by neither. The four ids,
+	// 5-0 to 5-3, share a millisecond, as one flusher pass's pieces do, so
+	// only their sequences tell which are new.
+	valkey := newValkey()
+	reg := logsink.NewRegistry(valkey)
+	first := subscribe(t, reg, logKey, "")
+	valkey.holdReads()
+	valkey.add(logKey, piece(0, "first\n"))
+	valkey.add(logKey, piece(6, "second\n"))
+	joiner := subscribe(t, reg, logKey, "")
+	valkey.releaseReads()
+
+	valkey.add(logKey, piece(13, "third\n"))
+	valkey.add(logKey, endComplete)
+
+	want := []logsink.Entry{piece(0, "first\n"), piece(6, "second\n"), piece(13, "third\n"), endComplete}
+	assert.Equal(t, want, drain(t, joiner))
+	assert.Equal(t, want, drain(t, first))
+}
+
+func TestViewerJoiningAfterOneWithAFutureIDStillGetsLiveOutput(t *testing.T) {
+	// The first viewer's id is past the stream's last entry (a hand-written
+	// Last-Event-ID). The tailer they share must not wait for ids that far
+	// ahead, or the second viewer would see nothing new.
+	valkey := newValkey()
+	valkey.add(logKey, piece(0, "first\n"))
+	reg := logsink.NewRegistry(valkey)
+	subscribe(t, reg, logKey, "999999-0")
+	second := subscribe(t, reg, logKey, "")
+
+	valkey.add(logKey, piece(6, "second\n"))
+	valkey.add(logKey, endComplete)
+
+	assert.Equal(t, []logsink.Entry{piece(0, "first\n"), piece(6, "second\n"), endComplete}, drain(t, second))
+}
+
+func TestSlowSubscriberIsDroppedWithoutAnEndOrAGap(t *testing.T) {
+	// A viewer that stops reading is cut off rather than holding back the
+	// others. It must get a gap-free prefix and no end, so its client
+	// reconnects for the rest instead of believing the log is over.
+	valkey := newValkey()
+	reg := logsink.NewRegistry(valkey)
+	slow := subscribe(t, reg, logKey, "")
+	fast := subscribe(t, reg, logKey, "")
+	// 100 entries is well past the 64 a subscriber may fall behind.
+	want := addPiecesReadBy(t, valkey, logKey, fast, 100)
+	valkey.add(logKey, endComplete)
+
+	require.Equal(t, []logsink.Entry{endComplete}, drain(t, fast))
+	got := drain(t, slow)
+
+	require.NotEmpty(t, got)
+	assert.Less(t, len(got), 100)
+	assert.Equal(t, want[:len(got)], got)
+}
+
+func TestTailerReadErrorClosesTheChannelWithoutAnEnd(t *testing.T) {
+	// No end tells the client to reconnect; an end would claim the log
+	// finished.
+	valkey := newValkey()
+	valkey.failXRead(errValkeyDown)
+
+	got := drain(t, subscribe(t, logsink.NewRegistry(valkey), logKey, ""))
+
+	assert.Empty(t, got)
+}
+
+func TestSubscriberAfterATailerFailureReadsTheLogAfresh(t *testing.T) {
+	valkey := newValkey()
+	reg := logsink.NewRegistry(valkey)
+	valkey.failXRead(errValkeyDown)
+	drain(t, subscribe(t, reg, logKey, ""))
+	valkey.add(logKey, piece(0, "first\n"))
+	valkey.add(logKey, endComplete)
+
+	got := drain(t, subscribe(t, reg, logKey, ""))
+
+	assert.Equal(t, []logsink.Entry{piece(0, "first\n"), endComplete}, got)
+}
+
+func TestCancellingTheSubscriptionClosesItsChannel(t *testing.T) {
+	valkey := newValkey()
+	ctx, cancel := context.WithCancel(context.Background())
+	ch, err := logsink.NewRegistry(valkey).Subscribe(ctx, logKey, "")
+	require.NoError(t, err)
+
+	cancel()
+
+	assert.Empty(t, drain(t, ch))
+}
+
+func TestSubscribeRefusesALogPastMaxTailers(t *testing.T) {
+	reg := logsink.NewRegistry(newValkey())
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	fillTailers(ctx, t, reg, logsink.MaxTailers)
+
+	_, err := reg.Subscribe(ctx, "runlog:{run-new}:plan-1", "")
+
+	assert.ErrorIs(t, err, logsink.ErrTooManyTailers)
+}
+
+func TestSubscribeToALogAlreadyTailedNeedsNoNewTailer(t *testing.T) {
+	reg := logsink.NewRegistry(newValkey())
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	fillTailers(ctx, t, reg, logsink.MaxTailers)
+
+	_, err := reg.Subscribe(ctx, "runlog:{run-0}:plan-1", "")
+
+	assert.NoError(t, err)
+}
+
+func TestTailerSlotsComeBackWhenTheirViewersLeave(t *testing.T) {
+	reg := logsink.NewRegistry(newValkey())
+	viewers, leave := context.WithCancel(context.Background())
+	fillTailers(viewers, t, reg, logsink.MaxTailers)
+
+	leave()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	subscribeOnceASlotFrees(ctx, t, reg, "runlog:{run-new}:plan-1")
+}
+
+func TestATailerSlotIsGivenBackOnlyOnce(t *testing.T) {
+	// A slot given back twice, by teardown and by the read loop, would let
+	// the registry run more than MaxTailers tailers, and connections.
+	reg := logsink.NewRegistry(newValkey())
+	viewers, leave := context.WithCancel(context.Background())
+	fillTailers(viewers, t, reg, logsink.MaxTailers)
+	leave()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	refillTailers(ctx, t, reg, logsink.MaxTailers)
+
+	_, err := reg.Subscribe(ctx, "runlog:{run-new}:plan-1", "")
+
+	assert.ErrorIs(t, err, logsink.ErrTooManyTailers)
+}
+
+func TestFailedSubscribesGiveTheirTailerSlotBack(t *testing.T) {
+	// A backlog read that fails must not leak its slot: MaxTailers failures
+	// would otherwise shut live logs off on this replica for good.
+	valkey := newValkey()
+	reg := logsink.NewRegistry(valkey)
+	failSubscribes(t, valkey, reg, logKey, logsink.MaxTailers)
+
+	_, err := reg.Subscribe(context.Background(), "runlog:{run-new}:plan-1", "")
+
+	assert.NoError(t, err)
+}
+
+func TestEntryReadsTheEntryAtAnID(t *testing.T) {
+	valkey := newValkey()
+	valkey.add(logKey, piece(0, "first\n"))
+	id := valkey.add(logKey, piece(6, "second\n"))
+
+	entry, found, err := logsink.NewRegistry(valkey).Entry(context.Background(), logKey, id)
+
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, logsink.Entry{ID: id, Kind: logsink.KindPiece, Offset: 6, Data: []byte("second\n")}, entry)
+}
+
+func TestEntryOfAnIDTheStreamNoLongerHasIsNotFound(t *testing.T) {
+	valkey := newValkey()
+	valkey.add(logKey, piece(0, "first\n"))
+
+	_, found, err := logsink.NewRegistry(valkey).Entry(context.Background(), logKey, "999999-0")
+
+	require.NoError(t, err)
+	assert.False(t, found)
+}
+
+func TestEntryOfAnIDThatIsNotAStreamIDIsNotFound(t *testing.T) {
+	_, found, err := logsink.NewRegistry(newValkey()).Entry(context.Background(), logKey, "not-an-id")
+
+	require.NoError(t, err)
+	assert.False(t, found)
+}
+
+func TestEntryThatCannotBeParsedIsNotFound(t *testing.T) {
+	// The reader holds nothing it can be told about, so it starts over.
+	valkey := newValkey()
+	id := valkey.addRaw(logKey, map[string]any{"kind": "piece", "off": "-5", "data": "x"})
+
+	_, found, err := logsink.NewRegistry(valkey).Entry(context.Background(), logKey, id)
+
+	require.NoError(t, err)
+	assert.False(t, found)
+}
+
+func TestEntryReportsAReadFailure(t *testing.T) {
+	valkey := newValkey()
+	valkey.failXRange(errValkeyDown)
+
+	_, _, err := logsink.NewRegistry(valkey).Entry(context.Background(), logKey, "1-0")
+
+	assert.ErrorIs(t, err, errValkeyDown)
+}
+
+func TestLogPublishedByTheFlusherReachesASubscriberByteForByte(t *testing.T) {
+	// End to end through both binaries' halves of the format: the executor's
+	// flusher and AppendEnd write, the api's registry reads. Small pieces
+	// and a multi-byte rune put several cuts through the content.
+	ctx := context.Background()
+	valkey, spool := newValkey(), newSpool(t)
+	ch := subscribe(t, logsink.NewRegistry(valkey), logKey, "")
+	flusher := logsink.NewFlusher(valkey, logKey, spool.path)
+	flusher.PieceSize, flusher.Interval = 5, time.Hour
+	stop := flusher.Start(ctx)
+	spool.write("Plan: 1 to add, 0 to change.\n")
+	spool.write("aws_s3_bucket.lögs: Creating...\n")
+	stop()
+	require.NoError(t, logsink.AppendEnd(ctx, valkey, logKey, domain.TemplateRunLogComplete))
+
+	got := drain(t, ch)
+
+	require.NotEmpty(t, got)
+	assert.Equal(t, endComplete, got[len(got)-1])
+	assert.Equal(t, "Plan: 1 to add, 0 to change.\naws_s3_bucket.lögs: Creating...\n", string(concatPieces(got)))
 }

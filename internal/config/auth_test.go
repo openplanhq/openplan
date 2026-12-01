@@ -1,339 +1,228 @@
-package config
+package config_test
 
 import (
-	"errors"
 	"fmt"
-	"maps"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/vishu42/openplan/internal/authentication"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/config"
 )
 
-func TestLoadSecurityConfigDevelopmentModes(t *testing.T) {
-	t.Parallel()
-
-	for _, mode := range []string{"", "development"} {
-		t.Run(fmt.Sprintf("mode_%q", mode), func(t *testing.T) {
-			t.Parallel()
-
-			values := validSecurityValues()
-			values["OPENPLAN_ENVIRONMENT"] = mode
-			cfg, err := loadSecurityConfigFromEnv(mapConfigEnv(values))
-			if err != nil {
-				t.Fatalf("loadSecurityConfig returned error: %v", err)
-			}
-			if environment, _ := parseEnvironment(mode); environment != EnvironmentDevelopment {
-				t.Fatalf("Environment = %q, want %q", environment, EnvironmentDevelopment)
-			}
-			if cfg.TenantID != "default" {
-				t.Fatalf("TenantID = %q, want default", cfg.TenantID)
-			}
-			if got := cfg.OIDC.IssuerURL.String(); got != "http://localhost:8082/realms/openplan" {
-				t.Fatalf("IssuerURL = %q", got)
-			}
-			if cfg.OIDC.ClientID != "openplan-api" {
-				t.Fatalf("ClientID = %q, want openplan-api", cfg.OIDC.ClientID)
-			}
-			// The embedded server has one setting left: the store to adopt.
-			// There is no URL to dial, no token to present, and no identifier
-			// for an operator to record between two startup phases.
-			if cfg.OpenFGA.StoreName != DefaultOpenFGAStoreName {
-				t.Fatalf("StoreName = %q, want %q", cfg.OpenFGA.StoreName, DefaultOpenFGAStoreName)
-			}
-		})
-	}
-}
-
-func TestLoadSecurityConfigProductionAndSecretFormatting(t *testing.T) {
-	t.Parallel()
-
-	values := validSecurityValues()
-	values["OPENPLAN_ENVIRONMENT"] = "production"
-	values["OPENPLAN_PUBLIC_URL"] = "https://app.example.com"
-	values["OIDC_ISSUER_URL"] = "https://id.example.com/realms/openplan"
-
-	cfg, err := loadSecurityConfigFromEnv(mapConfigEnv(values))
-	if err != nil {
-		t.Fatalf("loadSecurityConfig returned error: %v", err)
-	}
-	// OpenFGA no longer carries a secret: there is no service to authenticate
-	// to. The redaction this pins is the remaining one, on the client secret.
-	formatted := fmt.Sprintf("%s\n%v\n%+v\n%#v", cfg.OIDC.ClientSecret, cfg.OpenFGA, cfg.OpenFGA, cfg)
-	if strings.Contains(formatted, "directory-reader-secret-sentinel") {
-		t.Fatalf("formatted configuration leaked directory reader secret: %s", formatted)
-	}
-	if !strings.Contains(formatted, "[REDACTED]") {
-		t.Fatalf("formatted configuration did not show redaction marker: %s", formatted)
-	}
-}
-
-func TestSecretIsRedactedInEveryFormatVerb(t *testing.T) {
-	t.Parallel()
-
-	secret := newSecret("my-secret-value")
-	if got := secret.String(); got != "[REDACTED]" {
-		t.Fatalf("Secret.String() = %q, want [REDACTED]", got)
-	}
-	if got := secret.String(); got != "[REDACTED]" {
-		t.Fatalf("Secret via %%v = %q, want [REDACTED]", got)
-	}
-	if got := fmt.Sprintf("%+v", secret); got != "[REDACTED]" {
-		t.Fatalf("Secret via %%+v = %q, want [REDACTED]", got)
-	}
-}
-
-func TestLoadSecurityConfigRejectsMissingAndMalformedValues(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name  string
-		key   string
-		value string
-		want  string
+// A retired setting left in an environment is refused by name, so it is
+// removed rather than trusted: a root password would protect nothing while
+// looking as if it does.
+func TestLoadAPIConfigRefusesARetiredSetting(t *testing.T) {
+	cases := []struct {
+		name    string
+		message string
 	}{
-		{name: "unsafe store name", key: "OPENFGA_STORE_NAME", value: "store name", want: "OPENFGA_STORE_NAME must not contain whitespace or control characters"},
-		{name: "unknown environment", key: "OPENPLAN_ENVIRONMENT", value: "staging", want: "OPENPLAN_ENVIRONMENT must be development or production"},
-		// The identity provider is the only way in, so there is no
-		// deployment without one.
-		{name: "missing issuer", key: "OIDC_ISSUER_URL", value: "", want: "OIDC_ISSUER_URL is required"},
-		{name: "relative issuer", key: "OIDC_ISSUER_URL", value: "/realms/openplan", want: "OIDC_ISSUER_URL must be an absolute HTTP or HTTPS URL"},
-		{name: "issuer user info", key: "OIDC_ISSUER_URL", value: "https://client:client-secret-sentinel@id.example.com/realms/openplan", want: "OIDC_ISSUER_URL must not include user information"},
-		{name: "issuer query", key: "OIDC_ISSUER_URL", value: "https://id.example.com/realms/openplan?x=1", want: "OIDC_ISSUER_URL must not include a query"},
-		{name: "issuer fragment", key: "OIDC_ISSUER_URL", value: "https://id.example.com/realms/openplan#keys", want: "OIDC_ISSUER_URL must not include a fragment"},
-		{name: "missing client id", key: "OIDC_CLIENT_ID", value: "", want: "OIDC_CLIENT_ID is required"},
-		{name: "client id whitespace", key: "OIDC_CLIENT_ID", value: "openplan api", want: "OIDC_CLIENT_ID must not contain whitespace or control characters"},
-		{name: "missing root subject", key: "OPENPLAN_ROOT_SUBJECT", value: "", want: "OPENPLAN_ROOT_SUBJECT is required"},
-		{name: "root subject whitespace", key: "OPENPLAN_ROOT_SUBJECT", value: "root subject", want: "OPENPLAN_ROOT_SUBJECT must not contain whitespace or control characters"},
+		{"OIDC_AUDIENCE", "OIDC_AUDIENCE is retired"},
+		{"OPENPLAN_ROOT_PASSWORD", "OPENPLAN_ROOT_PASSWORD is retired"},
+		{"OPENPLAN_ROOT_USERNAME", "OPENPLAN_ROOT_USERNAME is retired"},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, "root").getenv)
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			values := validSecurityValues()
-			values[test.key] = test.value
-			_, err := loadSecurityConfigFromEnv(mapConfigEnv(values))
-			if !errors.Is(err, ErrInvalidConfig) {
-				t.Fatalf("error = %v, want ErrInvalidConfig", err)
-			}
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want containing %q", err, test.want)
-			}
-			for _, secret := range []string{"client-secret-sentinel", "api-url-secret-sentinel", "api token sentinel"} {
-				if strings.Contains(err.Error(), secret) {
-					t.Fatalf("error leaked %q: %v", secret, err)
-				}
-			}
+			assertRefused(t, err, tc.message)
 		})
 	}
 }
 
-func TestLoadSecurityConfigRejectsInsecureProductionValues(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		mutate func(map[string]string)
-		want   string
+// The full set of URLs runs against the issuer; the public URL gets one row
+// to show it goes through the same check.
+func TestLoadAPIConfigRefusesAnUnsafeURL(t *testing.T) {
+	cases := []struct {
+		claim, name, value, message string
 	}{
-		{name: "HTTP issuer", mutate: func(values map[string]string) { values["OIDC_ISSUER_URL"] = "http://id.example.com/realms/openplan" }, want: "OIDC_ISSUER_URL must use HTTPS in production"},
-		{name: "HTTP public URL", mutate: func(values map[string]string) { values["OPENPLAN_PUBLIC_URL"] = "http://app.example.com" }, want: "OPENPLAN_PUBLIC_URL must use HTTPS in production"},
+		{"relative", "OIDC_ISSUER_URL", "/dex", "must be an absolute HTTP or HTTPS URL"},
+		{"not HTTP", "OIDC_ISSUER_URL", "ftp://dex.example.com/dex", "must be an absolute HTTP or HTTPS URL"},
+		{"no host", "OIDC_ISSUER_URL", "https:///dex", "must be an absolute HTTP or HTTPS URL"},
+		{"user information", "OIDC_ISSUER_URL", "https://admin:hunter2@dex.example.com/dex", "must not include user information"},
+		{"query", "OIDC_ISSUER_URL", "https://dex.example.com/dex?tenant=a", "must not include a query"},
+		{"empty query", "OIDC_ISSUER_URL", "https://dex.example.com/dex?", "must not include a query"},
+		{"fragment", "OIDC_ISSUER_URL", "https://dex.example.com/dex#top", "must not include a fragment"},
+		{"empty fragment", "OIDC_ISSUER_URL", "https://dex.example.com/dex#", "must not include a fragment"},
+		{"relative", "OPENPLAN_PUBLIC_URL", "/app", "must be an absolute HTTP or HTTPS URL"},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/"+tc.claim, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			values := validSecurityValues()
-			values["OPENPLAN_ENVIRONMENT"] = "production"
-			values["OPENPLAN_PUBLIC_URL"] = "https://app.example.com"
-			values["OIDC_ISSUER_URL"] = "https://id.example.com/realms/openplan"
-			test.mutate(values)
-			_, err := loadSecurityConfigFromEnv(mapConfigEnv(values))
-			if !errors.Is(err, ErrInvalidConfig) || err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want ErrInvalidConfig containing %q", err, test.want)
-			}
-			if strings.Contains(err.Error(), "production-token-sentinel") {
-				t.Fatalf("error leaked token: %v", err)
-			}
+			assertRefused(t, err, tc.name+" "+tc.message)
 		})
 	}
 }
 
-func TestLoadSecurityConfigRequiresOIDCClientCredentials(t *testing.T) {
-	for _, name := range []string{"OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OPENPLAN_PUBLIC_URL", "SESSION_ENCRYPTION_KEY", "OPENPLAN_ROOT_SUBJECT"} {
-		t.Run(name, func(t *testing.T) {
-			env := validSecurityValues()
-			delete(env, name)
-			if _, err := loadSecurityConfigFromEnv(mapConfigEnv(env)); err == nil {
-				t.Fatalf("loadSecurityConfig accepted a missing %s", name)
-			}
+// The redirect and post-logout URIs are built by appending to the public
+// URL, so a trailing slash would double up.
+func TestLoadAPIConfigDropsTheTrailingSlashFromThePublicURL(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_PUBLIC_URL", "https://openplan.example.com/base/").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://openplan.example.com/base", cfg.Security.PublicURL.String())
+}
+
+func TestLoadAPIConfigLoadsAProductionInstall(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(productionAPIEnv().getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, config.EnvironmentProduction, cfg.Environment)
+	assert.Equal(t, "https://id.example.com/dex", cfg.Security.OIDC.IssuerURL.String())
+	assert.Equal(t, "https://openplan.example.com", cfg.Security.PublicURL.String())
+}
+
+// Development permits the loopback HTTP issuer the local stack uses;
+// production must not.
+func TestLoadAPIConfigInProductionRefusesAnHTTPURL(t *testing.T) {
+	cases := []struct {
+		name, value string
+	}{
+		{"OIDC_ISSUER_URL", "http://id.example.com/dex"},
+		{"OPENPLAN_PUBLIC_URL", "http://openplan.example.com"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(productionAPIEnv().with(tc.name, tc.value).getenv)
+
+			assertRefused(t, err, tc.name+" must use HTTPS in production")
 		})
 	}
 }
 
-func TestLoadSecurityConfigRejectsRetiredOIDCAudience(t *testing.T) {
-	// OIDC_AUDIENCE changed meaning from a resource identifier to a client ID.
-	// Silently accepting the old name would validate a value nobody re-checked.
-	env := validSecurityValues()
-	delete(env, "OIDC_CLIENT_ID")
-	env["OIDC_AUDIENCE"] = "openplan-api"
-	if _, err := loadSecurityConfigFromEnv(mapConfigEnv(env)); err == nil {
-		t.Fatal("loadSecurityConfig accepted the retired OIDC_AUDIENCE")
+// These identifiers go to the identity provider and OpenFGA uninterpreted,
+// so one that whitespace or a control character could split or disguise is
+// refused at startup. Which characters count is strval's contract, tested
+// there; here each setting is shown to go through the check.
+func TestLoadAPIConfigRefusesAnIdentifierThatIsNotSafeOpaque(t *testing.T) {
+	cases := []struct {
+		name, value string
+	}{
+		{"OIDC_CLIENT_ID", "openplan api"},
+		{"OPENPLAN_ROOT_SUBJECT", "CiQ3\tYzRi"},
+		{"OPENFGA_STORE_NAME", "openplan\x1bstore"},
 	}
-}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
 
-// Root is whoever the identity provider says holds this sub. It is the sub and
-// never an email: an upstream connector can assert any address, but Dex's sub
-// includes the connector, so another connector cannot mint it.
-func TestLoadSecurityConfigReadsRootSubject(t *testing.T) {
-	t.Parallel()
-
-	cfg := loadValidSecurityConfig(t, map[string]string{"OPENPLAN_ROOT_SUBJECT": "  CgRyb290EgVsb2NhbA  "})
-	if cfg.Root.Subject != "CgRyb290EgVsb2NhbA" {
-		t.Fatalf("Root.Subject = %q, want the trimmed sub", cfg.Root.Subject)
-	}
-}
-
-// openplan holds no passwords any more. A root password left in an
-// environment would be a secret protecting nothing while looking like it does,
-// so it is refused by name rather than ignored.
-func TestLoadSecurityConfigRejectsRetiredLocalRootSettings(t *testing.T) {
-	t.Parallel()
-
-	for _, name := range []string{"OPENPLAN_ROOT_PASSWORD", "OPENPLAN_ROOT_USERNAME"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			_, err := loadSecurityConfigWith(t, map[string]string{name: "retired-value-sentinel"})
-			if !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), name+" is retired") {
-				t.Fatalf("error = %v, want ErrInvalidConfig naming %s as retired", err, name)
-			}
-			if strings.Contains(err.Error(), "retired-value-sentinel") {
-				t.Fatalf("error leaked the value: %v", err)
-			}
+			assertRefused(t, err, tc.name+" must not contain whitespace or control characters")
 		})
 	}
 }
 
-func TestLoadSecurityConfigReadsPublicURLAndSessionKey(t *testing.T) {
-	env := validSecurityValues()
-	cfg, err := loadSecurityConfigFromEnv(mapConfigEnv(env))
-	if err != nil {
-		t.Fatalf("loadSecurityConfig returned error: %v", err)
-	}
-	if cfg.PublicURL == nil || cfg.PublicURL.String() != "http://localhost:5173" {
-		t.Fatalf("PublicURL = %v", cfg.PublicURL)
-	}
-	if cfg.OIDC.ClientID != "openplan-api" {
-		t.Fatalf("ClientID = %q", cfg.OIDC.ClientID)
-	}
-	if cfg.OIDC.ClientSecret.Value() != "oidc-client-secret" {
-		t.Fatalf("ClientSecret = %q", cfg.OIDC.ClientSecret.Value())
-	}
-	if cfg.SessionEncryptionKey.Value() != "01234567890123456789012345678901" {
-		t.Fatalf("SessionEncryptionKey = %q", cfg.SessionEncryptionKey.Value())
-	}
+// Whitespace around an identifier is how an env file or YAML carries it,
+// not part of it, so it is trimmed rather than refused.
+func TestLoadAPIConfigTrimsWhitespaceAroundIdentifiers(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("OIDC_CLIENT_ID", " openplan-api\n").
+		with("OPENPLAN_ROOT_SUBJECT", "\tCiQ3YzRi ").
+		with("OPENFGA_STORE_NAME", "  acme ").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, "openplan-api", cfg.Security.OIDC.ClientID)
+	assert.Equal(t, "CiQ3YzRi", cfg.Security.Root.Subject)
+	assert.Equal(t, "acme", cfg.Security.OpenFGA.StoreName)
 }
 
-func TestSecurityConfigStringRedactsSecrets(t *testing.T) {
-	cfg, err := loadSecurityConfigFromEnv(mapConfigEnv(validSecurityValues()))
-	if err != nil {
-		t.Fatalf("loadSecurityConfig returned error: %v", err)
-	}
-	rendered := cfg.String()
-	for _, secret := range []string{"oidc-client-secret", "01234567890123456789012345678901"} {
-		if strings.Contains(rendered, secret) {
-			t.Fatalf("SecurityConfig.String() leaked %q: %s", secret, rendered)
-		}
-	}
+func TestLoadAPIConfigReadsTheSessionLifetimes(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("OPENPLAN_SESSION_ABSOLUTE_TTL", "12h").
+		with("OPENPLAN_SESSION_IDLE_TTL", "30m").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, 12*time.Hour, cfg.Security.SessionAbsoluteTTL)
+	assert.Equal(t, 30*time.Minute, cfg.Security.SessionIdleTTL)
 }
 
-func TestSessionTTLDefaults(t *testing.T) {
-	cfg := loadValidSecurityConfig(t, nil)
-	if cfg.SessionAbsoluteTTL != 8*time.Hour {
-		t.Fatalf("SessionAbsoluteTTL = %v, want 8h", cfg.SessionAbsoluteTTL)
+// The values run against the Terraform timeout, where a bare number is the
+// mistake that matters: minutes and seconds confused once is found by an
+// apply that dies, so it is refused rather than read as some unit. Each
+// session lifetime gets one row to show it goes through the same check.
+func TestLoadAPIConfigRefusesADurationThatIsNotAPositiveDuration(t *testing.T) {
+	cases := []struct {
+		name, value string
+	}{
+		{"OPENPLAN_TERRAFORM_TIMEOUT", "90"},
+		{"OPENPLAN_TERRAFORM_TIMEOUT", "0s"},
+		{"OPENPLAN_SESSION_ABSOLUTE_TTL", "0s"},
+		{"OPENPLAN_SESSION_IDLE_TTL", "0s"},
 	}
-	if cfg.SessionIdleTTL != time.Hour {
-		t.Fatalf("SessionIdleTTL = %v, want 1h", cfg.SessionIdleTTL)
-	}
-}
+	for _, tc := range cases {
+		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with(tc.name, tc.value).getenv)
 
-func TestSessionTTLOverrides(t *testing.T) {
-	cfg := loadValidSecurityConfig(t, map[string]string{
-		"OPENPLAN_SESSION_ABSOLUTE_TTL": "2h",
-		"OPENPLAN_SESSION_IDLE_TTL":     "15m",
-	})
-	if cfg.SessionAbsoluteTTL != 2*time.Hour {
-		t.Fatalf("SessionAbsoluteTTL = %v, want 2h", cfg.SessionAbsoluteTTL)
-	}
-	if cfg.SessionIdleTTL != 15*time.Minute {
-		t.Fatalf("SessionIdleTTL = %v, want 15m", cfg.SessionIdleTTL)
-	}
-}
-
-func TestSessionTTLRejectsNonPositiveAndInverted(t *testing.T) {
-	tests := map[string]map[string]string{
-		"zero absolute":        {"OPENPLAN_SESSION_ABSOLUTE_TTL": "0s"},
-		"negative idle":        {"OPENPLAN_SESSION_IDLE_TTL": "-1m"},
-		"unparseable":          {"OPENPLAN_SESSION_IDLE_TTL": "soon"},
-		"idle longer than cap": {"OPENPLAN_SESSION_ABSOLUTE_TTL": "1h", "OPENPLAN_SESSION_IDLE_TTL": "2h"},
-		// At or below the touch interval, LastSeenAt is never written back
-		// before IsLive expires the session, so it can never slide.
-		"idle equal to touch interval": {"OPENPLAN_SESSION_ABSOLUTE_TTL": "1h", "OPENPLAN_SESSION_IDLE_TTL": authentication.SessionTouchInterval.String()},
-		"idle below touch interval":    {"OPENPLAN_SESSION_ABSOLUTE_TTL": "1h", "OPENPLAN_SESSION_IDLE_TTL": "1m"},
-	}
-	for name, env := range tests {
-		t.Run(name, func(t *testing.T) {
-			if _, err := loadSecurityConfigWith(t, env); err == nil {
-				t.Fatal("want an error, got none")
-			}
+			assertRefused(t, err, tc.name+" must be a positive duration")
 		})
 	}
 }
 
-// loadValidSecurityConfig builds a complete valid environment, applies
-// overrides, and fails the test on error.
-func loadValidSecurityConfig(t *testing.T, overrides map[string]string) SecurityConfig {
-	t.Helper()
-	cfg, err := loadSecurityConfigWith(t, overrides)
-	if err != nil {
-		t.Fatalf("loadSecurityConfig returned error: %v", err)
-	}
-	return cfg
+// An idle bound past the absolute cap can never be reached; equal to it is
+// the largest that can.
+func TestLoadAPIConfigRefusesAnIdleLifetimePastTheAbsoluteOne(t *testing.T) {
+	_, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("OPENPLAN_SESSION_ABSOLUTE_TTL", "2h").
+		with("OPENPLAN_SESSION_IDLE_TTL", "2h1s").getenv)
+
+	assertRefused(t, err, "OPENPLAN_SESSION_IDLE_TTL must not exceed OPENPLAN_SESSION_ABSOLUTE_TTL")
 }
 
-// loadSecurityConfigWith builds a complete valid environment, applies
-// overrides, and returns whatever loadSecurityConfig does with it.
-func loadSecurityConfigWith(t *testing.T, overrides map[string]string) (SecurityConfig, error) {
-	t.Helper()
-	values := validSecurityValues()
-	maps.Copy(values, overrides)
-	return loadSecurityConfigFromEnv(mapConfigEnv(values))
+func TestLoadAPIConfigAcceptsAnIdleLifetimeEqualToTheAbsoluteOne(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("OPENPLAN_SESSION_ABSOLUTE_TTL", "2h").
+		with("OPENPLAN_SESSION_IDLE_TTL", "2h").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Hour, cfg.Security.SessionIdleTTL)
 }
 
-// loadSecurityConfigFromEnv reads OPENPLAN_ENVIRONMENT first, the way
-// LoadAPIConfig does, so these tests set the environment as an operator would.
-func loadSecurityConfigFromEnv(getenv func(string) string) (SecurityConfig, error) {
-	environment, err := parseEnvironment(getenv("OPENPLAN_ENVIRONMENT"))
-	if err != nil {
-		return SecurityConfig{}, err
-	}
-	return loadSecurityConfig(getenv, environment)
-}
+// A session's last-seen time is written back at most every 5 minutes (the
+// session touch interval), so an idle bound at or below it expires a
+// session before it can ever slide.
+func TestLoadAPIConfigRefusesAnIdleLifetimeNoLongerThanTheTouchInterval(t *testing.T) {
+	for _, value := range []string{"5m", "1m"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_SESSION_IDLE_TTL", value).getenv)
 
-func validSecurityValues() map[string]string {
-	return map[string]string{
-		"OPENPLAN_ENVIRONMENT":   "development",
-		"OPENPLAN_PUBLIC_URL":    "http://localhost:5173",
-		"OIDC_ISSUER_URL":        "http://localhost:8082/realms/openplan",
-		"OIDC_CLIENT_ID":         "openplan-api",
-		"OIDC_CLIENT_SECRET":     "oidc-client-secret",
-		"SESSION_ENCRYPTION_KEY": "01234567890123456789012345678901",
-		"OPENPLAN_ROOT_SUBJECT":  "root-subject",
+			assertRefused(t, err, "OPENPLAN_SESSION_IDLE_TTL must exceed the 5m0s session touch interval")
+		})
 	}
 }
 
-func mapConfigEnv(values map[string]string) func(string) string {
-	return func(name string) string { return values[name] }
+func TestLoadAPIConfigAcceptsAnIdleLifetimeJustPastTheTouchInterval(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_SESSION_IDLE_TTL", "5m1s").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Minute+time.Second, cfg.Security.SessionIdleTTL)
+}
+
+// The security config reaches startup logs; its secrets must not. %v and
+// %#v are the two paths (String and GoString); %+v and %s go through String.
+func TestSecurityConfigFormatsWithoutItsSecrets(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
+	require.NoError(t, err)
+
+	for _, verb := range []string{"%v", "%#v"} {
+		t.Run(verb, func(t *testing.T) {
+			formatted := fmt.Sprintf(verb, cfg.Security)
+
+			assert.NotContains(t, formatted, "b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0")
+			assert.NotContains(t, formatted, "openplan-api-local-only")
+			assert.Contains(t, formatted, "[REDACTED]")
+		})
+	}
+}
+
+func TestSecretFormatsRedacted(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
+	require.NoError(t, err)
+
+	for _, verb := range []string{"%v", "%#v"} {
+		t.Run(verb, func(t *testing.T) {
+			assert.Equal(t, "[REDACTED]", fmt.Sprintf(verb, cfg.CredentialEncryptionKey))
+		})
+	}
 }

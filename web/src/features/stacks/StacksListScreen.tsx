@@ -1,4 +1,4 @@
-import { ArrowRight, Hourglass, Layers, Loader2, Plus, RefreshCw, TriangleAlert } from "lucide-react";
+import { ArrowRight, Hourglass, Layers, Plus } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAttentionQuery, useStacksQuery } from "../../api/queries";
@@ -6,28 +6,22 @@ import type { AttentionItem, StackListItem } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
-import ErrorLine from "../../shared/ErrorLine";
 import PageHeader from "../../shared/PageHeader";
+import { pluralWord } from "../../shared/plural";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
-import {
-  attentionByStack,
-  attentionByStackTemplate,
-  attentionSummary,
-  failedChipLabel,
-  runFailedChipLabel,
-  templateCountWord,
-  waitingChipLabel
-} from "./attention";
+import { attentionByStack, attentionByStackTemplate, attentionSummary } from "./attention";
 import type { StackAttention } from "./attention";
+import AttentionChips from "./AttentionChips";
 import StackPreview from "./StackPreview";
 import { buttonClass } from "../../shared/buttonClass";
-import Chip from "../../shared/Chip";
 import { listItemClass } from "../../shared/listItemClass";
 import SearchField from "../../shared/SearchField";
-import RequestIdNote from "../../shared/RequestIdNote";
 import LoadMoreButton from "../../shared/LoadMoreButton";
 import { useDebounce } from "../../shared/useDebounce";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
+import EmptyState from "../../shared/EmptyState";
+import LoadError from "../../shared/LoadError";
+import Separator from "../../shared/Separator";
+import LoadingLine from "../../shared/LoadingLine";
 import { cn } from "@/lib/utils";
 
 // /stacks: every stack the person can view, with the one selected shown beside
@@ -75,7 +69,6 @@ export default function StacksListScreen() {
           <Link
             className={cn(buttonClass("primary", "lg"), "w-full pointer-coarse:h-11 md:w-auto")}
             to="/stacks/new"
-            data-testid="create-stack-link"
           >
             <Plus data-icon="inline-start" aria-hidden="true" />
             Create stack
@@ -91,9 +84,7 @@ export default function StacksListScreen() {
     return (
       <section>
         {header()}
-        <p className="flex items-center gap-2 text-meta text-muted-foreground" data-testid="stacks-list-loading">
-          <Loader2 aria-hidden="true" className="size-4 animate-spin" /> Loading stacks…
-        </p>
+        <LoadingLine>Loading stacks…</LoadingLine>
       </section>
     );
   }
@@ -108,19 +99,9 @@ export default function StacksListScreen() {
     return (
       <section>
         {header()}
-        <div className="flex flex-col items-start gap-3" data-testid="stacks-list-error">
-          <ErrorLine>Something went wrong while loading stacks.</ErrorLine>
-          <RequestIdNote error={error} />
-          <button
-            type="button"
-            className={cn(buttonClass("outline"), "pointer-coarse:h-11")}
-            data-testid="stacks-list-retry"
-            onClick={() => void refetch()}
-          >
-            <RefreshCw data-icon="inline-start" aria-hidden="true" />
-            Retry
-          </button>
-        </div>
+        <LoadError live error={error} onRetry={() => void refetch()}>
+          Something went wrong while loading stacks.
+        </LoadError>
       </section>
     );
   }
@@ -144,36 +125,36 @@ export default function StacksListScreen() {
         // rather than on a tile. It is the first screen of a new install, so
         // it says what a stack is for and offers the action that makes one;
         // someone who may not create one learns how one reaches them.
-        <Empty className="gap-3 rounded-panel border border-solid bg-card px-5 py-14" data-testid="stacks-list-empty">
-          <EmptyHeader className="gap-3">
-            <EmptyMedia>
-              <Layers aria-hidden="true" className="size-5 text-muted-foreground" />
-            </EmptyMedia>
-            <h2 className="font-heading text-label">No stacks yet</h2>
-            <EmptyDescription className="text-meta">
-              {canCreateStack
-                ? "Create a stack for each environment you deploy to, such as prod or staging."
-                : "Stacks appear here once someone gives you access to one."}
-            </EmptyDescription>
-          </EmptyHeader>
-          {canCreateStack && (
-            <Link to="/stacks/new" className={cn(buttonClass("outline"), "pointer-coarse:h-11")} data-testid="stacks-empty-create">
-              <Plus data-icon="inline-start" aria-hidden="true" />
-              Create stack
-            </Link>
-          )}
-        </Empty>
+        <EmptyState
+          variant="page"
+          icon={Layers}
+          title="No stacks yet"
+          titleAs="h2"
+          description={
+            canCreateStack
+              ? "Create a stack for each environment you deploy to, such as prod or staging."
+              : "Stacks appear here once someone gives you access to one."
+          }
+          action={
+            canCreateStack && (
+              <Link to="/stacks/new" className={cn(buttonClass("outline"), "pointer-coarse:h-11")}>
+                <Plus data-icon="inline-start" aria-hidden="true" />
+                Create stack
+              </Link>
+            )
+          }
+        />
       ) : (
         // One panel: the list, then the selected stack. On a wide screen they
         // sit side by side and the preview stays in view while the list
         // scrolls; clip rather than hidden overflow, so the sticky still works.
-        <div className="flex flex-col overflow-clip rounded-panel border bg-card md:flex-row" data-testid="stacks-list">
+        <div className="flex flex-col overflow-clip rounded-panel border bg-card md:flex-row">
           <div className="flex min-w-0 flex-col border-b md:w-90 md:shrink-0 md:border-r md:border-b-0">
             <div className="border-b border-divider p-3">
-              <SearchField label="Filter stacks" value={filter} onChange={setFilter} testId="stacks-filter" />
+              <SearchField label="Filter stacks" value={filter} onChange={setFilter} />
             </div>
             {stacks.length === 0 ? (
-              <p className="px-5 py-4 text-meta text-muted-foreground" data-testid="stacks-filter-empty">
+              <p className="px-5 py-4 text-meta text-muted-foreground">
                 No stacks match this filter.
               </p>
             ) : (
@@ -192,7 +173,6 @@ export default function StacksListScreen() {
                 loading={stacksQuery.isFetchingNextPage}
                 failed={stacksQuery.isFetchNextPageError}
                 onClick={() => void stacksQuery.fetchNextPage()}
-                testId="stacks-load-more"
               />
             )}
           </div>
@@ -216,13 +196,10 @@ function AttentionSummary({ items }: { items: AttentionItem[] }) {
     <Link
       to="/stacks/attention"
       className="group inline-flex min-h-7 w-fit flex-wrap items-center gap-x-2 text-body text-muted-foreground"
-      data-testid="attention-summary"
     >
       <Hourglass aria-hidden="true" className="size-4 shrink-0 text-warning" />
       <span className="font-medium text-warning underline-offset-3 group-hover:underline">{summary.lead}</span>
-      <span aria-hidden="true" className="text-separator">
-        ·
-      </span>
+      <Separator />
       <span>{summary.breakdown}</span>
       <ArrowRight
         aria-hidden="true"
@@ -241,7 +218,6 @@ function StackRow({ stack, selected, attention }: { stack: StackListItem; select
       replace
       aria-current={selected ? "true" : undefined}
       className={listItemClass(selected)}
-      data-testid={`stack-row-${stack.id}`}
     >
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-baseline gap-2">
@@ -266,30 +242,7 @@ function StackRow({ stack, selected, attention }: { stack: StackListItem; select
         </span>
         <TemplateCount templates={stack.template_count} selected={selected} />
       </span>
-      {attention && (
-        <span className="flex shrink-0 flex-col items-end gap-1">
-          {attention.waiting > 0 && (
-            <Chip tone="warning" icon={Hourglass}>
-              {waitingChipLabel(attention.waiting)}
-            </Chip>
-          )}
-          {attention.destroyFailed > 0 && (
-            <Chip tone="destructive" icon={TriangleAlert}>
-              {failedChipLabel(attention.destroyFailed)}
-            </Chip>
-          )}
-          {attention.planFailed > 0 && (
-            <Chip tone="destructive" icon={TriangleAlert}>
-              {runFailedChipLabel("plan", attention.planFailed)}
-            </Chip>
-          )}
-          {attention.applyFailed > 0 && (
-            <Chip tone="destructive" icon={TriangleAlert}>
-              {runFailedChipLabel("apply", attention.applyFailed)}
-            </Chip>
-          )}
-        </span>
-      )}
+      {attention && <AttentionChips attention={attention} />}
     </Link>
   );
 }
@@ -302,14 +255,13 @@ function TemplateCount({ templates, selected }: { templates: number; selected: b
   return (
     <span
       className={cn("flex items-center gap-1.25 text-caption", empty && !selected ? "text-subtle-foreground" : "text-muted-foreground")}
-      data-testid="stack-row-templates"
     >
       <Layers aria-hidden="true" className="size-3 shrink-0" strokeWidth={2.25} />
       {empty ? (
         "No templates"
       ) : (
         <span>
-          <span className="font-medium text-foreground">{templates}</span> {templateCountWord(templates)}
+          <span className="font-medium text-foreground">{templates}</span> {pluralWord(templates, "template", "templates")}
         </span>
       )}
     </span>

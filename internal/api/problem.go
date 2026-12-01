@@ -88,7 +88,7 @@ type problemType struct {
 var problemTypes = []problemType{
 	{sentinel: app.ErrUnauthenticated, status: http.StatusUnauthorized, detail: "Sign in to continue."},
 	{sentinel: app.ErrForbidden, status: http.StatusForbidden, detail: "You don't have permission to do this."},
-	{sentinel: app.ErrNotFound, status: http.StatusNotFound, detail: "The resource doesn't exist, or you can't see it."},
+	{sentinel: app.ErrNotFound, status: http.StatusNotFound, detail: notFoundDetail},
 
 	{
 		sentinel: app.ErrTemplateRunInFlight, status: http.StatusConflict, slug: "run-in-flight",
@@ -113,6 +113,22 @@ var problemTypes = []problemType{
 		detail: "The run has no plan waiting to discard.",
 	},
 	{
+		sentinel: app.ErrRunNotEndable, status: http.StatusConflict, slug: "run-not-endable",
+		title:  "The run can't be ended",
+		detail: "Only a run that is queued or running can be ended. A plan waiting for approval is discarded instead, and a finished run needs nothing.",
+	},
+	{
+		sentinel: app.ErrRunWorkflowRunning, status: http.StatusConflict, slug: "run-workflow-running",
+		title:      "The run's workflow is still running",
+		detail:     "The run's workflow is still running in Temporal, so it will finish the run itself. Wait for it, or terminate the workflow in Temporal first.",
+		occurrence: runWorkflowRunningDetail,
+	},
+	{
+		sentinel: app.ErrWorkflowsUnavailable, status: http.StatusServiceUnavailable, slug: "workflows-unavailable",
+		title:  "Workflows can't be reached",
+		detail: "Temporal didn't answer, so whether the run's workflow is gone can't be known. Nothing was changed; try again in a moment.",
+	},
+	{
 		sentinel: app.ErrStackTemplateNotRunnable, status: http.StatusConflict, slug: "stack-template-not-runnable",
 		title:  "The template can't run",
 		detail: "The template is being torn down, or has no revision to run.",
@@ -135,7 +151,7 @@ var problemTypes = []problemType{
 	{
 		sentinel: app.ErrTemplateInUse, status: http.StatusConflict, slug: "template-in-use",
 		title:  "The template is in use",
-		detail: "A stack has installed this template, so it can't be deleted.",
+		detail: "A stack still has this template installed. Destroy it there, then delete the template.",
 	},
 	{
 		sentinel: app.ErrDuplicateStackSlug, status: http.StatusConflict, slug: "duplicate-slug",
@@ -186,7 +202,7 @@ var problemTypes = []problemType{
 	// the row covers one returned bare.
 	{
 		sentinel: app.ErrInvalidQuery, status: http.StatusBadRequest, slug: invalidQuerySlug,
-		title: invalidQueryTitle, detail: "A query parameter can't be read.",
+		title: invalidQueryTitle, detail: invalidQueryDetail,
 	},
 
 	// Last: the specific sentinels above may be joined with it. Left here, it
@@ -200,6 +216,7 @@ const (
 	validationFailedTitle = "The request has invalid fields"
 	invalidQuerySlug      = "invalid-query"
 	invalidQueryTitle     = "The query string can't be read"
+	invalidQueryDetail    = "A query parameter can't be read."
 )
 
 // writeAppError renders an error from the app layer. Field errors come first,
@@ -254,12 +271,7 @@ func fieldProblem(err error, fieldErrs []*app.FieldError) problemDocument {
 	}
 	for _, row := range problemTypes {
 		if row.field != "" && errors.Is(err, row.sentinel) {
-			problem := row.problem(err)
-			problem.Errors = problemFieldErrors(fieldErrs)
-			if len(fieldErrs) == 1 {
-				problem.Detail = fieldErrs[0].Message
-			}
-			return problem
+			return row.problem(err).withFieldErrors(problemFieldErrors(fieldErrs))
 		}
 	}
 	return validationProblem(fieldErrs)
@@ -334,6 +346,15 @@ func runInFlightDetail(err error) (string, bool) {
 	}
 }
 
+// runWorkflowRunningDetail names the run whose workflow Temporal still runs.
+func runWorkflowRunningDetail(err error) (string, bool) {
+	running, ok := errors.AsType[*app.RunWorkflowRunningError](err)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("Run #%d's workflow is still running in Temporal, so it will finish the run itself. Wait for it, or terminate the workflow in Temporal first.", running.RunNumber), true
+}
+
 func planStaleDetail(err error) (string, bool) {
 	stale, ok := errors.AsType[*app.PlanStaleError](err)
 	if !ok {
@@ -344,30 +365,29 @@ func planStaleDetail(err error) (string, bool) {
 
 // invalidQueryProblem is the 400 for query parameters that can't be read.
 func invalidQueryProblem(entries []problemFieldError) problemDocument {
-	problem := problemDocument{
+	return problemDocument{
 		Type: problemTypeURI(invalidQuerySlug), Title: invalidQueryTitle,
-		Status: http.StatusBadRequest, Detail: "A query parameter can't be read.", Errors: entries,
-	}
-	if len(entries) == 1 {
-		problem.Detail = entries[0].Detail
-	}
-	return problem
+		Status: http.StatusBadRequest, Detail: invalidQueryDetail,
+	}.withFieldErrors(entries)
 }
 
 // validationProblem is the 422 for content that parses but breaks a rule.
 func validationProblem(fieldErrs []*app.FieldError) problemDocument {
-	problem := problemDocument{
+	return problemDocument{
 		Type:   problemTypeURI(validationFailedSlug),
 		Title:  validationFailedTitle,
 		Status: http.StatusUnprocessableEntity,
-		Errors: problemFieldErrors(fieldErrs),
-	}
-	// One problem is said as itself. Its message starts with the field's
-	// name, which is case-sensitive, so it isn't capitalized.
-	if len(fieldErrs) == 1 {
-		problem.Detail = fieldErrs[0].Message
-	} else {
-		problem.Detail = fmt.Sprintf("%d fields need attention.", len(fieldErrs))
+		Detail: fmt.Sprintf("%d fields need attention.", len(fieldErrs)),
+	}.withFieldErrors(problemFieldErrors(fieldErrs))
+}
+
+// withFieldErrors attaches entries to the problem. One problem is said as
+// itself, as the detail. Its message starts with the field's name, which is
+// case-sensitive, so it isn't capitalized.
+func (problem problemDocument) withFieldErrors(entries []problemFieldError) problemDocument {
+	problem.Errors = entries
+	if len(entries) == 1 {
+		problem.Detail = entries[0].Detail
 	}
 	return problem
 }

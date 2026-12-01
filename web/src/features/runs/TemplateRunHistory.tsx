@@ -1,26 +1,25 @@
-import { RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useTemplateRunsQuery } from "../../api/queries";
 import type { TemplateRun } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
-import { buttonClass } from "../../shared/buttonClass";
-import ErrorLine from "../../shared/ErrorLine";
 import { formatDateTime } from "../../shared/formatTimestamp";
 import PlanDiff from "../../shared/PlanDiff";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
-import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import EmptyState from "../../shared/EmptyState";
+import LoadError from "../../shared/LoadError";
+import { stackTemplateRunPath } from "../stacks/templateSelection";
+import StatusLabel from "../../shared/StatusLabel";
+import { runIndicator } from "./runIndicator";
+import DataTable, { tableCellClass } from "../../shared/DataTable";
+import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import RunStatusLabel from "./RunStatusLabel";
-import RequestIdNote from "../../shared/RequestIdNote";
 import LoadMoreButton from "../../shared/LoadMoreButton";
 
-// 8px either side of a column boundary makes the 16px between columns, and
-// 16px at the row's ends. Each column's width is its content's (run 64,
-// status 190, changes 110, time 110) plus that padding. Every cell holds
-// meta-sized text, and sets it as its own size so all five share one
-// baseline; the table's 14px would put a 13px name 1px off its neighbours.
-const cellClass = "px-2 py-2 text-meta first:pl-4 last:pr-4";
+// Each column's width is its content's (run 64, status 190, changes 110, time
+// 110) plus the table's padding. Every cell holds meta-sized text, and sets it
+// as its own size so all five share one baseline; the table's 14px would put a
+// 13px name 1px off its neighbours.
+const cellClass = cn(tableCellClass, "text-meta");
 
 interface TemplateRunHistoryProps {
   stackId: string;
@@ -51,59 +50,22 @@ export default function TemplateRunHistory({ stackId, stackTemplateId }: Templat
       return <>{boundary}</>;
     }
     return (
-      <div className="flex flex-col items-start gap-3" data-testid="template-run-history-error">
-        <ErrorLine live={false}>Something went wrong while loading this template's runs.</ErrorLine>
-        <RequestIdNote error={runsQuery.error} />
-        <button
-          type="button"
-          className={cn(buttonClass("outline"), "pointer-coarse:h-11")}
-          data-testid="template-run-history-retry"
-          onClick={() => void runsQuery.refetch()}
-        >
-          <RefreshCw data-icon="inline-start" aria-hidden="true" />
-          Retry
-        </button>
-      </div>
+      <LoadError error={runsQuery.error} onRetry={() => void runsQuery.refetch()}>
+        Something went wrong while loading this template's runs.
+      </LoadError>
     );
   }
 
   return (
-    <div className="min-w-0" data-testid="template-run-history">
+    <div className="min-w-0">
       {runs.length === 0 ? (
-        <Empty className="gap-2 rounded-lg border border-dashed border-dashed-border px-5 py-10" data-testid="template-run-history-empty">
-          <EmptyHeader className="gap-2">
-            <h3 className="text-label">No runs yet</h3>
-            <EmptyDescription className="text-meta">Plan to see what this template would create.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <EmptyState title="No runs yet" titleAs="h3" description="Plan to see what this template would create." />
       ) : (
-        // Fixed columns in a frame that scrolls sideways on a phone, so a
-        // status that changes length never moves the columns after it.
-        <div className="overflow-x-auto rounded-lg border">
-          <Table className="min-w-2xl">
-            <colgroup>
-              <col className="w-22" />
-              <col className="w-51.5" />
-              <col className="w-31.5" />
-              <col />
-              <col className="w-33.5" />
-            </colgroup>
-            <TableHeader>
-              <TableRow className="border-divider hover:bg-transparent">
-                {["Run", "Status", "Changes", "Started by", "Time"].map((heading) => (
-                  <TableHead key={heading} scope="col" className={cn(cellClass, "h-10 text-caption font-medium text-muted-foreground")}>
-                    {heading}
-                  </TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {runs.map((run) => (
-                <RunRow key={run.id} run={run} to={`/stacks/${stackId}/templates/${stackTemplateId}/runs/${run.run_number}`} />
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+        <DataTable columns={["w-22", "w-51.5", "w-31.5", undefined, "w-33.5"]} headings={["Run", "Status", "Changes", "Started by", "Time"]} className="min-w-2xl">
+          {runs.map((run) => (
+            <RunRow key={run.id} run={run} to={stackTemplateRunPath(stackId, stackTemplateId, run.run_number)} />
+          ))}
+        </DataTable>
       )}
       {runsQuery.hasNextPage && (
         <LoadMoreButton
@@ -112,7 +74,6 @@ export default function TemplateRunHistory({ stackId, stackTemplateId }: Templat
           loading={runsQuery.isFetchingNextPage}
           failed={runsQuery.isFetchNextPageError}
           onClick={() => void runsQuery.fetchNextPage()}
-          testId="template-run-history-load-more"
         />
       )}
     </div>
@@ -121,12 +82,11 @@ export default function TemplateRunHistory({ stackId, stackTemplateId }: Templat
 
 function RunRow({ run, to }: { run: TemplateRun; to: string }) {
   return (
-    <TableRow className="h-12 border-divider hover:bg-transparent" data-testid={`template-run-row-${run.id}`}>
+    <TableRow className="h-12 border-divider hover:bg-transparent">
       <TableCell className={cellClass}>
         <Link
           to={to}
           className="font-mono text-meta text-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2 pointer-coarse:py-3"
-          data-testid={`template-run-history-${run.id}`}
         >
           #{run.run_number}
         </Link>
@@ -134,9 +94,9 @@ function RunRow({ run, to }: { run: TemplateRun; to: string }) {
       <TableCell className={cellClass}>
         {/* A status that names its step can be wider than the column, so it
             wraps here rather than running into the changes beside it. */}
-        <RunStatusLabel run={run} className="whitespace-normal" data-testid={`template-run-status-${run.id}`} />
+        <StatusLabel indicator={runIndicator(run)} className="whitespace-normal" />
       </TableCell>
-      <TableCell className={cellClass} data-testid={`template-run-summary-${run.id}`}>
+      <TableCell className={cellClass}>
         {run.plan_summary && <PlanDiff summary={run.plan_summary} />}
       </TableCell>
       <TableCell className={cn(cellClass, "truncate text-meta text-muted-foreground")} title={run.trigger_actor_display_name}>

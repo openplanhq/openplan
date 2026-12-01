@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { FileSearch, Loader2, Play } from "lucide-react";
-import { apiErrorMessage } from "../../api/problems";
+import { FileSearch, Play } from "lucide-react";
+import { apiErrorMessage, isProblem } from "../../api/problems";
 import { queryKeys } from "../../api/queryKeys";
 import { useStartTemplateRunMutation } from "../../api/queries";
 import type { StackTemplate } from "../../api/types";
@@ -9,9 +9,10 @@ import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorLine from "../../shared/ErrorLine";
+import { problemTypes } from "../../api/types";
+import BusyIcon from "../../shared/BusyIcon";
 import { cn } from "@/lib/utils";
 import { startRunLockReason, useLockState } from "./lockReasons";
-import { isRunInFlightError } from "./runErrors";
 
 interface TemplateRunActionsProps {
   stackId: string;
@@ -47,18 +48,18 @@ export default function TemplateRunActions({ stackId, stackTemplate }: TemplateR
       await queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns(tenantID, stackTemplate.id) });
     } catch (error) {
       setErrorMessage(apiErrorMessage(error, "Request failed"));
-      if (isRunInFlightError(error)) {
+      if (isProblem(error, problemTypes.runInFlight)) {
         await queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns(tenantID, stackTemplate.id) });
       }
     }
   }
 
   return (
-    <div className="flex flex-col gap-3" data-testid="template-run-actions">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         {/* Only a lock gets a sentence; free buttons speak for themselves. */}
         {lockReason && (
-          <p className="text-meta text-muted-foreground" data-testid="template-run-actions-note">
+          <p className="text-meta text-muted-foreground">
             {lockReason}
           </p>
         )}
@@ -68,26 +69,17 @@ export default function TemplateRunActions({ stackId, stackTemplate }: TemplateR
           <RequireCapability capability="can_approve" stackId={stackId}>
             <label
               className="flex h-8 cursor-pointer items-center gap-2 px-1 text-meta whitespace-nowrap pointer-coarse:h-11"
-              data-testid="template-run-auto-approve"
             >
               <input className="size-4 accent-primary" type="checkbox" checked={autoApprove} onChange={(event) => setAutoApprove(event.target.checked)} />
               Auto apply
             </label>
           </RequireCapability>
           <button type="button" className={cn(buttonClass("outline"), "pointer-coarse:h-11")} disabled={disabled} onClick={() => void startRun("plan")}>
-            {startingOperation === "plan" ? (
-              <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" />
-            ) : (
-              <FileSearch data-icon="inline-start" aria-hidden="true" />
-            )}
+            <BusyIcon busy={startingOperation === "plan"} icon={FileSearch} />
             Plan
           </button>
           <button type="button" className={cn(buttonClass("primary"), "pointer-coarse:h-11")} disabled={disabled} onClick={() => void startRun("apply")}>
-            {startingOperation === "apply" ? (
-              <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" />
-            ) : (
-              <Play data-icon="inline-start" aria-hidden="true" />
-            )}
+            <BusyIcon busy={startingOperation === "apply"} icon={Play} />
             Apply
           </button>
         </div>

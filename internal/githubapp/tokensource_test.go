@@ -1,168 +1,189 @@
-package githubapp
+package githubapp_test
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/githubapp"
 )
 
-func tokenServer(t *testing.T, mints *int64, expiry time.Time) *httptest.Server {
+// fakeGitHub answers the two App endpoints: every repository is covered by
+// installation 7, and each mint returns a new token, numbered in order, that
+// expires tokenLifetime after the real current time.
+//
+// The expiries are relative to the real clock because TokenSource reads
+// time.Now itself. Each test keeps its expiry minutes away from the
+// five-minute margin so it cannot flake; the exact boundary needs a clock seam.
+type fakeGitHub struct {
+	tokenLifetime      time.Duration
+	installationStatus int
+	mints              int
+}
+
+func (fake *fakeGitHub) serve(writer http.ResponseWriter, request *http.Request) {
+	switch request.Method {
+	case http.MethodGet:
+		writer.WriteHeader(fake.installationStatus)
+		_, _ = fmt.Fprint(writer, `{"id": 7}`)
+	case http.MethodPost:
+		fake.mints++
+		writer.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(writer, `{"token": "token-%d", "expires_at": %q}`, fake.mints, time.Now().Add(fake.tokenLifetime).UTC().Format(time.RFC3339))
+	}
+}
+
+func tokenSourceServedBy(t *testing.T, fake *fakeGitHub) (*githubapp.TokenSource, *[]sentRequest) {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.HasSuffix(r.URL.Path, "/installation") {
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": 48291})
-			return
-		}
-		atomic.AddInt64(mints, 1)
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"token":      "ghs_minted",
-			"expires_at": expiry.Format(time.RFC3339),
-		})
-	}))
+	client, sent := clientServedBy(t, fake.serve)
+	return githubapp.NewTokenSource(client), sent
 }
 
-// A run and a sync against the same repo minutes apart should not each
-// pay two API calls against the App's hourly budget.
-func TestTokenSourceCachesUntilNearExpiry(t *testing.T) {
-	t.Parallel()
-
-	var mints int64
-	now := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
-	server := tokenServer(t, &mints, now.Add(time.Hour))
-	defer server.Close()
-
-	clock := now
-	source := NewTokenSource(
-		NewClient("12345", testKey(t), WithBaseURL(server.URL)),
-		WithTokenSourceClock(func() time.Time { return clock }),
-	)
-
-	for range 3 {
-		token, err := source.Token(context.Background(), "acme", "private-infra")
-		if err != nil {
-			t.Fatalf("Token returned error: %v", err)
-		}
-		if token != "ghs_minted" {
-			t.Fatalf("token = %q, want ghs_minted", token)
-		}
-		clock = clock.Add(10 * time.Minute)
+func requestLines(sent []sentRequest) []string {
+	lines := make([]string, 0, len(sent))
+	for _, request := range sent {
+		lines = append(lines, request.Method+" "+request.URL)
 	}
-	if got := atomic.LoadInt64(&mints); got != 1 {
-		t.Fatalf("mints = %d, want 1", got)
-	}
+	return lines
 }
 
-// A token handed out moments before it expires is a clone that fails halfway.
-// The margin is what stops that.
-func TestTokenSourceRemintsInsideTheExpiryMargin(t *testing.T) {
-	t.Parallel()
+func TestANilTokenSourceYieldsNoCredential(t *testing.T) {
+	// A deployment with no GitHub App configured holds a nil source and must
+	// keep cloning public repositories unauthenticated.
+	var source *githubapp.TokenSource
 
-	var mints int64
-	now := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
-	server := tokenServer(t, &mints, now.Add(time.Hour))
-	defer server.Close()
+	token, err := source.Token(context.Background(), "acme", "infra")
 
-	clock := now
-	source := NewTokenSource(
-		NewClient("12345", testKey(t), WithBaseURL(server.URL)),
-		WithTokenSourceClock(func() time.Time { return clock }),
-	)
-
-	if _, err := source.Token(context.Background(), "acme", "private-infra"); err != nil {
-		t.Fatalf("Token returned error: %v", err)
-	}
-	// 58 minutes in, the cached token has two minutes left -- inside the margin.
-	clock = clock.Add(58 * time.Minute)
-	if _, err := source.Token(context.Background(), "acme", "private-infra"); err != nil {
-		t.Fatalf("Token returned error: %v", err)
-	}
-	if got := atomic.LoadInt64(&mints); got != 2 {
-		t.Fatalf("mints = %d, want 2", got)
-	}
+	require.NoError(t, err)
+	assert.Empty(t, token)
 }
 
-// Tokens are scoped to one repository, so one repo's token can never serve
-// another even within the same installation.
-func TestTokenSourceKeysCacheByRepository(t *testing.T) {
-	t.Parallel()
+func TestANewTokenSourceWithNoClientYieldsNoCredential(t *testing.T) {
+	source := githubapp.NewTokenSource(nil)
 
-	var mints int64
-	now := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
-	server := tokenServer(t, &mints, now.Add(time.Hour))
-	defer server.Close()
+	token, err := source.Token(context.Background(), "acme", "infra")
 
-	source := NewTokenSource(
-		NewClient("12345", testKey(t), WithBaseURL(server.URL)),
-		WithTokenSourceClock(func() time.Time { return now }),
-	)
-
-	if _, err := source.Token(context.Background(), "acme", "repo-a"); err != nil {
-		t.Fatalf("Token returned error: %v", err)
-	}
-	if _, err := source.Token(context.Background(), "acme", "repo-b"); err != nil {
-		t.Fatalf("Token returned error: %v", err)
-	}
-	if got := atomic.LoadInt64(&mints); got != 2 {
-		t.Fatalf("mints = %d, want 2", got)
-	}
+	require.NoError(t, err)
+	assert.Empty(t, token)
 }
 
-// An unconfigured deployment must clone public repositories exactly as before,
-// so the disabled source is a success returning no credential, not an error.
-func TestNilTokenSourceReturnsNoCredential(t *testing.T) {
-	t.Parallel()
+func TestTokenMintsForTheInstallationCoveringTheRepository(t *testing.T) {
+	source, sent := tokenSourceServedBy(t, &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK})
 
-	var source *TokenSource
+	token, err := source.Token(context.Background(), "acme", "infra")
 
-	token, err := source.Token(context.Background(), "acme", "public")
-	if err != nil {
-		t.Fatalf("Token returned error: %v", err)
-	}
-	if token != "" {
-		t.Fatalf("token = %q, want empty", token)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "token-1", token)
+	assert.Equal(t, []string{
+		"GET https://api.github.com/repos/acme/infra/installation",
+		"POST https://api.github.com/app/installations/7/access_tokens",
+	}, requestLines(*sent))
 }
 
-func TestTokenSourcePropagatesNotInstalled(t *testing.T) {
-	t.Parallel()
+func TestTokenAsksForAReadOnlyTokenScopedToTheRepositoryName(t *testing.T) {
+	// GitHub scopes the token by bare repository name within the
+	// installation; owner/repo or the owner alone would not narrow it.
+	source, sent := tokenSourceServedBy(t, &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK})
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-	}))
-	defer server.Close()
+	_, err := source.Token(context.Background(), "acme", "infra")
 
-	source := NewTokenSource(NewClient("12345", testKey(t), WithBaseURL(server.URL)))
-
-	_, err := source.Token(context.Background(), "acme", "missing")
-	if !errors.Is(err, ErrAppNotInstalled) {
-		t.Fatalf("error = %v, want ErrAppNotInstalled", err)
-	}
+	require.NoError(t, err)
+	require.Len(t, *sent, 2)
+	assert.JSONEq(t, `{"repositories": ["infra"], "permissions": {"contents": "read"}}`, string((*sent)[1].Body))
 }
 
-// The API stores a nil *TokenSource in an interface when no App is
-// configured. A nil receiver guard is what keeps that from panicking on the
-// first clone of a public repository.
-func TestNilTokenSourceThroughInterfaceIsSafe(t *testing.T) {
-	t.Parallel()
+func TestTokenServesARepositorysUnexpiredTokenFromCache(t *testing.T) {
+	// An hour out is 55 minutes clear of the margin.
+	fake := &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK}
+	source, _ := tokenSourceServedBy(t, fake)
+	_, err := source.Token(context.Background(), "acme", "infra")
+	require.NoError(t, err)
 
-	var source *TokenSource
-	var iface interface {
-		Token(ctx context.Context, owner string, repo string) (string, error)
-	} = source
+	token, err := source.Token(context.Background(), "acme", "infra")
 
-	token, err := iface.Token(context.Background(), "acme", "public")
-	if err != nil {
-		t.Fatalf("Token returned error: %v", err)
-	}
-	if token != "" {
-		t.Fatalf("token = %q, want empty", token)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "token-1", token)
+	assert.Equal(t, 1, fake.mints)
+}
+
+func TestTokenRemintsATokenWithinFiveMinutesOfExpiry(t *testing.T) {
+	// A token with one minute left is four minutes inside the margin: handing
+	// it out would start a clone that fails partway through.
+	fake := &fakeGitHub{tokenLifetime: time.Minute, installationStatus: http.StatusOK}
+	source, _ := tokenSourceServedBy(t, fake)
+	_, err := source.Token(context.Background(), "acme", "infra")
+	require.NoError(t, err)
+
+	token, err := source.Token(context.Background(), "acme", "infra")
+
+	require.NoError(t, err)
+	assert.Equal(t, "token-2", token)
+}
+
+func TestTokenDoesNotServeOneRepositorysTokenForAnother(t *testing.T) {
+	// The minted token is scoped to one repository, so the same installation
+	// covering both does not let them share it.
+	fake := &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK}
+	source, _ := tokenSourceServedBy(t, fake)
+	_, err := source.Token(context.Background(), "acme", "infra")
+	require.NoError(t, err)
+
+	token, err := source.Token(context.Background(), "acme", "network")
+
+	require.NoError(t, err)
+	assert.Equal(t, "token-2", token)
+}
+
+func TestTokenDoesNotServeOneOwnersTokenForAnotherOwnersSameNamedRepository(t *testing.T) {
+	fake := &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK}
+	source, _ := tokenSourceServedBy(t, fake)
+	_, err := source.Token(context.Background(), "acme", "infra")
+	require.NoError(t, err)
+
+	token, err := source.Token(context.Background(), "globex", "infra")
+
+	require.NoError(t, err)
+	assert.Equal(t, "token-2", token)
+}
+
+func TestTokenDoesNotServeATokenForANameThatOnlyConcatenatesTheSame(t *testing.T) {
+	// acme/infra and ac/meinfra are both valid GitHub names that join to
+	// "acmeinfra"; one organisation's token must never reach the other's repo.
+	fake := &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK}
+	source, _ := tokenSourceServedBy(t, fake)
+	_, err := source.Token(context.Background(), "acme", "infra")
+	require.NoError(t, err)
+
+	token, err := source.Token(context.Background(), "ac", "meinfra")
+
+	require.NoError(t, err)
+	assert.Equal(t, "token-2", token)
+}
+
+func TestTokenPassesAppNotInstalledThrough(t *testing.T) {
+	// Template sync matches on it to tell an admin to install the App.
+	source, _ := tokenSourceServedBy(t, &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusNotFound})
+
+	_, err := source.Token(context.Background(), "acme", "infra")
+
+	assert.ErrorIs(t, err, githubapp.ErrAppNotInstalled)
+}
+
+func TestTokenRetriesAfterAFailedLookup(t *testing.T) {
+	// A failure is not cached: an outage must not outlive itself.
+	fake := &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusServiceUnavailable}
+	source, _ := tokenSourceServedBy(t, fake)
+	_, err := source.Token(context.Background(), "acme", "infra")
+	require.Error(t, err)
+	fake.installationStatus = http.StatusOK
+
+	token, err := source.Token(context.Background(), "acme", "infra")
+
+	require.NoError(t, err)
+	assert.Equal(t, "token-1", token)
 }

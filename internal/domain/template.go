@@ -3,13 +3,49 @@ package domain
 // The template catalogue: sources, revisions, syncs, variables.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 )
+
+// ValidGitHubName reports whether name can be a GitHub owner or repository
+// name: letters, digits, hyphens, underscores and dots. Registration checks it
+// before storing a template, and the sync again before building
+// https://github.com/<owner>/<repo>.git, so both layers hold one rule. "." and
+// ".." are refused: as a path segment they would change which URL is fetched.
+func ValidGitHubName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-', r == '_', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// CleanTemplateRootPath returns a template's root path trimmed and cleaned,
+// or an error when it is blank or leaves the repository. Registration checks
+// it before storing a template, and every sync and run again before reading
+// the checkout, since the path is joined onto a directory on disk.
+func CleanTemplateRootPath(rootPath string) (string, error) {
+	rootPath = strings.TrimSpace(rootPath)
+	if rootPath == "" {
+		return "", errors.New("root path is required")
+	}
+	rootPath = filepath.Clean(rootPath)
+	if filepath.IsAbs(rootPath) || rootPath == ".." || strings.HasPrefix(rootPath, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("root path %q must stay within the repository", rootPath)
+	}
+	return rootPath, nil
+}
 
 // TemplateRevisionStatus identifies template revision validation state.
 type TemplateRevisionStatus string
@@ -130,18 +166,18 @@ const TemplateSyncStallsAfter = 30 * time.Minute
 
 // LatestTemplateSync is the newest sync of a template, as stored.
 type LatestTemplateSync struct {
-	Status            TemplateSyncState
+	Status TemplateSyncState
+	// SourceRef is the ref synced: the template's own, or another ref of
+	// its path a register named, whose commit never becomes latest (#747).
+	SourceRef         string
 	ErrorSummary      string
 	ResolvedCommitSHA string
 	RequestedAt       time.Time
 	// CompletedAt is zero until the sync ends.
 	CompletedAt time.Time
-	// RevisionPredatesRequest is true when the revision the sync resolved to
-	// was created before the sync was requested: the commit was already
-	// registered, so the sync found nothing new. The two times come from the
-	// api's and the executor's clocks, so skew between them larger than a
-	// sync's duration would misread it.
-	RevisionPredatesRequest bool
+	// UpToDate is true when the sync completed on a revision already
+	// recorded: the commit was registered before, so it found nothing new.
+	UpToDate bool
 }
 
 // StatusAt is the sync's status as shown at now. Stalled is derived here,
@@ -154,7 +190,7 @@ func (sync LatestTemplateSync) StatusAt(now time.Time) TemplateSyncStatus {
 		}
 		return TemplateSyncSyncing
 	case TemplateSyncStateCompleted:
-		if sync.RevisionPredatesRequest {
+		if sync.UpToDate {
 			return TemplateSyncUpToDate
 		}
 		return TemplateSyncSynced
@@ -166,21 +202,6 @@ func (sync LatestTemplateSync) StatusAt(now time.Time) TemplateSyncStatus {
 	// The status check constraint admits no other status; were one stored,
 	// failed is the reading that asks for another sync.
 	return TemplateSyncFailed
-}
-
-// TemplateIDFor derives the id of the template a source names, so
-// registering the same source twice lands on the same template. rootPath is
-// the cleaned root path. The hash is over the values joined by NUL, which no
-// value may contain, so two different sources never join to the same input.
-func TemplateIDFor(tenantID TenantID, repoOwner, repoName, rootPath, sourceRef string) TemplateID {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		string(tenantID),
-		repoOwner,
-		repoName,
-		rootPath,
-		sourceRef,
-	}, "\x00")))
-	return TemplateID("template_" + hex.EncodeToString(sum[:16]))
 }
 
 // FallbackTemplateName names a template whose source does not name itself:

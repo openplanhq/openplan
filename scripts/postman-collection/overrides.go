@@ -95,6 +95,13 @@ var overrides = map[string]override{
 		}),
 		test: save("template_id", "pm.response.json().id"),
 	},
+	// The run's template keeps the ref it registered, so its later requests
+	// are unaffected: sending the same ref only syncs it again.
+	"updateTemplate": {
+		jsonBody: jsonObject([][2]string{{"source_ref", "{{template_source_ref}}"}}),
+		expect:   []int{202},
+		note:     "Sends the template's own ref, so it only syncs again; set another ref to move it.",
+	},
 	// A run's later requests install the template it registered, so deleting
 	// it would break them: the delete targets delete_template_id instead,
 	// which nothing sets, and skips while it is empty.
@@ -102,7 +109,7 @@ var overrides = map[string]override{
 		pathVars:   map[string]string{"template_id": deleteTemplateIDVariable},
 		preRequest: skipUnlessDeleteTemplateID,
 		expect:     []int{204, 409},
-		note:       "Skipped unless you set delete_template_id. `409` when a stack has installed it.",
+		note:       "Skipped unless you set delete_template_id. `409` while a stack has an install of it that isn't destroyed.",
 	},
 	// The run installs the revision the template's first sync records, so
 	// reading the template waits that sync out.
@@ -119,8 +126,7 @@ var overrides = map[string]override{
 	"createStack": {
 		jsonBody: `{
   "name": "Postman {{$timestamp}}",
-  "tags": { "team": "platform" },
-  "default_credential_ids": []
+  "tags": { "team": "platform" }
 }`,
 		test: save("stack_id", "pm.response.json().id"),
 	},
@@ -282,8 +288,8 @@ if (session) {
 // by design: the sign-in routes answer a browser with HTML, and back-channel
 // logout answers Dex in plain text. The collection test exempts them by
 // request path, never by the response's content type, so an error that
-// regresses to another media type fails instead of skipping the check.
-// TestNonProblemErrorPathsMatchTheSpec keeps this list and the spec in step.
+// regresses to another media type fails instead of skipping the check. This
+// list must match the spec's non-problem error responses.
 var nonProblemErrorPaths = []string{"/v1/auth/login", "/v1/auth/callback", "/v1/auth/backchannel-logout"}
 
 var collectionTest = `// Checks every response gets.

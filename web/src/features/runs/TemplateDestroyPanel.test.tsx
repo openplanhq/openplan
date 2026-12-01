@@ -1,264 +1,218 @@
-// @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuthContext } from "../../auth/AuthContext";
-import type { AuthContextValue } from "../../auth/AuthContext";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { StackTemplate } from "../../api/types";
+import { problemTypes } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
-import { queryKeys } from "../../api/queryKeys";
-import type { StackTemplate, TemplateRun } from "../../api/types";
-import TemplateDestroyPanel from "./TemplateDestroyPanel";
-import { asListBody, pagesOf } from "../../api/listTestSupport";
+import { buildRun, buildStackTemplate, buildStackView } from "../../test/builders";
+import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
+import type { RecordedRequest } from "../../test/fetch";
+import { renderTemplateSection } from "../../test/render";
+import TemplateSettingsTab from "../stacks/TemplateSettingsTab";
 
-function stackTemplate(overrides: Partial<StackTemplate> = {}): StackTemplate {
-  return {
-    id: "stpl_1",
-    stack_id: "stack_1",
-    key: "primary",
-    template_id: "tpl_1",
-    desired_template_revision_id: "rev_1",
-    last_applied_template_revision_id: "",
-    source_ref: "main",
-    workspace_name: "acme-prod-primary",
-    display_name: "",
-    config: {},
-    last_applied_run_id: "",
-    pending_plan_run_id: "",
-    plan_state: "none",
-    live_state: "never",
-    created_by: "user_123",
-    lifecycle: "active",
-    ...overrides
-  };
+// Destroy, on the template's Settings tab, where the app mounts it. It only
+// plans the destroy; the irreversible click is on the run (RunDetailScreen).
+
+const RUNS = "/v1/tenants/tenant-1/stack-templates/st-1/runs";
+
+const page = <T,>(items: T[]) => json({ items, next_cursor: null });
+const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500);
+const runInFlight = () => problem({ type: problemTypes.runInFlight, title: "Conflict", status: 409, detail: "Run #5 is already in flight." }, 409);
+
+const operator: Partial<StackCapabilities> = { can_operate: true };
+
+type Answer = Response | (() => Response | Promise<Response>);
+
+interface Server {
+  capabilities?: Partial<StackCapabilities>;
+  template?: Partial<StackTemplate>;
+  runs?: Answer;
+  start?: Answer;
 }
 
-function run(overrides: Partial<TemplateRun> = {}): TemplateRun {
-  return {
-    id: "run_1",
-    tenant_id: "tenant_123",
-    stack_template_id: "stpl_1",
-    template_revision_id: "rev_1",
-    operation: "plan",
-    source_ref: "main",
-    resolved_commit_sha: "abcdef1234567890",
-    status: "queued",
-    step: "",
-    trigger_actor: "user_123",
-    trigger_actor_display_name: "user_123",
-    created_at: "2026-07-20T00:00:00Z",
-    error_summary: "",
-    command_error: "",
-    run_number: 1,
-    auto_approve: false,
-    plan_summary: null,
-    plan_changes: null,
-    ...overrides
-  };
-}
-
-const allAllowed: StackCapabilities = { can_view: true, can_operate: true, can_approve: true, can_manage_access: true };
-
-function testQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-}
-
-function authValue(): AuthContextValue {
-  return {
-    me: { sub: "user_1", tenant_id: "tenant_123", display_name: "Test User", global_capabilities: { can_create_stack: false, can_manage_templates: false, can_manage_platform_access: false } },
-    status: "authenticated",
-    login: () => {},
-    logout: () => {}
-  };
-}
-
-function seedCapabilities(queryClient: QueryClient, capabilities: StackCapabilities) {
-  queryClient.setQueryData(queryKeys.stack("tenant_123", "stack_1"), {
-    stack: {
-      id: "stack_1",
-      tenant_id: "tenant_123",
-      name: "Payments",
-      slug: "payments",
-      tags: {},
-      default_credential_ids: [],
-      created_by: "user_123",
-      created_at: "2026-07-19T00:00:00Z",
-      effective_capabilities: capabilities
-    },
-    templates: []
+/** By default network (st-1), active, for an operator, with no runs, and a
+    start that queues destroy run #9. */
+function routesWith({ capabilities = operator, template = {}, runs = page([]), start = json(buildRun({ id: "run-9", run_number: 9, operation: "destroy", status: "queued" })) }: Server = {}) {
+  return stubRoutes({
+    "/v1/tenants/tenant-1/stacks/stack-1": json(buildStackView(capabilities, [buildStackTemplate(template)])),
+    "/v1/tenants/tenant-1/attention": page([]),
+    "/v1/tenants/tenant-1/templates/tpl-1/revisions": page([]),
+    [RUNS]: runs,
+    [`POST ${RUNS}`]: start
   });
 }
 
-function seedRuns(queryClient: QueryClient, runs: TemplateRun[]) {
-  queryClient.setQueryData(queryKeys.templateRuns("tenant_123", "stpl_1"), pagesOf(runs));
+function renderSettingsTab() {
+  return renderTemplateSection("settings", <TemplateSettingsTab />);
 }
 
-function renderPanel(queryClient: QueryClient, overrides: Partial<StackTemplate> = {}) {
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <AuthContext.Provider value={authValue()}>
-        <MemoryRouter initialEntries={["/stacks/stack_1/templates/stpl_1/settings"]}>
-          <TemplateDestroyPanel stackId="stack_1" stackTemplate={stackTemplate(overrides)} />
-          <LocationProbe />
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>
-  );
+function destroySection() {
+  return screen.findByRole("region", { name: "Destroy" });
 }
 
-function LocationProbe() {
-  return <span data-testid="location">{useLocation().pathname}</span>;
+/** Presses Destroy once the runs have loaded and freed it. */
+async function destroy() {
+  const control = within(await destroySection()).getByRole("button", { name: "Destroy" });
+  await waitFor(() => expect(control).toBeEnabled());
+  fireEvent.click(control);
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(asListBody(body)), { status, headers: { "content-type": "application/json" } });
-}
-
-function isDisabled(element: HTMLElement): boolean {
-  return (element as HTMLButtonElement).disabled;
+function startRequest(requests: RecordedRequest[]) {
+  return waitFor(() => {
+    const sent = requests.find((request) => request.method === "POST");
+    expect(sent).toBeDefined();
+    return sent as RecordedRequest;
+  });
 }
 
 describe("TemplateDestroyPanel", () => {
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
-  });
+  it("says nothing is removed until the destroy plan is approved", async () => {
+    routesWith();
 
-  // Planning a destroy destroys nothing, so it is one click; the destroying
-  // happens when the plan is approved, on its row. The panel then opens the
-  // Runs tab, where that plan and its button are.
-  it("plans a destroy in one click and opens the Runs tab", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      jsonResponse(run({ id: "destroy_1", operation: "destroy", status: "queued" }), 201)
+    renderSettingsTab();
+
+    expect(await destroySection()).toHaveTextContent(
+      "Plans the removal of everything this template manages. Nothing is removed until that plan is approved, and once it is, it cannot be undone."
     );
-    const queryClient = testQueryClient();
-    seedCapabilities(queryClient, allAllowed);
-    seedRuns(queryClient, []);
-
-    renderPanel(queryClient);
-
-    fireEvent.click(screen.getByRole("button", { name: /^Destroy$/ }));
-
-    await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        "/v1/tenants/tenant_123/stack-templates/stpl_1/runs",
-        expect.objectContaining({ method: "POST", body: JSON.stringify({ operation: "destroy" }) })
-      )
-    );
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/stacks/stack_1/templates/stpl_1/runs"));
   });
 
-  // A destroy always waits for someone to approve its plan, so the panel
-  // offers no auto-approve, even to someone who could approve.
-  it("never offers auto-approve on a destroy", () => {
-    const queryClient = testQueryClient();
-    seedCapabilities(queryClient, allAllowed);
-    seedRuns(queryClient, []);
+  it("plans a destroy with Destroy", async () => {
+    const requests = routesWith();
+    renderSettingsTab();
 
-    renderPanel(queryClient);
+    await destroy();
 
-    expect(screen.getByRole("region", { name: "Destroy" })).toBeTruthy();
-    expect(screen.queryByRole("checkbox", { name: /Auto Apply/ })).toBeNull();
-    expect(isDisabled(screen.getByRole("button", { name: /^Destroy$/ }))).toBe(false);
+    expect((await startRequest(requests)).rawBody).toBe('{"operation":"destroy"}');
   });
 
-  it("keeps destroy disabled until run history has loaded", () => {
-    vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise(() => {}));
-    const queryClient = testQueryClient();
-    seedCapabilities(queryClient, allAllowed);
+  it("takes you to the Runs tab, where the plan is approved, once it starts", async () => {
+    routesWith();
+    renderSettingsTab();
 
-    renderPanel(queryClient);
+    await destroy();
 
-    expect(isDisabled(screen.getByRole("button", { name: /^Destroy$/ }))).toBe(true);
-    expect(screen.getByTestId("template-destroy-disabled-reason").textContent).toBe("Loading runs…");
+    expect(await screen.findByText("the template's runs section")).toBeInTheDocument();
   });
 
-  // The panel re-reads the runs cache at submit time, which closes the window
-  // between render and click but not the one between this tab's last poll and
-  // the server's actual state. The 409 is what closes that one, and the refetch
-  // is what stops the button inviting the same refused click again.
-  it("refetches run history when the server refuses the destroy as already in flight", async () => {
-    const queryClient = testQueryClient();
-    seedCapabilities(queryClient, allAllowed);
-    let runsState: TemplateRun[] = [];
-    seedRuns(queryClient, runsState);
+  it("cannot be pressed twice while the destroy is being started", async () => {
+    routesWith({ start: () => new Promise<Response>(() => {}) });
+    renderSettingsTab();
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      if (url.endsWith("/stack-templates/stpl_1/runs") && method === "GET") {
-        return jsonResponse(runsState);
-      }
-      if (url.endsWith("/stack-templates/stpl_1/runs") && method === "POST") {
-        runsState = [run({ id: "run_elsewhere", operation: "plan", status: "running" })];
-        return jsonResponse({ type: "https://openplan.run/problems/run-in-flight", title: "Another run is in progress", detail: "create template run: a run is already in flight for this stack template" }, 409);
-      }
-      throw new Error(`unexpected fetch: ${url} ${method}`);
-    });
+    await destroy();
 
-    renderPanel(queryClient);
-    fireEvent.click(screen.getByRole("button", { name: /^Destroy$/ }));
-
-    await waitFor(() => expect(screen.getByText(/already in flight/)).toBeTruthy());
-    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /^Destroy$/ }))).toBe(true));
+    const section = await destroySection();
+    await waitFor(() => expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled());
   });
 
-  it("disables destroy when lifecycle is destroying", () => {
-    const queryClient = testQueryClient();
-    seedCapabilities(queryClient, allAllowed);
-    seedRuns(queryClient, []);
+  it("says why the server refused the destroy", async () => {
+    routesWith({ start: runInFlight() });
+    renderSettingsTab();
 
-    renderPanel(queryClient, { lifecycle: "destroying" });
+    await destroy();
 
-    expect(isDisabled(screen.getByRole("button", { name: /^Destroy$/ }))).toBe(true);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Run #5 is already in flight.");
   });
 
-  it("disables destroy when an active run exists", () => {
-    const queryClient = testQueryClient();
-    seedCapabilities(queryClient, allAllowed);
-    seedRuns(queryClient, [run({ operation: "plan", status: "queued" })]);
+  it("stays on Settings when the destroy is refused", async () => {
+    routesWith({ start: runInFlight() });
+    renderSettingsTab();
 
-    renderPanel(queryClient);
+    await destroy();
 
-    expect(isDisabled(screen.getByRole("button", { name: /^Destroy$/ }))).toBe(true);
+    await screen.findByRole("alert");
+    expect(screen.queryByText("the template's runs section")).not.toBeInTheDocument();
   });
 
-  it("disables destroy with a reason when canOperate is denied", () => {
-    const queryClient = testQueryClient();
-    seedCapabilities(queryClient, { ...allAllowed, can_operate: false });
-    seedRuns(queryClient, []);
+  it("reads the runs again when refused for a run in flight, so it says which run to wait for", async () => {
+    routesWith({ runs: inTurn(page([]), page([buildRun({ run_number: 5, status: "running" })])), start: runInFlight() });
+    renderSettingsTab();
 
-    renderPanel(queryClient);
+    await destroy();
 
-    expect(isDisabled(screen.getByRole("button", { name: /^Destroy$/ }))).toBe(true);
-    expect(screen.getByTestId("template-destroy-disabled-reason").textContent).toBe("Destroying requires operator access.");
+    expect(await within(await destroySection()).findByText("Wait for run #5 before destroying.")).toBeInTheDocument();
   });
 
-  it("reports a failed destroy in place instead of leaving the panel silent", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ message: "destroy rejected" }, 409));
-    const queryClient = testQueryClient();
-    seedCapabilities(queryClient, allAllowed);
-    seedRuns(queryClient, []);
+  it("quotes the request ID when the server fails the destroy", async () => {
+    routesWith({ start: serverError() });
+    renderSettingsTab();
 
-    renderPanel(queryClient);
+    await destroy();
 
-    fireEvent.click(screen.getByRole("button", { name: /^Destroy$/ }));
-
-    await waitFor(() => expect(screen.getByTestId("template-destroy-error")).toBeTruthy());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
   });
 
-  it.each([
-    [{ lifecycle: "destroying" }, [], "Destroy in progress."],
-    [{ lifecycle: "failed" }, [], "A template whose destroy failed cannot start runs."],
-    [{}, [run({ status: "waiting_approval", run_number: 7 })], "Apply or discard run #7 before destroying."]
-  ] as const)("disables destroy and says why (%o)", (overrides, runs, reason) => {
-    const queryClient = testQueryClient();
-    seedCapabilities(queryClient, allAllowed);
-    seedRuns(queryClient, [...runs]);
+  it("says destroying needs operator access to someone who may only view the stack", async () => {
+    routesWith({ capabilities: {} });
 
-    renderPanel(queryClient, overrides);
+    renderSettingsTab();
 
-    expect(isDisabled(screen.getByRole("button", { name: /^Destroy$/ }))).toBe(true);
-    expect(screen.getByTestId("template-destroy-disabled-reason").textContent).toBe(reason);
+    expect(await destroySection()).toHaveTextContent("Destroying requires operator access.");
+  });
+
+  it("locks Destroy for someone who may only view the stack", async () => {
+    routesWith({ capabilities: {} });
+
+    renderSettingsTab();
+
+    expect(within(await destroySection()).getByRole("button", { name: "Destroy" })).toBeDisabled();
+  });
+
+  it("says to wait for a run in flight before destroying", async () => {
+    routesWith({ runs: page([buildRun({ run_number: 3, status: "running" })]) });
+
+    renderSettingsTab();
+
+    expect(await within(await destroySection()).findByText("Wait for run #3 before destroying.")).toBeInTheDocument();
+  });
+
+  it("says to apply or discard a plan waiting for approval before destroying", async () => {
+    routesWith({ runs: page([buildRun({ run_number: 3, operation: "apply", status: "waiting_approval" })]) });
+
+    renderSettingsTab();
+
+    expect(await within(await destroySection()).findByText("Apply or discard run #3 before destroying.")).toBeInTheDocument();
+  });
+
+  it("locks Destroy while a run is in flight", async () => {
+    routesWith({ runs: page([buildRun({ run_number: 3, status: "running" })]) });
+    renderSettingsTab();
+
+    const section = await destroySection();
+    await within(section).findByText("Wait for run #3 before destroying.");
+
+    expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled();
+  });
+
+  it("says Destroy waits for the template's runs while they load", async () => {
+    routesWith({ runs: () => new Promise<Response>(() => {}) });
+
+    renderSettingsTab();
+
+    expect(await destroySection()).toHaveTextContent("Loading runs…");
+  });
+
+  it("says the runs could not be loaded, and locks Destroy, when they fail", async () => {
+    routesWith({ runs: serverError() });
+    renderSettingsTab();
+
+    const section = await destroySection();
+    await within(section).findByText("This template's runs could not be loaded.");
+
+    expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled();
+  });
+
+  it("says a destroy is already under way while the template is being destroyed", async () => {
+    routesWith({ template: { lifecycle: "destroying" } });
+
+    renderSettingsTab();
+
+    expect(await destroySection()).toHaveTextContent("Destroy in progress.");
+  });
+
+  it("says a template whose destroy failed cannot start another run", async () => {
+    routesWith({ template: { lifecycle: "failed" } });
+
+    renderSettingsTab();
+
+    expect(await destroySection()).toHaveTextContent("A template whose destroy failed cannot start runs.");
   });
 });

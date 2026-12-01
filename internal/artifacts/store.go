@@ -2,6 +2,7 @@ package artifacts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -32,13 +33,18 @@ type ObjectStore interface {
 	DeleteObject(ctx context.Context, key string) error
 }
 
+// LogStore reads and writes run logs. It also serves the plan changes each
+// executor uploaded, from the same object store: the API holds one artifact
+// store for everything it reads, and wires it as the control activities'
+// plan changes reader.
 type LogStore struct {
+	PlanChangesStore
 	store ObjectStore
 	now   func() time.Time
 }
 
 func NewLogStore(store ObjectStore) LogStore {
-	return LogStore{store: store, now: time.Now}
+	return LogStore{PlanChangesStore: NewPlanChangesStore(store), store: store, now: time.Now}
 }
 
 // PutTemplateRunLog uploads one command's log and returns the metadata describing
@@ -81,140 +87,130 @@ func (store LogStore) ReadTemplateRunLog(ctx context.Context, log domain.Templat
 	return content, nil
 }
 
-// GetPlanChanges reads a run's uploaded plan changes through the log
-// store's object store: the API holds one store for everything it reads.
-func (store LogStore) GetPlanChanges(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]byte, error) {
-	return NewPlanChangesStore(store.store).GetPlanChanges(ctx, tenantID, runID)
+// runObject is one object a run keeps in the store, at key: its saved plan
+// or its plan's changes. label names it in errors.
+type runObject struct {
+	store       ObjectStore
+	key         func(domain.TenantID, domain.TemplateRunID) (string, error)
+	contentType string
+	label       string
 }
 
-// DeletePlanChanges deletes a run's uploaded plan changes through the log
-// store's object store.
-func (store LogStore) DeletePlanChanges(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) error {
-	return NewPlanChangesStore(store.store).DeletePlanChanges(ctx, tenantID, runID)
+func (object runObject) put(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID, body []byte) error {
+	key, err := object.key(tenantID, runID)
+	if err != nil {
+		return err
+	}
+	if err := object.store.PutObject(ctx, key, object.contentType, bytes.NewReader(body)); err != nil {
+		return fmt.Errorf("put %s: %w", object.label, err)
+	}
+	return nil
+}
+
+func (object runObject) get(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]byte, error) {
+	key, err := object.key(tenantID, runID)
+	if err != nil {
+		return nil, err
+	}
+	body, err := object.store.GetObject(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("get %s: %w", object.label, err)
+	}
+	return body, nil
+}
+
+func (object runObject) delete(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) error {
+	key, err := object.key(tenantID, runID)
+	if err != nil {
+		return err
+	}
+	if err := object.store.DeleteObject(ctx, key); err != nil {
+		return fmt.Errorf("delete %s: %w", object.label, err)
+	}
+	return nil
 }
 
 // PlanStore keeps a run's saved plan: the encrypted bundle the plan phase
 // uploads and the apply phase downloads. It never sees plaintext; encryption
 // happens on the executor before Put and after Get.
 type PlanStore struct {
-	store ObjectStore
+	plan runObject
 }
 
 func NewPlanStore(store ObjectStore) PlanStore {
-	return PlanStore{store: store}
+	return PlanStore{runObject{store: store, key: PlanKey, contentType: "application/octet-stream", label: "saved plan"}}
 }
 
-const planContentType = "application/octet-stream"
-
 func (store PlanStore) PutPlan(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID, sealed []byte) error {
-	key, err := PlanKey(tenantID, runID)
-	if err != nil {
-		return err
-	}
-	if err := store.store.PutObject(ctx, key, planContentType, bytes.NewReader(sealed)); err != nil {
-		return fmt.Errorf("put saved plan: %w", err)
-	}
-	return nil
+	return store.plan.put(ctx, tenantID, runID, sealed)
 }
 
 func (store PlanStore) GetPlan(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]byte, error) {
-	key, err := PlanKey(tenantID, runID)
-	if err != nil {
-		return nil, err
-	}
-	sealed, err := store.store.GetObject(ctx, key)
-	if err != nil {
-		return nil, fmt.Errorf("get saved plan: %w", err)
-	}
-	return sealed, nil
+	return store.plan.get(ctx, tenantID, runID)
 }
 
 func (store PlanStore) DeletePlan(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) error {
-	key, err := PlanKey(tenantID, runID)
-	if err != nil {
-		return err
-	}
-	if err := store.store.DeleteObject(ctx, key); err != nil {
-		return fmt.Errorf("delete saved plan: %w", err)
-	}
-	return nil
+	return store.plan.delete(ctx, tenantID, runID)
 }
 
 // PlanKey is where a run's saved plan lives, next to its logs. With the
 // filesystem store every executor must share the root: a run's apply can land
 // on a different executor from its plan.
 func PlanKey(tenantID domain.TenantID, runID domain.TemplateRunID) (string, error) {
-	if !safePathComponent(string(tenantID)) || !safePathComponent(string(runID)) {
-		return "", fmt.Errorf("tenant ID and run ID must be safe path components")
-	}
-	return path.Join("tenants", string(tenantID), "runs", string(runID), "plan", "tfplan.bundle.enc"), nil
+	return runKey(tenantID, runID, "plan", "tfplan.bundle.enc")
 }
 
 // PlanChangesStore keeps a plan's resource changes, already masked on the
 // executor, from the executor's upload until the control plane records them
 // in Postgres at FinishPlan.
 type PlanChangesStore struct {
-	store ObjectStore
+	changes runObject
 }
 
 func NewPlanChangesStore(store ObjectStore) PlanChangesStore {
-	return PlanChangesStore{store: store}
+	return PlanChangesStore{runObject{store: store, key: PlanChangesKey, contentType: "application/json", label: "plan changes"}}
 }
 
-const planChangesContentType = "application/json"
-
 func (store PlanChangesStore) PutPlanChanges(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID, body []byte) error {
-	key, err := PlanChangesKey(tenantID, runID)
-	if err != nil {
-		return err
-	}
-	if err := store.store.PutObject(ctx, key, planChangesContentType, bytes.NewReader(body)); err != nil {
-		return fmt.Errorf("put plan changes: %w", err)
-	}
-	return nil
+	return store.changes.put(ctx, tenantID, runID, body)
 }
 
 // GetPlanChanges returns the run's uploaded changes. A run whose executor
 // uploaded none reads as an error wrapping os.ErrNotExist.
 func (store PlanChangesStore) GetPlanChanges(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]byte, error) {
-	key, err := PlanChangesKey(tenantID, runID)
-	if err != nil {
-		return nil, err
-	}
-	body, err := store.store.GetObject(ctx, key)
-	if err != nil {
-		return nil, fmt.Errorf("get plan changes: %w", err)
-	}
-	return body, nil
+	return store.changes.get(ctx, tenantID, runID)
 }
 
 // DeletePlanChanges removes the run's uploaded changes once the control plane
 // has recorded them. Deleting none succeeds.
 func (store PlanChangesStore) DeletePlanChanges(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) error {
-	key, err := PlanChangesKey(tenantID, runID)
-	if err != nil {
-		return err
-	}
-	if err := store.store.DeleteObject(ctx, key); err != nil {
-		return fmt.Errorf("delete plan changes: %w", err)
-	}
-	return nil
+	return store.changes.delete(ctx, tenantID, runID)
 }
 
 // PlanChangesKey is where a run's plan's resource changes live, beside its
 // saved plan. A run has one plan, so the key needs nothing but the run.
 func PlanChangesKey(tenantID domain.TenantID, runID domain.TemplateRunID) (string, error) {
-	if !safePathComponent(string(tenantID)) || !safePathComponent(string(runID)) {
-		return "", fmt.Errorf("tenant ID and run ID must be safe path components")
-	}
-	return path.Join("tenants", string(tenantID), "runs", string(runID), "plan", "changes.json"), nil
+	return runKey(tenantID, runID, "plan", "changes.json")
 }
 
 func LogKey(tenantID domain.TenantID, runID domain.TemplateRunID, name string) (string, error) {
-	if !safePathComponent(string(tenantID)) || !safePathComponent(string(runID)) || !safePathComponent(name) {
-		return "", fmt.Errorf("tenant ID, run ID, and log name must be safe path components")
+	// The name is checked before ".log" is added: checked after, an empty or
+	// blank name would pass as ".log" or " .log".
+	if !safePathComponent(name) {
+		return "", fmt.Errorf("log name must be a safe path component")
 	}
-	return path.Join("tenants", string(tenantID), "runs", string(runID), "logs", name+".log"), nil
+	return runKey(tenantID, runID, "logs", name+".log")
+}
+
+// runKey is where one of a run's objects lives:
+// tenants/<tenant>/runs/<run>/<parts...>. The tenant and run come from
+// requests, so both are checked before they become path segments; parts are
+// the caller's own constants or already checked.
+func runKey(tenantID domain.TenantID, runID domain.TemplateRunID, parts ...string) (string, error) {
+	if !safePathComponent(string(tenantID)) || !safePathComponent(string(runID)) {
+		return "", fmt.Errorf("tenant ID and run ID must be safe path components")
+	}
+	return path.Join(append([]string{"tenants", string(tenantID), "runs", string(runID)}, parts...)...), nil
 }
 
 type FilesystemStore struct {
@@ -482,7 +478,7 @@ func (store *S3Store) sign(request *http.Request, content []byte) {
 	canonicalHeaders, signedHeaders := canonicalHeaders(request)
 	canonicalRequest := strings.Join([]string{
 		request.Method,
-		canonicalURI(request.URL.EscapedPath()),
+		cmp.Or(request.URL.EscapedPath(), "/"),
 		canonicalQueryString(request.URL.Query()),
 		canonicalHeaders,
 		signedHeaders,
@@ -530,13 +526,6 @@ func canonicalHeaders(request *http.Request) (string, string) {
 	return builder.String(), strings.Join(keys, ";")
 }
 
-func canonicalURI(escapedPath string) string {
-	if escapedPath == "" {
-		return "/"
-	}
-	return escapedPath
-}
-
 func canonicalQueryString(values url.Values) string {
 	if len(values) == 0 {
 		return ""
@@ -579,11 +568,7 @@ func escapePath(value string) string {
 }
 
 func joinURLPath(parts ...string) string {
-	joined := path.Join(parts...)
-	if strings.HasPrefix(parts[0], "/") {
-		return "/" + strings.TrimPrefix(joined, "/")
-	}
-	return "/" + strings.TrimPrefix(joined, "/")
+	return "/" + strings.TrimPrefix(path.Join(parts...), "/")
 }
 
 func safePathComponent(component string) bool {

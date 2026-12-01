@@ -423,7 +423,12 @@ type TemplateSyncActivityInput struct {
 
 // TemplateSyncActivityOutput reports the sync result for one template source.
 type TemplateSyncActivityOutput struct {
-	Status             TemplateSyncState
+	Status TemplateSyncState
+	// Recorded is true when the activity's store call already completed the
+	// sync with what it found, so the workflow writes no status for it. A
+	// result from a release before this field reads false, and the workflow
+	// completes that sync itself.
+	Recorded           bool
 	TemplateRevisionID TemplateRevisionID
 	ResolvedCommitSHA  string
 	ErrorSummary       string
@@ -445,4 +450,30 @@ type TemplateSyncStepActivityInput struct {
 	SyncID   TemplateSyncID
 	TenantID TenantID
 	Step     TemplateSyncStep
+}
+
+// TemplateRunWorkflowState is what Temporal holds for one of a run's
+// workflows: nothing, a workflow still running, or one that has closed.
+type TemplateRunWorkflowState string
+
+const (
+	// TemplateRunWorkflowAbsent is a workflow Temporal has no record of: it
+	// was never started, or Temporal's own store lost it.
+	TemplateRunWorkflowAbsent  TemplateRunWorkflowState = "absent"
+	TemplateRunWorkflowRunning TemplateRunWorkflowState = "running"
+	TemplateRunWorkflowClosed  TemplateRunWorkflowState = "closed"
+)
+
+// TemplateRunWorkflow is Temporal's answer about one of the two workflows
+// that can carry a run. It is read, never stored: an operator ending a run
+// whose workflow is gone needs to know that it is gone, and what Temporal
+// last knew of it.
+type TemplateRunWorkflow struct {
+	Phase      RunPhase
+	WorkflowID string
+	State      TemplateRunWorkflowState
+	// CloseStatus is how a closed workflow ended, in Temporal's words
+	// (completed, failed, terminated, timed_out, canceled). Empty unless State
+	// is closed.
+	CloseStatus string
 }

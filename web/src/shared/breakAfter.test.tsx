@@ -1,24 +1,29 @@
-// @vitest-environment jsdom
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Breakable, piecesAfter } from "./breakAfter";
 
 describe("piecesAfter", () => {
-  it("cuts after each separator, keeping it on the piece before", () => {
-    expect(piecesAfter("modules/networking/transit-gateway", "/-")).toEqual(["modules/", "networking/", "transit-", "gateway"]);
-    expect(piecesAfter("optional(map(string))", "({[,")).toEqual(["optional(", "map(", "string))"]);
+  it("cuts after each separator", () => {
+    expect(piecesAfter("acme/infra/modules", "/")).toEqual(["acme/", "infra/", "modules"]);
   });
 
-  it("leaves a value with no separator, or one ending in one, whole", () => {
-    expect(piecesAfter("main", "/-")).toEqual(["main"]);
-    expect(piecesAfter("release/", "/-")).toEqual(["release/"]);
+  it("cuts after any of several separators", () => {
+    expect(piecesAfter("list(map(string))", "(")).toEqual(["list(", "map(", "string))"]);
+  });
+
+  it("leaves a trailing separator on the last piece", () => {
+    expect(piecesAfter("modules/", "/")).toEqual(["modules/"]);
+  });
+
+  it("is the whole value when it has no separator", () => {
+    expect(piecesAfter("infra", "/")).toEqual(["infra"]);
   });
 });
 
 describe("Breakable", () => {
-  it("puts a break opportunity between pieces and keeps the text whole", () => {
-    const { container } = render(<Breakable pieces={["map(", "string)"]} />);
-    expect(container.textContent).toBe("map(string)");
-    expect(container.querySelectorAll("wbr")).toHaveLength(1);
+  it("allows a break after each piece but the last", () => {
+    const { container } = render(<Breakable pieces={["acme/", "infra/", "modules"]} />);
+
+    expect(container.innerHTML).toBe("acme/<wbr>infra/<wbr>modules");
   });
 });

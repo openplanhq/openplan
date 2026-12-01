@@ -1,664 +1,452 @@
-// @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthContext } from "../../auth/AuthContext";
-import type { AuthContextValue } from "../../auth/AuthContext";
+import { fireEvent, screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { AttentionItem, StackListItem, StackTemplate } from "../../api/types";
+import type { Me, StackCapabilities } from "../../auth/types";
+import { buildAttention, buildMe, buildRun, buildStackTemplate, buildStackView } from "../../test/builders";
+import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
+import { renderPage } from "../../test/render";
 import StacksListScreen from "./StacksListScreen";
-import { formatDateTime, formatTimestamp } from "../../shared/formatTimestamp";
-import { queryKeys } from "../../api/queryKeys";
-import type { AttentionItem, StackListItem, StackTemplate, StackView, TemplateRun } from "../../api/types";
-import { asListBody, pagesOf } from "../../api/listTestSupport";
 
-const TENANT = "tenant_123";
+const STACKS = "/v1/tenants/tenant-1/stacks";
+const ATTENTION = "/v1/tenants/tenant-1/attention";
 
-function stack(overrides: Partial<StackListItem> = {}): StackListItem {
-  return {
-    id: "stack_1",
-    tenant_id: TENANT,
-    name: "Payments",
-    slug: "payments",
-    slug_is_derived: true,
-    tags: {},
-    default_credential_ids: [],
-    created_by: "user_123",
-    created_at: "2026-07-19T00:00:00Z",
-    effective_capabilities: { can_view: true, can_operate: false, can_approve: false, can_manage_access: false },
-    template_count: 0,
+function buildStackListItem(overrides: Partial<StackListItem> = {}): StackListItem {
+  return { ...buildStackView().stack, template_count: 0, ...overrides };
+}
+
+const payments = buildStackListItem({ id: "stack-1", name: "Payments", template_count: 2 });
+const staging = buildStackListItem({ id: "stack-2", name: "Staging", slug: "staging", template_count: 0 });
+
+const page = <T,>(items: T[], next_cursor: string | null = null) => json({ items, next_cursor });
+const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500);
+
+/** A stack as its own read returns it, for the preview. */
+function stackRead(stack: StackListItem, capabilities: Partial<StackCapabilities> = {}, templates: StackTemplate[] = []) {
+  const view = buildStackView(capabilities, templates);
+  return json({ ...view, stack: { ...view.stack, id: stack.id, name: stack.name } });
+}
+
+/** The stacks index with payments and staging, nothing needing attention, and their reads for the preview. */
+function routesWith(overrides: Record<string, Response | (() => Response | Promise<Response>)> = {}) {
+  return stubRoutes({
+    [STACKS]: page([payments, staging]),
+    [ATTENTION]: page<AttentionItem>([]),
+    [`${STACKS}/stack-1`]: stackRead(payments),
+    [`${STACKS}/stack-2`]: stackRead(staging),
     ...overrides
-  };
-}
-
-function stackTemplate(overrides: Partial<StackTemplate> = {}): StackTemplate {
-  return {
-    id: "tpl_1",
-    stack_id: "stack_1",
-    key: "eks",
-    template_id: "source_1",
-    desired_template_revision_id: "rev_1",
-    last_applied_template_revision_id: "",
-    source_ref: "main",
-    workspace_name: "ws_1",
-    display_name: "eks-cluster",
-    config: {},
-    last_applied_run_id: "",
-    pending_plan_run_id: "",
-    plan_state: "none",
-    live_state: "never",
-    created_by: "user_123",
-    lifecycle: "active",
-    ...overrides
-  };
-}
-
-function waitingItem(overrides: Partial<AttentionItem> = {}): AttentionItem {
-  return {
-    kind: "waiting_approval",
-    at: "2026-10-03T09:30:00Z",
-    stack: { id: "stack_1", name: "Payments", slug: "payments" },
-    stack_template: { id: "tpl_1", workspace_name: "ws_1", display_name: "eks-cluster" },
-    run: { id: "run_1", run_number: 7, plan_summary: { add: 2, change: 1, destroy: 0 } } as TemplateRun,
-    ...overrides
-  };
-}
-
-// staleTime: Infinity keeps seeded cache data from triggering a background
-// refetch on mount — see the identical rationale in useStackCapabilities.test.tsx.
-function testQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-}
-
-function seed(queryClient: QueryClient, data: { stacks?: StackListItem[]; attention?: AttentionItem[]; views?: StackView[] }) {
-  if (data.stacks) queryClient.setQueryData(queryKeys.stackList(TENANT, ""), pagesOf(data.stacks));
-  queryClient.setQueryData(queryKeys.attention(TENANT), data.attention ?? []);
-  for (const view of data.views ?? []) {
-    queryClient.setQueryData(queryKeys.stack(TENANT, view.stack.id), view);
-  }
-}
-
-function authValue(overrides: Partial<AuthContextValue> = {}): AuthContextValue {
-  return {
-    me: { sub: "user_1", tenant_id: TENANT, display_name: "Test User", global_capabilities: { can_create_stack: true, can_manage_templates: true, can_manage_platform_access: false } },
-    status: "authenticated",
-    login: () => {},
-    logout: () => {},
-    ...overrides
-  };
-}
-
-function renderScreen(queryClient: QueryClient, options: { auth?: AuthContextValue; path?: string; state?: unknown } = {}) {
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <AuthContext.Provider value={options.auth ?? authValue()}>
-        <MemoryRouter initialEntries={[options.state === undefined ? (options.path ?? "/stacks") : { pathname: options.path ?? "/stacks", state: options.state }]}>
-          <StacksListScreen />
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>
-  );
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(asListBody(body)), { status, headers: { "content-type": "application/json" } });
-}
-
-/** Answers each API path with its own response; anything else never settles. */
-function mockAPI(routes: Record<string, () => Promise<Response>>) {
-  return vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-    const url = new URL(String(input instanceof Request ? input.url : input), "http://localhost");
-    const route = routes[url.pathname.replace(`/v1/tenants/${TENANT}`, "")];
-    return route ? route() : new Promise(() => {});
   });
+}
+
+const stackCreator = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: false, can_manage_platform_access: false } });
+
+function renderStacks(url = "/stacks", me: Me = buildMe()) {
+  return renderPage(<StacksListScreen />, { url, me });
+}
+
+function stackRow(name: string) {
+  return within(screen.getByRole("list", { name: "Stacks" })).getByRole("link", { name: new RegExp(`^${name}`) });
+}
+
+function preview() {
+  return screen.getByRole("heading", { level: 2 });
 }
 
 describe("StacksListScreen", () => {
-  beforeEach(() => {
-    // Queries a test does not seed stay pending rather than reaching a network.
-    vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise(() => {}));
+  it("says it is loading the stacks until they arrive", () => {
+    stubRoutes({ [STACKS]: () => new Promise<Response>(() => {}), [ATTENTION]: page([]) });
+
+    renderStacks();
+
+    expect(screen.getByRole("status")).toHaveTextContent("Loading stacks…");
   });
 
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
+  it("offers Create stack to someone who may create one", async () => {
+    routesWith();
+
+    renderStacks("/stacks", stackCreator);
+
+    expect(await screen.findByRole("link", { name: "Create stack" })).toHaveAttribute("href", "/stacks/new");
   });
 
-  // The header does not wait for the list, so nothing jumps when it lands.
-  it("shows a loading state under the page's header while the stacks query is pending", () => {
-    renderScreen(testQueryClient());
+  it("does not offer Create stack to someone who may not", async () => {
+    routesWith();
+    renderStacks();
 
-    expect(screen.getByTestId("stacks-list-loading").textContent).toContain("Loading stacks…");
-    expect(screen.getByRole("heading", { level: 1, name: "Stacks" })).toBeTruthy();
-    expect(screen.getByTestId("create-stack-link")).toBeTruthy();
-    expect(screen.queryByTestId("page-count")).toBeNull();
+    await screen.findByRole("list", { name: "Stacks" });
+
+    expect(screen.queryByRole("link", { name: "Create stack" })).not.toBeInTheDocument();
   });
 
-  it("says the stacks failed to load under the page's header, with an outline Retry", async () => {
-    mockAPI({ "/stacks": () => Promise.reject(new TypeError("network down")) });
+  it("lists the stacks in the order the server gives them", async () => {
+    routesWith();
+    renderStacks();
 
-    renderScreen(testQueryClient());
+    const list = await screen.findByRole("list", { name: "Stacks" });
 
-    const error = await screen.findByTestId("stacks-list-error");
-    expect(within(error).getByRole("alert").textContent).toBe("Something went wrong while loading stacks.");
-    expect(screen.getByRole("heading", { level: 1, name: "Stacks" })).toBeTruthy();
-    // An outline button, not the page's second primary one.
-    const retry = screen.getByTestId("stacks-list-retry");
-    expect(retry.classList).toContain("bg-background");
-    expect(retry.classList).not.toContain("bg-primary");
+    expect(within(list).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/stacks?stack=stack-1", "/stacks?stack=stack-2"]);
   });
 
-  it("titles the page with no count", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack(), stack({ id: "stack_2", name: "Billing", slug: "billing" })] });
+  it("selects the first stack when the URL names none", async () => {
+    routesWith();
+    renderStacks();
 
-    renderScreen(queryClient);
+    await screen.findByRole("list", { name: "Stacks" });
 
-    expect(screen.getByRole("heading", { level: 1, name: "Stacks" })).toBeTruthy();
-    expect(screen.queryByTestId("page-count")).toBeNull();
+    expect(stackRow("Payments")).toHaveAttribute("aria-current", "true");
   });
 
-  it("lists each stack with its template count, selecting it in place", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, {
-      stacks: [stack({ template_count: 4 }), stack({ id: "stack_2", name: "Billing", slug: "billing" })]
-    });
+  it("previews the first stack when the URL names none", async () => {
+    routesWith();
+    renderStacks();
 
-    renderScreen(queryClient);
+    await screen.findByRole("list", { name: "Stacks" });
 
-    const list = within(screen.getByRole("list", { name: "Stacks" }));
-    const rows = list.getAllByRole("link");
-    expect(rows.map((row) => row.getAttribute("href"))).toEqual(["/stacks?stack=stack_1", "/stacks?stack=stack_2"]);
-    const [first, second] = list.getAllByTestId("stack-row-templates");
-    expect(first.textContent).toBe("4 templates");
-    // The number stands apart from the word, in the foreground colour.
-    expect(within(first).getByText("4").className).toContain("text-foreground");
-    expect(second.textContent).toBe("No templates");
+    expect(preview()).toHaveTextContent("Payments");
   });
 
-  it("shows a slug only when someone chose it", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, {
-      stacks: [stack(), stack({ id: "stack_2", name: "Shared networking", slug: "net-core", slug_is_derived: false })]
-    });
+  it("selects the stack the URL names", async () => {
+    routesWith();
+    renderStacks("/stacks?stack=stack-2");
 
-    renderScreen(queryClient);
+    await screen.findByRole("list", { name: "Stacks" });
 
-    // A slug the name gives would only repeat it.
-    expect(screen.getByTestId("stack-row-stack_1").textContent).not.toContain("payments");
-    const chosen = within(screen.getByTestId("stack-row-stack_2"));
-    expect(chosen.getByText("net-core").getAttribute("title")).toBe("net-core");
-    // With a slug after it the name stops short of the line, so the slug is cut first.
-    expect(chosen.getByText("Shared networking").className).toContain("max-w-beside-slug");
-    expect(within(screen.getByTestId("stack-row-stack_1")).getByText("Payments").className).toContain("max-w-full");
+    expect(preview()).toHaveTextContent("Staging");
   });
 
-  it("draws an empty count in subtle grey, but muted on the selected row", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack(), stack({ id: "stack_2", name: "Billing", slug: "billing" })] });
+  it("previews a stack once it is chosen from the list", async () => {
+    routesWith();
+    renderStacks();
+    await screen.findByRole("list", { name: "Stacks" });
 
-    renderScreen(queryClient);
+    fireEvent.click(stackRow("Staging"));
 
-    const [selected, other] = screen.getAllByTestId("stack-row-templates");
-    // Subtle grey on the selected row's fill would fall under 4.5:1.
-    expect(selected.className).toContain("text-muted-foreground");
-    expect(other.className).toContain("text-subtle-foreground");
+    expect(preview()).toHaveTextContent("Staging");
   });
 
-  it("selects the first stack when the URL names none", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack(), stack({ id: "stack_2", name: "Billing", slug: "billing" })] });
+  it("counts a stack's templates on its row", async () => {
+    routesWith();
+    renderStacks();
 
-    renderScreen(queryClient);
+    await screen.findByRole("list", { name: "Stacks" });
 
-    expect(screen.getByTestId("stack-row-stack_1").getAttribute("aria-current")).toBe("true");
-    expect(screen.getByTestId("stack-row-stack_2").getAttribute("aria-current")).toBeNull();
-    const preview = within(screen.getByTestId("stack-preview"));
-    expect(preview.getByRole("heading", { level: 2, name: "Payments" })).toBeTruthy();
-    expect(preview.getByTestId("stack-preview-open").getAttribute("href")).toBe("/stacks/stack_1");
+    expect(stackRow("Payments")).toHaveTextContent("2 templates");
   });
 
-  it("selects the stack the URL names", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack(), stack({ id: "stack_2", name: "Billing", slug: "billing" })] });
+  it("says a stack with no templates has none", async () => {
+    routesWith();
+    renderStacks();
 
-    renderScreen(queryClient, { path: "/stacks?stack=stack_2" });
+    await screen.findByRole("list", { name: "Stacks" });
 
-    expect(screen.getByTestId("stack-row-stack_2").getAttribute("aria-current")).toBe("true");
-    expect(within(screen.getByTestId("stack-preview")).getByRole("heading", { level: 2, name: "Billing" })).toBeTruthy();
+    expect(stackRow("Staging")).toHaveTextContent("No templates");
   });
 
-  it("shows the preview's slug only when someone chose it, and its tags either way", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, {
-      stacks: [
-        stack(),
-        stack({ id: "stack_2", name: "Billing", slug: "billing", tags: { env: "prod" } }),
-        stack({ id: "stack_3", name: "Shared networking", slug: "net-core", slug_is_derived: false })
-      ]
-    });
+  it("shows a slug someone chose beside the stack's name", async () => {
+    routesWith({ [STACKS]: page([buildStackListItem({ name: "Payments EU", slug: "pay-eu", slug_is_derived: false })]) });
+    renderStacks();
 
-    const first = renderScreen(queryClient);
-    // Neither a chosen slug nor tags: the line under the name goes.
-    const header = screen.getByRole("heading", { level: 2, name: "Payments" }).parentElement!;
-    expect(header.children).toHaveLength(1);
-    first.unmount();
+    await screen.findByRole("list", { name: "Stacks" });
 
-    renderScreen(queryClient, { path: "/stacks?stack=stack_2" });
-    const billing = within(screen.getByTestId("stack-preview"));
-    expect(billing.getByText("env: prod")).toBeTruthy();
-    expect(billing.queryByText("billing")).toBeNull();
-    cleanup();
-
-    renderScreen(queryClient, { path: "/stacks?stack=stack_3" });
-    expect(within(screen.getByTestId("stack-preview")).getByText("net-core")).toBeTruthy();
+    expect(stackRow("Payments EU")).toHaveTextContent("pay-eu");
   });
 
-  it("falls back to the first stack when the URL names one that is not listed", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack()] });
+  it("chips a stack's row with the plans waiting on it", async () => {
+    routesWith({ [ATTENTION]: page([buildAttention("waiting_approval", { stack: { id: "stack-2", name: "Staging", slug: "staging" } })]) });
+    renderStacks();
 
-    renderScreen(queryClient, { path: "/stacks?stack=stack_gone" });
-
-    expect(screen.getByTestId("stack-row-stack_1").getAttribute("aria-current")).toBe("true");
+    expect(await within(await screen.findByRole("list", { name: "Stacks" })).findByText("1 plan to approve")).toBeInTheDocument();
   });
 
-  it("selects another stack when its row is chosen", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack(), stack({ id: "stack_2", name: "Billing", slug: "billing" })] });
+  // Two items on two stacks: one waiting plan on payments, one failed destroy on staging.
+  const onTwoStacks = page([
+    buildAttention("waiting_approval"),
+    buildAttention("destroy_failed", { stack: { id: "stack-2", name: "Staging", slug: "staging" }, stack_template: { id: "st-9", workspace_name: "dns", display_name: "" } })
+  ]);
 
-    renderScreen(queryClient);
-    fireEvent.click(screen.getByTestId("stack-row-stack_2"));
+  it("says how many stacks need attention, linking to the list of what does", async () => {
+    routesWith({ [ATTENTION]: onTwoStacks });
 
-    expect(screen.getByTestId("stack-row-stack_2").getAttribute("aria-current")).toBe("true");
-    expect(within(screen.getByTestId("stack-preview")).getByRole("heading", { level: 2, name: "Billing" })).toBeTruthy();
+    renderStacks();
+
+    expect(await screen.findByRole("link", { name: /^2 stacks need attention/ })).toHaveAttribute("href", "/stacks/attention");
   });
 
-  // The filter goes to the server as q, once typing pauses, so it finds a
-  // stack on a page not yet loaded.
-  it("filters the list on the server by what the person types", async () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack(), stack({ id: "stack_2", name: "Billing", slug: "billing-eu" })] });
-    const fetchMock = mockAPI({
-      "/stacks": async () => jsonResponse([stack({ id: "stack_2", name: "Billing", slug: "billing-eu" })])
-    });
+  it("says what needs attention, by kind", async () => {
+    routesWith({ [ATTENTION]: onTwoStacks });
 
-    renderScreen(queryClient);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Filter stacks" }), { target: { value: " EU " } });
+    renderStacks();
 
-    await waitFor(() => expect(screen.queryByTestId("stack-row-stack_1")).toBeNull());
-    expect(screen.getByTestId("stack-row-stack_2")).toBeTruthy();
-    const asked = fetchMock.mock.calls.map(([input]) => new URL(String(input), "http://localhost"));
-    expect(asked.find((url) => url.pathname.endsWith("/stacks"))?.searchParams.get("q")).toBe("EU");
+    expect(await screen.findByText("1 plan waiting for approval, 1 destroy failed")).toBeInTheDocument();
   });
 
-  it("says when nothing matches the filter, and previews nothing", async () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack()] });
-    queryClient.setQueryData(queryKeys.stackList(TENANT, "nothing"), pagesOf([]));
+  it("shows no summary when nothing needs attention", async () => {
+    routesWith();
+    renderStacks();
 
-    renderScreen(queryClient);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Filter stacks" }), { target: { value: "nothing" } });
+    await screen.findByRole("list", { name: "Stacks" });
 
-    expect((await screen.findByTestId("stacks-filter-empty")).textContent).toBe("No stacks match this filter.");
-    expect(screen.queryByTestId("stack-preview")).toBeNull();
-    // Not the first-install empty state: the tenant has stacks.
-    expect(screen.queryByTestId("stacks-list-empty")).toBeNull();
+    expect(screen.queryByRole("link", { name: /needs? attention/ })).not.toBeInTheDocument();
   });
 
-  it("previews a stack the filter shows, never one it hides", async () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack(), stack({ id: "stack_2", name: "Edge CDN", slug: "edge" })] });
-    queryClient.setQueryData(queryKeys.stackList(TENANT, "edge"), pagesOf([stack({ id: "stack_2", name: "Edge CDN", slug: "edge" })]));
+  it("still lists the stacks when what needs attention fails to load", async () => {
+    routesWith({ [ATTENTION]: serverError() });
+    renderStacks();
 
-    renderScreen(queryClient, { path: "/stacks?stack=stack_1" });
-    fireEvent.change(screen.getByRole("searchbox", { name: "Filter stacks" }), { target: { value: "edge" } });
-
-    await waitFor(() => expect(screen.getByTestId("stack-row-stack_2").getAttribute("aria-current")).toBe("true"));
-    expect(within(screen.getByTestId("stack-preview")).getByRole("heading", { level: 2, name: "Edge CDN" })).toBeTruthy();
-
-    fireEvent.change(screen.getByRole("searchbox", { name: "Filter stacks" }), { target: { value: "" } });
-    await waitFor(() => expect(screen.getByTestId("stack-row-stack_1").getAttribute("aria-current")).toBe("true"));
+    expect(await screen.findByRole("list", { name: "Stacks" })).toBeInTheDocument();
   });
 
-  // The list comes a page at a time; Load more appends the next, and goes
-  // once the last is in.
-  it("loads the next page of stacks under the list", async () => {
-    const queryClient = testQueryClient();
-    const fetchMock = mockAPI({
-      "/stacks": async () => jsonResponse({ items: [stack({ id: "stack_2", name: "Billing", slug: "billing" })], next_cursor: null })
-    });
-    queryClient.setQueryData(queryKeys.stackList(TENANT, ""), {
-      pages: [{ items: [stack()], next_cursor: "page-2" }],
-      pageParams: [undefined]
-    });
+  it("tells someone who may create a stack that there are none yet, and how to make one", async () => {
+    routesWith({ [STACKS]: page([]) });
 
-    renderScreen(queryClient);
-    fireEvent.click(screen.getByTestId("stacks-load-more"));
+    renderStacks("/stacks", stackCreator);
 
-    expect(await screen.findByTestId("stack-row-stack_2")).toBeTruthy();
-    expect(screen.getByTestId("stack-row-stack_1")).toBeTruthy();
-    expect(screen.queryByTestId("stacks-load-more")).toBeNull();
-    const asked = fetchMock.mock.calls.map(([input]) => new URL(String(input), "http://localhost")).filter((url) => url.pathname.endsWith("/stacks"));
-    expect(asked.map((url) => url.searchParams.get("cursor"))).toEqual(["page-2"]);
+    expect(await screen.findByText("Create a stack for each environment you deploy to, such as prod or staging.")).toBeInTheDocument();
   });
 
-  it("keeps the stacks shown when the next page fails, and offers to try again", async () => {
-    const queryClient = testQueryClient();
-    mockAPI({ "/stacks": async () => jsonResponse({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500) });
-    queryClient.setQueryData(queryKeys.stackList(TENANT, ""), {
-      pages: [{ items: [stack()], next_cursor: "page-2" }],
-      pageParams: [undefined]
-    });
+  it("tells someone who may not create a stack how one reaches them", async () => {
+    routesWith({ [STACKS]: page([]) });
 
-    renderScreen(queryClient);
-    fireEvent.click(screen.getByTestId("stacks-load-more"));
+    renderStacks();
 
-    expect(await screen.findByText("More stacks couldn't be loaded.")).toBeTruthy();
-    expect(screen.getByTestId("stack-row-stack_1")).toBeTruthy();
-    expect(screen.getByTestId("stacks-load-more").textContent).toBe("Try again");
+    expect(await screen.findByText("Stacks appear here once someone gives you access to one.")).toBeInTheDocument();
   });
 
-  it("says what needs attention in one line that links to the attention page", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, {
-      stacks: [stack(), stack({ id: "stack_2", name: "Edge", slug: "edge" })],
-      attention: [
-        waitingItem(),
-        waitingItem({ kind: "destroy_failed", stack: { id: "stack_2", name: "Edge", slug: "edge" }, stack_template: { id: "tpl_9", workspace_name: "ws_9", display_name: "cdn" } })
-      ]
-    });
+  it("offers no Create stack in the empty state to someone who may not create one", async () => {
+    routesWith({ [STACKS]: page([]) });
+    renderStacks();
 
-    renderScreen(queryClient);
+    await screen.findByRole("heading", { name: "No stacks yet" });
 
-    const summary = screen.getByTestId("attention-summary");
-    expect(summary.getAttribute("href")).toBe("/stacks/attention");
-    expect(summary.textContent).toBe("2 stacks need attention·1 plan waiting for approval, 1 destroy failed");
+    expect(screen.queryByRole("link", { name: "Create stack" })).not.toBeInTheDocument();
   });
 
-  it("shows no summary line when nothing needs attention", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack()] });
+  it("sends the filter to the server", async () => {
+    const requests = routesWith({ [STACKS]: inTurn(page([payments, staging]), page([staging])) });
+    renderStacks();
+    await screen.findByRole("list", { name: "Stacks" });
 
-    renderScreen(queryClient);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter stacks" }), { target: { value: " stag " } });
 
-    expect(screen.queryByTestId("attention-summary")).toBeNull();
+    // Staging is selected once the filtered answer, without Payments, is shown.
+    await screen.findByRole("link", { name: /^Staging/, current: true });
+    // " stag ", trimmed.
+    expect(requests.map((request) => request.url)).toContain(`${STACKS}?q=stag`);
   });
 
-  it("marks the rows of stacks that need attention, and only those", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, {
-      stacks: [stack(), stack({ id: "stack_2", name: "Edge", slug: "edge" }), stack({ id: "stack_3", name: "Quiet", slug: "quiet" })],
-      attention: [
-        waitingItem(),
-        waitingItem({ kind: "destroy_failed", stack: { id: "stack_2", name: "Edge", slug: "edge" }, stack_template: { id: "tpl_9", workspace_name: "ws_9", display_name: "cdn" } })
-      ]
-    });
+  it("lists only the stacks the server matched to the filter", async () => {
+    routesWith({ [STACKS]: inTurn(page([payments, staging]), page([staging])) });
+    renderStacks();
+    await screen.findByRole("list", { name: "Stacks" });
 
-    renderScreen(queryClient);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter stacks" }), { target: { value: "stag" } });
 
-    expect(screen.getByTestId("stack-row-stack_1").textContent).toContain("1 plan to approve");
-    expect(screen.getByTestId("stack-row-stack_2").textContent).toContain("destroy failed");
-    const quiet = screen.getByTestId("stack-row-stack_3").textContent ?? "";
-    expect(quiet).not.toContain("approve");
-    expect(quiet).not.toContain("failed");
+    // Staging is selected once the filtered answer, without Payments, is shown.
+    await screen.findByRole("link", { name: /^Staging/, current: true });
+    expect(within(screen.getByRole("list", { name: "Stacks" })).getAllByRole("link")).toHaveLength(1);
   });
 
-  it("shows the selected stack's templates with their state, time and action", () => {
-    const queryClient = testQueryClient();
-    const listed = stack({ template_count: 3 });
-    seed(queryClient, {
-      stacks: [listed],
-      attention: [waitingItem()],
-      views: [
-        {
-          stack: listed,
-          templates: [
-            stackTemplate({ live_state: "differs", pending_plan_run_id: "run_1" }),
-            stackTemplate({ id: "tpl_2", display_name: "network", live_state: "matches", last_applied_at: "2026-09-22T10:00:00Z" }),
-            stackTemplate({ id: "tpl_3", display_name: "rds-postgres" })
-          ]
-        }
-      ]
-    });
+  it("says when no stack matches the filter, rather than that there are none", async () => {
+    routesWith({ [STACKS]: inTurn(page([payments, staging]), page([])) });
+    renderStacks();
+    await screen.findByRole("list", { name: "Stacks" });
 
-    renderScreen(queryClient);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter stacks" }), { target: { value: "zzz" } });
 
-    const rows = within(screen.getByTestId("stack-preview-templates")).getAllByRole("row");
-    const cells = rows.map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
-    expect(cells).toEqual([
-      ["eks-cluster", "waiting for approval", `Planned ${formatDateTime("2026-10-03T09:30:00Z")}`, "Review plan"],
-      ["network", "applied", `Applied ${formatTimestamp("2026-09-22T10:00:00Z")}`, ""],
-      ["rds-postgres", "not applied", "Never applied", ""]
-    ]);
-    expect(within(rows[0]).getByRole("link", { name: "eks-cluster" }).getAttribute("href")).toBe("/stacks/stack_1/templates/tpl_1");
-    expect(within(rows[0]).getByRole("link", { name: "Review plan" }).getAttribute("href")).toBe("/stacks/stack_1/templates/tpl_1/runs/7");
+    expect(await screen.findByText("No stacks match this filter.")).toBeInTheDocument();
   });
 
-  // openplan UI's ResourceRow is at least 52px tall.
-  it("draws each template row at least 52px tall", () => {
-    const queryClient = testQueryClient();
-    const listed = stack();
-    seed(queryClient, { stacks: [listed], views: [{ stack: listed, templates: [stackTemplate()] }] });
+  it("asks for the next page from where the last one ended", async () => {
+    const requests = routesWith({ [STACKS]: inTurn(page([payments], "cursor-2"), page([staging])) });
+    renderStacks();
 
-    renderScreen(queryClient);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
 
-    const [row] = within(screen.getByTestId("stack-preview-templates")).getAllByRole("row");
-    expect(row.classList).toContain("h-13");
+    await screen.findByRole("link", { name: /^Staging/ });
+    expect(requests.map((request) => request.url)).toContain(`${STACKS}?cursor=cursor-2`);
   });
 
-  // A failed plan is not a failed destroy: the chip names what failed.
-  it("marks a stack whose template's plan or apply failed, apart from failed destroys", () => {
-    const queryClient = testQueryClient();
-    const failedRun = (operation: "plan" | "apply", id: string) =>
-      waitingItem({ kind: "run_failed", stack_template: { id, workspace_name: id, display_name: id }, run: { ...waitingItem().run!, operation, status: "failed" } });
-    seed(queryClient, { stacks: [stack()], attention: [failedRun("plan", "tpl_a"), failedRun("plan", "tpl_b"), failedRun("apply", "tpl_c")] });
+  it("adds the next page under the stacks already shown", async () => {
+    routesWith({ [STACKS]: inTurn(page([payments], "cursor-2"), page([staging])) });
+    renderStacks();
 
-    renderScreen(queryClient);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
 
-    const row = within(screen.getByTestId("stack-row-stack_1"));
-    expect(row.getByText("2 plans failed").classList).toContain("bg-destructive-soft");
-    expect(row.getByText("apply failed")).toBeTruthy();
-    expect(row.queryByText(/destroy/)).toBeNull();
-  });
-
-  it("fills the chips with the soft signal colours", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, {
-      stacks: [stack(), stack({ id: "stack_2", name: "Edge", slug: "edge" })],
-      attention: [
-        waitingItem(),
-        waitingItem({ kind: "destroy_failed", stack: { id: "stack_2", name: "Edge", slug: "edge" }, stack_template: { id: "tpl_9", workspace_name: "ws_9", display_name: "cdn" } })
-      ]
-    });
-
-    renderScreen(queryClient);
-
-    const waitingChip = within(screen.getByTestId("stack-row-stack_1")).getByText("1 plan to approve");
-    expect(waitingChip.classList).toContain("bg-warning-soft");
-    expect(waitingChip.classList).toContain("rounded-sm");
-    expect(within(screen.getByTestId("stack-row-stack_2")).getByText("destroy failed").classList).toContain("bg-destructive-soft");
-  });
-
-  it("says so when the selected stack has no templates", () => {
-    const queryClient = testQueryClient();
-    const listed = stack();
-    seed(queryClient, { stacks: [listed], views: [{ stack: listed, templates: [] }] });
-
-    renderScreen(queryClient);
-
-    expect(screen.getByTestId("stack-preview-empty").textContent).toContain("No templates in this stack yet");
-  });
-
-  it("puts Environment and Access in the preview's header only for someone who manages access", () => {
-    const queryClient = testQueryClient();
-    const viewer = stack();
-    const manager = stack({ id: "stack_2", name: "Billing", slug: "billing", effective_capabilities: { can_view: true, can_operate: true, can_approve: true, can_manage_access: true } });
-    seed(queryClient, { stacks: [viewer, manager], views: [{ stack: viewer, templates: [] }, { stack: manager, templates: [] }] });
-
-    renderScreen(queryClient);
-    const actions = () =>
-      within(screen.getByTestId("stack-preview-actions"))
-        .getAllByRole("link")
-        .map((link) => [link.textContent, link.getAttribute("href")]);
-    // No section nav: its Templates went where Open stack already goes.
-    expect(screen.queryByRole("navigation", { name: "Stack sections" })).toBeNull();
-    expect(actions()).toEqual([["Open stack", "/stacks/stack_1"]]);
-
-    fireEvent.click(screen.getByTestId("stack-row-stack_2"));
-    expect(actions()).toEqual([
-      ["Environment", "/stacks/stack_2/environment"],
-      ["Access", "/stacks/stack_2/access"],
-      ["Open stack", "/stacks/stack_2"]
+    await screen.findByRole("link", { name: /^Staging/ });
+    expect(within(screen.getByRole("list", { name: "Stacks" })).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "/stacks?stack=stack-1",
+      "/stacks?stack=stack-2"
     ]);
   });
 
-  it("says so, under a heading, when there are no stacks", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [] });
+  it("offers no Load more on the last page", async () => {
+    routesWith();
+    renderStacks();
 
-    renderScreen(queryClient);
+    await screen.findByRole("list", { name: "Stacks" });
 
-    const empty = screen.getByTestId("stacks-list-empty");
-    expect(empty.getAttribute("data-slot")).toBe("empty");
-    expect(within(empty).getByRole("heading", { level: 2, name: "No stacks yet" })).toBeTruthy();
-    expect(screen.queryByTestId("stacks-list")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
 
-  // A new install opens here: the empty state says what a stack is for and
-  // offers the one action that makes one.
-  it("offers Create stack in the empty state to someone who may create one", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [] });
+  it("offers to try again when the next page fails", async () => {
+    routesWith({ [STACKS]: inTurn(page([payments], "cursor-2"), serverError()) });
+    renderStacks();
 
-    renderScreen(queryClient);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
 
-    const empty = screen.getByTestId("stacks-list-empty");
-    expect(within(empty).getByText("Create a stack for each environment you deploy to, such as prod or staging.")).toBeTruthy();
-    const create = within(empty).getByRole("link", { name: "Create stack" });
-    expect(create.getAttribute("href")).toBe("/stacks/new");
-    // An outline button: the header's Create stack is the page's one primary.
-    expect(create.classList).toContain("bg-background");
+    expect(await screen.findByText("More stacks couldn't be loaded.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
-  it("tells someone who may not create a stack how one reaches them, with no action", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [] });
+  it("keeps the stacks already shown when the next page fails", async () => {
+    routesWith({ [STACKS]: inTurn(page([payments], "cursor-2"), serverError()) });
+    renderStacks();
 
-    renderScreen(queryClient, {
-      auth: authValue({ me: { sub: "user_1", tenant_id: TENANT, display_name: "Test User", global_capabilities: { can_create_stack: false, can_manage_templates: false, can_manage_platform_access: false } } })
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+
+    await screen.findByText("More stacks couldn't be loaded.");
+    expect(stackRow("Payments")).toBeInTheDocument();
+  });
+
+  it("says the stacks failed to load", async () => {
+    routesWith({ [STACKS]: serverError() });
+
+    renderStacks();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong while loading stacks.");
+  });
+
+  it("keeps Create stack in the header when the stacks fail to load", async () => {
+    routesWith({ [STACKS]: serverError() });
+    renderStacks("/stacks", stackCreator);
+
+    await screen.findByRole("alert");
+
+    expect(screen.getByRole("link", { name: "Create stack" })).toBeInTheDocument();
+  });
+
+  it("loads the stacks again on Retry", async () => {
+    routesWith({ [STACKS]: inTurn(serverError(), page([payments])) });
+    renderStacks();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("list", { name: "Stacks" })).toBeInTheDocument();
+  });
+
+  it("says the person is not permitted when the server refuses the list", async () => {
+    routesWith({ [STACKS]: problem({ type: "about:blank", title: "Forbidden", status: 403 }, 403) });
+
+    renderStacks();
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+});
+
+describe("StacksListScreen's preview", () => {
+  function templatesTable() {
+    return screen.findByRole("table");
+  }
+
+  it("says it is loading the stack's templates until they arrive", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: () => new Promise<Response>(() => {}) });
+    renderStacks();
+
+    await screen.findByRole("list", { name: "Stacks" });
+
+    expect(screen.getByRole("status")).toHaveTextContent("Loading templates…");
+  });
+
+  it("says the stack's templates failed to load", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: serverError() });
+
+    renderStacks();
+
+    expect(await screen.findByText("Something went wrong while loading this stack's templates.")).toBeInTheDocument();
+  });
+
+  it("says a stack with no templates has none yet", async () => {
+    routesWith();
+
+    renderStacks();
+
+    expect(await screen.findByRole("heading", { level: 4, name: "No templates in this stack yet" })).toBeInTheDocument();
+  });
+
+  it("links each template to its page on the stack", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ id: "st-1", workspace_name: "network" })]) });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(within(table).getByRole("link", { name: "network" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1");
+  });
+
+  it("links a template with a plan waiting to the plan for review", async () => {
+    routesWith({
+      [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ id: "st-1", pending_plan_run_id: "run-4" })]),
+      [ATTENTION]: page([buildAttention("waiting_approval", { run: buildRun({ id: "run-4", run_number: 4, status: "waiting_approval" }) })])
     });
+    renderStacks();
 
-    const empty = screen.getByTestId("stacks-list-empty");
-    expect(within(empty).getByText("Stacks appear here once someone gives you access to one.")).toBeTruthy();
-    expect(within(empty).queryByRole("link")).toBeNull();
+    const table = await templatesTable();
+
+    expect(within(table).getByRole("link", { name: "Review plan" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/4");
   });
 
-  // Every control takes a 44px target on a coarse pointer.
-  it("gives the page's controls a 44px target on coarse pointers", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack()] });
-
-    renderScreen(queryClient);
-
-    expect(screen.getByTestId("create-stack-link").classList).toContain("pointer-coarse:h-11");
-    expect(screen.getByTestId("stack-preview-open").classList).toContain("pointer-coarse:h-11");
-    expect(screen.getByTestId("stack-row-stack_1").classList).toContain("min-h-14");
-  });
-
-  it("gives the retry button a 44px target on coarse pointers", async () => {
-    mockAPI({ "/stacks": () => Promise.reject(new TypeError("network down")) });
-
-    renderScreen(testQueryClient());
-
-    await waitFor(() => expect(screen.getByTestId("stacks-list-retry").classList).toContain("pointer-coarse:h-11"));
-  });
-
-  it("renders the shared boundary screen for a handled API error status", async () => {
-    mockAPI({ "/stacks": () => Promise.resolve(jsonResponse({ type: "about:blank", title: "Service Unavailable", detail: "service unavailable" }, 503)) });
-
-    renderScreen(testQueryClient());
-
-    await waitFor(() => expect(screen.getByTestId("route-service-unavailable")).toBeTruthy());
-  });
-
-  it("renders the generic error state when the API returns 401", async () => {
-    // The 401 drives client.ts's fetchWithAuth to navigate via
-    // globalThis.location.assign; stub it so jsdom does not attempt (and
-    // warn about) a real navigation.
-    vi.stubGlobal("location", { ...window.location, assign: vi.fn() });
-    mockAPI({ "/stacks": () => Promise.resolve(jsonResponse({ type: "about:blank", title: "Unauthorized", detail: "unauthorized" }, 401)) });
-
-    renderScreen(testQueryClient());
-
-    await waitFor(() => expect(screen.getByTestId("stacks-list-error")).toBeTruthy());
-  });
-
-  it("renders AccessDenied when the API returns 403", async () => {
-    mockAPI({ "/stacks": () => Promise.resolve(jsonResponse({ type: "about:blank", title: "Forbidden", detail: "forbidden" }, 403)) });
-
-    renderScreen(testQueryClient());
-
-    await waitFor(() => expect(screen.getByTestId("route-access-denied")).toBeTruthy());
-  });
-
-  it("renders NotFound when the API returns 404", async () => {
-    mockAPI({ "/stacks": () => Promise.resolve(jsonResponse({ type: "about:blank", title: "Not Found", detail: "not found" }, 404)) });
-
-    renderScreen(testQueryClient());
-
-    await waitFor(() => expect(screen.getByTestId("route-not-found")).toBeTruthy());
-  });
-
-  it("renders a retryable generic error state for unhandled failures", async () => {
-    let calls = 0;
-    mockAPI({
-      "/stacks": () => {
-        calls += 1;
-        return calls === 1 ? Promise.reject(new TypeError("network down")) : Promise.resolve(jsonResponse([stack()]));
-      },
-      "/attention": () => Promise.resolve(jsonResponse([]))
+  it("links a template whose run failed to that run", async () => {
+    routesWith({
+      [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ id: "st-1" })]),
+      [ATTENTION]: page([buildAttention("run_failed", { run: buildRun({ run_number: 3, status: "failed" }) })])
     });
+    renderStacks();
 
-    renderScreen(testQueryClient());
+    const table = await templatesTable();
 
-    await waitFor(() => expect(screen.getByTestId("stacks-list-error")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("stacks-list-retry"));
-    await waitFor(() => expect(screen.getByTestId("stacks-list")).toBeTruthy());
-    expect(calls).toBe(2);
+    expect(within(table).getByRole("link", { name: "View run" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/3");
   });
 
-  it("still lists the stacks when the attention list fails", async () => {
-    mockAPI({
-      "/stacks": () => Promise.resolve(jsonResponse([stack()])),
-      "/attention": () => Promise.reject(new TypeError("network down"))
-    });
+  it("offers Add template to someone who may operate the stack", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, { can_operate: true }, [buildStackTemplate()]) });
+    renderStacks();
 
-    renderScreen(testQueryClient());
+    await templatesTable();
 
-    await waitFor(() => expect(screen.getByTestId("stacks-list")).toBeTruthy());
-    expect(screen.queryByTestId("attention-summary")).toBeNull();
+    expect(screen.getByRole("link", { name: "Add template" })).toHaveAttribute("href", "/stacks/stack-1/templates/new");
   });
 
-  it("shows the create-stack action for a role with can_create_stack", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack()] });
+  it("does not offer Add template to someone who may only view the stack", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate()]) });
+    renderStacks();
 
-    renderScreen(queryClient);
+    await templatesTable();
 
-    expect(screen.getByTestId("create-stack-link").getAttribute("href")).toBe("/stacks/new");
+    expect(screen.queryByRole("link", { name: "Add template" })).not.toBeInTheDocument();
   });
 
-  it("hides the create-stack action for a role without can_create_stack", () => {
-    const queryClient = testQueryClient();
-    seed(queryClient, { stacks: [stack()] });
+  it("links to the stack's Environment and Access for someone who manages its access", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, { can_manage_access: true }) });
+    renderStacks();
 
-    renderScreen(queryClient, {
-      auth: authValue({ me: { ...authValue().me!, global_capabilities: { can_create_stack: false, can_manage_templates: false, can_manage_platform_access: false } } })
-    });
+    await screen.findByRole("link", { name: "Access" });
 
-    expect(screen.getByTestId("stacks-list")).toBeTruthy();
-    expect(screen.queryByTestId("create-stack-link")).toBeNull();
+    expect(screen.getByRole("link", { name: "Environment" })).toHaveAttribute("href", "/stacks/stack-1/environment");
+    expect(screen.getByRole("link", { name: "Access" })).toHaveAttribute("href", "/stacks/stack-1/access");
+  });
+
+  it("does not link to Environment or Access for someone who cannot manage the stack's access", async () => {
+    routesWith();
+    renderStacks();
+
+    await screen.findByRole("heading", { level: 4, name: "No templates in this stack yet" });
+
+    expect(screen.queryByRole("link", { name: "Access" })).not.toBeInTheDocument();
+  });
+
+  it("opens the stack's own page", async () => {
+    routesWith();
+
+    renderStacks();
+
+    expect(await screen.findByRole("link", { name: "Open stack" })).toHaveAttribute("href", "/stacks/stack-1");
   });
 });

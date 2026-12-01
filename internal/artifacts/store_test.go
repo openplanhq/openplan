@@ -1,313 +1,163 @@
-package artifacts
+package artifacts_test
 
 import (
-	"bytes"
 	"context"
-	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/vishu42/openplan/internal/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/artifacts"
 	"github.com/vishu42/openplan/internal/domain"
 )
 
-func TestLogKeyScopesByTenantRunAndPhase(t *testing.T) {
-	t.Parallel()
+// logStoreIn returns a LogStore over a filesystem store rooted at a
+// directory inside parent, so a test can see a write that escaped the root.
+func logStoreIn(parent string) (artifacts.LogStore, string) {
+	root := filepath.Join(parent, "store")
+	return artifacts.NewLogStore(artifacts.NewFilesystemStore(root)), root
+}
 
-	key, err := LogKey(domain.TenantID("tenant_123"), domain.TemplateRunID("run_123"), "plan")
-	if err != nil {
-		t.Fatalf("LogKey returned error: %v", err)
+func TestPutTemplateRunLogStoresTheLogUnderItsTenantAndRun(t *testing.T) {
+	// Recorded rows carry this key and the control plane re-derives it, so
+	// the layout is a contract with every log already stored.
+	store, root := logStoreIn(t.TempDir())
+
+	_, err := store.PutTemplateRunLog(context.Background(), "tenant-1", "run-1", "plan-1", strings.NewReader("Plan: 1 to add."))
+
+	require.NoError(t, err)
+	content, err := os.ReadFile(filepath.Join(root, "tenants", "tenant-1", "runs", "run-1", "logs", "plan-1.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "Plan: 1 to add.", string(content))
+}
+
+func TestPutTemplateRunLogDescribesWhatItStored(t *testing.T) {
+	store, _ := logStoreIn(t.TempDir())
+
+	log, err := store.PutTemplateRunLog(context.Background(), "tenant-1", "run-1", "plan-1", strings.NewReader("Plan: 1 to add."))
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TenantID("tenant-1"), log.TenantID)
+	assert.Equal(t, domain.TemplateRunID("run-1"), log.RunID)
+	assert.Equal(t, "plan-1", log.Name)
+	assert.Equal(t, "tenants/tenant-1/runs/run-1/logs/plan-1.log", log.ObjectKey)
+	assert.Equal(t, "text/plain; charset=utf-8", log.ContentType)
+	// "Plan: 1 to add." is 15 bytes.
+	assert.Equal(t, int64(15), log.SizeBytes)
+}
+
+func TestPutTemplateRunLogStampsTheUploadInUTC(t *testing.T) {
+	// LogStore reads the real clock with no seam to fix it, so the stamp is
+	// checked against the call's own window.
+	store, _ := logStoreIn(t.TempDir())
+	before := time.Now()
+
+	log, err := store.PutTemplateRunLog(context.Background(), "tenant-1", "run-1", "plan-1", strings.NewReader("output"))
+
+	after := time.Now()
+	require.NoError(t, err)
+	assert.Equal(t, time.UTC, log.UploadedAt.Location())
+	assert.WithinRange(t, log.UploadedAt, before, after)
+}
+
+func TestReadTemplateRunLogReturnsWhatWasPut(t *testing.T) {
+	store, _ := logStoreIn(t.TempDir())
+	log, err := store.PutTemplateRunLog(context.Background(), "tenant-1", "run-1", "apply-1", strings.NewReader("Apply complete!\n"))
+	require.NoError(t, err)
+
+	content, err := store.ReadTemplateRunLog(context.Background(), log)
+
+	require.NoError(t, err)
+	assert.Equal(t, "Apply complete!\n", string(content))
+}
+
+func TestPutTemplateRunLogRetriedOverwritesTheFirstUpload(t *testing.T) {
+	// A retried activity uploads again under the same key; the later body
+	// replaces the earlier rather than sitting beside it.
+	store, _ := logStoreIn(t.TempDir())
+	_, err := store.PutTemplateRunLog(context.Background(), "tenant-1", "run-1", "plan-1", strings.NewReader("first attempt, cut short"))
+	require.NoError(t, err)
+	log, err := store.PutTemplateRunLog(context.Background(), "tenant-1", "run-1", "plan-1", strings.NewReader("retry"))
+	require.NoError(t, err)
+
+	content, err := store.ReadTemplateRunLog(context.Background(), log)
+
+	require.NoError(t, err)
+	assert.Equal(t, "retry", string(content))
+}
+
+func TestReadTemplateRunLogOfAMissingObjectIsNotExist(t *testing.T) {
+	// The service maps os.ErrNotExist to its not-found error for the API.
+	store, _ := logStoreIn(t.TempDir())
+
+	_, err := store.ReadTemplateRunLog(context.Background(), domain.TemplateRunLog{ObjectKey: "tenants/tenant-1/runs/run-1/logs/plan-1.log"})
+
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestPutTemplateRunLogRefusesComponentsThatWouldLeaveTheirPrefix(t *testing.T) {
+	// Tenant, run and name arrive from requests. Each must stay one path
+	// segment: ".." as a tenant would file the log at runs/<run>/... with no
+	// tenant at all, and a slash would reach into another tenant's prefix.
+	cases := []struct {
+		name   string
+		tenant domain.TenantID
+		run    domain.TemplateRunID
+		log    string
+	}{
+		{"a parent-directory tenant is refused", "..", "run-1", "plan-1"},
+		{"a tenant reaching into another tenant is refused", "tenant-1/runs/run-9/../../../tenant-2", "run-1", "plan-1"},
+		{"an empty tenant is refused", "", "run-1", "plan-1"},
+		{"a parent-directory run is refused", "tenant-1", "..", "plan-1"},
+		{"a run with a slash is refused", "tenant-1", "run-1/logs", "plan-1"},
+		{"a blank run is refused", "tenant-1", " ", "plan-1"},
+		{"a parent-directory name is refused", "tenant-1", "run-1", ".."},
+		{"a current-directory name is refused", "tenant-1", "run-1", "."},
+		{"a name climbing out of the run is refused", "tenant-1", "run-1", "../../run-2/logs/plan-1"},
+		{"a name with a backslash is refused", "tenant-1", "run-1", `..\plan-1`},
+		{"an empty name is refused", "tenant-1", "run-1", ""},
+		{"a blank name is refused", "tenant-1", "run-1", " "},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			store, _ := logStoreIn(parent)
 
-	want := "tenants/tenant_123/runs/run_123/logs/plan.log"
-	if key != want {
-		t.Fatalf("key = %q, want %q", key, want)
+			_, err := store.PutTemplateRunLog(context.Background(), tc.tenant, tc.run, tc.log, strings.NewReader("output"))
+
+			require.Error(t, err)
+			written, readErr := os.ReadDir(parent)
+			require.NoError(t, readErr)
+			assert.Empty(t, written, "a refused log still wrote to disk")
+		})
 	}
 }
 
-func TestLogKeyRejectsUnsafeComponents(t *testing.T) {
-	t.Parallel()
-
-	_, err := LogKey(domain.TenantID("tenant_123"), domain.TemplateRunID("run_123"), "../plan")
-	if err == nil {
-		t.Fatal("LogKey returned nil error for unsafe phase")
+func TestReadTemplateRunLogRefusesAKeyOutsideTheStore(t *testing.T) {
+	// The object key is read back from a stored row; a corrupted or forged
+	// one must not turn the store into a reader of arbitrary files.
+	parent := t.TempDir()
+	store, root := logStoreIn(parent)
+	require.NoError(t, os.MkdirAll(root, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(parent, "outside.txt"), []byte("not a log"), 0o600))
+	cases := []struct {
+		name string
+		key  string
+	}{
+		{"a key climbing out of the root is refused", "../outside.txt"},
+		{"a key climbing out after a prefix is refused", "tenants/../../outside.txt"},
+		{"an absolute key is refused", filepath.Join(parent, "outside.txt")},
 	}
-	if !strings.Contains(err.Error(), "safe path") {
-		t.Fatalf("error = %q, want safe path context", err.Error())
-	}
-}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			content, err := store.ReadTemplateRunLog(context.Background(), domain.TemplateRunLog{ObjectKey: tc.key})
 
-func TestFilesystemStorePutsAndGetsObject(t *testing.T) {
-	t.Parallel()
-
-	store := NewFilesystemStore(t.TempDir())
-	ctx := context.Background()
-
-	err := store.PutObject(ctx, "tenants/tenant_123/runs/run_123/logs/plan.log", "text/plain; charset=utf-8", bytes.NewBufferString("plan output\n"))
-	if err != nil {
-		t.Fatalf("PutObject returned error: %v", err)
-	}
-
-	content, err := store.GetObject(ctx, "tenants/tenant_123/runs/run_123/logs/plan.log")
-	if err != nil {
-		t.Fatalf("GetObject returned error: %v", err)
-	}
-	if string(content) != "plan output\n" {
-		t.Fatalf("content = %q, want plan output", string(content))
-	}
-}
-
-func TestFilesystemStoreRejectsUnsafeKey(t *testing.T) {
-	t.Parallel()
-
-	store := NewFilesystemStore(t.TempDir())
-
-	err := store.PutObject(context.Background(), "../plan.log", "text/plain", strings.NewReader("nope"))
-	if err == nil {
-		t.Fatal("PutObject returned nil error for unsafe key")
-	}
-	if !strings.Contains(err.Error(), "safe object key") {
-		t.Fatalf("error = %q, want safe object key context", err.Error())
-	}
-}
-
-func TestFilesystemStoreReturnsNotExistForMissingObject(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewFilesystemStore(t.TempDir()).GetObject(context.Background(), "tenants/tenant_123/runs/run_123/logs/plan.log")
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("error = %v, want os.ErrNotExist", err)
-	}
-}
-
-func TestLogStoreReadsAndWritesPhaseLogs(t *testing.T) {
-	t.Parallel()
-
-	store := NewLogStore(NewFilesystemStore(t.TempDir()))
-	ctx := context.Background()
-
-	_, err := store.PutTemplateRunLog(ctx, domain.TenantID("tenant_123"), domain.TemplateRunID("run_123"), "plan", strings.NewReader("plan output\n"))
-	if err != nil {
-		t.Fatalf("PutTemplateRunLog returned error: %v", err)
-	}
-
-	content, err := store.ReadTemplateRunLog(ctx, domain.TemplateRunLog{
-		ObjectKey: "tenants/tenant_123/runs/run_123/logs/plan.log",
-	})
-	if err != nil {
-		t.Fatalf("ReadTemplateRunLog returned error: %v", err)
-	}
-	if string(content) != "plan output\n" {
-		t.Fatalf("content = %q, want plan output", string(content))
-	}
-}
-
-func TestLogStoreReturnsMetadataForWrittenPhaseLog(t *testing.T) {
-	t.Parallel()
-
-	store := NewLogStore(NewFilesystemStore(t.TempDir()))
-	store.now = func() time.Time {
-		return time.Date(2026, 7, 6, 10, 15, 0, 0, time.UTC)
-	}
-
-	got, err := store.PutTemplateRunLog(context.Background(), domain.TenantID("tenant_123"), domain.TemplateRunID("run_123"), "plan", strings.NewReader("plan output\n"))
-	if err != nil {
-		t.Fatalf("PutTemplateRunLog returned error: %v", err)
-	}
-
-	want := domain.TemplateRunLog{
-		TenantID:    domain.TenantID("tenant_123"),
-		RunID:       domain.TemplateRunID("run_123"),
-		Name:        "plan",
-		ObjectKey:   "tenants/tenant_123/runs/run_123/logs/plan.log",
-		ContentType: "text/plain; charset=utf-8",
-		SizeBytes:   12,
-		UploadedAt:  time.Date(2026, 7, 6, 10, 15, 0, 0, time.UTC),
-	}
-	if got != want {
-		t.Fatalf("metadata = %#v, want %#v", got, want)
-	}
-	content, err := store.ReadTemplateRunLog(context.Background(), got)
-	if err != nil || string(content) != "plan output\n" {
-		t.Fatalf("ReadTemplateRunLog = %q, %v; want the written log", content, err)
-	}
-}
-
-func TestS3StorePutsAndGetsObject(t *testing.T) {
-	t.Parallel()
-
-	transport := &recordingRoundTripper{}
-	store, err := NewS3Store(config.S3Config{
-		Bucket:          "openplan-artifacts",
-		Region:          "us-east-1",
-		Endpoint:        "https://s3.test.local",
-		AccessKeyID:     "access-key",
-		SecretAccessKey: "secret-key",
-		ForcePathStyle:  true,
-	})
-	if err != nil {
-		t.Fatalf("NewS3Store returned error: %v", err)
-	}
-	store.httpClient = &http.Client{Transport: transport}
-
-	key := "tenants/tenant_123/runs/run_123/logs/plan.log"
-	if err := store.PutObject(context.Background(), key, "text/plain; charset=utf-8", strings.NewReader("plan output\n")); err != nil {
-		t.Fatalf("PutObject returned error: %v", err)
-	}
-
-	putRequest := transport.requests[0]
-	if putRequest.URL.Path != "/openplan-artifacts/"+key {
-		t.Fatalf("put path = %q, want /openplan-artifacts/%s", putRequest.URL.Path, key)
-	}
-	if !strings.Contains(putRequest.Header.Get("Authorization"), "AWS4-HMAC-SHA256") {
-		t.Fatalf("Authorization = %q, want SigV4 scheme", putRequest.Header.Get("Authorization"))
-	}
-
-	content, err := store.GetObject(context.Background(), key)
-	if err != nil {
-		t.Fatalf("GetObject returned error: %v", err)
-	}
-	if string(content) != "plan output\n" {
-		t.Fatalf("content = %q, want plan output", string(content))
-	}
-}
-
-type recordingRoundTripper struct {
-	requests []*http.Request
-}
-
-func (transport *recordingRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
-	transport.requests = append(transport.requests, request)
-	switch request.Method {
-	case http.MethodPut:
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			return nil, err
-		}
-		if string(body) != "plan output\n" {
-			return nil, fmt.Errorf("put body = %q, want plan output", string(body))
-		}
-		if request.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
-			return nil, fmt.Errorf("Content-Type = %q", request.Header.Get("Content-Type"))
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader("")),
-			Header:     make(http.Header),
-			Request:    request,
-		}, nil
-	case http.MethodGet:
-		if request.URL.Path != "/openplan-artifacts/tenants/tenant_123/runs/run_123/logs/plan.log" {
-			return nil, fmt.Errorf("get path = %q", request.URL.Path)
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader("plan output\n")),
-			Header:     make(http.Header),
-			Request:    request,
-		}, nil
-	}
-	return nil, fmt.Errorf("method = %s, want PUT or GET", request.Method)
-}
-
-func TestFilesystemStoreWritesUnderRoot(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	store := NewFilesystemStore(root)
-
-	err := store.PutObject(context.Background(), "tenants/tenant_123/runs/run_123/logs/plan.log", "text/plain", strings.NewReader("plan output\n"))
-	if err != nil {
-		t.Fatalf("PutObject returned error: %v", err)
-	}
-
-	path := filepath.Join(root, "tenants", "tenant_123", "runs", "run_123", "logs", "plan.log")
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("stat object path: %v", err)
-	}
-}
-
-// A saved plan round-trips through the store under a key beside the run's
-// logs, and deleting it twice is fine: the second delete, like one for a run
-// that never uploaded a plan, has nothing to do.
-func TestPlanStoreRoundTripsAndDeletesASavedPlan(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	root := t.TempDir()
-	plans := NewPlanStore(NewFilesystemStore(root))
-
-	if err := plans.PutPlan(ctx, "tenant_123", "run_123", []byte("sealed plan")); err != nil {
-		t.Fatalf("PutPlan returned error: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "tenants", "tenant_123", "runs", "run_123", "plan", "tfplan.bundle.enc")); err != nil {
-		t.Fatalf("saved plan not at its key: %v", err)
-	}
-	got, err := plans.GetPlan(ctx, "tenant_123", "run_123")
-	if err != nil {
-		t.Fatalf("GetPlan returned error: %v", err)
-	}
-	if string(got) != "sealed plan" {
-		t.Fatalf("GetPlan = %q", got)
-	}
-
-	for range 2 {
-		if err := plans.DeletePlan(ctx, "tenant_123", "run_123"); err != nil {
-			t.Fatalf("DeletePlan returned error: %v", err)
-		}
-	}
-	if _, err := plans.GetPlan(ctx, "tenant_123", "run_123"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("GetPlan after delete error = %v, want os.ErrNotExist", err)
-	}
-}
-
-func TestPlanKeyRejectsUnsafeComponents(t *testing.T) {
-	t.Parallel()
-
-	if _, err := PlanKey("tenant_123", "../run"); err == nil {
-		t.Fatal("PlanKey accepted a path traversal")
-	}
-}
-
-func TestFilesystemStoreSharesObjectsThroughTheGroup(t *testing.T) {
-	t.Parallel()
-	// Not there yet, as on a fresh volume: the store makes the root shared too.
-	root := filepath.Join(t.TempDir(), "artifacts")
-	store := NewFilesystemStore(root)
-
-	if err := store.PutObject(context.Background(), "tenants/t/runs/r/logs/plan.log", "text/plain", strings.NewReader("one")); err != nil {
-		t.Fatal(err)
-	}
-	// Overwriting replaces the object in place.
-	if err := store.PutObject(context.Background(), "tenants/t/runs/r/logs/plan.log", "text/plain", strings.NewReader("two")); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, dir := range []string{".", "tenants", "tenants/t", "tenants/t/runs", "tenants/t/runs/r", "tenants/t/runs/r/logs"} {
-		info, err := os.Stat(filepath.Join(root, dir))
-		if err != nil || info.Mode().Perm() != 0o770 {
-			t.Errorf("%s: %v, %v; want 0770", dir, info, err)
-		}
-		if runtime.GOOS == "linux" && info.Mode()&os.ModeSetgid == 0 {
-			t.Errorf("%s has no setgid bit", dir)
-		}
-	}
-	path := filepath.Join(root, "tenants", "t", "runs", "r", "logs", "plan.log")
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o660 {
-		t.Fatalf("object: %v, %v; want 0660", info, err)
-	}
-	if got, _ := os.ReadFile(path); string(got) != "two" {
-		t.Fatalf("object = %q", got)
-	}
-	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
-		t.Fatalf("leftover temporary files: %v", entries)
+			assert.ErrorContains(t, err, "object key must be a safe object key")
+			assert.Nil(t, content)
+		})
 	}
 }

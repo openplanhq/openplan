@@ -1,68 +1,72 @@
 import { describe, expect, it } from "vitest";
-import type { StackTemplate } from "../../api/types";
-import { defaultStackTemplate, stackTemplatePath, templateTabOf } from "./templateSelection";
-
-function template(id: string, overrides: Partial<StackTemplate> = {}): StackTemplate {
-  return {
-    id,
-    stack_id: "stack_1",
-    key: id,
-    template_id: "source_1",
-    desired_template_revision_id: "rev_1",
-    last_applied_template_revision_id: "",
-    source_ref: "main",
-    workspace_name: id,
-    display_name: id,
-    config: {},
-    last_applied_run_id: "",
-    pending_plan_run_id: "",
-    plan_state: "none",
-    live_state: "matches",
-    created_by: "user_1",
-    lifecycle: "active",
-    ...overrides
-  };
-}
+import { buildStackTemplate } from "../../test/builders";
+import { defaultStackTemplate, stackTemplatePath, stackTemplateRunPath, templateTabOf } from "./templateSelection";
 
 describe("defaultStackTemplate", () => {
-  it("opens on the first template with a plan waiting for approval", () => {
-    const failed = template("cdn", { lifecycle: "failed" });
-    const waiting = template("eks", { pending_plan_run_id: "run_14" });
-    expect(defaultStackTemplate([template("network"), failed, waiting])?.id).toBe("eks");
-  });
-
-  it("falls back to the first whose destroy failed", () => {
-    expect(defaultStackTemplate([template("network"), template("cdn", { lifecycle: "failed" })])?.id).toBe("cdn");
-  });
-
-  it("falls back to the first template", () => {
-    expect(defaultStackTemplate([template("network"), template("eks")])?.id).toBe("network");
-  });
-
-  it("has nothing to open on a stack with no templates", () => {
+  it("is null for a stack with no templates", () => {
     expect(defaultStackTemplate([])).toBeNull();
+  });
+
+  it("is the first with a plan waiting for approval", () => {
+    const templates = [
+      buildStackTemplate({ id: "a", lifecycle: "failed" }),
+      buildStackTemplate({ id: "b", pending_plan_run_id: "run-1" }),
+      buildStackTemplate({ id: "c", pending_plan_run_id: "run-2" })
+    ];
+
+    expect(defaultStackTemplate(templates)?.id).toBe("b");
+  });
+
+  it("is the first whose destroy failed when none has a plan waiting", () => {
+    const templates = [buildStackTemplate({ id: "a" }), buildStackTemplate({ id: "b", lifecycle: "failed" })];
+
+    expect(defaultStackTemplate(templates)?.id).toBe("b");
+  });
+
+  it("is the first when none needs a person", () => {
+    expect(defaultStackTemplate([buildStackTemplate({ id: "a" }), buildStackTemplate({ id: "b" })])?.id).toBe("a");
   });
 });
 
 describe("templateTabOf", () => {
   it.each([
-    ["/stacks/s1", "runs"],
-    ["/stacks/s1/templates/new", "runs"],
-    ["/stacks/s1/templates/t1", "runs"],
-    ["/stacks/s1/templates/t1/runs", "runs"],
-    ["/stacks/s1/templates/t1/runs/14", "runs"],
-    ["/stacks/s1/templates/t1/variables", "variables"],
-    ["/stacks/s1/templates/t1/environment", "environment"],
-    ["/stacks/s1/templates/t1/settings", "settings"],
-    ["/stacks/s1/templates/t1/change-revision", "settings"]
-  ] as const)("%s belongs to %s", (pathname, tab) => {
-    expect(templateTabOf(pathname)).toBe(tab);
+    ["/stacks/s/templates/t/variables", "variables"],
+    ["/stacks/s/templates/t/environment", "environment"],
+    ["/stacks/s/templates/t/settings", "settings"],
+    ["/stacks/s/templates/t/runs", "runs"]
+  ])("puts %s on its own tab", (path, tab) => {
+    expect(templateTabOf(path)).toBe(tab);
+  });
+
+  it("puts Change revision under Settings", () => {
+    expect(templateTabOf("/stacks/s/templates/t/change-revision")).toBe("settings");
+  });
+
+  it("puts a run under Runs", () => {
+    expect(templateTabOf("/stacks/s/templates/t/runs/12")).toBe("runs");
+  });
+
+  it("puts anywhere else on the stack's page under Runs", () => {
+    expect(templateTabOf("/stacks/s")).toBe("runs");
   });
 });
 
 describe("stackTemplatePath", () => {
-  it("names a template's tab, Runs by default", () => {
-    expect(stackTemplatePath("s1", "t1")).toBe("/stacks/s1/templates/t1/runs");
-    expect(stackTemplatePath("s1", "t1", "variables")).toBe("/stacks/s1/templates/t1/variables");
+  it("defaults to the Runs tab", () => {
+    expect(stackTemplatePath("s", "t")).toBe("/stacks/s/templates/t/runs");
+  });
+
+  it("names the section asked for", () => {
+    expect(stackTemplatePath("s", "t", "change-revision")).toBe("/stacks/s/templates/t/change-revision");
+  });
+});
+
+describe("stackTemplateRunPath", () => {
+  it("nests a run under Runs, so that tab stays lit", () => {
+    expect(templateTabOf(stackTemplateRunPath("s", "t", 3))).toBe("runs");
+  });
+
+  it("is the run's number under the template's runs", () => {
+    expect(stackTemplateRunPath("s", "t", 3)).toBe("/stacks/s/templates/t/runs/3");
   });
 });

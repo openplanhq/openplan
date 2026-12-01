@@ -97,14 +97,23 @@ func (store *Store) PlanKey(ctx context.Context, tenantID domain.TenantID, runID
 // Either way a plan with changes stores its resource changes with its counts;
 // nil changes records them as unavailable.
 func (store *Store) FinishTemplatePlan(ctx context.Context, input domain.FinishPlanActivityInput, changes *domain.PlanChanges) (domain.PlanOutcome, error) {
-	tx, err := store.pool.Begin(ctx)
+	var outcome domain.PlanOutcome
+	err := store.withTx(ctx, "finish plan", func(tx pgx.Tx) error {
+		var err error
+		outcome, err = finishPlan(ctx, tx, input, changes)
+		return err
+	})
 	if err != nil {
-		return "", fmt.Errorf("begin finish plan: %w", err)
+		return "", err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return outcome, nil
+}
 
+// finishPlan is FinishTemplatePlan's work, inside its transaction.
+func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityInput, changes *domain.PlanChanges) (domain.PlanOutcome, error) {
+	var outcome domain.PlanOutcome
 	var status domain.TemplateRunStatus
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		select status
 		from template_runs
 		where tenant_id = $1 and id = $2 and stack_template_id = $3 and operation = $4
@@ -117,7 +126,6 @@ func (store *Store) FinishTemplatePlan(ctx context.Context, input domain.FinishP
 		return "", fmt.Errorf("read finished plan run: %w", err)
 	}
 
-	var outcome domain.PlanOutcome
 	switch {
 	case !input.HasChanges:
 		if input.Operation != domain.OperationDestroy {
@@ -189,9 +197,6 @@ func (store *Store) FinishTemplatePlan(ctx context.Context, input domain.FinishP
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("commit finish plan: %w", err)
-	}
 	return outcome, nil
 }
 
@@ -211,30 +216,24 @@ func (store *Store) BeginTemplateApply(ctx context.Context, tenantID domain.Tena
 	if autoApprove {
 		from = domain.TemplateRunQueued
 	}
-	tx, err := store.pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin claim run for apply: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	commandTag, err := tx.Exec(ctx, `
-		update template_runs
-		set status = $1
-		where tenant_id = $2 and id = $3 and status in ($4, $1) and auto_approve = $5
-	`, domain.TemplateRunRunning, tenantID, runID, from, autoApprove)
-	if err != nil {
-		return false, fmt.Errorf("claim run for apply: %w", err)
-	}
-	if commandTag.RowsAffected() != 1 {
-		return false, nil
-	}
-	if _, err := insertWorkflowExecution(ctx, tx, tenantID, runID, domain.RunPhaseApply, workflowID, domain.TemplateRunExecutionRunning, "", ""); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit claim run for apply: %w", err)
-	}
-	return true, nil
+	var claimed bool
+	err := store.withTx(ctx, "claim run for apply", func(tx pgx.Tx) error {
+		commandTag, err := tx.Exec(ctx, `
+			update template_runs
+			set status = $1
+			where tenant_id = $2 and id = $3 and status in ($4, $1) and auto_approve = $5
+		`, domain.TemplateRunRunning, tenantID, runID, from, autoApprove)
+		if err != nil {
+			return fmt.Errorf("claim run for apply: %w", err)
+		}
+		claimed = commandTag.RowsAffected() == 1
+		if !claimed {
+			return nil
+		}
+		_, err = insertWorkflowExecution(ctx, tx, tenantID, runID, domain.RunPhaseApply, workflowID, domain.TemplateRunExecutionRunning, "", "")
+		return err
+	})
+	return claimed && err == nil, err
 }
 
 // discardTemplateRun discards a run whose plan is waiting for approval, or
@@ -271,6 +270,90 @@ func discardTemplateRun(ctx context.Context, exec pgxExecutor, discard domain.Te
 		return false, nil
 	}
 	if err := releaseRunPlan(ctx, exec, discard.TenantID, discard.RunID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// endTemplateRun ends a queued or running run by hand, as failed, for an
+// operator whose run has no workflow left to end it. It is the one write a
+// workflow's own failure makes (RecordTemplateRunStatus with failed), made
+// from outside the workflow: the running execution and its step end failed
+// with the summary, whatever phase they are, or a run no workflow ever
+// claimed gets a failed execution of the phase that should have carried it;
+// the run's saved plan is released; a destroy that had begun destroying
+// leaves its stack template failed. Who ended it and when go in the same
+// columns a discard writes.
+//
+// It reports whether it ended the run; false means the run is not queued or
+// running, so it is someone else's to end (discard) or already over. The
+// caller checked Temporal first; this write cannot, so it locks the row and
+// trusts the caller's answer.
+func endTemplateRun(ctx context.Context, exec pgxExecutor, end domain.TemplateRunEnd) (bool, error) {
+	var (
+		status          domain.TemplateRunStatus
+		operation       domain.OperationType
+		stackTemplateID domain.StackTemplateID
+		autoApprove     bool
+	)
+	err := exec.QueryRow(ctx, `
+		select status, operation, stack_template_id, auto_approve
+		from template_runs
+		where tenant_id = $1 and id = $2
+		for update
+	`, end.TenantID, end.RunID).Scan(&status, &operation, &stackTemplateID, &autoApprove)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read run to end: %w", err)
+	}
+	if status != domain.TemplateRunQueued && status != domain.TemplateRunRunning {
+		return false, nil
+	}
+
+	var runningPhase domain.RunPhase
+	err = exec.QueryRow(ctx, `
+		select phase from template_run_workflow_executions
+		where tenant_id = $1 and run_id = $2 and status = 'running'
+	`, end.TenantID, end.RunID).Scan(&runningPhase)
+	switch {
+	case err == nil:
+		if _, err := finishRunningExecution(ctx, exec, end.TenantID, end.RunID, runningPhase, domain.TemplateRunExecutionFailed, end.Summary, ""); err != nil {
+			return false, err
+		}
+	case errors.Is(err, pgx.ErrNoRows):
+		// Only the plan workflow carries a run from queued, except an
+		// auto-approved apply, which the apply workflow claims directly.
+		phase := domain.RunPhasePlan
+		if autoApprove {
+			phase = domain.RunPhaseApply
+		}
+		if _, err := insertWorkflowExecution(ctx, exec, end.TenantID, end.RunID, phase, end.WorkflowID, domain.TemplateRunExecutionFailed, end.Summary, ""); err != nil {
+			return false, err
+		}
+	default:
+		return false, fmt.Errorf("read running workflow execution: %w", err)
+	}
+
+	if _, err := exec.Exec(ctx, `
+		update template_runs
+		set
+			status = $1,
+			cancellation_requested_by = $2,
+			cancellation_reason = $3,
+			cancellation_requested_at = $4,
+			completed_at = coalesce(completed_at, now())
+		where tenant_id = $5 and id = $6
+	`, domain.TemplateRunFailed, end.EndedBy, end.Reason, end.EndedAt, end.TenantID, end.RunID); err != nil {
+		return false, fmt.Errorf("end run: %w", err)
+	}
+	if operation == domain.OperationDestroy {
+		if err := recordInterruptedDestroyLifecycle(ctx, exec, end.TenantID, stackTemplateID); err != nil {
+			return false, err
+		}
+	}
+	if err := releaseRunPlan(ctx, exec, end.TenantID, end.RunID); err != nil {
 		return false, err
 	}
 	return true, nil

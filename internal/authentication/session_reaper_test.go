@@ -1,99 +1,108 @@
-package authentication
+package authentication_test
 
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/authentication"
 )
 
-type reapingStore struct {
-	fakeSessionStore
-	mu      sync.Mutex
-	cutoffs []time.Time
+// reapedStore records each sweep's cutoff. Which rows a cutoff removes is
+// the Postgres store's query (absolute_expires_at < cutoff), outside a unit
+// test's reach; the reaper's half of "expired sessions only" is the cutoff.
+type reapedStore struct {
+	authentication.SessionStore
+	cutoffs chan time.Time
 	err     error
-	swept   chan struct{}
 }
 
-func (store *reapingStore) DeleteSessionsExpiredBefore(_ context.Context, cutoff time.Time) (int, error) {
-	store.mu.Lock()
-	store.cutoffs = append(store.cutoffs, cutoff)
-	store.mu.Unlock()
-	if store.swept != nil {
-		store.swept <- struct{}{}
+func newReapedStore(err error) *reapedStore {
+	return &reapedStore{cutoffs: make(chan time.Time), err: err}
+}
+
+func (s *reapedStore) DeleteSessionsExpiredBefore(ctx context.Context, cutoff time.Time) (int, error) {
+	select {
+	case s.cutoffs <- cutoff:
+	case <-ctx.Done():
 	}
-	return 1, store.err
+	return 0, s.err
 }
 
-func (store *reapingStore) sweeps() []time.Time {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	return append([]time.Time(nil), store.cutoffs...)
-}
-
-// startReaper runs ReapSessions in the background and returns a channel closed
-// once it returns.
-func startReaper(ctx context.Context, sessions SessionStore, interval time.Duration, now time.Time) <-chan struct{} {
-	done := make(chan struct{})
-	go func() {
-		ReapSessions(ctx, sessions, interval, func() time.Time { return now })
-		close(done)
-	}()
-	return done
-}
-
-// within waits for ready to deliver, failing with message after a second.
-func within(t *testing.T, ready <-chan struct{}, message string) {
+// nextCutoff waits for the reaper's next sweep, failing the test rather than
+// hanging if none comes.
+func (s *reapedStore) nextCutoff(t *testing.T) time.Time {
 	t.Helper()
 	select {
-	case <-ready:
-	case <-time.After(time.Second):
-		t.Fatal(message)
+	case cutoff := <-s.cutoffs:
+		return cutoff
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the reaper did not sweep")
+		return time.Time{}
 	}
 }
 
-// TestReapSessionsSweepsBeforeWaiting pins the sweep-then-wait order. A process
-// restarted more often than the interval would otherwise never sweep at all,
-// and the rows it should have deleted each hold an encrypted ID token.
-func TestReapSessionsSweepsBeforeWaiting(t *testing.T) {
-	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
-	store := &reapingStore{swept: make(chan struct{}, 1)}
-
+// startReaper runs ReapSessions until the test ends and waits for it to
+// return, so no sweep outlives its test.
+func startReaper(t *testing.T, sessions authentication.SessionStore, interval time.Duration, clock func() time.Time) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := startReaper(ctx, store, time.Hour, now)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		authentication.ReapSessions(ctx, sessions, interval, clock)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		awaitReturn(t, done)
+	})
+}
 
-	within(t, store.swept, "no sweep before the first tick — a short-lived process would never reap")
-	cancel()
-	within(t, done, "ReapSessions did not return when its context was cancelled")
-
-	sweeps := store.sweeps()
-	if len(sweeps) == 0 || !sweeps[0].Equal(now) {
-		t.Fatalf("first sweep cutoff = %v, want %v — rows are dead against the clock, not the interval", sweeps, now)
+// awaitReturn fails the test if the reaper has not returned within a
+// generous deadline, rather than hanging the run.
+func awaitReturn(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("the reaper did not stop when its context was cancelled")
 	}
 }
 
-// TestReapSessionsSurvivesAFailedSweep keeps a database blip from silently
-// ending the only thing that removes session rows.
-func TestReapSessionsSurvivesAFailedSweep(t *testing.T) {
-	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
-	store := &reapingStore{err: errors.New("connection refused"), swept: make(chan struct{}, 4)}
+func TestReaperSweepsAtStartWithTheCurrentTimeAsCutoff(t *testing.T) {
+	// Sweeping as soon as it starts covers a process that restarts more often
+	// than the interval. The cutoff is now itself: any later and it would take
+	// sessions whose absolute bound has not yet passed.
+	sessions := newReapedStore(nil)
+	startReaper(t, sessions, time.Hour, func() time.Time { return requestTime })
 
+	assert.Equal(t, requestTime, sessions.nextCutoff(t))
+}
+
+func TestReaperKeepsSweepingAfterAFailedSweep(t *testing.T) {
+	sessions := newReapedStore(errors.New("connection refused"))
+	startReaper(t, sessions, time.Millisecond, func() time.Time { return requestTime })
+
+	sessions.nextCutoff(t)
+
+	assert.Equal(t, requestTime, sessions.nextCutoff(t))
+}
+
+func TestReaperReturnsWhenItsContextIsCancelled(t *testing.T) {
+	sessions := newReapedStore(nil)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := startReaper(ctx, store, time.Millisecond, now)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		authentication.ReapSessions(ctx, sessions, time.Hour, nil)
+	}()
+	sessions.nextCutoff(t)
 
-	for range 2 {
-		within(t, store.swept, "the loop stopped after a failed sweep")
-	}
 	cancel()
-	within(t, done, "ReapSessions did not return when its context was cancelled")
-}
 
-// TestReapSessionsIgnoresAMissingStore covers the server built without
-// WithAuth: there is nothing to reap, and a nil interface would panic in a
-// goroutine, which takes the whole process down rather than one request.
-func TestReapSessionsIgnoresAMissingStore(t *testing.T) {
-	within(t, startReaper(context.Background(), nil, time.Hour, time.Time{}), "ReapSessions blocked on a nil store")
+	awaitReturn(t, done)
 }

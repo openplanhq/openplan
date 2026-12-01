@@ -1,250 +1,318 @@
-package temporal
+package temporal_test
 
 import (
 	"context"
 	"errors"
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/vishu42/openplan/internal/app"
-	"github.com/vishu42/openplan/internal/domain"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+
+	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/temporal"
 )
 
-var _ app.WorkflowDispatcher = (*Dispatcher)(nil)
+// started is one ExecuteWorkflow call, as Temporal would receive it.
+type started struct {
+	options  client.StartWorkflowOptions
+	workflow any
+	args     []any
+}
 
-func TestStartTemplateRunExecutesWorkflow(t *testing.T) {
-	t.Parallel()
+// fakeTemporal stands in for the Temporal server behind WorkflowClient. It
+// records every start, answers each start with startErr, and describes a
+// workflow by ID from described, or with describeErrs[id].
+type fakeTemporal struct {
+	starts   []started
+	startErr error
 
-	workflowClient := &recordingWorkflowClient{}
-	dispatcher := newDispatcher(workflowClient)
-	input := domain.TemplateRunWorkflowInput{
-		RunID:           domain.TemplateRunID("run_123"),
-		TenantID:        domain.TenantID("tenant_123"),
-		StackTemplateID: domain.StackTemplateID("stack_template_123"),
-		Operation:       domain.OperationPlan,
-		SourceRef:       "main",
-		WorkspaceName:   "mtp_acme_prod_vpc_a13f9c",
-	}
+	described    map[string]enumspb.WorkflowExecutionStatus
+	describeErrs map[string]error
+	describedIDs []string
+	describedRun []string
+}
 
-	if err := dispatcher.StartTemplatePlan(context.Background(), input); err != nil {
-		t.Fatalf("StartTemplateRun returned error: %v", err)
-	}
+func (fake *fakeTemporal) ExecuteWorkflow(_ context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error) {
+	fake.starts = append(fake.starts, started{options: options, workflow: workflow, args: args})
+	return nil, fake.startErr
+}
 
-	if workflowClient.executeOptions.ID != "template-run/tenant_123/run_123" {
-		t.Fatalf("workflow ID = %q", workflowClient.executeOptions.ID)
+func (fake *fakeTemporal) DescribeWorkflowExecution(_ context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+	fake.describedIDs = append(fake.describedIDs, workflowID)
+	fake.describedRun = append(fake.describedRun, runID)
+	if err := fake.describeErrs[workflowID]; err != nil {
+		return nil, err
 	}
-	if workflowClient.executeOptions.TaskQueue != domain.ControlTaskQueue {
-		t.Fatalf("task queue = %q", workflowClient.executeOptions.TaskQueue)
-	}
-	if workflowClient.executeOptions.WorkflowIDReusePolicy != enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE {
-		t.Fatalf("workflow ID reuse policy = %v, want reject duplicate", workflowClient.executeOptions.WorkflowIDReusePolicy)
-	}
-	if workflowClient.executeOptions.WorkflowIDConflictPolicy != enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING {
-		t.Fatalf("workflow ID conflict policy = %v, want use existing", workflowClient.executeOptions.WorkflowIDConflictPolicy)
-	}
-	if workflowClient.executeWorkflow != domain.TemplatePlanWorkflowName {
-		t.Fatalf("workflow name = %#v", workflowClient.executeWorkflow)
-	}
-	if len(workflowClient.executeArgs) != 1 {
-		t.Fatalf("workflow arg count = %d, want 1", len(workflowClient.executeArgs))
-	}
-	if !reflect.DeepEqual(workflowClient.executeArgs[0], input) {
-		t.Fatalf("workflow input = %#v, want %#v", workflowClient.executeArgs[0], input)
+	return &workflowservice.DescribeWorkflowExecutionResponse{
+		WorkflowExecutionInfo: &workflowpb.WorkflowExecutionInfo{Status: fake.described[workflowID]},
+	}, nil
+}
+
+func runInput() domain.TemplateRunWorkflowInput {
+	return domain.TemplateRunWorkflowInput{
+		RunID:           "run-1",
+		TenantID:        "tenant-1",
+		StackTemplateID: "stack-template-1",
+		Operation:       domain.OperationApply,
 	}
 }
 
-// TestStartTemplateRunStampsTheConfiguredTerraformTimeout pins where the
-// Terraform ceiling enters a run. Starting is the last moment a queued run can
-// pick up the deployment's current setting; after that the value travels in
-// the workflow input, where the run keeps it and an operator can read it back
-// out of history.
-func TestStartTemplateRunStampsTheConfiguredTerraformTimeout(t *testing.T) {
-	t.Parallel()
-
-	workflowClient := &recordingWorkflowClient{}
-	dispatcher := newDispatcher(workflowClient, DispatcherOptions{TerraformTimeout: 90 * time.Minute})
-
-	if err := dispatcher.StartTemplatePlan(context.Background(), domain.TemplateRunWorkflowInput{
-		RunID:    domain.TemplateRunID("run_123"),
-		TenantID: domain.TenantID("tenant_123"),
-	}); err != nil {
-		t.Fatalf("StartTemplateRun returned error: %v", err)
-	}
-
-	started, ok := workflowClient.executeArgs[0].(domain.TemplateRunWorkflowInput)
-	if !ok {
-		t.Fatalf("workflow input = %#v, want a TemplateRunWorkflowInput", workflowClient.executeArgs[0])
-	}
-	if started.TerraformTimeout != 90*time.Minute {
-		t.Fatalf("TerraformTimeout = %v, want 90m", started.TerraformTimeout)
+// startOnce is the start every workflow gets: on the control queue, at most
+// once per ID. A running workflow is reused and a closed one refused, so a
+// redelivered start never runs a workflow twice.
+func startOnce(id string) client.StartWorkflowOptions {
+	return client.StartWorkflowOptions{
+		ID:                       id,
+		TaskQueue:                "control",
+		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
 	}
 }
 
-// TestStartTemplateRunWithoutAConfiguredTimeoutLeavesItToTheWorkflow keeps an
-// unconfigured dispatcher from stamping a zero that reads as a deliberate
-// choice. The workflow, not the dispatcher, owns the default.
-func TestStartTemplateRunWithoutAConfiguredTimeoutLeavesItToTheWorkflow(t *testing.T) {
-	t.Parallel()
+var errUnavailable = errors.New("temporal unavailable")
 
-	workflowClient := &recordingWorkflowClient{}
-	dispatcher := newDispatcher(workflowClient)
+// --- Starting workflows ---
 
-	if err := dispatcher.StartTemplatePlan(context.Background(), domain.TemplateRunWorkflowInput{
-		RunID:    domain.TemplateRunID("run_123"),
-		TenantID: domain.TenantID("tenant_123"),
-	}); err != nil {
-		t.Fatalf("StartTemplateRun returned error: %v", err)
-	}
+func TestStartTemplatePlanStartsThePlanWorkflowOnceUnderTheRunsID(t *testing.T) {
+	fake := &fakeTemporal{}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{TerraformTimeout: time.Hour})
 
-	started := workflowClient.executeArgs[0].(domain.TemplateRunWorkflowInput)
-	if started.TerraformTimeout != 0 {
-		t.Fatalf("TerraformTimeout = %v, want zero so the workflow applies its default", started.TerraformTimeout)
+	err := dispatcher.StartTemplatePlan(context.Background(), runInput())
+
+	require.NoError(t, err)
+	want := runInput()
+	want.TerraformTimeout = time.Hour
+	assert.Equal(t, []started{{
+		options:  startOnce("template-run/tenant-1/run-1"),
+		workflow: "TemplatePlanWorkflow",
+		args:     []any{want},
+	}}, fake.starts)
+}
+
+func TestStartTemplateApplyStartsTheApplyWorkflowOnceUnderAnIDOfItsOwn(t *testing.T) {
+	// Its own ID, extending the run's: under the plan's ID the reuse policy
+	// would refuse it, since the plan workflow has closed by then.
+	fake := &fakeTemporal{}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{TerraformTimeout: time.Hour})
+
+	err := dispatcher.StartTemplateApply(context.Background(), runInput())
+
+	require.NoError(t, err)
+	want := runInput()
+	want.TerraformTimeout = time.Hour
+	assert.Equal(t, []started{{
+		options:  startOnce("template-run/tenant-1/run-1/apply"),
+		workflow: "TemplateApplyWorkflow",
+		args:     []any{want},
+	}}, fake.starts)
+}
+
+func TestStartTemplateSyncStartsTheSyncWorkflowOnceUnderTheSyncsID(t *testing.T) {
+	fake := &fakeTemporal{}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{TerraformTimeout: time.Hour})
+	input := domain.TemplateSyncWorkflowInput{SyncID: "sync-1", TenantID: "tenant-1", TemplateID: "template-1", RepoOwner: "acme", RepoName: "infrastructure", SourceRef: "main"}
+
+	err := dispatcher.StartTemplateSync(context.Background(), input)
+
+	require.NoError(t, err)
+	assert.Equal(t, []started{{
+		options:  startOnce("template-sync/tenant-1/sync-1"),
+		workflow: "TemplateSyncWorkflow",
+		args:     []any{input},
+	}}, fake.starts)
+}
+
+func TestRunWorkflowKeepsATimeoutItWasAlreadyGiven(t *testing.T) {
+	// Only an unset timeout is stamped; one already in the input stands.
+	fake := &fakeTemporal{}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{TerraformTimeout: time.Hour})
+	input := runInput()
+	input.TerraformTimeout = 3 * time.Hour
+
+	err := dispatcher.StartTemplatePlan(context.Background(), input)
+
+	require.NoError(t, err)
+	require.Len(t, fake.starts, 1)
+	assert.Equal(t, 3*time.Hour, fake.starts[0].args[0].(domain.TemplateRunWorkflowInput).TerraformTimeout)
+}
+
+func TestRunWorkflowWithNoConfiguredTimeoutLeavesTheWorkflowsDefault(t *testing.T) {
+	// Zero tells the workflow to use its own default.
+	fake := &fakeTemporal{}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
+
+	err := dispatcher.StartTemplateApply(context.Background(), runInput())
+
+	require.NoError(t, err)
+	require.Len(t, fake.starts, 1)
+	assert.Zero(t, fake.starts[0].args[0].(domain.TemplateRunWorkflowInput).TerraformTimeout)
+}
+
+// eachStart is every start the dispatcher offers, with the context its
+// errors carry.
+var eachStart = []struct {
+	name    string
+	context string
+	start   func(*temporal.Dispatcher) error
+}{
+	{"plan", "start template run workflow", func(d *temporal.Dispatcher) error {
+		return d.StartTemplatePlan(context.Background(), runInput())
+	}},
+	{"apply", "start template apply workflow", func(d *temporal.Dispatcher) error {
+		return d.StartTemplateApply(context.Background(), runInput())
+	}},
+	{"sync", "start template sync workflow", func(d *temporal.Dispatcher) error {
+		return d.StartTemplateSync(context.Background(), domain.TemplateSyncWorkflowInput{SyncID: "sync-1", TenantID: "tenant-1"})
+	}},
+}
+
+func TestStartReportedAsAlreadyStartedSucceeds(t *testing.T) {
+	// Under the options the dispatcher sends, the SDK absorbs
+	// WorkflowExecutionAlreadyStarted itself and returns the existing run
+	// (go.temporal.io/sdk v1.45.0, internal_workflow_client.go), so this
+	// error never reaches the dispatcher today. This only guards the case
+	// where WorkflowExecutionErrorWhenAlreadyStarted is ever set: a
+	// redelivered start must still count as started, or the queued intent
+	// is rescheduled forever. The real guard on idempotence is the exact
+	// options comparison in the start tests, which pins that flag false.
+	for _, tt := range eachStart {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeTemporal{startErr: serviceerror.NewWorkflowExecutionAlreadyStarted("workflow execution already started", "", "")}
+			dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
+
+			err := tt.start(dispatcher)
+
+			assert.NoError(t, err)
+		})
 	}
 }
 
-func TestStartTemplateSyncExecutesWorkflow(t *testing.T) {
-	t.Parallel()
+func TestStartThatTemporalRefusesForAnyOtherReasonFails(t *testing.T) {
+	// A dropped error would mark the queued intent done while the workflow
+	// never started; returned, the queue retries it.
+	for _, tt := range eachStart {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeTemporal{startErr: errUnavailable}
+			dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
 
-	workflowClient := &recordingWorkflowClient{}
-	dispatcher := newDispatcher(workflowClient)
-	input := domain.TemplateSyncWorkflowInput{
-		SyncID:    domain.TemplateSyncID("template_sync_123"),
-		TenantID:  domain.TenantID("tenant_123"),
-		RepoOwner: "acme",
-		RepoName:  "infra-templates",
-		SourceRef: "v0.0.1",
-		RootPath:  "modules/vpc",
-	}
+			err := tt.start(dispatcher)
 
-	if err := dispatcher.StartTemplateSync(context.Background(), input); err != nil {
-		t.Fatalf("StartTemplateSync returned error: %v", err)
-	}
-
-	if workflowClient.executeOptions.ID != "template-sync/tenant_123/template_sync_123" {
-		t.Fatalf("workflow ID = %q", workflowClient.executeOptions.ID)
-	}
-	if workflowClient.executeOptions.TaskQueue != domain.ControlTaskQueue {
-		t.Fatalf("task queue = %q", workflowClient.executeOptions.TaskQueue)
-	}
-	if workflowClient.executeWorkflow != domain.TemplateSyncWorkflowName {
-		t.Fatalf("workflow name = %#v", workflowClient.executeWorkflow)
-	}
-	if len(workflowClient.executeArgs) != 1 {
-		t.Fatalf("workflow arg count = %d, want 1", len(workflowClient.executeArgs))
-	}
-	if !reflect.DeepEqual(workflowClient.executeArgs[0], input) {
-		t.Fatalf("workflow input = %#v, want %#v", workflowClient.executeArgs[0], input)
+			require.ErrorIs(t, err, errUnavailable)
+			assert.ErrorContains(t, err, tt.context)
+		})
 	}
 }
 
-// The apply workflow starts on the control queue under an ID derived from the
-// run's, and a redelivered start finds it running rather than starting twice.
-func TestStartTemplateApplyStartsTheApplyWorkflow(t *testing.T) {
-	t.Parallel()
+// --- Describing a run's workflows ---
 
-	workflowClient := &recordingWorkflowClient{}
-	dispatcher := newDispatcher(workflowClient, DispatcherOptions{TerraformTimeout: 20 * time.Minute})
-	input := domain.TemplateRunWorkflowInput{
-		RunID:     domain.TemplateRunID("run_123"),
-		TenantID:  domain.TenantID("tenant_123"),
-		Operation: domain.OperationPlan,
-	}
+func TestDescribeAsksAboutTheRunsPlanAndApplyWorkflows(t *testing.T) {
+	fake := &fakeTemporal{}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
 
-	if err := dispatcher.StartTemplateApply(context.Background(), input); err != nil {
-		t.Fatalf("StartTemplateApply returned error: %v", err)
-	}
+	_, err := dispatcher.DescribeTemplateRunWorkflows(context.Background(), "tenant-1", "run-1")
 
-	if workflowClient.executeOptions.ID != "template-run/tenant_123/run_123/apply" {
-		t.Fatalf("workflow ID = %q", workflowClient.executeOptions.ID)
-	}
-	if workflowClient.executeOptions.TaskQueue != domain.ControlTaskQueue {
-		t.Fatalf("task queue = %q", workflowClient.executeOptions.TaskQueue)
-	}
-	if workflowClient.executeOptions.WorkflowIDConflictPolicy != enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING {
-		t.Fatalf("conflict policy = %v, want use existing", workflowClient.executeOptions.WorkflowIDConflictPolicy)
-	}
-	if workflowClient.executeWorkflow != domain.TemplateApplyWorkflowName {
-		t.Fatalf("workflow = %v", workflowClient.executeWorkflow)
-	}
-	started := workflowClient.executeArgs[0].(domain.TemplateRunWorkflowInput)
-	if started.TerraformTimeout != 20*time.Minute {
-		t.Fatalf("terraform timeout = %v, want the deployment's", started.TerraformTimeout)
-	}
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"template-run/tenant-1/run-1", "template-run/tenant-1/run-1/apply"}, fake.describedIDs)
 }
 
-func TestStartTemplateRunWrapsClientError(t *testing.T) {
-	t.Parallel()
+func TestDescribeAsksForEachWorkflowsLatestRun(t *testing.T) {
+	// An empty run ID describes the workflow ID's latest run; a pinned one
+	// could describe an execution that has since been replaced.
+	fake := &fakeTemporal{}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
 
-	clientErr := errors.New("temporal unavailable")
-	dispatcher := newDispatcher(&recordingWorkflowClient{executeErr: clientErr})
+	_, err := dispatcher.DescribeTemplateRunWorkflows(context.Background(), "tenant-1", "run-1")
 
-	err := dispatcher.StartTemplatePlan(context.Background(), domain.TemplateRunWorkflowInput{
-		RunID:    domain.TemplateRunID("run_123"),
-		TenantID: domain.TenantID("tenant_123"),
-	})
-	if !errors.Is(err, clientErr) {
-		t.Fatalf("error = %v, want wrapped client error", err)
-	}
-	if !strings.Contains(err.Error(), "start template run workflow") {
-		t.Fatalf("error = %q, want start context", err.Error())
-	}
+	require.NoError(t, err)
+	assert.Equal(t, []string{"", ""}, fake.describedRun)
 }
 
-func TestStartTemplateSyncWrapsClientError(t *testing.T) {
-	t.Parallel()
-
-	clientErr := errors.New("temporal unavailable")
-	dispatcher := newDispatcher(&recordingWorkflowClient{executeErr: clientErr})
-
-	err := dispatcher.StartTemplateSync(context.Background(), domain.TemplateSyncWorkflowInput{
-		SyncID:   domain.TemplateSyncID("template_sync_123"),
-		TenantID: domain.TenantID("tenant_123"),
-	})
-	if !errors.Is(err, clientErr) {
-		t.Fatalf("error = %v, want wrapped client error", err)
+func TestDescribeOfAnAbsentPlanStillReportsARunningApply(t *testing.T) {
+	// Once the plan's history passes Temporal's retention it reads as
+	// absent while its apply may still be running; missing the apply would
+	// let an operator end a run that is still changing infrastructure.
+	fake := &fakeTemporal{
+		described:    map[string]enumspb.WorkflowExecutionStatus{"template-run/tenant-1/run-1/apply": enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING},
+		describeErrs: map[string]error{"template-run/tenant-1/run-1": serviceerror.NewNotFound("workflow not found")},
 	}
-	if !strings.Contains(err.Error(), "start template sync workflow") {
-		t.Fatalf("error = %q, want start context", err.Error())
-	}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
+
+	workflows, err := dispatcher.DescribeTemplateRunWorkflows(context.Background(), "tenant-1", "run-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateRunWorkflow{
+		{Phase: domain.RunPhasePlan, WorkflowID: "template-run/tenant-1/run-1", State: domain.TemplateRunWorkflowAbsent},
+		{Phase: domain.RunPhaseApply, WorkflowID: "template-run/tenant-1/run-1/apply", State: domain.TemplateRunWorkflowRunning},
+	}, workflows)
 }
 
-func TestTemplatePlanWorkflowID(t *testing.T) {
-	t.Parallel()
-
-	got := templateRunWorkflowID(domain.TenantID("tenant_123"), domain.TemplateRunID("run_123"))
-	if got != "template-run/tenant_123/run_123" {
-		t.Fatalf("workflow ID = %q", got)
+func TestDescribeReportsAWorkflowTemporalHasNeverHeardOfAsAbsent(t *testing.T) {
+	// Absence is the fact an operator ending a stuck run acts on, so it is
+	// an answer, not an error.
+	fake := &fakeTemporal{
+		described:    map[string]enumspb.WorkflowExecutionStatus{"template-run/tenant-1/run-1": enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED},
+		describeErrs: map[string]error{"template-run/tenant-1/run-1/apply": serviceerror.NewNotFound("workflow not found")},
 	}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
+
+	workflows, err := dispatcher.DescribeTemplateRunWorkflows(context.Background(), "tenant-1", "run-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateRunWorkflow{
+		{Phase: domain.RunPhasePlan, WorkflowID: "template-run/tenant-1/run-1", State: domain.TemplateRunWorkflowClosed, CloseStatus: "completed"},
+		{Phase: domain.RunPhaseApply, WorkflowID: "template-run/tenant-1/run-1/apply", State: domain.TemplateRunWorkflowAbsent},
+	}, workflows)
 }
 
-func TestTemplateSyncWorkflowID(t *testing.T) {
-	t.Parallel()
+func TestDescribeThatCannotReachTemporalFailsRatherThanReportAbsence(t *testing.T) {
+	// An unreachable Temporal read as an absent workflow would let an
+	// operator end a run that is still running.
+	fake := &fakeTemporal{describeErrs: map[string]error{"template-run/tenant-1/run-1": errUnavailable}}
+	dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
 
-	got := templateSyncWorkflowID(domain.TenantID("tenant_123"), domain.TemplateSyncID("template_sync_123"))
-	if got != "template-sync/tenant_123/template_sync_123" {
-		t.Fatalf("workflow ID = %q", got)
+	workflows, err := dispatcher.DescribeTemplateRunWorkflows(context.Background(), "tenant-1", "run-1")
+
+	require.ErrorIs(t, err, errUnavailable)
+	assert.ErrorContains(t, err, "template-run/tenant-1/run-1")
+	assert.Nil(t, workflows)
+}
+
+func TestDescribeReadsEachExecutionStatusAsOpenOrClosedAndHow(t *testing.T) {
+	// The close status is shown to the operator in Temporal UI's own words.
+	// A paused workflow, or one in a status this client cannot name, is
+	// open: only a workflow known to be over lets a run be ended.
+	tests := []struct {
+		status      enumspb.WorkflowExecutionStatus
+		state       domain.TemplateRunWorkflowState
+		closeStatus string
+	}{
+		{enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, domain.TemplateRunWorkflowRunning, ""},
+		{enumspb.WORKFLOW_EXECUTION_STATUS_PAUSED, domain.TemplateRunWorkflowRunning, ""},
+		{enumspb.WORKFLOW_EXECUTION_STATUS_UNSPECIFIED, domain.TemplateRunWorkflowRunning, ""},
+		{enumspb.WorkflowExecutionStatus(99), domain.TemplateRunWorkflowRunning, ""},
+		{enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, domain.TemplateRunWorkflowClosed, "completed"},
+		{enumspb.WORKFLOW_EXECUTION_STATUS_FAILED, domain.TemplateRunWorkflowClosed, "failed"},
+		{enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED, domain.TemplateRunWorkflowClosed, "canceled"},
+		{enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, domain.TemplateRunWorkflowClosed, "terminated"},
+		{enumspb.WORKFLOW_EXECUTION_STATUS_CONTINUED_AS_NEW, domain.TemplateRunWorkflowClosed, "continued_as_new"},
+		{enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT, domain.TemplateRunWorkflowClosed, "timed_out"},
 	}
-}
+	for _, tt := range tests {
+		t.Run(tt.status.String(), func(t *testing.T) {
+			fake := &fakeTemporal{described: map[string]enumspb.WorkflowExecutionStatus{"template-run/tenant-1/run-1": tt.status}}
+			dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
 
-type recordingWorkflowClient struct {
-	executeOptions  client.StartWorkflowOptions
-	executeWorkflow any
-	executeArgs     []any
-	executeErr      error
-}
+			workflows, err := dispatcher.DescribeTemplateRunWorkflows(context.Background(), "tenant-1", "run-1")
 
-func (workflowClient *recordingWorkflowClient) ExecuteWorkflow(
-	_ context.Context,
-	options client.StartWorkflowOptions,
-	workflow any,
-	args ...any,
-) (client.WorkflowRun, error) {
-	workflowClient.executeOptions = options
-	workflowClient.executeWorkflow = workflow
-	workflowClient.executeArgs = args
-	return nil, workflowClient.executeErr
+			require.NoError(t, err)
+			assert.Equal(t, tt.state, workflows[0].State)
+			assert.Equal(t, tt.closeStatus, workflows[0].CloseStatus)
+		})
+	}
 }

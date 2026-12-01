@@ -1,92 +1,119 @@
-package logsink
+package logsink_test
 
 import (
 	"context"
-	"reflect"
 	"testing"
+	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/logsink"
 )
 
-func TestStreamKeyHashTagsTheRun(t *testing.T) {
-	t.Parallel()
+// The stream's key and entry format are a contract between two binaries: the
+// executor writes them and the api reads them. These tests spell them out as
+// literals, so a change to either side shows up here before it ships as a
+// live log one binary can no longer read.
 
-	if got := StreamKey("run_123", "plan-1"); got != "runlog:{run_123}:plan-1" {
-		t.Fatalf("StreamKey = %q, want runlog:{run_123}:plan-1", got)
-	}
+func TestStreamKeyPutsEveryLogOfARunUnderTheRunsHashTag(t *testing.T) {
+	key := logsink.StreamKey(domain.TemplateRunID("run-1"), "plan-1")
+
+	assert.Equal(t, "runlog:{run-1}:plan-1", key)
 }
 
-func TestEntryRoundTripsThroughValues(t *testing.T) {
-	t.Parallel()
+func TestPieceEntryIsWrittenAsKindOffsetAndData(t *testing.T) {
+	entry := logsink.Entry{Kind: logsink.KindPiece, Offset: 1 << 20, Data: []byte("Plan: 1 to add\n")}
 
-	for name, entry := range map[string]Entry{
-		"piece":     {Kind: KindPiece, Offset: 1024, Data: []byte("hi\n")},
-		"truncated": {Kind: KindTruncated},
-		"end":       {Kind: KindEnd, State: domain.TemplateRunLogComplete},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	assert.Equal(t, map[string]any{"kind": "piece", "off": "1048576", "data": "Plan: 1 to add\n"}, entry.Values())
+}
 
-			got, err := ParseEntry(redis.XMessage{ID: "1-0", Values: entry.Values()})
-			if err != nil {
-				t.Fatalf("ParseEntry: %v", err)
-			}
-			want := entry
-			want.ID = "1-0"
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("ParseEntry = %+v, want %+v", got, want)
-			}
+func TestTruncatedEntryIsWrittenAsItsKindAlone(t *testing.T) {
+	entry := logsink.Entry{Kind: logsink.KindTruncated}
+
+	assert.Equal(t, map[string]any{"kind": "truncated"}, entry.Values())
+}
+
+func TestEndEntryIsWrittenAsKindAndState(t *testing.T) {
+	entry := logsink.Entry{Kind: logsink.KindEnd, State: domain.TemplateRunLogLost}
+
+	assert.Equal(t, map[string]any{"kind": "end", "state": "lost"}, entry.Values())
+}
+
+func TestPieceSurvivesTheStreamByteForByte(t *testing.T) {
+	// Log output is not guaranteed text: a NUL, a lone continuation byte and
+	// a CR must come back exactly as written.
+	written := logsink.Entry{Kind: logsink.KindPiece, Offset: 42, Data: []byte("a\x00b\x80c\r\n")}
+
+	read, err := logsink.ParseEntry(redis.XMessage{ID: "1-0", Values: written.Values()})
+
+	require.NoError(t, err)
+	assert.Equal(t, logsink.Entry{ID: "1-0", Kind: logsink.KindPiece, Offset: 42, Data: []byte("a\x00b\x80c\r\n")}, read)
+}
+
+func TestEndEntrySurvivesTheStreamWithItsState(t *testing.T) {
+	written := logsink.Entry{Kind: logsink.KindEnd, State: domain.TemplateRunLogComplete}
+
+	read, err := logsink.ParseEntry(redis.XMessage{ID: "7-1", Values: written.Values()})
+
+	require.NoError(t, err)
+	assert.Equal(t, logsink.Entry{ID: "7-1", Kind: logsink.KindEnd, State: domain.TemplateRunLogComplete}, read)
+}
+
+func TestParseEntryRefusesAnEntryItCannotMakeSenseOf(t *testing.T) {
+	// A half-read entry would hand a reader bytes at the wrong place in the
+	// log, or a log that claims to end while still running.
+	tests := []struct {
+		name   string
+		values map[string]any
+	}{
+		{"piece without an offset", map[string]any{"kind": "piece", "data": "x"}},
+		{"piece with a negative offset", map[string]any{"kind": "piece", "off": "-1", "data": "x"}},
+		{"piece with a non-numeric offset", map[string]any{"kind": "piece", "off": "ten", "data": "x"}},
+		{"piece without data", map[string]any{"kind": "piece", "off": "0"}},
+		{"end without a state", map[string]any{"kind": "end"}},
+		{"end that says the log is still live", map[string]any{"kind": "end", "state": "live"}},
+		{"unknown kind", map[string]any{"kind": "chunk", "off": "0", "data": "x"}},
+		{"no kind at all", map[string]any{"off": "0", "data": "x"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := logsink.ParseEntry(redis.XMessage{ID: "1-0", Values: tt.values})
+
+			assert.Error(t, err)
 		})
 	}
 }
 
-func TestParseEntryRejectsUnknownKind(t *testing.T) {
-	t.Parallel()
+func TestAppendEndWritesTheEndEntryThenShortensExpiryToAMinute(t *testing.T) {
+	ctx := context.Background()
+	valkey := newValkey()
+	valkey.add("runlog:{run-1}:plan-1", piece(0, "done\n"))
 
-	if _, err := ParseEntry(redis.XMessage{ID: "1-0", Values: map[string]any{"kind": "x"}}); err == nil {
-		t.Fatal("ParseEntry accepted kind x")
-	}
+	err := logsink.AppendEnd(ctx, valkey, "runlog:{run-1}:plan-1", domain.TemplateRunLogComplete)
+
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{
+		{"kind": "piece", "off": "0", "data": "done\n"},
+		{"kind": "end", "state": "complete"},
+	}, valkey.raw("runlog:{run-1}:plan-1"))
+	ttl, _ := valkey.ttl("runlog:{run-1}:plan-1")
+	assert.Equal(t, time.Minute, ttl)
 }
 
-func TestAppendEndWritesTheEntryAndShortensTheExpiry(t *testing.T) {
-	t.Parallel()
-
-	server := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
+func TestAppendEndThatCannotWriteTheEndLeavesTheExpiryAlone(t *testing.T) {
+	// Shortening the expiry of a stream that never got its end would make
+	// it vanish a minute later with readers still waiting for that end.
 	ctx := context.Background()
-	key := StreamKey("run_123", "plan-1")
+	valkey := newValkey()
+	valkey.add("runlog:{run-1}:plan-1", piece(0, "done\n"))
+	valkey.failXAdd(errValkeyDown)
 
-	// A live log's stream already carries the long expiry its writer set.
-	if err := client.XAdd(ctx, &redis.XAddArgs{Stream: key, Values: Entry{Kind: KindTruncated}.Values()}).Err(); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	if err := client.Expire(ctx, key, InitialTTL).Err(); err != nil {
-		t.Fatalf("seed expiry: %v", err)
-	}
+	err := logsink.AppendEnd(ctx, valkey, "runlog:{run-1}:plan-1", domain.TemplateRunLogComplete)
 
-	if err := AppendEnd(ctx, client, key, domain.TemplateRunLogLost); err != nil {
-		t.Fatalf("AppendEnd: %v", err)
-	}
-
-	messages, err := client.XRange(ctx, key, "-", "+").Result()
-	if err != nil {
-		t.Fatalf("XRANGE: %v", err)
-	}
-	if len(messages) != 2 {
-		t.Fatalf("stream holds %d entries, want the seed and the end", len(messages))
-	}
-	end, err := ParseEntry(messages[1])
-	if err != nil {
-		t.Fatalf("ParseEntry: %v", err)
-	}
-	if end.Kind != KindEnd || end.State != domain.TemplateRunLogLost {
-		t.Fatalf("last entry = %+v, want an end entry with state lost", end)
-	}
-	if ttl := server.TTL(key); ttl != EndTTL {
-		t.Fatalf("TTL = %v, want %v", ttl, EndTTL)
-	}
+	require.ErrorIs(t, err, errValkeyDown)
+	_, hasTTL := valkey.ttl("runlog:{run-1}:plan-1")
+	assert.False(t, hasTTL)
 }

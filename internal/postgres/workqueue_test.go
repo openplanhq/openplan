@@ -1,468 +1,209 @@
-package postgres
+package postgres_test
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/vishu42/openplan/internal/postgres"
+	"github.com/vishu42/openplan/internal/postgres/postgrestest"
 	"github.com/vishu42/openplan/internal/queue"
 )
 
-var _ queue.Backend = (*Store)(nil)
-var _ queue.Enqueuer = (*Store)(nil)
-var _ queue.Reader = (*Store)(nil)
+// The work queue's timing is the database's clock, so leases are arranged as
+// already over (a zero lease, a zero delay) or as far from over (an hour),
+// never by waiting.
 
-// keyedSpec derives its resource key straight from the payload so queue tests
-// can exercise both modes without depending on a real domain kind.
-func keyedSpec(kind queue.Kind, mode queue.Mode) queue.Spec {
-	return queue.Spec{
-		Kind: kind,
-		Mode: mode,
-		Key: func(payload json.RawMessage) (string, error) {
-			var parsed struct {
-				Key string `json:"key"`
-			}
-			if err := json.Unmarshal(payload, &parsed); err != nil {
-				return "", err
-			}
-			return parsed.Key, nil
-		},
-	}
+const hour = time.Hour
+
+func enqueue(f fixture, kind queue.Kind, payload string) {
+	f.t.Helper()
+	require.NoError(f.t, f.store.Enqueue(f.t.Context(), queue.Request{
+		Kind: kind, Payload: json.RawMessage(payload), ActorSubject: "user-1", TenantID: string(tenantA),
+	}))
 }
 
-func testSpecs(t *testing.T) *queue.SpecRegistry {
-	t.Helper()
-	specs, err := queue.NewSpecRegistry(
-		keyedSpec("reconcile", queue.ModeReconcile),
-		keyedSpec("job", queue.ModeJob),
-	)
-	if err != nil {
-		t.Fatalf("NewSpecRegistry returned error: %v", err)
-	}
-	return specs
+func claimOne(f fixture, lease time.Duration) queue.Item {
+	f.t.Helper()
+	items, err := f.store.Claim(f.t.Context(), lease, 10, nil)
+	require.NoError(f.t, err)
+	require.Len(f.t, items, 1)
+	return items[0]
 }
 
-func newQueueStore(t *testing.T, ctx context.Context) (*Store, *pgxpool.Pool) {
-	t.Helper()
-	pool := openMigratedTestPool(t, ctx)
-	return NewStore(pool, WithQueueSpecs(testSpecs(t))), pool
-}
-
-func TestEnqueueReconcileCoalescesAndBumpsRevision(t *testing.T) {
+func TestEnqueueingAReconcileAgainCoalescesOntoTheNewestPayload(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "stack-1", "role": "viewer"}`)
 
-	ctx := context.Background()
-	store, pool := newQueueStore(t, ctx)
+	enqueue(f, keyedKind, `{"key": "stack-1", "role": "owner"}`)
 
-	for _, role := range []string{"viewer", "operator", "owner"} {
-		payload := json.RawMessage(`{"key":"stack:a/user:x","role":"` + role + `"}`)
-		if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: payload, TenantID: "t1", ActorSubject: "user:x"}); err != nil {
-			t.Fatalf("Enqueue %s returned error: %v", role, err)
-		}
-	}
-
-	var count int
-	var revision int64
-	var role string
-	if err := pool.QueryRow(ctx, `
-		select count(*) over (), revision, payload->>'role'
-		from work_queue where processed_at is null
-	`).Scan(&count, &revision, &role); err != nil {
-		t.Fatalf("query coalesced row: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("pending rows = %d, want 1", count)
-	}
-	if revision != 3 {
-		t.Fatalf("revision = %d, want 3", revision)
-	}
-	if role != "owner" {
-		t.Fatalf("payload role = %q, want owner", role)
-	}
+	// One row, its revision bumped once, holding the second payload.
+	assert.Equal(t, 1, f.count(`select count(*) from work_queue
+		where revision = 2 and payload = '{"key": "stack-1", "role": "owner"}'::jsonb`))
+	assert.Equal(t, 1, f.count(`select count(*) from work_queue`))
 }
 
-func TestEnqueueJobIgnoresDuplicateKey(t *testing.T) {
+func TestEnqueueingAJobAgainKeepsTheFirst(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, jobKind, `{"key": "export-1", "attempt": "first"}`)
 
-	ctx := context.Background()
-	store, pool := newQueueStore(t, ctx)
+	enqueue(f, jobKind, `{"key": "export-1", "attempt": "second"}`)
 
-	payload := json.RawMessage(`{"key":"run:7f3a"}`)
-	for i := range 3 {
-		if err := store.Enqueue(ctx, queue.Request{Kind: "job", Payload: payload, TenantID: "t1"}); err != nil {
-			t.Fatalf("Enqueue attempt %d returned error: %v", i, err)
-		}
-	}
-
-	var count int
-	var revision int64
-	if err := pool.QueryRow(ctx, `select count(*) over (), revision from work_queue where processed_at is null`).Scan(&count, &revision); err != nil {
-		t.Fatalf("query job row: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("pending rows = %d, want 1", count)
-	}
-	if revision != 1 {
-		t.Fatalf("revision = %d, want 1 — ModeJob must not bump revision", revision)
-	}
+	assert.Equal(t, 1, f.count(`select count(*) from work_queue
+		where revision = 1 and payload = '{"key": "export-1", "attempt": "first"}'::jsonb`))
+	assert.Equal(t, 1, f.count(`select count(*) from work_queue`))
 }
 
-func TestEnqueueRejectsUnknownKind(t *testing.T) {
+func TestEnqueueingWithoutQueueSpecsIsRefused(t *testing.T) {
 	t.Parallel()
+	pool := postgrestest.MigratedPool(t)
+	store := postgres.NewStore(pool)
 
-	ctx := context.Background()
-	store, _ := newQueueStore(t, ctx)
+	err := store.Enqueue(t.Context(), queue.Request{Kind: keyedKind, Payload: json.RawMessage(`{"key": "stack-1"}`)})
 
-	if err := store.Enqueue(ctx, queue.Request{Kind: "nope", Payload: json.RawMessage(`{"key":"k"}`)}); err == nil {
-		t.Fatal("Enqueue accepted an unknown kind")
-	}
+	assert.Error(t, err)
 }
 
-func TestEnqueueWithoutRegistryFails(t *testing.T) {
+func TestClaimingLeasesAnItemSoASecondClaimGetsNothing(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "stack-1"}`)
+	claimOne(f, hour)
 
-	ctx := context.Background()
-	pool := openMigratedTestPool(t, ctx)
-	store := NewStore(pool)
+	items, err := f.store.Claim(t.Context(), hour, 10, nil)
+	require.NoError(t, err)
 
-	if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"k"}`)}); err == nil {
-		t.Fatal("Enqueue succeeded on a store with no queue registry")
-	}
+	assert.Empty(t, items)
 }
 
-func TestClaimLeasesAndSkipsClaimedRows(t *testing.T) {
+func TestClaimingAfterTheLeaseRanOutClaimsTheItemAgain(t *testing.T) {
 	t.Parallel()
+	// The first worker died holding a lease that has run out.
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "stack-1"}`)
+	claimOne(f, 0)
 
-	ctx := context.Background()
-	store, _ := newQueueStore(t, ctx)
+	item := claimOne(f, hour)
 
-	for _, key := range []string{"k1", "k2"} {
-		payload := json.RawMessage(`{"key":"` + key + `"}`)
-		if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: payload, TenantID: "t1"}); err != nil {
-			t.Fatalf("Enqueue %s returned error: %v", key, err)
-		}
-	}
-
-	first, err := store.Claim(ctx, 30*time.Second, 1, nil)
-	if err != nil {
-		t.Fatalf("first Claim returned error: %v", err)
-	}
-	if len(first) != 1 || first[0].Attempts != 1 {
-		t.Fatalf("first Claim = %+v, want 1 item with Attempts 1", first)
-	}
-
-	second, err := store.Claim(ctx, 30*time.Second, 10, nil)
-	if err != nil {
-		t.Fatalf("second Claim returned error: %v", err)
-	}
-	if len(second) != 1 || second[0].Key == first[0].Key {
-		t.Fatalf("second Claim = %+v, want the other key", second)
-	}
-
-	third, err := store.Claim(ctx, 30*time.Second, 10, nil)
-	if err != nil {
-		t.Fatalf("third Claim returned error: %v", err)
-	}
-	if len(third) != 0 {
-		t.Fatalf("third Claim = %+v, want none — both rows are leased", third)
-	}
+	assert.Equal(t, 2, item.Attempts)
 }
 
-func TestClaimReclaimsExpiredLease(t *testing.T) {
+func TestClaimingOnlySomeKindsLeavesTheOthers(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "stack-1"}`)
+	enqueue(f, jobKind, `{"key": "export-1"}`)
 
-	ctx := context.Background()
-	store, _ := newQueueStore(t, ctx)
+	items, err := f.store.Claim(t.Context(), hour, 10, []queue.Kind{jobKind})
+	require.NoError(t, err)
 
-	if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"k1"}`), TenantID: "t1"}); err != nil {
-		t.Fatalf("Enqueue returned error: %v", err)
-	}
-	// A zero lease has already expired by the time the next statement reads the
-	// database clock, so expiry is exercised without waiting for one.
-	if _, err := store.Claim(ctx, 0, 10, nil); err != nil {
-		t.Fatalf("first Claim returned error: %v", err)
-	}
-
-	// A dead worker releases nothing; the lease simply stops matching.
-	again, err := store.Claim(ctx, 30*time.Second, 10, nil)
-	if err != nil {
-		t.Fatalf("second Claim returned error: %v", err)
-	}
-	if len(again) != 1 || again[0].Attempts != 2 {
-		t.Fatalf("second Claim = %+v, want the reclaimed row with Attempts 2", again)
-	}
+	require.Len(t, items, 1)
+	assert.Equal(t, jobKind, items[0].Kind)
 }
 
-func TestClaimFiltersByKind(t *testing.T) {
+func TestCompletingAnItemAtItsRevisionDeliversIt(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "stack-1"}`)
+	item := claimOne(f, 0)
 
-	ctx := context.Background()
-	store, _ := newQueueStore(t, ctx)
+	completed, err := f.store.Complete(t.Context(), item.ID, item.Revision)
+	require.NoError(t, err)
 
-	if err := store.Enqueue(ctx,
-		queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"k1"}`), TenantID: "t1"},
-		queue.Request{Kind: "job", Payload: json.RawMessage(`{"key":"k2"}`), TenantID: "t1"},
-	); err != nil {
-		t.Fatalf("Enqueue returned error: %v", err)
-	}
-
-	claimed, err := store.Claim(ctx, 30*time.Second, 10, []queue.Kind{"job"})
-	if err != nil {
-		t.Fatalf("Claim returned error: %v", err)
-	}
-	if len(claimed) != 1 || claimed[0].Kind != "job" {
-		t.Fatalf("Claim = %+v, want only kind job", claimed)
-	}
+	assert.True(t, completed)
+	assert.Equal(t, 1, f.count(`select count(*) from work_queue where processed_at is not null`))
 }
 
-func TestCompleteIsFencedOnRevision(t *testing.T) {
+func TestCompletingAnItemANewerIntentCoalescedOntoIsRefused(t *testing.T) {
 	t.Parallel()
+	// The worker delivered revision 1 while revision 2 arrived: marking the
+	// row delivered would drop the newer intent.
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "stack-1", "role": "viewer"}`)
+	item := claimOne(f, 0)
+	enqueue(f, keyedKind, `{"key": "stack-1", "role": "owner"}`)
 
-	ctx := context.Background()
-	store, pool := newQueueStore(t, ctx)
+	completed, err := f.store.Complete(t.Context(), item.ID, item.Revision)
+	require.NoError(t, err)
 
-	payload := json.RawMessage(`{"key":"stack:a/user:x","role":"viewer"}`)
-	if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: payload, TenantID: "t1"}); err != nil {
-		t.Fatalf("Enqueue returned error: %v", err)
-	}
-	claimed, err := store.Claim(ctx, 30*time.Second, 10, nil)
-	if err != nil {
-		t.Fatalf("Claim returned error: %v", err)
-	}
-
-	newer := json.RawMessage(`{"key":"stack:a/user:x","role":"owner"}`)
-	if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: newer, TenantID: "t1"}); err != nil {
-		t.Fatalf("second Enqueue returned error: %v", err)
-	}
-
-	completed, err := store.Complete(ctx, claimed[0].ID, claimed[0].Revision)
-	if err != nil {
-		t.Fatalf("Complete returned error: %v", err)
-	}
-	if completed {
-		t.Fatal("Complete accepted a stale revision — the newer intent would be lost")
-	}
-
-	var processed *time.Time
-	if err := pool.QueryRow(ctx, `select processed_at from work_queue where id = $1`, claimed[0].ID).Scan(&processed); err != nil {
-		t.Fatalf("query processed_at: %v", err)
-	}
-	if processed != nil {
-		t.Fatal("row was completed despite the revision fence")
-	}
+	assert.False(t, completed)
+	assert.Equal(t, 0, f.count(`select count(*) from work_queue where processed_at is not null`))
 }
 
-func TestCompleteSucceedsOnCurrentRevision(t *testing.T) {
+func TestTheNewerIntentIsWhatTheNextClaimDelivers(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "stack-1", "role": "viewer"}`)
+	stale := claimOne(f, 0)
+	enqueue(f, keyedKind, `{"key": "stack-1", "role": "owner"}`)
+	_, err := f.store.Complete(t.Context(), stale.ID, stale.Revision)
+	require.NoError(t, err)
 
-	ctx := context.Background()
-	store, _ := newQueueStore(t, ctx)
+	item := claimOne(f, hour)
 
-	if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"k1"}`), TenantID: "t1"}); err != nil {
-		t.Fatalf("Enqueue returned error: %v", err)
-	}
-	claimed, err := store.Claim(ctx, 30*time.Second, 10, nil)
-	if err != nil {
-		t.Fatalf("Claim returned error: %v", err)
-	}
-
-	completed, err := store.Complete(ctx, claimed[0].ID, claimed[0].Revision)
-	if err != nil {
-		t.Fatalf("Complete returned error: %v", err)
-	}
-	if !completed {
-		t.Fatal("Complete rejected the current revision")
-	}
-
-	// A completed row leaves the partial index, so the same key is insertable.
-	if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"k1"}`), TenantID: "t1"}); err != nil {
-		t.Fatalf("Enqueue after completion returned error: %v", err)
-	}
+	assert.Equal(t, int64(2), item.Revision)
+	assert.JSONEq(t, `{"key": "stack-1", "role": "owner"}`, string(item.Payload))
 }
 
-func TestRescheduleClearsLeaseAndRecordsError(t *testing.T) {
+func TestReschedulingAnItemHoldsItBackForTheDelayAndKeepsItsError(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "stack-1"}`)
+	item := claimOne(f, hour)
 
-	ctx := context.Background()
-	store, pool := newQueueStore(t, ctx)
+	require.NoError(t, f.store.Reschedule(t.Context(), item.ID, hour, "provider timed out"))
 
-	if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"k1"}`), TenantID: "t1"}); err != nil {
-		t.Fatalf("Enqueue returned error: %v", err)
-	}
-	claimed, err := store.Claim(ctx, 30*time.Second, 10, nil)
-	if err != nil {
-		t.Fatalf("Claim returned error: %v", err)
-	}
-
-	if err := store.Reschedule(ctx, claimed[0].ID, 0, "openfga unavailable"); err != nil {
-		t.Fatalf("Reschedule returned error: %v", err)
-	}
-
-	again, err := store.Claim(ctx, 30*time.Second, 10, nil)
-	if err != nil {
-		t.Fatalf("second Claim returned error: %v", err)
-	}
-	if len(again) != 1 || again[0].Attempts != 2 {
-		t.Fatalf("second Claim = %+v, want the rescheduled row with Attempts 2", again)
-	}
-
-	var lastError string
-	if err := pool.QueryRow(ctx, `select last_error from work_queue where id = $1`, claimed[0].ID).Scan(&lastError); err != nil {
-		t.Fatalf("query last_error: %v", err)
-	}
-	if lastError != "openfga unavailable" {
-		t.Fatalf("last_error = %q, want openfga unavailable", lastError)
-	}
+	items, err := f.store.Claim(t.Context(), hour, 10, nil)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	assert.Equal(t, 1, f.count(`select count(*) from work_queue where last_error = 'provider timed out'`))
 }
 
-func TestPruneRemovesOnlyOldCompletedRows(t *testing.T) {
+func TestReschedulingAnItemWithNoDelayReleasesItsLease(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "stack-1"}`)
+	item := claimOne(f, hour)
 
-	ctx := context.Background()
-	store, pool := newQueueStore(t, ctx)
+	require.NoError(t, f.store.Reschedule(t.Context(), item.ID, 0, "retry"))
 
-	if err := store.Enqueue(ctx,
-		queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"pending"}`), TenantID: "t1"},
-		queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"old"}`), TenantID: "t1"},
-	); err != nil {
-		t.Fatalf("Enqueue returned error: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `update work_queue set processed_at = now() - interval '48 hours' where resource_key = 'old'`); err != nil {
-		t.Fatalf("age the completed row: %v", err)
-	}
-
-	pruned, err := store.Prune(ctx, 24*time.Hour)
-	if err != nil {
-		t.Fatalf("Prune returned error: %v", err)
-	}
-	if pruned != 1 {
-		t.Fatalf("pruned = %d, want 1", pruned)
-	}
-
-	var remaining int
-	if err := pool.QueryRow(ctx, `select count(*) from work_queue`).Scan(&remaining); err != nil {
-		t.Fatalf("count remaining: %v", err)
-	}
-	if remaining != 1 {
-		t.Fatalf("remaining = %d, want 1 — the pending row must survive", remaining)
-	}
+	assert.Equal(t, item.ID, claimOne(f, hour).ID)
 }
 
-func TestListByActorReturnsOnlyCallerItems(t *testing.T) {
+func TestPruningDeletesOnlyItemsDeliveredLongerAgoThanTheRetention(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "old"}`)
+	enqueue(f, keyedKind, `{"key": "recent"}`)
+	enqueue(f, keyedKind, `{"key": "pending"}`)
+	f.exec(`update work_queue set processed_at = now() - interval '2 hours' where resource_key = 'old'`)
+	f.exec(`update work_queue set processed_at = now() - interval '10 minutes' where resource_key = 'recent'`)
 
-	ctx := context.Background()
-	store, _ := newQueueStore(t, ctx)
+	pruned, err := f.store.Prune(t.Context(), hour)
+	require.NoError(t, err)
 
-	if err := store.Enqueue(ctx,
-		queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"mine"}`), TenantID: "t1", ActorSubject: "user:me"},
-		queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"theirs"}`), TenantID: "t1", ActorSubject: "user:other"},
-		queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"othertenant"}`), TenantID: "t2", ActorSubject: "user:me"},
-	); err != nil {
-		t.Fatalf("Enqueue returned error: %v", err)
-	}
-
-	statuses, err := store.ListByActor(ctx, "t1", "user:me", nil, 50)
-	if err != nil {
-		t.Fatalf("ListByActor returned error: %v", err)
-	}
-	if len(statuses) != 1 {
-		t.Fatalf("ListByActor returned %d rows, want 1", len(statuses))
-	}
-	if statuses[0].State != queue.StatePending {
-		t.Fatalf("State = %q, want pending", statuses[0].State)
-	}
-	if statuses[0].DeliveredAt != nil {
-		t.Fatal("DeliveredAt must be nil while pending")
-	}
+	assert.Equal(t, int64(1), pruned)
+	assert.Equal(t, 0, f.count(`select count(*) from work_queue where resource_key = 'old'`))
+	assert.Equal(t, 2, f.count(`select count(*) from work_queue`))
 }
 
-func TestPruneSkipsWhenAnotherWorkerHoldsTheLock(t *testing.T) {
+func TestListingByActorShowsOnlyTheActorsItemsInTheTenant(t *testing.T) {
 	t.Parallel()
+	f := queueStore(t)
+	enqueue(f, keyedKind, `{"key": "mine"}`)
+	require.NoError(t, f.store.Enqueue(t.Context(),
+		queue.Request{Kind: keyedKind, Payload: json.RawMessage(`{"key": "theirs"}`), ActorSubject: "user-2", TenantID: string(tenantA)},
+		queue.Request{Kind: keyedKind, Payload: json.RawMessage(`{"key": "elsewhere"}`), ActorSubject: "user-1", TenantID: string(tenantB)},
+	))
 
-	ctx := context.Background()
-	store, pool := newQueueStore(t, ctx)
+	statuses, err := f.store.ListByActor(t.Context(), string(tenantA), "user-1", nil, 10)
+	require.NoError(t, err)
 
-	if err := store.Enqueue(ctx, queue.Request{Kind: "reconcile", Payload: json.RawMessage(`{"key":"old"}`), TenantID: "t1"}); err != nil {
-		t.Fatalf("Enqueue returned error: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `update work_queue set processed_at = now() - interval '48 hours'`); err != nil {
-		t.Fatalf("age the completed row: %v", err)
-	}
-
-	// Stand in for another worker's prune round already in progress.
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin holder transaction: %v", err)
-	}
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(`+pruneLockKeyExpr+`)`); err != nil {
-		t.Fatalf("take prune lock: %v", err)
-	}
-
-	pruned, err := store.Prune(ctx, 24*time.Hour)
-	if err != nil {
-		t.Fatalf("Prune returned error: %v — losing the race is not a failure", err)
-	}
-	if pruned != 0 {
-		t.Fatalf("pruned = %d, want 0 while another worker holds the lock", pruned)
-	}
-
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release prune lock: %v", err)
-	}
-
-	pruned, err = store.Prune(ctx, 24*time.Hour)
-	if err != nil {
-		t.Fatalf("second Prune returned error: %v", err)
-	}
-	if pruned != 1 {
-		t.Fatalf("pruned = %d, want 1 once the lock is free", pruned)
-	}
-}
-
-// Items queued in one statement share created_at, so the id is what orders
-// them: paging through them returns each once, newest first.
-func TestListByActorPagesThroughTies(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	store, _ := newQueueStore(t, ctx)
-	var requests []queue.Request
-	for i := range 5 {
-		requests = append(requests, queue.Request{
-			Kind: "reconcile", Payload: json.RawMessage(fmt.Sprintf(`{"key":"k%d"}`, i)),
-			TenantID: "t1", ActorSubject: "user:me",
-		})
-	}
-	if err := store.Enqueue(ctx, requests...); err != nil {
-		t.Fatalf("Enqueue returned error: %v", err)
-	}
-
-	var ids []int64
-	var after *queue.Cursor
-	for range 5 {
-		statuses, err := store.ListByActor(ctx, "t1", "user:me", after, 2)
-		if err != nil {
-			t.Fatalf("ListByActor returned error: %v", err)
-		}
-		if len(statuses) == 0 {
-			break
-		}
-		for _, status := range statuses {
-			ids = append(ids, status.ID)
-		}
-		last := statuses[len(statuses)-1]
-		after = &queue.Cursor{CreatedAt: last.CreatedAt, ID: last.ID}
-	}
-	if len(ids) != 5 {
-		t.Fatalf("paged ids = %v, want all 5 once", ids)
-	}
-	for i := 1; i < len(ids); i++ {
-		if ids[i] >= ids[i-1] {
-			t.Fatalf("ids = %v, want strictly newest first", ids)
-		}
-	}
+	require.Len(t, statuses, 1)
+	assert.Equal(t, queue.StatePending, statuses[0].State)
 }

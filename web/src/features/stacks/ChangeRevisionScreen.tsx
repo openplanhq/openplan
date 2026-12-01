@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { GitBranch, RefreshCw } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import { useTemplateRevisionVariablesQuery, useTemplateRevisionsQuery, useChangeStackTemplateRevisionMutation } from "../../api/queries";
+import { useTemplateQuery, useTemplateRevisionVariablesQuery, useTemplateRevisionsQuery, useChangeStackTemplateRevisionMutation } from "../../api/queries";
 import { useStackCapabilities } from "../../auth/useStackCapabilities";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
@@ -9,10 +9,9 @@ import ErrorLine from "../../shared/ErrorLine";
 import { fieldLabelClass, selectTriggerClass } from "../../shared/fieldClass";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import { lifecycleLockReason } from "../runs/lockReasons";
-import { formatTimestamp } from "../../shared/formatTimestamp";
+import RevisionColumns from "../templates/RevisionColumns";
 import RevisionSubject from "../templates/RevisionSubject";
-import { activeRevisions, shortCommitSHA } from "../templates/templateWorkflow";
-import PanelTrail from "./PanelTrail";
+import { defaultRevision, shortCommitSHA } from "../templates/templateWorkflow";
 import { useStackTemplate } from "./stackTemplateContext";
 import {
   configFromVariableValues,
@@ -24,7 +23,10 @@ import { stackTemplatePath } from "./templateSelection";
 import VariableFields from "./VariableFields";
 import { apiErrorMessage, fieldsShown } from "../../api/problems";
 import { useFieldErrors } from "../../shared/useFieldErrors";
-import RequestIdNote from "../../shared/RequestIdNote";
+import LoadError from "../../shared/LoadError";
+import LoadingLine from "../../shared/LoadingLine";
+import BusyIcon from "../../shared/BusyIcon";
+import Breadcrumb from "../../shared/Breadcrumb";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
@@ -45,8 +47,19 @@ export default function ChangeRevisionScreen() {
   const variableErrors = useFieldErrors("#/config/");
 
   const templateRevisionsQuery = useTemplateRevisionsQuery(tenantID, stackTemplate.template_id);
+  // The template names latest; waited on with the revisions, or the form would
+  // draw with nothing chosen and then jump to latest.
+  const templateQuery = useTemplateQuery(tenantID, stackTemplate.template_id);
+  const template = templateQuery.data;
   const candidates = revisionChangeCandidates(templateRevisionsQuery.data ?? [], stackTemplate);
-  const targetRevision = candidates.find((revision) => revision.id === chosenTargetID) ?? candidates[0] ?? null;
+  // Latest, as the template's other screens mark it: never simply the newest
+  // revision, which can be another branch's commit (#747).
+  const latestID = template ? defaultRevision(template, templateRevisionsQuery.data ?? [])?.id : undefined;
+  // Preselected only when latest is a candidate. A stack already on latest
+  // has nothing to default to, and the newest other revision may be an
+  // unmerged branch, so the person picks.
+  const targetRevision =
+    candidates.find((revision) => revision.id === chosenTargetID) ?? candidates.find((revision) => revision.id === latestID) ?? null;
 
   const currentVariablesQuery = useTemplateRevisionVariablesQuery(tenantID, stackTemplate.desired_template_revision_id);
   const targetVariablesQuery = useTemplateRevisionVariablesQuery(tenantID, targetRevision?.id ?? "");
@@ -56,7 +69,7 @@ export default function ChangeRevisionScreen() {
   // data undefined, which the partition above reads as "that revision declares
   // no variables": a confident and wrong diff. Only treating it as an error
   // stops that.
-  const boundary = useQueryErrorBoundary(templateRevisionsQuery.error ?? currentVariablesQuery.error ?? targetVariablesQuery.error);
+  const boundary = useQueryErrorBoundary(templateRevisionsQuery.error ?? templateQuery.error ?? currentVariablesQuery.error ?? targetVariablesQuery.error);
 
   // useTemplateRevisionVariablesQuery keeps the previous data while it fetches
   // a new key, so after the target changes, status reads "success" while data
@@ -84,7 +97,7 @@ export default function ChangeRevisionScreen() {
   // here are never wiped out by a background sign-in redirect.
   const hasUnsavedValues = Object.keys(editedValues).length > 0;
   const settingsPath = stackTemplatePath(stackId, stackTemplate.id, "settings");
-  const trail = <PanelTrail name="Change revision" parent={{ label: "Settings", to: settingsPath }} current="Change revision" />;
+  const trail = <Breadcrumb label="Change revision" crumbs={[{ label: "Settings", to: settingsPath }]} current="Change revision" />;
 
   async function handleChangeRevision() {
     if (!targetRevision || targetVariablesRefreshing) {
@@ -121,40 +134,39 @@ export default function ChangeRevisionScreen() {
   const waitingOnCurrentVariables = currentVariablesQuery.status === "pending";
   const waitingOnTargetVariables = targetRevision !== null && targetVariablesQuery.status === "pending";
 
-  if (templateRevisionsQuery.status === "pending" || waitingOnCurrentVariables || waitingOnTargetVariables) {
+  if (templateRevisionsQuery.status === "pending" || templateQuery.status === "pending" || waitingOnCurrentVariables || waitingOnTargetVariables) {
     return (
-      <section className="flex min-w-0 flex-col gap-5" data-testid="change-revision-loading">
+      <section className="flex min-w-0 flex-col gap-5">
         {trail}
-        <p className="flex items-center gap-2 text-meta text-muted-foreground">
-          <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> Loading revisions…
-        </p>
+        <LoadingLine>Loading revisions…</LoadingLine>
       </section>
     );
   }
 
-  if (templateRevisionsQuery.status === "error" || currentVariablesQuery.status === "error" || targetVariablesQuery.status === "error") {
+  if (
+    templateRevisionsQuery.status === "error" ||
+    templateQuery.status === "error" ||
+    currentVariablesQuery.status === "error" ||
+    targetVariablesQuery.status === "error"
+  ) {
     if (boundary !== null) {
       return <>{boundary}</>;
     }
     return (
-      <section className="flex min-w-0 flex-col items-start gap-5" data-testid="change-revision-load-error">
-        {trail}
-        <ErrorLine live={false}>Something went wrong while loading revisions.</ErrorLine>
-        <RequestIdNote error={templateRevisionsQuery.error ?? currentVariablesQuery.error ?? targetVariablesQuery.error} />
-        <button
-          type="button"
-          className={cn(buttonClass("outline"), "pointer-coarse:h-11")}
-          data-testid="change-revision-retry"
-          onClick={() => {
-            void templateRevisionsQuery.refetch();
-            void currentVariablesQuery.refetch();
-            void targetVariablesQuery.refetch();
-          }}
-        >
-          <RefreshCw data-icon="inline-start" aria-hidden="true" />
-          Retry
-        </button>
-      </section>
+      <LoadError
+        as="section"
+        className="min-w-0 gap-5"
+        lead={trail}
+        error={templateRevisionsQuery.error ?? templateQuery.error ?? currentVariablesQuery.error ?? targetVariablesQuery.error}
+        onRetry={() => {
+          void templateRevisionsQuery.refetch();
+          void templateQuery.refetch();
+          void currentVariablesQuery.refetch();
+          void targetVariablesQuery.refetch();
+        }}
+      >
+        Something went wrong while loading revisions.
+      </LoadError>
     );
   }
 
@@ -164,21 +176,18 @@ export default function ChangeRevisionScreen() {
   const lifecycleReason = lifecycleLockReason(stackTemplate.lifecycle, "revision");
   if (lifecycleReason) {
     return (
-      <section className="flex min-w-0 flex-col gap-5" data-testid="change-revision-locked">
+      <section className="flex min-w-0 flex-col gap-5">
         {trail}
         <p className="text-meta text-muted-foreground">{lifecycleReason}</p>
       </section>
     );
   }
 
-  // The newest active revision is "latest", as Add template marks it.
-  const latestID = activeRevisions(templateRevisionsQuery.data ?? [])[0]?.id;
-
   return (
-    <section className="flex min-w-0 flex-col gap-5" data-testid="change-revision-stack-template-screen" data-unsaved={hasUnsavedValues ? "true" : undefined}>
+    <section className="flex min-w-0 flex-col gap-5" data-unsaved={hasUnsavedValues ? "true" : undefined}>
       {trail}
       {candidates.length === 0 ? (
-        <p className="text-meta text-muted-foreground" data-testid="change-revision-no-alternatives">
+        <p className="text-meta text-muted-foreground">
           No other active revisions available.
         </p>
       ) : (
@@ -189,23 +198,29 @@ export default function ChangeRevisionScreen() {
                 Revision
               </Label>
               {/* SelectValue's children, not Base UI's items labels: closed, a
-                  revision is one line (its subject, then its commit), while each
-                  option is two (the subject over commit, date and latest). */}
+                  revision is one line (its subject, branch and commit), while
+                  each option is two (the subject over its columns). */}
               <Select
                 value={targetRevision?.id ?? null}
                 onValueChange={(revisionID) => {
-                  // Base UI types the value as nullable; a target is always chosen.
+                  // Base UI types the value as nullable; picking can't unchoose a target.
                   if (revisionID === null) return;
                   setChosenTargetID(revisionID);
                   setEditedValues({});
                 }}
               >
-                <SelectTrigger id="change-revision-target" data-testid="change-revision-target-select" className={selectTriggerClass}>
+                <SelectTrigger id="change-revision-target" className={selectTriggerClass}>
                   <SelectValue className="min-w-0">
-                    {targetRevision && (
+                    {targetRevision === null ? (
+                      <span className="font-normal text-muted-foreground">Choose a revision</span>
+                    ) : (
                       <>
                         <RevisionSubject subject={targetRevision.commit_subject} className="font-normal" />
-                        {/* Beside a subject the commit steps back; alone, it is the value. */}
+                        {/* Beside a subject the branch and commit step back; alone, they are the value. */}
+                        <span className={cn("flex shrink-0 items-center gap-1", targetRevision.commit_subject && "text-caption text-muted-foreground")}>
+                          <GitBranch aria-hidden="true" className="size-3" />
+                          {targetRevision.source_ref}
+                        </span>
                         <span className={cn("shrink-0", targetRevision.commit_subject && "text-caption text-muted-foreground")}>
                           {shortCommitSHA(targetRevision.resolved_commit_sha)}
                         </span>
@@ -218,21 +233,7 @@ export default function ChangeRevisionScreen() {
                     <SelectItem key={candidate.id} value={candidate.id} className="py-1.5 pointer-coarse:min-h-11">
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <RevisionSubject subject={candidate.commit_subject} />
-                        <span className="flex items-baseline gap-1.5 text-caption text-muted-foreground">
-                          <span className="font-mono">{shortCommitSHA(candidate.resolved_commit_sha)}</span>
-                          <span aria-hidden="true" className="text-separator">
-                            ·
-                          </span>
-                          {formatTimestamp(candidate.created_at)}
-                          {candidate.id === latestID && (
-                            <>
-                              <span aria-hidden="true" className="text-separator">
-                                ·
-                              </span>
-                              latest
-                            </>
-                          )}
-                        </span>
+                        <RevisionColumns revision={candidate} latest={candidate.id === latestID} />
                       </span>
                     </SelectItem>
                   ))}
@@ -243,10 +244,8 @@ export default function ChangeRevisionScreen() {
               // Inline, not the loading view: a new target is a small change to
               // a drawn view. It replaces only what would be wrong while the
               // previous target's data is still served: the notes and fields.
-              <p className="flex items-center gap-2 text-meta text-muted-foreground" data-testid="change-revision-target-variables-loading">
-                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> Loading variables for the selected revision…
-              </p>
-            ) : (
+              <LoadingLine>Loading variables for the selected revision…</LoadingLine>
+            ) : targetRevision === null ? null : (
               <>
                 {/* What the change does to the config, stated outright: new
                     variables in muted text, dropped ones in warning, since
@@ -254,17 +253,17 @@ export default function ChangeRevisionScreen() {
                 {(partition.added.length > 0 || partition.removed.length > 0 || nowSensitive.length > 0) && (
                   <ul className="flex flex-col gap-1 text-meta">
                     {partition.added.map((variable) => (
-                      <li key={`added-${variable.name}`} className="text-muted-foreground wrap-anywhere" data-testid={`change-revision-added-${variable.name}`}>
+                      <li key={`added-${variable.name}`} className="text-muted-foreground wrap-anywhere">
                         <span className="font-mono text-code-foreground">{variable.name}</span> is new in this revision.
                       </li>
                     ))}
                     {partition.removed.map((variable) => (
-                      <li key={`removed-${variable.name}`} className="text-warning wrap-anywhere" data-testid={`change-revision-removed-${variable.name}`}>
+                      <li key={`removed-${variable.name}`} className="text-warning wrap-anywhere">
                         <span className="font-mono">{variable.name}</span> is no longer used and will be dropped.
                       </li>
                     ))}
                     {nowSensitive.map((variable) => (
-                      <li key={`now-sensitive-${variable.name}`} className="text-warning wrap-anywhere" data-testid={`change-revision-now-sensitive-${variable.name}`}>
+                      <li key={`now-sensitive-${variable.name}`} className="text-warning wrap-anywhere">
                         <span className="font-mono">{variable.name}</span> is now sensitive, so its value won't carry over. Set it as the secret{" "}
                         <span className="font-mono">{`TF_VAR_${variable.name}`}</span>.
                       </li>
@@ -285,19 +284,15 @@ export default function ChangeRevisionScreen() {
               </>
             )}
           </div>
-          {errorMessage && <ErrorLine testId="change-revision-stack-template-error">{errorMessage}</ErrorLine>}
+          {errorMessage && <ErrorLine>{errorMessage}</ErrorLine>}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               className={cn(buttonClass("primary"), "pointer-coarse:h-11")}
-              disabled={targetVariablesRefreshing || changeStackTemplateRevisionMutation.isPending}
+              disabled={targetRevision === null || targetVariablesRefreshing || changeStackTemplateRevisionMutation.isPending}
               onClick={() => void handleChangeRevision()}
             >
-              {changeStackTemplateRevisionMutation.isPending ? (
-                <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" />
-              ) : (
-                <RefreshCw data-icon="inline-start" aria-hidden="true" />
-              )}
+              <BusyIcon busy={changeStackTemplateRevisionMutation.isPending} icon={RefreshCw} />
               Change revision
             </button>
             <Link to={settingsPath} className={cn(buttonClass("outline"), "pointer-coarse:h-11")}>

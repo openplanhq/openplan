@@ -353,8 +353,11 @@ paths:
         and queues a sync that resolves the ref to a commit, fetches the
         source, and records a revision with its input variables.
 
-        A source names one template, so registering a source that is already
-        registered returns the same template, and syncs it again. The answer's
+        A template is a repository and root path, so registering one that is
+        already registered returns that template. On the template's own ref it
+        syncs it again; on another ref it syncs that ref into the template: the
+        commit becomes a revision with that `source_ref`, and never the
+        template's latest. The template keeps the ref it follows. The answer's
         `latest_sync` is the sync just queued; read the template while
         `latest_sync.status` is `syncing` to follow it.
       operationId: createTemplate
@@ -426,13 +429,53 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/InternalError" }
+    patch:
+      tags: [Templates]
+      summary: Change a template's ref
+      description: |
+        Points the template at another ref of its repository: the branch a
+        feature merged into, or a newer tag. Only `source_ref` changes. The
+        template keeps its id, its revisions and every stack that installed
+        it, and a sync from the new ref starts at once; the answer's
+        `latest_sync` is that sync.
+
+        Stacks don't move on their own: each moves to a commit on the new
+        ref with change-revision, then a plan and an apply. A sync still
+        running on the old ref records its revision but never becomes the
+        template's latest. Sending the template's current ref only syncs it
+        again.
+      operationId: updateTemplate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateTemplateRequest" }
+            example:
+              source_ref: main
+      responses:
+        "202":
+          description: The template on its new ref, with a sync of it queued.
+          headers:
+            Location:
+              description: The template's own URL, `/v1/tenants/{tenant_id}/templates/{template_id}`.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Template" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "500": { $ref: "#/components/responses/InternalError" }
     delete:
       tags: [Templates]
       summary: Delete a template
       description: |
         Deletes the template with its revisions and syncs. Refused while any
-        stack has installed it, including an install since destroyed: its run
-        history still points at the template's revisions.
+        stack has an install of it that isn't destroyed. A destroyed install
+        lets go of its template and keeps its run history.
 
         A sync still running ends without recording anything.
       operationId: deleteTemplate
@@ -443,7 +486,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: A stack has installed the template (`template-in-use`).
+          description: A stack has an install of the template that isn't destroyed (`template-in-use`).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -564,7 +607,6 @@ paths:
               name: Payments production
               slug: payments-prod
               tags: { env: prod, team: payments }
-              default_credential_ids: []
       responses:
         "201":
           description: The stack was created.
@@ -1610,6 +1652,64 @@ paths:
         "413": { $ref: "#/components/responses/RequestTooLarge" }
         "500": { $ref: "#/components/responses/InternalError" }
 
+  /v1/tenants/{tenant_id}/template-runs/{run_id}/end:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/RunID"
+    post:
+      tags: [Runs]
+      summary: End a run whose workflow is gone
+      description: |
+        Ends a run that is `queued` or `running` but whose workflow Temporal
+        no longer runs: it was lost (a crash that took Temporal's store, a
+        restore from before it started) or it closed without the run ever
+        recording that (a restore from before it finished). Such a run would
+        stay in flight forever and block its installed template. Ending it
+        marks it `failed`, with an `error_summary` that says an operator ended
+        it and what Temporal held of its workflow, and the installed template
+        takes a new run.
+
+        Temporal is asked first. A workflow still running refuses the end
+        (`run-workflow-running`): it will finish the run itself, or an
+        operator terminates it in Temporal first. No answer from Temporal
+        refuses too (`workflows-unavailable`), since a gone workflow and an
+        unreachable Temporal look the same and only one is safe to act on.
+
+        Ending a run does not undo anything it did. If its apply had started,
+        the infrastructure may have changed: plan again before relying on
+        the installed template. Needs `can_operate` on the stack, as
+        discarding does.
+
+        The body is optional: send no body to end without a reason.
+      operationId: endRun
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndRunRequest" }
+            example: { reason: Temporal was restored from a backup taken before this run }
+      responses:
+        "204":
+          description: The run was ended.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: |
+            The run is not queued or running (`run-not-endable`), or its
+            workflow is still running in Temporal (`run-workflow-running`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503":
+          description: Temporal didn't answer, so nothing was changed (`workflows-unavailable`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
   /v1/tenants/{tenant_id}/users/search:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -2101,6 +2201,9 @@ components:
             - https://openplan.run/problems/plan-stale
             - https://openplan.run/problems/run-not-approvable
             - https://openplan.run/problems/run-not-discardable
+            - https://openplan.run/problems/run-not-endable
+            - https://openplan.run/problems/run-workflow-running
+            - https://openplan.run/problems/workflows-unavailable
             - https://openplan.run/problems/stack-template-not-runnable
             - https://openplan.run/problems/stack-template-not-editable
             - https://openplan.run/problems/stack-template-revision-not-changeable
@@ -2242,6 +2345,18 @@ components:
             the repository root.
       required: [repo_owner, repo_name, source_ref]
 
+    UpdateTemplateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        source_ref:
+          type: string
+          description: |
+            The branch, tag or commit SHA the template follows from now on.
+            Another ref of the same repository; the repository and root path
+            don't change.
+      required: [source_ref]
+
     Template:
       type: object
       description: |
@@ -2255,7 +2370,12 @@ components:
         repo_name: { type: string }
         source_ref:
           type: string
-          description: The ref every sync resolves to a commit.
+          description: |
+            The ref the template follows: Sync resolves it, and only its
+            commits become the template's latest. A register of the same
+            repository and root path on another ref syncs that ref into the
+            template as revisions. It can change (`PATCH` the template); each
+            revision keeps the ref it was synced from.
         root_path: { type: string }
         name:
           type: string
@@ -2281,6 +2401,12 @@ components:
             first sync is requested.
           properties:
             status: { $ref: "#/components/schemas/TemplateSyncStatus" }
+            source_ref:
+              type: string
+              description: |
+                The ref synced: the template's own `source_ref`, or another
+                ref of its repository and root path a register named, whose
+                commit never becomes the template's latest.
             error_summary:
               type: string
               description: |
@@ -2294,7 +2420,7 @@ components:
               type: string
               format: date-time
               description: Absent until the sync ends.
-          required: [status, error_summary, resolved_commit_sha, requested_at]
+          required: [status, source_ref, error_summary, resolved_commit_sha, requested_at]
         created_at: { type: string, format: date-time }
       required:
         [id, tenant_id, repo_owner, repo_name, source_ref, root_path, name,
@@ -2313,7 +2439,8 @@ components:
           requested. Its retries are exhausted by then, so it will not finish
           on its own; sync again.
         - `up_to_date`: finished, and the commit it resolved to was already
-          a revision, so nothing new was recorded.
+          a revision, and already the latest when the sync is of the
+          template's own ref, so nothing changed.
         - `synced`: finished, and recorded a new revision.
         - `invalid`: the source was rejected, for example a root path that
           does not exist; `error_summary` says why.
@@ -2406,10 +2533,6 @@ components:
         tags:
           type: object
           additionalProperties: { type: string }
-        default_credential_ids:
-          type: array
-          items: { type: string }
-          description: Credentials every installed template in the stack inherits.
       required: [name, slug]
 
     Stack:
@@ -2429,17 +2552,13 @@ components:
         tags:
           type: object
           additionalProperties: { type: string }
-        default_credential_ids:
-          type: array
-          items: { type: string }
         created_by: { type: string }
         created_at: { type: string, format: date-time }
         effective_capabilities:
           $ref: "#/components/schemas/StackCapabilities"
       required:
         [id, tenant_id, name, slug, slug_is_derived, status, tags,
-         default_credential_ids, created_by, created_at,
-         effective_capabilities]
+         created_by, created_at, effective_capabilities]
 
     StackListItem:
       description: A stack as the stacks index lists it.
@@ -2770,6 +2889,14 @@ components:
           type: string
           description: Recorded with the discard. Optional.
 
+    EndRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          description: Recorded with the end. Optional.
+
     TemplateRun:
       type: object
       description: One Terraform operation against one installed template.
@@ -2884,7 +3011,9 @@ components:
       description: |
         A run's lifecycle state: what may happen to it next. Terminal states
         are `completed`, `failed` and `canceled`, which is how a discarded
-        plan ends; anything else means the run is still in flight.
+        plan ends; anything else means the run is still in flight. A run an
+        operator ended because its workflow was gone is `failed`, and its
+        `error_summary` says so.
 
         `waiting_approval` is the one that needs a person — post to the run's
         `approve` endpoint to release it. What a `running` run is doing is its

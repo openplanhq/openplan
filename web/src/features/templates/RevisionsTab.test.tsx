@@ -1,97 +1,186 @@
-// @vitest-environment jsdom
-import { QueryClientProvider } from "@tanstack/react-query";
-import type { QueryClient } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthContext } from "../../auth/AuthContext";
-import { queryKeys } from "../../api/queryKeys";
-import RevisionsTab from "./RevisionsTab";
-import TemplatePanel from "./TemplatePanel";
-import { authValue, revision, TENANT, testQueryClient, seedTemplates } from "./testSupport";
+import { screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { TemplateRevision } from "../../api/types";
+import { buildRevision, buildTemplate } from "../../test/builders";
+import { stubRoutes } from "../../test/fetch";
+import { TEMPLATES, page, renderTemplatesPage, revisionsOf, variablesOf } from "./templatesPageTesting";
 
-const newest = revision({ id: "rev_3", resolved_commit_sha: "e3a7c4d000", commit_subject: "Bump the EKS module to 20.8", created_at: "2026-09-30T10:00:00Z" });
-const middle = revision({ id: "rev_2", resolved_commit_sha: "b51f08a000", created_at: "2026-09-14T10:00:00Z", status: "validating" });
-const oldest = revision({ id: "rev_1", resolved_commit_sha: "0c9d2e6000", created_at: "2026-08-28T10:00:00Z" });
+// A template's Revisions tab (RevisionsTab, with RevisionSubject): every
+// commit registered, from every branch synced into the template (#747),
+// newest first, one line each, and each one's validation.
 
-function seed(): QueryClient {
-  const queryClient = testQueryClient();
-  seedTemplates(queryClient, [newest, middle, oldest]);
-  return queryClient;
-}
+const vpc = buildTemplate({ id: "tpl-1", name: "vpc", repo_owner: "acme", repo_name: "network", source_ref: "release/2", latest_template_revision_id: "rev-2" });
 
-function renderTab(queryClient: QueryClient) {
-  const router = createMemoryRouter(
-    [{ path: "/templates/:templateId", element: <TemplatePanel />, children: [{ path: "revisions", element: <RevisionsTab /> }] }],
-    { initialEntries: ["/templates/tpl_1/revisions"] }
-  );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <AuthContext.Provider value={authValue()}>
-        <RouterProvider router={router} />
-      </AuthContext.Provider>
-    </QueryClientProvider>
-  );
-}
-
-beforeEach(() => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+const newest = buildRevision({
+  id: "rev-3",
+  repo_name: "network",
+  commit_subject: "Add NAT gateways",
+  resolved_commit_sha: "3333333000000000000000000000000000000000",
+  status: "validating",
+  created_at: "2026-03-16T08:00:00Z"
+});
+const latest = buildRevision({
+  id: "rev-2",
+  repo_name: "network",
+  commit_subject: "Tag every subnet",
+  resolved_commit_sha: "2222222000000000000000000000000000000000",
+  created_at: "2026-03-15T08:00:00Z"
+});
+// A feature branch synced into vpc, newer than its latest.
+const feature = buildRevision({
+  id: "rev-f",
+  repo_name: "network",
+  source_ref: "feat/nat",
+  commit_subject: "Try a NAT instance",
+  resolved_commit_sha: "fffffff000000000000000000000000000000000",
+  created_at: "2026-03-17T08:00:00Z"
+});
+const oldest = buildRevision({
+  id: "rev-1",
+  repo_name: "network",
+  commit_subject: "First cut",
+  resolved_commit_sha: "1111111000000000000000000000000000000000",
+  status: "invalid",
+  created_at: "2026-03-14T08:00:00Z"
 });
 
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-});
+function routesWith(revisions: TemplateRevision[] = [newest, latest, oldest]) {
+  return stubRoutes({
+    [TEMPLATES]: page([vpc]),
+    [revisionsOf("tpl-1")]: page(revisions),
+    [variablesOf("rev-2")]: page([])
+  });
+}
+
+/** The table's rows, once the tab has loaded: it has no header row. */
+async function revisionRows() {
+  const table = await screen.findByRole("table");
+  return within(table).getAllByRole("row");
+}
 
 describe("RevisionsTab", () => {
-  it("lists every commit registered from the ref, newest first, the newest marked latest", () => {
-    renderTab(seed());
+  it("says the list holds every commit registered, naming no one ref", async () => {
+    routesWith();
 
-    expect(screen.getByTestId("template-revisions").textContent).toContain("Every commit registered from main, newest first.");
-    const rows = screen.getAllByTestId(/^revision-row-/);
-    expect(rows.map((row) => row.getAttribute("data-testid"))).toEqual(["revision-row-rev_3", "revision-row-rev_2", "revision-row-rev_1"]);
-    expect(screen.getAllByTestId("revision-latest")).toHaveLength(1);
-    expect(within(rows[0]).getByTestId("revision-latest").textContent).toBe("latest");
-    expect(rows[2].textContent).toMatch(/28 Aug(ust)? 2026/);
-    expect(screen.getByRole("table").querySelector("colgroup")).not.toBeNull();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    expect(await screen.findByText(/^Every commit registered/)).toHaveTextContent(
+      "Every commit registered, newest first. A stack keeps the revision it was added with until someone changes it."
+    );
   });
 
-  it("links each commit on GitHub", () => {
-    renderTab(seed());
-    const link = within(screen.getByTestId("revision-row-rev_2")).getByRole("link", { name: /^b51f08a,/ });
-    expect(link.getAttribute("href")).toBe("https://github.com/acme/infra-modules/commit/b51f08a000");
-    expect(link.getAttribute("target")).toBe("_blank");
+  it("has no header row: the column icons say what each is", async () => {
+    routesWith();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    await revisionRows();
+
+    expect(screen.queryAllByRole("columnheader")).toHaveLength(0);
   });
 
-  it("shows each commit's subject on one line, whole on hover", () => {
-    renderTab(seed());
-    const subject = within(screen.getByTestId("revision-row-rev_3")).getByTestId("revision-subject");
-    expect(subject.textContent).toBe("Bump the EKS module to 20.8");
-    expect(subject.getAttribute("title")).toBe("Bump the EKS module to 20.8");
-    expect(subject.className).toContain("truncate");
+  it("names the branch each revision was synced from", async () => {
+    routesWith([feature, latest]);
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const [featureRow, latestRow] = await revisionRows();
+
+    expect(within(featureRow).getByTitle("feat/nat")).toHaveTextContent("feat/nat");
+    expect(within(latestRow).getByTitle("main")).toHaveTextContent("main");
   });
 
-  it("shows the SHA alone for a commit with no subject", () => {
-    renderTab(seed());
-    const row = screen.getByTestId("revision-row-rev_1");
-    expect(within(row).queryByTestId("revision-subject")).toBeNull();
-    expect(row.querySelector('[title=""]')).toBeNull();
-    expect(within(row).getByRole("link", { name: /^0c9d2e6,/ })).toBeTruthy();
+  it("marks the template's latest, not a newer commit from another branch", async () => {
+    routesWith([feature, latest]);
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const rows = await revisionRows();
+
+    expect(rows.map((row) => within(row).queryByText("latest") !== null)).toEqual([false, true]);
   });
 
-  // The subject is the template author's text: it reads as written, never as markup.
-  it("shows a subject's markup as text", () => {
-    const queryClient = testQueryClient();
-    seedTemplates(queryClient, [revision({ id: "rev_3", commit_subject: "<img src=x onerror=alert(1)>" })]);
-    renderTab(queryClient);
-    const row = screen.getByTestId("revision-row-rev_3");
-    expect(within(row).getByTestId("revision-subject").textContent).toBe("<img src=x onerror=alert(1)>");
-    expect(row.querySelector("img")).toBeNull();
+  it("lists the revisions in the order the API gives them, by their commit subjects", async () => {
+    routesWith();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const rows = await revisionRows();
+
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringMatching(/^Add NAT gateways/),
+      expect.stringMatching(/^Tag every subnet/),
+      expect.stringMatching(/^First cut/)
+    ]);
   });
 
-  it("says nothing about an active revision, and names any other state", () => {
-    renderTab(seed());
-    expect(within(screen.getByTestId("revision-row-rev_2")).getByText("validating")).toBeTruthy();
-    expect(within(screen.getByTestId("revision-row-rev_1")).queryByText(/active|validating|failed/)).toBeNull();
+  it("links each revision's commit, short, to GitHub", async () => {
+    routesWith();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const [, row] = await revisionRows();
+
+    expect(within(row).getByRole("link", { name: /2222222/ })).toHaveAttribute("href", "https://github.com/acme/network/commit/2222222000000000000000000000000000000000");
+  });
+
+  it("marks the template's latest revision, not the newest listed", async () => {
+    routesWith();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const rows = await revisionRows();
+
+    expect(rows.map((row) => within(row).queryByText("latest") !== null)).toEqual([false, true, false]);
+  });
+
+  it("says when each revision was registered", async () => {
+    routesWith();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const [, , row] = await revisionRows();
+
+    expect(row).toHaveTextContent("14 Mar 2026");
+  });
+
+  it("says nothing of the validation of an active revision", async () => {
+    routesWith();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const [, row] = await revisionRows();
+
+    // The subject and latest, then the commit, its branch and the date, with nothing between.
+    expect(row).toHaveTextContent(/^Tag every subnetlatestCommit: 2222222, on GitHub \(opens in a new tab\)main15 Mar 2026$/);
+  });
+
+  it("says a revision is validating", async () => {
+    routesWith();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const [row] = await revisionRows();
+
+    expect(row).toHaveTextContent("validating");
+  });
+
+  it("says a revision is waiting for validation", async () => {
+    routesWith([{ ...newest, status: "pending_validation" }, latest]);
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const [row] = await revisionRows();
+
+    expect(row).toHaveTextContent("waiting for validation");
+  });
+
+  it("says a revision failed validation", async () => {
+    routesWith();
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const [, , row] = await revisionRows();
+
+    expect(row).toHaveTextContent("failed validation");
+  });
+
+  it("shows a revision whose commit has no subject by its commit alone", async () => {
+    routesWith([newest, { ...latest, commit_subject: "" }]);
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const [, row] = await revisionRows();
+
+    // No subject leads the row: only latest, then the commit.
+    expect(row).toHaveTextContent(/^latestCommit: 2222222, on GitHub/);
   });
 });
