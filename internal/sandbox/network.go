@@ -341,6 +341,10 @@ func (n *Network) release(att *attachment) {
 	if link, err := netlink.LinkByName(att.hostLink); err == nil {
 		_ = netlink.LinkDel(link)
 	}
+	// The address goes to the next sandbox, which the executor would go on
+	// sending to this one's MAC until the entry aged out. Nothing else clears
+	// it: the gateway's MAC never changes (see gatewayMAC).
+	_ = netlink.NeighDel(&netlink.Neigh{LinkIndex: n.bridge, IP: att.addr.AsSlice()})
 	_ = unix.Unmount(att.namespace, unix.MNT_DETACH)
 	_ = os.Remove(att.namespace)
 	n.mu.Lock()
