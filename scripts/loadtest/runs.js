@@ -7,6 +7,10 @@
 // The state bucket must already exist in Floci: it is created from inside the
 // cluster (see README), since Floci isn't reachable from where k6 runs.
 //
+// PHASE splits the two so the applies stay out of what step.sh measures:
+// `prepare` runs setup with its applies and no plans, `measure` runs setup
+// without applies and then the plans. Unset, it does both.
+//
 //   OPENPLAN_URL=https://openplan.example OPENPLAN_SESSION=<cookie> \
 //   FLOCI_ENDPOINT=http://floci.<ns>.svc.cluster.local:4566 \
 //   k6 run -e N=4 -e K=3 scripts/loadtest/runs.js
@@ -26,6 +30,8 @@ const N = positiveInt("N", 1);
 const K = positiveInt("K", 3);
 const templateRef = __ENV.TEMPLATE_REF || "feat/586-executor-load-test";
 const stackSlug = "loadtest";
+const phase = __ENV.PHASE || "all";
+if (!["all", "prepare", "measure"].includes(phase)) throw new Error("PHASE must be prepare, measure or unset");
 // Polling is the only way to follow a run; 2 s keeps the API's load from
 // polling negligible next to the runs it watches.
 const pollSeconds = 2;
@@ -80,6 +86,7 @@ export function setup() {
     installs.push(install.id);
   }
 
+  if (phase === "measure") return { tenant, installs };
   // Apply all at once and wait: an install already in step costs a no-change
   // apply, one that isn't gets its resources created in Floci.
   const applies = installs.map((id) =>
@@ -95,6 +102,7 @@ export function setup() {
 }
 
 export default function (data) {
+  if (phase === "prepare") return;
   const t = (path) => `/v1/tenants/${data.tenant}${path}`;
   // VU numbers run 1..N, one install each, so no two VUs share an install
   // (one installed template runs one operation at a time).
