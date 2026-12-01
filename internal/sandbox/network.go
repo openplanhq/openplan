@@ -140,7 +140,7 @@ func (n *Network) makeBridge() error {
 			return err
 		}
 	}
-	bridge := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: bridgeName, MTU: n.mtu}}
+	bridge := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: bridgeName, MTU: n.mtu, HardwareAddr: gatewayMAC(n.gateway)}}
 	if err := netlink.LinkAdd(bridge); err != nil {
 		return err
 	}
@@ -150,6 +150,17 @@ func (n *Network) makeBridge() error {
 	}
 	n.bridge = bridge.Attrs().Index
 	return netlink.LinkSetUp(bridge)
+}
+
+// gatewayMAC is the bridge's own MAC. Every sandbox learns the gateway's MAC
+// once, and a bridge given none takes its ports' lowest, moving as sandboxes'
+// veths come and go: a sandbox that learned one whose veth has left is cut
+// off until its ARP entry expires (#773). Set at creation, the kernel never
+// changes it. Locally administered unicast, with the gateway's address in it
+// so a packet capture shows whose it is.
+func gatewayMAC(gateway netip.Addr) net.HardwareAddr {
+	ip := gateway.As4()
+	return net.HardwareAddr{0x02, 0x00, ip[0], ip[1], ip[2], ip[3]}
 }
 
 // natRules is the whole nftables table: sandboxes' traffic leaves as the
@@ -330,6 +341,10 @@ func (n *Network) release(att *attachment) {
 	if link, err := netlink.LinkByName(att.hostLink); err == nil {
 		_ = netlink.LinkDel(link)
 	}
+	// The address goes to the next sandbox, which the executor would go on
+	// sending to this one's MAC until the entry aged out. Nothing else clears
+	// it: the gateway's MAC never changes (see gatewayMAC).
+	_ = netlink.NeighDel(&netlink.Neigh{LinkIndex: n.bridge, IP: att.addr.AsSlice()})
 	_ = unix.Unmount(att.namespace, unix.MNT_DETACH)
 	_ = os.Remove(att.namespace)
 	n.mu.Lock()
