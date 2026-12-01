@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vishvananda/netlink"
+
 	"github.com/vishu42/openplan/internal/activities"
 	"github.com/vishu42/openplan/internal/config"
 	"github.com/vishu42/openplan/internal/domain"
@@ -433,4 +435,47 @@ sleep 25`)
 		t.Fatalf("the executor can't reach the holder either (%v), so this proves nothing", err)
 	}
 	_ = conn.Close()
+}
+
+// The gateway is the sandboxes' bridge, and every sandbox learns its MAC
+// once. A bridge left to pick its own MAC takes its ports' lowest and moves
+// as sandboxes' veths come and go, so a sandbox that learned a MAC whose veth
+// has since left is cut off until its ARP entry expires: DNS times out and
+// connections stall for 15-45 s (#773). The gateway keeps one MAC, whatever
+// joins it.
+func TestTheGatewayKeepsItsMACAsSandboxesComeAndGo(t *testing.T) {
+	bridge := func() *netlink.LinkAttrs {
+		t.Helper()
+		link, err := netlink.LinkByName("opsb0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return link.Attrs()
+	}
+	gateway := func() string { return bridge().HardwareAddr.String() }
+	before := gateway()
+
+	// A port with the lowest MAC there is, which a bridge picking its own
+	// would take.
+	port := &netlink.Veth{
+		LinkAttrs: netlink.LinkAttrs{Name: "opmactest", MasterIndex: bridge().Index, HardwareAddr: net.HardwareAddr{0, 0, 0, 0, 0, 1}},
+		PeerName:  "opmactestpeer",
+	}
+	if err := netlink.LinkAdd(port); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = netlink.LinkDel(port) })
+	if err := netlink.LinkSetUp(port); err != nil {
+		t.Fatal(err)
+	}
+
+	if after := gateway(); after != before {
+		t.Fatalf("the gateway's MAC moved from %s to %s when a port joined", before, after)
+	}
+	if err := netlink.LinkDel(port); err != nil {
+		t.Fatal(err)
+	}
+	if after := gateway(); after != before {
+		t.Fatalf("the gateway's MAC moved from %s to %s when a port left", before, after)
+	}
 }
