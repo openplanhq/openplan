@@ -39,13 +39,29 @@ namespace.
    kubectl get pods -A -o wide
    ```
 
-   Pick the node that runs no dependency pod. A taint doesn't move pods that
-   are already there, and Postgres's local volume ties it to its node. Then
-   label and taint that node:
+   The scheduler spreads the dependencies over both nodes, so neither is
+   empty, and a local volume pins Postgres and MinIO each to the node it
+   started on. Pick the node that isn't the k3s server (it runs the control
+   plane too), then label and taint it:
 
    ```sh
    kubectl label node <node> openplan.run/loadtest=executor
    kubectl taint node <node> openplan.run/loadtest=executor:NoSchedule
+   ```
+
+   On a cluster whose `dependencies` aren't installed yet, do this first:
+   every dependency, Postgres too, then lands on the other node and the
+   bench node stays empty.
+
+   A taint doesn't move pods that are already there. Delete every other
+   dependency pod on the bench node (Dex, Valkey, Traefik: those without a
+   volume), and its Deployment starts it again on the other node. Postgres
+   stays, capped at 500m CPU, so the executor can have the other 3500m of a
+   4-CPU node. What's left should be the executor, Postgres and Traefik's
+   service load balancer:
+
+   ```sh
+   kubectl get pods -A -o wide --field-selector spec.nodeName=<node>
    ```
 
 2. **Start Floci and create the state bucket.** k6 can't reach Floci, so the
