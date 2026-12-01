@@ -2,6 +2,10 @@ locals {
   prefix = split("/", var.network_cidr)[1]
   server = var.addresses[0]
   names  = [for index, _ in var.addresses : "openplan-${var.environment}-${index}"]
+  sizes = [for address in var.addresses : {
+    cores      = coalesce(try(var.node_sizes[address].cores, null), var.cores)
+    memory_mib = coalesce(try(var.node_sizes[address].memory_mib, null), var.memory_mib)
+  }]
 }
 
 # Downloaded once and never again: overwrite off, so a newer image upstream
@@ -102,7 +106,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   }
 
   cpu {
-    cores    = var.cores
+    cores    = local.sizes[count.index].cores
     type     = "host"
     affinity = var.cpu_affinity
     units    = var.cpu_units
@@ -111,7 +115,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   # Ballooning off: Kubernetes schedules against the memory a node reports,
   # and a balloon would take it back from under the pods.
   memory {
-    dedicated = var.memory_mib
+    dedicated = local.sizes[count.index].memory_mib
     floating  = 0
   }
 

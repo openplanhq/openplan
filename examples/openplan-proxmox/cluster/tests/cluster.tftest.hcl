@@ -62,6 +62,29 @@ run "ballooning_off_and_pinned" {
   }
 }
 
+run "one_node_sized_on_its_own" {
+  variables {
+    node_sizes = { "10.10.10.11" = { cores = 6, memory_mib = 16384 } }
+  }
+
+  assert {
+    condition = [
+      for vm in proxmox_virtual_environment_vm.node : [vm.cpu[0].cores, vm.memory[0].dedicated]
+    ] == [[4, 6144], [6, 16384]]
+    error_message = "a node in node_sizes gets its own size, and every other node keeps cores and memory_mib"
+  }
+}
+
+run "size_for_an_unknown_node_fails" {
+  command = plan
+
+  variables {
+    node_sizes = { "10.10.10.12" = { cores = 6 } }
+  }
+
+  expect_failures = [var.node_sizes]
+}
+
 run "only_the_server_gets_the_cas" {
   assert {
     condition     = strcontains(proxmox_virtual_environment_file.cloud_init[0].source_raw[0].data, "/var/lib/rancher/k3s/server/tls/client-ca.key")

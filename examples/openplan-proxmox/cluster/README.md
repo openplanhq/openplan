@@ -78,6 +78,7 @@ Besides the state bucket's (see the example's README):
 | `ssh_authorized_key` | | a public key that can SSH into the nodes as `debian` |
 | `cores` | `4` | per node |
 | `memory_mib` | `6144` | per node, fixed: ballooning is off |
+| `node_sizes` | `{}` | one node's own `cores` and `memory_mib`, keyed by its address, such as `{"10.10.10.11" = {cores = 6, memory_mib = 16384}}` for a load test's bench node |
 | `disk_gib` | `40` | per node |
 | `bridge` | `vmbr1` | |
 | `network_cidr` | `10.10.10.0/24` | |

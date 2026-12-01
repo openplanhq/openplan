@@ -108,6 +108,20 @@ variable "memory_mib" {
   default     = 6144
 }
 
+variable "node_sizes" {
+  description = "A size for a node that needs other than cores and memory_mib, keyed by its address, such as a load test's bench node. A field left out keeps the default."
+  type = map(object({
+    cores      = optional(number)
+    memory_mib = optional(number)
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for address in keys(var.node_sizes) : contains(var.addresses, address)])
+    error_message = "Every key of node_sizes must be one of addresses."
+  }
+}
+
 variable "disk_gib" {
   description = "Disk per node."
   type        = number
