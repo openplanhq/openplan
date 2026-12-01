@@ -89,13 +89,16 @@ export function setup() {
   if (phase === "measure") return { tenant, installs };
   // Apply all at once and wait: an install already in step costs a no-change
   // apply, one that isn't gets its resources created in Floci.
-  const applies = installs.map((id) =>
-    startRun(t, id, { operation: "apply", auto_approve: true }),
-  );
-  for (const run of applies) {
-    const done = waitForRun(t, run.id);
+  const apply = (id) => startRun(t, id, { operation: "apply", auto_approve: true });
+  const applies = installs.map(apply);
+  for (const [i, run] of applies.entries()) {
+    let done = waitForRun(t, run.id);
+    // Once more on failure: setup isn't measured, an apply converges when
+    // repeated, and at N ≥ 2 an init now and then times out fetching the
+    // provider, which shouldn't end the whole step.
+    if (done.status !== "completed") done = waitForRun(t, apply(installs[i]).id);
     if (done.status !== "completed") {
-      exec.test.abort(`setup apply ${run.id} ended ${done.status}: ${done.error_summary || ""}`);
+      exec.test.abort(`setup apply ${done.id} ended ${done.status}: ${done.error_summary || ""}`);
     }
   }
   return { tenant, installs };

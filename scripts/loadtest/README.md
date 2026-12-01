@@ -114,6 +114,11 @@ Each step does three things:
 Start a series only while nothing else is busy on the Proxmox host: no Claude
 session working, and nothing applying on the cluster.
 
+Keep the machine that runs k6 awake. A Mac that sleeps mid-step can wake
+with a new address, and the broken poll ends the step; run each step under
+`caffeinate -i`, with the lid open. A step also needs a session used within
+the hour: openplan ends an idle session after one.
+
 ## Reading results.csv
 
 Times are in seconds and memory in MiB. "med" is the median over the step's
