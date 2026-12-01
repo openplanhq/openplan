@@ -49,6 +49,10 @@ namespace.
    kubectl taint node <node> openplan.run/loadtest=executor:NoSchedule
    ```
 
+   On a cluster whose `dependencies` aren't installed yet, do this first:
+   every dependency, Postgres too, then lands on the other node and the
+   bench node stays empty.
+
    A taint doesn't move pods that are already there. Delete every other
    dependency pod on the bench node (Dex, Valkey, Traefik: those without a
    volume), and its Deployment starts it again on the other node. Postgres
