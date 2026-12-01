@@ -1,0 +1,24 @@
+# What the load test changes on the executor, and only there: runsc goes
+# through the usage wrapper, and the pod runs alone on the bench node.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openplan-executor
+spec:
+  template:
+    spec:
+      # The bench node carries this label and taint (see README), so the
+      # executor goes there and nothing without the toleration does.
+      nodeSelector:
+        openplan.run/loadtest: executor
+      tolerations:
+        - {key: openplan.run/loadtest, operator: Equal, value: executor, effect: NoSchedule}
+      containers:
+        - name: executor
+          env:
+            - {name: EXECUTOR_SANDBOX_RUNSC, value: /opt/loadtest/runsc-usage.sh}
+          volumeMounts:
+            - {name: loadtest-runsc, mountPath: /opt/loadtest, readOnly: true}
+      volumes:
+        - name: loadtest-runsc
+          configMap: {name: loadtest-runsc, defaultMode: 0555}
