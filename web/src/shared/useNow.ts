@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 // How often time since moves on. Its finest unit after "just now" is the
 // minute, so a quarter of one keeps every label within 15 seconds of true.
-export const NOW_TICK_MS = 15_000;
+const NOW_TICK_MS = 15_000;
 
 // One clock for the whole page, not one timer per label: every label reads
 // the same instant and moves on in the same render, so two rows never
@@ -39,8 +39,8 @@ function onVisibilityChange() {
 
 function subscribe(listener: () => void) {
   if (listeners.size === 0) {
-    // The first reader since the clock stopped gets today, not the instant
-    // the last one left.
+    // The first reader since the clock stopped gets the time now, not the
+    // instant the last one left.
     now = Date.now();
     document.addEventListener("visibilitychange", onVisibilityChange);
     start();

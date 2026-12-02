@@ -103,11 +103,13 @@ export function formatTimeSince(isoTimestamp: string, now: number): string {
   if (minutes < 60) {
     return ago(minutes, "minute");
   }
-  if (minutes < 24 * 60) {
-    return ago(Math.floor(minutes / 60), "hour");
-  }
   // Rounded, so a day that DST made 23 or 25 hours long still counts as one.
   const days = Math.round((startOfLocalDay(now) - startOfLocalDay(at)) / DAY_MS);
+  // The day the clocks go back has 25 hours, so a whole day can pass inside
+  // it: that stays in hours until midnight, never "0 days ago".
+  if (minutes < 24 * 60 || days === 0) {
+    return ago(Math.floor(minutes / 60), "hour");
+  }
   if (days === 1) {
     return "yesterday";
   }

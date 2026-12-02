@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { formatDateTime, formatDuration, formatExactTime, formatTimeOfDay, formatTimeSince, formatTimestamp } from "./formatTimestamp";
 
 // The tests run in UTC (vite.config.ts).
@@ -112,6 +112,33 @@ describe("formatTimeSince", () => {
 
   it("shows an unparseable value as it came", () => {
     expect(formatTimeSince("not a date", NOW)).toBe("not a date");
+  });
+
+  it("is just now at exactly five minutes ahead, and the date and time past that", () => {
+    expect(formatTimeSince(ago(-300), NOW)).toBe("just now");
+    expect(formatTimeSince(ago(-301), NOW)).toBe("2 Dec, 17:34");
+  });
+
+  it("turns to yesterday at exactly a day", () => {
+    expect(formatTimeSince(ago(24 * 3600), NOW)).toBe("yesterday");
+  });
+
+  // Node re-reads TZ when it changes, and the config restores it after each
+  // test. Only steps that format no date are asserted: the module's Intl
+  // formatters keep the zone they were built in.
+  it("counts days by the calendar in the viewer's zone, not in UTC", () => {
+    vi.stubEnv("TZ", "Pacific/Auckland");
+
+    // 22:00 on 1 December seen at 09:00 on 3 December, Auckland time.
+    expect(formatTimeSince("2026-12-01T09:00:00Z", Date.parse("2026-12-02T20:00:00Z"))).toBe("2 days ago");
+  });
+
+  it("counts hours through a day the clocks went back, never zero days", () => {
+    vi.stubEnv("TZ", "Europe/London");
+
+    // 00:10 BST on 25 October 2026 seen at 23:10 GMT the same day: 24 hours,
+    // with no midnight between them.
+    expect(formatTimeSince("2026-10-24T23:10:00Z", Date.parse("2026-10-25T23:10:00Z"))).toBe("24 hours ago");
   });
 });
 
