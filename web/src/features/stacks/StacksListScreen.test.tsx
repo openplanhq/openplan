@@ -1,5 +1,5 @@
 import { fireEvent, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AttentionItem, StackListItem, StackTemplate } from "../../api/types";
 import type { Me, StackCapabilities } from "../../auth/types";
 import { buildAttention, buildMe, buildRun, buildStackTemplate, buildStackView } from "../../test/builders";
@@ -403,6 +403,86 @@ describe("StacksListScreen's preview", () => {
     const table = await templatesTable();
 
     expect(within(table).getByRole("link", { name: "View run" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/3");
+  });
+
+  it("links a template's repository to its module at the ref the stack runs", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "modules/vm", source_ref: "main" })]) });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(within(table).getByRole("link", { name: /^Repository: ?acme\/infra\/modules\/vm,/ })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/infra/tree/main/modules/vm"
+    );
+  });
+
+  it("names only the repository for a module at its root", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "." })]) });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(within(table).getByRole("link", { name: /^Repository: ?acme\/infra,/ })).toHaveAttribute("href", "https://github.com/acme/infra/tree/main");
+  });
+
+  it("links no repository when the template's revision can't be found", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ repo_owner: "", repo_name: "", root_path: "" })]) });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(within(table).queryByRole("link", { name: /^Repository:/ })).not.toBeInTheDocument();
+  });
+
+  it("says how long ago a template was applied", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-12-02T17:29:00Z"));
+    const applied = buildStackTemplate({ last_applied_at: "2026-11-28T08:40:12Z", live_state: "matches" });
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [applied]) });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(within(table).getByText("4 days ago").tagName).toBe("TIME");
+    vi.useRealTimers();
+  });
+
+  it("dates nothing for a template nobody has applied, as its status already says", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ live_state: "never" })]) });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(within(table).getByText("not applied")).toBeInTheDocument();
+    expect(within(table).queryByText("Never applied")).not.toBeInTheDocument();
+  });
+
+  it("has no action column when no template has a run to open", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate()]) });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(table.querySelectorAll("col")).toHaveLength(4);
+  });
+
+  it("adds the action column when one template has a run to open, empty on the others", async () => {
+    routesWith({
+      [`${STACKS}/stack-1`]: stackRead(payments, {}, [
+        buildStackTemplate({ id: "st-1", workspace_name: "network", pending_plan_run_id: "run-4" }),
+        buildStackTemplate({ id: "st-2", workspace_name: "dns" })
+      ]),
+      [ATTENTION]: page([buildAttention("waiting_approval", { run: buildRun({ id: "run-4", run_number: 4, status: "waiting_approval" }) })])
+    });
+    renderStacks();
+
+    const table = await templatesTable();
+    await within(table).findByRole("link", { name: "Review plan" });
+    const dnsRow = within(table).getByRole("link", { name: "dns" }).closest("tr")!;
+
+    expect(table.querySelectorAll("col")).toHaveLength(5);
+    expect(dnsRow.lastElementChild).toBeEmptyDOMElement();
   });
 
   it("offers Add template to someone who may operate the stack", async () => {
