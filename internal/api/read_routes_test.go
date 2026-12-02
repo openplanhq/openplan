@@ -251,7 +251,8 @@ func TestGetStack_ViewerGetsTheStackWithItsTemplates(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"stack":{`+stack1+`},"templates":[{"id":"st-1","stack_id":"stack-1","key":"","template_id":"tpl-1",`+
-		`"desired_template_revision_id":"rev-2","last_applied_template_revision_id":"","source_ref":"main","workspace_name":"payments_st1",`+
+		`"desired_template_revision_id":"rev-2","last_applied_template_revision_id":"","source_ref":"main",`+
+		`"repo_owner":"acme","repo_name":"infra","root_path":".","workspace_name":"payments_st1",`+
 		`"display_name":"network","config":{"size":"m"},"last_applied_run_id":"","pending_plan_run_id":"run-7",`+
 		`"pending_plan_at":"2026-11-29T11:00:00Z","plan_state":"matches","live_state":"never","created_by":"","lifecycle":"active"}]}`,
 		response.Body.String())
