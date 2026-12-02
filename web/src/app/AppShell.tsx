@@ -77,7 +77,7 @@ export default function AppShell() {
       </header>
       {/* A canvas page takes the window's width: Stacks, a stack and Templates
           are split views that use it, and the narrower ones (Environment,
-          Access, Create stack) cap themselves. */}
+          Access, attention, Create stack) cap themselves, loading included. */}
       <main className={cn("mx-auto w-full", canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
         <Outlet />
       </main>

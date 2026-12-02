@@ -445,14 +445,18 @@ describe("StacksListScreen's preview", () => {
   it("says how long ago a template was applied", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.parse("2026-12-02T17:29:00Z"));
-    const applied = buildStackTemplate({ last_applied_at: "2026-11-28T08:40:12Z", live_state: "matches" });
-    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [applied]) });
-    renderStacks();
+    // Real timers again even if an assertion fails, so no later test runs on a fake clock.
+    try {
+      const applied = buildStackTemplate({ last_applied_at: "2026-11-28T08:40:12Z", live_state: "matches" });
+      routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [applied]) });
+      renderStacks();
 
-    const table = await templatesTable();
+      const table = await templatesTable();
 
-    expect(within(table).getByText("4 days ago").tagName).toBe("TIME");
-    vi.useRealTimers();
+      expect(within(table).getByText("4 days ago").tagName).toBe("TIME");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("dates nothing for a template nobody has applied, as its status already says", async () => {

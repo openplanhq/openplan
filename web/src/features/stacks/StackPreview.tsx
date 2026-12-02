@@ -23,9 +23,10 @@ import { cn } from "@/lib/utils";
 // action are as wide as their widest real string plus the table's 16px
 // (measured in Geist at 13px: "waiting for approval" with its icon 142px,
 // "59 minutes ago" 92px, "Review plan" 74px). The action column is there only
-// when a row has an action, so a stack with nothing to review ends at its time. Every cell holds
-// meta-sized text and sets it as its own size, so all share one baseline; the
-// table's 14px would put the status and the action 1px below the name.
+// when a row has an action, so a stack with nothing to review ends at its
+// time. Every cell holds meta-sized text and sets it as its own size, so all
+// share one baseline; the table's 14px would put the status and the action
+// 1px below the name.
 const cellClass = cn(tableCellClass, "text-meta");
 const STATUS_WIDTH = "w-40";
 const TIME_WIDTH = "w-28";
