@@ -15,22 +15,22 @@ import LoadingLine from "../../shared/LoadingLine";
 import DataTable, { tableCellClass } from "../../shared/DataTable";
 import ExternalLink from "../../shared/ExternalLink";
 import TimeSince from "../../shared/TimeSince";
-import { moduleTreeURL, rootPathOf } from "../templates/templateLinks";
+import { moduleTreeURL } from "../templates/templateLinks";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
 // openplan UI's ResourceRow as table cells: name | repository | status | time
 // since | action. Name and repository share what's left; status, time and
-// action are as wide as their widest real string plus the table's padding
-// (measured at 13px: "waiting for approval" with its icon, "59 minutes ago",
-// "Review plan"). The action column is there only when a row has an action,
-// so a stack with nothing to review ends at its time. Every cell holds
+// action are as wide as their widest real string plus the table's 16px
+// (measured in Geist at 13px: "waiting for approval" with its icon 142px,
+// "59 minutes ago" 92px, "Review plan" 74px). The action column is there only
+// when a row has an action, so a stack with nothing to review ends at its time. Every cell holds
 // meta-sized text and sets it as its own size, so all share one baseline; the
 // table's 14px would put the status and the action 1px below the name.
 const cellClass = cn(tableCellClass, "text-meta");
-const STATUS_WIDTH = "w-44";
+const STATUS_WIDTH = "w-40";
 const TIME_WIDTH = "w-28";
-const ACTION_WIDTH = "w-31";
+const ACTION_WIDTH = "w-24";
 
 // openplan UI's PreviewPanel: the right side of the stacks index, the
 // selected stack at a glance, with links into its sections and its own page.
@@ -139,21 +139,21 @@ export default function StackPreview({
 
 // Where a template's module lives, as the Templates page names a repository:
 // the book icon (its word in a tooltip and, for a screen reader, in the link),
-// then owner/repo/path linking to that folder at the ref the stack runs. A
-// template whose revision is gone has no repository to name, so no link.
+// then owner/repo, linking to the module's folder at the ref the stack runs.
+// The folder isn't written out: a template is named after it, and a long path
+// would wrap every row to several lines. A template whose revision is gone has
+// no repository to name, so no link.
 function ModuleLink({ stackTemplate }: { stackTemplate: StackTemplate }) {
   if (!stackTemplate.repo_owner || !stackTemplate.repo_name) {
     return null;
   }
-  const repository = `${stackTemplate.repo_owner}/${stackTemplate.repo_name}`;
-  const path = rootPathOf(stackTemplate.root_path);
   return (
     <span className="flex min-w-0 items-start gap-1.5">
       <span title="Repository" className="mt-0.5 flex shrink-0 text-subtle-foreground">
         <BookMarked aria-hidden="true" className="size-3.5" />
       </span>
       <ExternalLink href={moduleTreeURL(stackTemplate)} site="GitHub" term="Repository">
-        {path ? `${repository}/${path}` : repository}
+        {`${stackTemplate.repo_owner}/${stackTemplate.repo_name}`}
       </ExternalLink>
     </span>
   );
