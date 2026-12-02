@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { buildAttention, buildRun, buildStackTemplate } from "../../test/builders";
-import StackTemplateStatusLabel, { stackTemplateActivity } from "./StackTemplateStatusLabel";
+import StackTemplateStatusLabel, { stackTemplateActivity, stackTemplateEvent } from "./StackTemplateStatusLabel";
 
 // 14 March 2026, 05:21 UTC; the tests run in UTC (vite.config.ts).
 const AT = "2026-03-14T05:21:00Z";
@@ -49,6 +49,18 @@ describe("StackTemplateStatusLabel", () => {
     expect(screen.getByText("destroy failed")).toHaveAttribute("data-tone", "failed");
   });
 
+  it("shows an applied template in the success tone", () => {
+    render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "matches" })} attention={undefined} />);
+
+    expect(screen.getByText("applied")).toHaveAttribute("data-tone", "success");
+  });
+
+  it("keeps a destroy in progress in the settled tone", () => {
+    render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ lifecycle: "destroying" })} attention={undefined} />);
+
+    expect(screen.getByText("destroying")).toHaveAttribute("data-tone", "settled");
+  });
+
   it("shows a template nobody has applied in the muted idle tone", () => {
     render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "never" })} attention={undefined} />);
 
@@ -91,5 +103,39 @@ describe("stackTemplateActivity", () => {
 
   it("says Never applied for a template nobody has applied", () => {
     expect(stackTemplateActivity(buildStackTemplate({ live_state: "never" }), undefined)).toBe("Never applied");
+  });
+});
+
+describe("stackTemplateEvent", () => {
+  it("is the last apply for an applied template", () => {
+    expect(stackTemplateEvent(buildStackTemplate({ last_applied_at: AT, live_state: "matches" }), undefined)).toEqual({ verb: "Applied", at: AT });
+  });
+
+  it("is the waiting plan, over the last apply", () => {
+    const applied = buildStackTemplate({ last_applied_at: "2026-01-02T00:00:00Z", live_state: "matches" });
+
+    expect(stackTemplateEvent(applied, buildAttention("waiting_approval", { at: AT }))).toEqual({ verb: "Planned", at: AT });
+  });
+
+  it("is a waiting plan without its time when that is unknown", () => {
+    expect(stackTemplateEvent(buildStackTemplate(), buildAttention("waiting_approval"))).toEqual({ verb: "Planned" });
+  });
+
+  it("is the failed run, over the last apply", () => {
+    const applied = buildStackTemplate({ last_applied_at: "2026-01-02T00:00:00Z", live_state: "matches" });
+
+    expect(stackTemplateEvent(applied, buildAttention("run_failed", { at: AT }))).toEqual({ verb: "Failed", at: AT });
+  });
+
+  it("is nothing for a failed destroy whose time is unknown", () => {
+    expect(stackTemplateEvent(buildStackTemplate({ lifecycle: "failed", last_applied_at: AT }), undefined)).toBeNull();
+  });
+
+  it("is nothing while a destroy runs", () => {
+    expect(stackTemplateEvent(buildStackTemplate({ lifecycle: "destroying", last_applied_at: AT }), undefined)).toBeNull();
+  });
+
+  it("is nothing for a template nobody has applied", () => {
+    expect(stackTemplateEvent(buildStackTemplate({ live_state: "never" }), undefined)).toBeNull();
   });
 });
