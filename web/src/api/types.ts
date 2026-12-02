@@ -199,6 +199,11 @@ export interface StackTemplate {
   // The desired revision's ref, resolved by the server per request. A label,
   // not stack template state — an installed template does not own a ref.
   source_ref: string;
+  // Where the desired revision's module lives, resolved per request like
+  // source_ref. root_path is "" or "." at the repository root.
+  repo_owner: string;
+  repo_name: string;
+  root_path: string;
   workspace_name: string;
   display_name: string;
   // As getStack reads it, its numbers are ExactNumbers (api/exactJSON.ts).

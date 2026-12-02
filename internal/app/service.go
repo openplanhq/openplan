@@ -514,6 +514,11 @@ type StackTemplateView struct {
 	DisplayName string
 	// SourceRef is the desired revision's ref.
 	SourceRef string
+	// RepoOwner, RepoName and RootPath say where the desired revision's
+	// module lives, so a reader can link to the code this stack runs.
+	RepoOwner string
+	RepoName  string
+	RootPath  string
 }
 
 // AddTemplateToStackCommand asks the app to install one template into a stack.
@@ -1401,8 +1406,8 @@ func (service *Service) GetStack(ctx context.Context, command GetStackCommand) (
 	return view, nil
 }
 
-// labelStackTemplates fills each view's DisplayName and SourceRef from its
-// desired revision. A view whose revision is not found keeps both empty
+// labelStackTemplates fills each view's labels (name, ref, repository) from
+// its desired revision. A view whose revision is not found keeps them empty
 // rather than guessing. One lookup covers every view.
 func (service *Service) labelStackTemplates(ctx context.Context, tenantID domain.TenantID, views ...*StackTemplateView) error {
 	if len(views) == 0 {
@@ -1444,6 +1449,9 @@ func stackTemplateView(stackTemplate domain.StackTemplate, revision domain.Templ
 		StackTemplate: stackTemplate,
 		DisplayName:   revision.Name,
 		SourceRef:     revision.SourceRef,
+		RepoOwner:     revision.RepoOwner,
+		RepoName:      revision.RepoName,
+		RootPath:      revision.RootPath,
 	}
 }
 
