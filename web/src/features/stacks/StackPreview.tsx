@@ -1,4 +1,4 @@
-import { ArrowRight, BookMarked } from "lucide-react";
+import { ArrowRight, ArrowUpRight, BookMarked } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useStackQuery } from "../../api/queries";
 import type { AttentionItem, StackListItem, StackTemplate } from "../../api/types";
@@ -13,9 +13,8 @@ import { stackTemplateLabel } from "./stackWorkflow";
 import RequestIdNote from "../../shared/RequestIdNote";
 import LoadingLine from "../../shared/LoadingLine";
 import DataTable, { tableCellClass } from "../../shared/DataTable";
-import ExternalLink from "../../shared/ExternalLink";
 import TimeSince from "../../shared/TimeSince";
-import { moduleTreeURL } from "../templates/templateLinks";
+import { modulePath, moduleTreeURL } from "../templates/templateLinks";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
@@ -109,7 +108,7 @@ export default function StackPreview({
                       {stackTemplateLabel(stackTemplate)}
                     </Link>
                   </TableCell>
-                  <TableCell className={cn(cellClass, "whitespace-normal")}>
+                  <TableCell className={cellClass}>
                     <ModuleLink stackTemplate={stackTemplate} />
                   </TableCell>
                   <TableCell className={cellClass}>
@@ -137,24 +136,44 @@ export default function StackPreview({
   );
 }
 
-// Where a template's module lives, as the Templates page names a repository:
-// the book icon (its word in a tooltip and, for a screen reader, in the link),
-// then owner/repo, linking to the module's folder at the ref the stack runs.
-// The folder isn't written out: a template is named after it, and a long path
-// would wrap every row to several lines. A template whose revision is gone has
-// no repository to name, so no link.
+// Where a template's module lives: the book icon, as the Templates page marks
+// a repository (its word in a tooltip and, for a screen reader, in the link),
+// then owner/repo over the folder, muted, as the Templates list stacks a name
+// over its source. Both link to that folder at the ref the stack runs. The two
+// short lines fit the row's height, so every row stays one row tall; each is
+// cut on its own where ExternalLink would wrap, with the whole value in the
+// title. A template whose revision is gone has no repository, so no link.
 function ModuleLink({ stackTemplate }: { stackTemplate: StackTemplate }) {
   if (!stackTemplate.repo_owner || !stackTemplate.repo_name) {
     return null;
   }
+  const repository = `${stackTemplate.repo_owner}/${stackTemplate.repo_name}`;
+  const path = modulePath(stackTemplate.root_path);
   return (
     <span className="flex min-w-0 items-start gap-1.5">
       <span title="Repository" className="mt-0.5 flex shrink-0 text-subtle-foreground">
         <BookMarked aria-hidden="true" className="size-3.5" />
       </span>
-      <ExternalLink href={moduleTreeURL(stackTemplate)} site="GitHub" term="Repository">
-        {`${stackTemplate.repo_owner}/${stackTemplate.repo_name}`}
-      </ExternalLink>
+      <a
+        href={moduleTreeURL(stackTemplate)}
+        target="_blank"
+        rel="noreferrer"
+        title={path ? `${repository}/${path}` : repository}
+        className="group flex min-w-0 flex-col font-mono whitespace-nowrap text-foreground hover:text-primary"
+      >
+        <span className="flex min-w-0 items-baseline text-meta">
+          <span className="sr-only">Repository: </span>
+          <span className="truncate group-hover:underline">{repository}</span>
+          <ArrowUpRight aria-hidden="true" strokeWidth={2.25} className="relative top-px ml-1 size-3 shrink-0 text-subtle-foreground" />
+        </span>
+        {path && (
+          <span className="truncate text-caption text-muted-foreground group-hover:underline">
+            <span className="sr-only">/</span>
+            {path}
+          </span>
+        )}
+        <span className="sr-only">, on GitHub (opens in a new tab)</span>
+      </a>
     </span>
   );
 }

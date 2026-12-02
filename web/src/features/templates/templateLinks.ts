@@ -18,13 +18,20 @@ interface GitHubLinks {
 // Each segment of a ref or a path is encoded on its own, so release/1.2 keeps
 // its slash while a # or a space cannot end the URL early. "." and empty
 // segments name nothing: ./modules/eks/ is modules/eks.
-function segments(path: string): string {
+function pathSegments(path: string): string[] {
   return path
     .trim()
     .split("/")
-    .filter((segment) => segment !== "" && segment !== ".")
-    .map(encodeURIComponent)
-    .join("/");
+    .filter((segment) => segment !== "" && segment !== ".");
+}
+
+function segments(path: string): string {
+  return pathSegments(path).map(encodeURIComponent).join("/");
+}
+
+/** A module's folder as a person reads it: ./modules/eks/ is modules/eks, the root is "". */
+export function modulePath(rootPath: string): string {
+  return pathSegments(rootPath).join("/");
 }
 
 function repositoryURL(source: ModuleSource): string {

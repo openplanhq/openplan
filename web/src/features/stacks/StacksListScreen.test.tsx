@@ -405,16 +405,23 @@ describe("StacksListScreen's preview", () => {
     expect(within(table).getByRole("link", { name: "View run" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/3");
   });
 
-  it("names a template's repository, linking to its module at the ref the stack runs", async () => {
+  it("names a template's repository and folder, linking to the folder at the ref the stack runs", async () => {
     routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "modules/vm", source_ref: "main" })]) });
     renderStacks();
 
     const table = await templatesTable();
+    const link = within(table).getByRole("link", { name: /^Repository: ?acme\/infra\/modules\/vm,/ });
 
-    expect(within(table).getByRole("link", { name: /^Repository: ?acme\/infra,/ })).toHaveAttribute(
-      "href",
-      "https://github.com/acme/infra/tree/main/modules/vm"
-    );
+    expect(link).toHaveAttribute("href", "https://github.com/acme/infra/tree/main/modules/vm");
+  });
+
+  it("keeps the whole repository and folder in the link's title, for when the cell cuts it", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "./modules/vm/" })]) });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(within(table).getByRole("link", { name: /^Repository:/ })).toHaveAttribute("title", "acme/infra/modules/vm");
   });
 
   it("links to the ref itself for a module at the repository root", async () => {
