@@ -1322,9 +1322,9 @@ func newStackResponse(stack domain.Stack, capabilities app.StackCapabilities) st
 	}
 }
 
-// newStackTemplateResponse takes the view rather than the record because two of
-// the fields it returns — display_name and source_ref — are resolved per read
-// from the desired revision and are not stack template state.
+// newStackTemplateResponse takes the view rather than the record because its
+// labels (display_name, source_ref and the repository fields) are resolved per
+// read from the desired revision and are not stack template state.
 func newStackTemplateResponse(view app.StackTemplateView) stackTemplateResponse {
 	stackTemplate := view.StackTemplate
 	// The stored config goes out as stored, so its numbers keep every digit

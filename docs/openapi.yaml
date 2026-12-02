@@ -2728,7 +2728,11 @@ components:
 
     StackTemplate:
       type: object
-      description: One template revision installed into one stack.
+      description: |
+        One template revision installed into one stack. Its labels
+        (`source_ref`, `display_name`, `repo_owner`, `repo_name`,
+        `root_path`) come from the desired revision and are all empty when
+        that revision cannot be found.
       properties:
         id: { type: string }
         stack_id: { type: string }

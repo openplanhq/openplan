@@ -240,7 +240,8 @@ func TestListStacks_StrangerGetsAnEmptyList(t *testing.T) {
 	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, response.Body.String())
 }
 
-// st-1 is labelled from its desired revision, rev-2 "network" on main. Its
+// st-1 is labelled from its desired revision, rev-2 "network" on main, in
+// acme/infra at the repository root. Its
 // plan ran against exactly what is desired, so it matches; nothing has been
 // applied.
 func TestGetStack_ViewerGetsTheStackWithItsTemplates(t *testing.T) {
