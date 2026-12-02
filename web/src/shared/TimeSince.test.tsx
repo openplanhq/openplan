@@ -35,6 +35,12 @@ describe("TimeSince", () => {
     expect(screen.getByText("08:40:12 UTC")).toBeInTheDocument();
   });
 
+  it("gives a screen reader the event and the exact time, without opening the card", () => {
+    render(<TimeSince at={AT} event="Applied" />);
+
+    expect(screen.getByText("4 days ago")).toHaveAccessibleDescription("Applied Saturday, 28 November 2026, 08:40:12 UTC");
+  });
+
   it("moves on as the page's clock ticks", () => {
     vi.setSystemTime(Date.parse(AT) + 50_000);
     render(<TimeSince at={AT} event="Applied" />);

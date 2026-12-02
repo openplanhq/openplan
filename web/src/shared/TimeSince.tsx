@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { formatExactTime, formatTimeSince } from "./formatTimestamp";
@@ -7,6 +8,9 @@ import { useNow } from "./useNow";
 // the page's clock, and the exact instant on hover or keyboard focus. The
 // card names the event, so a column of bare times still says what each one
 // dates. The label is a <time>, so the instant is in the page even unopened.
+// Base UI's tooltip ties no description to its trigger and mounts the card
+// only while open, so the same words sit hidden beside the label as its
+// description: a screen reader hears them on focus without opening anything.
 export default function TimeSince({
   at,
   event,
@@ -20,9 +24,11 @@ export default function TimeSince({
 }) {
   const now = useNow();
   const exact = formatExactTime(at);
+  const descriptionId = useId();
   return (
     <Tooltip>
       <TooltipTrigger
+        aria-describedby={descriptionId}
         render={
           <time
             dateTime={at}
@@ -33,6 +39,9 @@ export default function TimeSince({
       >
         {formatTimeSince(at, now)}
       </TooltipTrigger>
+      <span id={descriptionId} hidden>
+        {event} {exact.day}, {exact.time}
+      </span>
       <TooltipContent className="flex flex-col gap-0.5">
         <span className="font-medium">
           {event} {exact.day}
