@@ -75,7 +75,10 @@ export default function AppShell() {
           )}
         </div>
       </header>
-      <main className={cn("mx-auto w-full max-w-7xl px-4 py-6", canvas && "md:p-8")} id="main-content" tabIndex={-1}>
+      {/* A canvas page takes the window's width: Stacks, a stack and Templates
+          are split views that use it, and the narrower ones (Environment,
+          Access, Create stack) cap themselves. */}
+      <main className={cn("mx-auto w-full", canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
         <Outlet />
       </main>
       {isDebug && <DebugPanel />}
