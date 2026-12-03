@@ -33,7 +33,7 @@ export default function StackAttentionScreen() {
 
   if (status === "pending") {
     return (
-      <section>
+      <section className="mx-auto max-w-260">
         <LoadingLine>Loading…</LoadingLine>
       </section>
     );

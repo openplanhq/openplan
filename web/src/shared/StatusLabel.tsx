@@ -4,8 +4,11 @@ import type { ComponentProps } from "react";
 import { cn } from "@/lib/utils";
 
 // What a state asks of a person, which is what its colour says. A settled state
-// stays grey so the ones that need someone are what draws the eye.
-export type StatusLabelTone = "settled" | "idle" | "attention" | "failed";
+// stays grey so the ones that need someone are what draws the eye. success is
+// for an installed template that is applied: the owner chose to let a stack's
+// healthy rows read as healthy at a glance (#777), in a green dark enough
+// that the attention and failed tones still lead.
+export type StatusLabelTone = "settled" | "success" | "idle" | "attention" | "failed";
 
 /** A state as a StatusLabel draws it: its word, its icon, its tone, and
     whether it needs a person now. */
@@ -18,6 +21,7 @@ export interface StatusIndicator {
 
 const TONE_CLASSES: Record<StatusLabelTone, string> = {
   settled: "text-muted-foreground",
+  success: "text-success",
   idle: "text-subtle-foreground",
   attention: "text-warning",
   failed: "text-destructive"
