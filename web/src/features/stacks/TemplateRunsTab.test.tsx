@@ -450,13 +450,13 @@ describe("TemplateRunsTab: history", () => {
     }
   });
 
-  it("lists the runs with no header row: each cell says what it holds", async () => {
+  it("names each column in a header row", async () => {
     routesWith({ runs: page([buildRun({ run_number: 2 })]) });
 
     renderRunsTab();
 
     await runRow(2);
-    expect(screen.queryAllByRole("columnheader")).toHaveLength(0);
+    expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual(["Run", "Status", "Changes", "Started", "By"]);
   });
 
   it("puts when a run started before who started it, so a cut falls on the name", async () => {

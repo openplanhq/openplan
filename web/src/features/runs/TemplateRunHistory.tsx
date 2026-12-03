@@ -27,6 +27,7 @@ import LoadMoreButton from "../../shared/LoadMoreButton";
 // name (#803). A narrower one scrolls the table with the run held, and the
 // name, last, is what the cut lands on.
 const COLUMNS = ["w-120/606", "w-160/606", "w-112/606", "w-110/606", "w-104/606"];
+const HEADINGS = ["Run", "Status", "Changes", "Started", "By"];
 
 interface TemplateRunHistoryProps {
   stackId: string;
@@ -35,9 +36,9 @@ interface TemplateRunHistoryProps {
 
 // Every run recorded for a template, newest first, a page at a time with
 // Load more under the table: its number (the link to it), where it is, what
-// its plan would change, when it started and who started it. There is no
-// header row: a run number, a status word, a diff, a time and a name each
-// say what they are. Below its minimum the table scrolls, the run held. The
+// its plan would change, when it started and who started it, under a header
+// row naming each (the owner's call: a bare time and a bare name don't say
+// which event or whose). Below its minimum the table scrolls, the run held. The
 // rows take no actions: a plan is approved or discarded on its run, after
 // someone has read it, and a run planning or applying cannot be stopped.
 export default function TemplateRunHistory({ stackId, stackTemplateId }: TemplateRunHistoryProps) {
@@ -70,7 +71,7 @@ export default function TemplateRunHistory({ stackId, stackTemplateId }: Templat
       {runs.length === 0 ? (
         <EmptyState title="No runs yet" titleAs="h3" description="Plan to see what this template would create." />
       ) : (
-        <DataTable columns={COLUMNS} pinFirstColumn label="Runs" className="min-w-runs-table">
+        <DataTable columns={COLUMNS} headings={HEADINGS} pinFirstColumn label="Runs" className="min-w-runs-table">
           {runs.map((run) => (
             <RunRow key={run.id} run={run} to={stackTemplateRunPath(stackId, stackTemplateId, run.run_number)} />
           ))}
