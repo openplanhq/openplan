@@ -94,8 +94,8 @@ function RunRow({ run, to }: { run: TemplateRun; to: string }) {
           >
             #{run.run_number}
           </Link>
-          {/* A space, so the row reads "#2 destroy", not "#2destroy"; flex
-              lays it out as nothing. */}
+          {/* A space, so the cell's text is "#2 destroy", not "#2destroy",
+              wherever it is read as text; flex lays it out as nothing. */}
           {run.operation === "destroy" && (
             <>
               {" "}
