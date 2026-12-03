@@ -5,9 +5,9 @@ import DataTable from "./DataTable";
 
 // jsdom lays nothing out, so each test sets the scroll geometry itself:
 // every element reports it, and only the table's frame reads it. The runs
-// table's numbers: 606px of table in a 539px frame, 67px to scroll.
+// table's numbers at 1024: 606px of table in a 525px frame, 81px to scroll.
 let geometry = { scrollWidth: 0, clientWidth: 0, scrollLeft: 0 };
-const OVERFLOWING = { scrollWidth: 606, clientWidth: 539, scrollLeft: 0 };
+const OVERFLOWING = { scrollWidth: 606, clientWidth: 525, scrollLeft: 0 };
 
 beforeEach(() => {
   geometry = { scrollWidth: 0, clientWidth: 0, scrollLeft: 0 };
@@ -42,6 +42,25 @@ function scrollTo(scrollLeft: number) {
   fireEvent.scroll(frame());
 }
 
+describe("DataTable without a label", () => {
+  it("takes no tab stop and names no region, even while it scrolls", () => {
+    // The tables that pass no label (stacks preview, variables, revisions,
+    // plan changes) keep their tab order as it was.
+    geometry = { ...OVERFLOWING };
+    const { container } = render(
+      <DataTable columns={["w-30", undefined]}>
+        <TableRow>
+          <TableCell>#1</TableCell>
+          <TableCell>Grace</TableCell>
+        </TableRow>
+      </DataTable>
+    );
+
+    expect(screen.queryByRole("region")).not.toBeInTheDocument();
+    expect(container.querySelector("[tabindex]")).toBeNull();
+  });
+});
+
 describe("DataTable with a pinned first column", () => {
   it("neither shades nor takes a tab stop while the table fits", () => {
     const { container } = renderRuns();
@@ -74,21 +93,26 @@ describe("DataTable with a pinned first column", () => {
     geometry = { ...OVERFLOWING };
     renderRuns();
 
-    scrollTo(66.5);
+    scrollTo(80.5);
 
     expect(frame()).toHaveAttribute("data-scrolled");
     expect(frame()).not.toHaveAttribute("data-more");
   });
 
   it("measures again when the frame resizes", () => {
+    // The callback is reachable only once something is observed, so a frame
+    // that is never observed never re-measures here either.
     let resized = () => {};
     vi.stubGlobal(
       "ResizeObserver",
       class {
+        callback: () => void;
         constructor(callback: () => void) {
-          resized = callback;
+          this.callback = callback;
         }
-        observe() {}
+        observe() {
+          resized = this.callback;
+        }
         unobserve() {}
         disconnect() {}
       }

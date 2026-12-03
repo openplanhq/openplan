@@ -67,8 +67,6 @@ export default function TemplateRunHistory({ stackId, stackTemplateId }: Templat
       {runs.length === 0 ? (
         <EmptyState title="No runs yet" titleAs="h3" description="Plan to see what this template would create." />
       ) : (
-        // Run fits "#1042" and its destroy tag (39 + 6 + 42, + 24 of padding);
-        // the rest of the table's layout is issue 791's.
         <DataTable columns={COLUMNS} pinFirstColumn label="Runs" className="min-w-runs-table">
           {runs.map((run) => (
             <RunRow key={run.id} run={run} to={stackTemplateRunPath(stackId, stackTemplateId, run.run_number)} />
