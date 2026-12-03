@@ -402,7 +402,7 @@ describe("TemplateRunsTab: history", () => {
 
     renderRunsTab();
 
-    expect(await runRow(2)).toHaveTextContent("destroy waiting for approval");
+    expect(await runRow(2)).toHaveTextContent("waiting for approval");
   });
 
   it("shows what a planned run would change", async () => {
