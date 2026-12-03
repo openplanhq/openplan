@@ -11,11 +11,6 @@ export const tableCellClass = "px-2 py-2 first:pl-4 last:pr-4";
 // 1px off its neighbours.
 export const metaCellClass = cn(tableCellClass, "text-meta");
 
-// A StatusLabel column in the middle of a row: "waiting for approval", the
-// widest word of both the run and the stack template vocabularies, is 142px
-// with its icon in Geist at 13px, plus 16.
-export const statusColumnWidth = "w-40";
-
 // The first cell of every row, held at the left while the frame scrolls, on
 // the surface's background so what scrolls passes under it. Once scrolled,
 // it casts a shadow on what it covers.
