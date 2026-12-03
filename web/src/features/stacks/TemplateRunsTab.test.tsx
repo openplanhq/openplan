@@ -402,7 +402,16 @@ describe("TemplateRunsTab: history", () => {
 
     renderRunsTab();
 
-    expect(await runRow(2)).toHaveTextContent("destroy waiting for approval");
+    expect(await runRow(2)).toHaveTextContent("waiting for approval");
+  });
+
+  it("marks a destroy run with a destroy tag, a failed one too", async () => {
+    routesWith({ runs: page([buildRun({ run_number: 3, operation: "destroy", status: "failed" }), buildRun({ run_number: 2, operation: "apply", status: "failed" })]) });
+
+    renderRunsTab();
+
+    expect(within(await runRow(3)).getByText("destroy", { exact: true })).toBeInTheDocument();
+    expect(within(await runRow(2)).queryByText("destroy", { exact: true })).not.toBeInTheDocument();
   });
 
   it("shows what a planned run would change", async () => {

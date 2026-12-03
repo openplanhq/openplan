@@ -89,7 +89,25 @@ describe("RunDetailScreen: the run", () => {
 
     renderRunPage();
 
-    expect(await screen.findByText("destroy waiting for approval")).toBeInTheDocument();
+    expect(await screen.findByText("waiting for approval")).toBeInTheDocument();
+  });
+
+  it("marks a destroy run beside its title", async () => {
+    serveRun(waitingDestroy);
+
+    renderRunPage();
+
+    const title = await screen.findByRole("heading", { name: /^Run #/ });
+    expect(within(title.parentElement!).getByText("destroy", { exact: true })).toBeInTheDocument();
+  });
+
+  it("marks no other run", async () => {
+    serveRun(waitingApply);
+
+    renderRunPage();
+
+    await screen.findByRole("heading", { name: /^Run #/ });
+    expect(screen.queryByText("destroy", { exact: true })).not.toBeInTheDocument();
   });
 
   it("dates when the run started", async () => {

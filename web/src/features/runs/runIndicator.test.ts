@@ -1,9 +1,17 @@
-import { Ban, Check, Equal, FileText, Hourglass, LoaderCircle, TriangleAlert } from "lucide-react";
+import { Ban, Check, Clock, Equal, FileText, Hourglass, LoaderCircle, TriangleAlert } from "lucide-react";
 import { describe, expect, it } from "vitest";
 import { buildRun } from "../../test/builders";
 import { failedPhase, runIndicator, runProgressTag } from "./runIndicator";
 
 const planned = { add: 1, change: 0, destroy: 0 };
+
+describe("runIndicator for a queued run", () => {
+  it("reads queued, grey, whatever it will do", () => {
+    expect(runIndicator(buildRun({ operation: "apply", status: "queued" }))).toMatchObject({ label: "queued", icon: Clock, tone: "settled", strong: false });
+    expect(runIndicator(buildRun({ operation: "destroy", status: "queued" })).label).toBe("queued");
+    expect(runIndicator(buildRun({ operation: "plan", status: "queued" })).label).toBe("queued");
+  });
+});
 
 // An apply run plans, waits for approval, then applies; a plan run only plans;
 // an auto-approved apply run applies without a saved plan.
@@ -12,8 +20,8 @@ describe("runIndicator for a plan run", () => {
     expect(runIndicator(buildRun({ operation: "plan", status: "running" }))).toMatchObject({ label: "planning", icon: LoaderCircle, tone: "settled" });
   });
 
-  it("reads plan finished with a plan to read", () => {
-    expect(runIndicator(buildRun({ operation: "plan", status: "completed", plan_summary: planned }))).toMatchObject({ label: "plan finished", icon: FileText });
+  it("reads planned with a plan to read", () => {
+    expect(runIndicator(buildRun({ operation: "plan", status: "completed", plan_summary: planned }))).toMatchObject({ label: "planned", icon: FileText });
   });
 
   it("reads no changes when the plan found none", () => {
@@ -65,41 +73,43 @@ describe("runIndicator for an apply run", () => {
   });
 });
 
+// The operation is the destroy tag's to say, so a destroy reads as an apply
+// would, except when it finished with changes: then it destroyed them.
 describe("runIndicator for a destroy run", () => {
-  it("reads planning destroy before it has a plan", () => {
-    expect(runIndicator(buildRun({ operation: "destroy", status: "running" })).label).toBe("planning destroy");
+  it("reads planning before it has a plan", () => {
+    expect(runIndicator(buildRun({ operation: "destroy", status: "running" })).label).toBe("planning");
   });
 
-  it("reads destroy waiting for approval", () => {
-    expect(runIndicator(buildRun({ operation: "destroy", status: "waiting_approval", plan_summary: planned })).label).toBe("destroy waiting for approval");
+  it("reads waiting for approval", () => {
+    expect(runIndicator(buildRun({ operation: "destroy", status: "waiting_approval", plan_summary: planned }))).toMatchObject({ label: "waiting for approval", icon: Hourglass, tone: "attention", strong: true });
   });
 
-  it("reads destroy approved", () => {
-    expect(runIndicator(buildRun({ operation: "destroy", status: "approved", plan_summary: planned })).label).toBe("destroy approved");
+  it("reads approved", () => {
+    expect(runIndicator(buildRun({ operation: "destroy", status: "approved", plan_summary: planned })).label).toBe("approved");
   });
 
-  it("reads destroying while it runs with a plan", () => {
-    expect(runIndicator(buildRun({ operation: "destroy", status: "running", plan_summary: planned })).label).toBe("destroying");
+  it("reads applying while it runs with a plan", () => {
+    expect(runIndicator(buildRun({ operation: "destroy", status: "running", plan_summary: planned })).label).toBe("applying");
   });
 
   it("reads destroyed when it finished", () => {
-    expect(runIndicator(buildRun({ operation: "destroy", status: "completed", plan_summary: planned })).label).toBe("destroyed");
+    expect(runIndicator(buildRun({ operation: "destroy", status: "completed", plan_summary: planned }))).toMatchObject({ label: "destroyed", icon: Check });
   });
 
-  it("reads nothing to destroy when there was nothing", () => {
-    expect(runIndicator(buildRun({ operation: "destroy", status: "completed" }))).toMatchObject({ label: "nothing to destroy", icon: Equal });
+  it("reads no changes when there was nothing to destroy", () => {
+    expect(runIndicator(buildRun({ operation: "destroy", status: "completed" }))).toMatchObject({ label: "no changes", icon: Equal });
   });
 
-  it("reads destroy plan failed when it failed before it had a plan", () => {
-    expect(runIndicator(buildRun({ operation: "destroy", status: "failed" })).label).toBe("destroy plan failed");
+  it("reads plan failed when it failed before it had a plan", () => {
+    expect(runIndicator(buildRun({ operation: "destroy", status: "failed" })).label).toBe("plan failed");
   });
 
-  it("reads destroy failed when it failed with a plan", () => {
-    expect(runIndicator(buildRun({ operation: "destroy", status: "failed", plan_summary: planned })).label).toBe("destroy failed");
+  it("reads apply failed when it failed with a plan", () => {
+    expect(runIndicator(buildRun({ operation: "destroy", status: "failed", plan_summary: planned })).label).toBe("apply failed");
   });
 
-  it("reads destroy discarded when its plan was discarded", () => {
-    expect(runIndicator(buildRun({ operation: "destroy", status: "canceled", plan_summary: planned })).label).toBe("destroy discarded");
+  it("reads discarded, idle, when its plan was discarded", () => {
+    expect(runIndicator(buildRun({ operation: "destroy", status: "canceled", plan_summary: planned }))).toMatchObject({ label: "discarded", icon: Ban, tone: "idle" });
   });
 });
 
@@ -117,27 +127,13 @@ describe("runIndicator for an auto-approved apply run", () => {
   });
 });
 
-describe("runIndicator's step", () => {
-  it("adds the step a running run is on", () => {
-    expect(runIndicator(buildRun({ operation: "plan", status: "running", step: "fetching_source" })).label).toBe("planning · fetching source");
+describe("runIndicator and the step", () => {
+  it("never names the step a running run is on", () => {
+    expect(runIndicator(buildRun({ operation: "plan", status: "running", step: "fetching_source" })).label).toBe("planning");
   });
 
-  it("adds the step a failed run failed on", () => {
-    expect(runIndicator(buildRun({ operation: "plan", status: "failed", step: "initializing" })).label).toBe("plan failed while initializing");
-  });
-
-  it("leaves out a step the headline already names", () => {
-    expect(runIndicator(buildRun({ operation: "plan", status: "running", step: "planning" })).label).toBe("planning");
-  });
-
-  it("leaves out the step of a run that finished", () => {
-    expect(runIndicator(buildRun({ operation: "plan", status: "completed", step: "saving_plan" })).label).toBe("no changes");
-  });
-
-  it("ignores a step from a newer backend that this client doesn't know", () => {
-    const run = buildRun({ operation: "plan", status: "running", step: "warming_cache" as never });
-
-    expect(runIndicator(run).label).toBe("planning");
+  it("never names the step a failed run failed on", () => {
+    expect(runIndicator(buildRun({ operation: "plan", status: "failed", step: "initializing" })).label).toBe("plan failed");
   });
 });
 
