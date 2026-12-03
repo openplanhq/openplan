@@ -1,7 +1,7 @@
 import { Ban, Check, Clock, Equal, FileText, Hourglass, LoaderCircle, TriangleAlert } from "lucide-react";
 import { describe, expect, it } from "vitest";
 import { buildRun } from "../../test/builders";
-import { failedPhase, runIndicator, runProgressTag, runStepLabel } from "./runIndicator";
+import { failedPhase, runIndicator, runProgressTag } from "./runIndicator";
 
 const planned = { add: 1, change: 0, destroy: 0 };
 
@@ -134,34 +134,6 @@ describe("runIndicator and the step", () => {
 
   it("never names the step a failed run failed on", () => {
     expect(runIndicator(buildRun({ operation: "plan", status: "failed", step: "initializing" })).label).toBe("plan failed");
-  });
-});
-
-describe("runStepLabel", () => {
-  it("names the step a running run is on", () => {
-    expect(runStepLabel({ status: "running", step: "fetching_source" })).toBe("fetching source");
-  });
-
-  it("names the step a failed run failed on", () => {
-    expect(runStepLabel({ status: "failed", step: "initializing" })).toBe("initializing");
-  });
-
-  it("says nothing of a step the status already names", () => {
-    expect(runStepLabel({ status: "running", step: "planning" })).toBeNull();
-    expect(runStepLabel({ status: "failed", step: "applying" })).toBeNull();
-  });
-
-  it("says nothing of a run that finished, whatever step it last recorded", () => {
-    expect(runStepLabel({ status: "completed", step: "saving_plan" })).toBeNull();
-    expect(runStepLabel({ status: "waiting_approval", step: "saving_plan" })).toBeNull();
-  });
-
-  it("says nothing of a run that failed before its first step", () => {
-    expect(runStepLabel({ status: "failed", step: "" })).toBeNull();
-  });
-
-  it("ignores a step from a newer backend that this client doesn't know", () => {
-    expect(runStepLabel({ status: "running", step: "warming_cache" as never })).toBeNull();
   });
 });
 

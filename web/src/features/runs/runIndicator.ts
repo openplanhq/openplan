@@ -1,6 +1,6 @@
 import { Ban, Check, Clock, Equal, FileText, Hourglass, LoaderCircle, TriangleAlert } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { TemplateRun, TemplateRunStep } from "../../api/types";
+import type { TemplateRun } from "../../api/types";
 import type { StatusIndicator } from "../../shared/StatusLabel";
 
 type RunFields = Pick<TemplateRun, "operation" | "status" | "plan_summary" | "auto_approve">;
@@ -8,11 +8,11 @@ type RunFields = Pick<TemplateRun, "operation" | "status" | "plan_summary" | "au
 // runHeadline says where a run is in one status from a fixed list (issue 795):
 // queued, planning, applying, waiting for approval, approved, applied,
 // planned, no changes, destroyed, plan failed, apply failed, discarded. A
-// status names no step and no error, which belong on the run's page, and no
-// operation, which the destroy tag beside the run number says. The one
-// exception is destroyed: it says what the run left behind, as applied does.
-// The words are lowercase, as openplan UI's status words are in rows and
-// beside a title.
+// status names no step and no error (the run's logs and error panel carry
+// those), and no operation, which the destroy tag beside the run number says.
+// The one exception is destroyed: it says what the run left behind, as
+// applied does. The words are lowercase, as openplan UI's status words are in
+// rows and beside a title.
 //
 // A saved plan that someone discarded ends canceled, and reads as discarded;
 // nothing else ends canceled, since a run ended by hand ends failed.
@@ -85,31 +85,6 @@ function autoApprovedRunHeadline(run: Pick<TemplateRun, "status">): string {
     default:
       return "applying";
   }
-}
-
-// Planning and applying are left out: the status already names them, and a
-// "planning" step under planning says nothing.
-const STEP_LABELS: Partial<Record<TemplateRunStep, string>> = {
-  waiting_for_executor: "waiting for an executor",
-  preparing_workspace: "preparing workspace",
-  fetching_source: "fetching source",
-  restoring_plan: "restoring saved plan",
-  initializing: "initializing",
-  selecting_workspace: "selecting workspace",
-  saving_plan: "saving plan"
-};
-
-/**
- * The step a running run is on, or the one a failed run failed on, in words,
- * for the run's page: a slow clone reads as a clone there, since the status
- * never names a step. Null for any other run, a step the status already
- * names, and a step from a backend newer than this client.
- */
-export function runStepLabel(run: Pick<TemplateRun, "status" | "step">): string | null {
-  if (run.status !== "running" && run.status !== "failed") {
-    return null;
-  }
-  return (run.step && STEP_LABELS[run.step]) || null;
 }
 
 // A finished run's icon says what it left behind: nothing changed, a plan to
