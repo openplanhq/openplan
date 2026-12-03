@@ -5,7 +5,7 @@ import type { StatusIndicator } from "../../shared/StatusLabel";
 
 type RunFields = Pick<TemplateRun, "operation" | "status" | "plan_summary" | "auto_approve">;
 
-// runHeadline says where a run is in one word from a fixed list (issue 795):
+// runHeadline says where a run is in one status from a fixed list (issue 795):
 // queued, planning, applying, waiting for approval, approved, applied,
 // planned, no changes, destroyed, plan failed, apply failed, discarded. A
 // status names no step and no error, which belong on the run's page, and no
@@ -87,20 +87,17 @@ function autoApprovedRunHeadline(run: Pick<TemplateRun, "status">): string {
   }
 }
 
-const STEP_LABELS: Record<TemplateRunStep, string> = {
+// Planning and applying are left out: the status already names them, and a
+// "planning" step under planning says nothing.
+const STEP_LABELS: Partial<Record<TemplateRunStep, string>> = {
   waiting_for_executor: "waiting for an executor",
   preparing_workspace: "preparing workspace",
   fetching_source: "fetching source",
   restoring_plan: "restoring saved plan",
   initializing: "initializing",
   selecting_workspace: "selecting workspace",
-  planning: "planning",
-  saving_plan: "saving plan",
-  applying: "applying"
+  saving_plan: "saving plan"
 };
-
-// Steps the status already names: a "planning" step under planning says nothing.
-const STATUS_STEPS = new Set<TemplateRunStep>(["planning", "applying"]);
 
 /**
  * The step a running run is on, or the one a failed run failed on, in words,
@@ -109,10 +106,10 @@ const STATUS_STEPS = new Set<TemplateRunStep>(["planning", "applying"]);
  * names, and a step from a backend newer than this client.
  */
 export function runStepLabel(run: Pick<TemplateRun, "status" | "step">): string | null {
-  if ((run.status !== "running" && run.status !== "failed") || STATUS_STEPS.has(run.step as TemplateRunStep)) {
+  if (run.status !== "running" && run.status !== "failed") {
     return null;
   }
-  return STEP_LABELS[run.step as TemplateRunStep] ?? null;
+  return (run.step && STEP_LABELS[run.step]) || null;
 }
 
 // A finished run's icon says what it left behind: nothing changed, a plan to

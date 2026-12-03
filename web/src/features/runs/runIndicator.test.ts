@@ -5,8 +5,6 @@ import { failedPhase, runIndicator, runProgressTag, runStepLabel } from "./runIn
 
 const planned = { add: 1, change: 0, destroy: 0 };
 
-// An apply run plans, waits for approval, then applies; a plan run only plans;
-// an auto-approved apply run applies without a saved plan.
 describe("runIndicator for a queued run", () => {
   it("reads queued, grey, whatever it will do", () => {
     expect(runIndicator(buildRun({ operation: "apply", status: "queued" }))).toMatchObject({ label: "queued", icon: Clock, tone: "settled", strong: false });
@@ -15,6 +13,8 @@ describe("runIndicator for a queued run", () => {
   });
 });
 
+// An apply run plans, waits for approval, then applies; a plan run only plans;
+// an auto-approved apply run applies without a saved plan.
 describe("runIndicator for a plan run", () => {
   it("reads planning while it runs", () => {
     expect(runIndicator(buildRun({ operation: "plan", status: "running" }))).toMatchObject({ label: "planning", icon: LoaderCircle, tone: "settled" });
