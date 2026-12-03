@@ -12,7 +12,7 @@ import StackSectionLinks, { stackHeaderLinkClass } from "./StackSectionLinks";
 import { stackTemplateLabel } from "./stackWorkflow";
 import RequestIdNote from "../../shared/RequestIdNote";
 import LoadingLine from "../../shared/LoadingLine";
-import DataTable, { metaCellClass as cellClass, statusColumnWidth } from "../../shared/DataTable";
+import DataTable, { metaCellClass as cellClass } from "../../shared/DataTable";
 import TimeSince from "../../shared/TimeSince";
 import MiddleCut from "../../shared/MiddleCut";
 import CopyButton from "../../shared/CopyButton";
@@ -21,12 +21,14 @@ import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
 // openplan UI's ResourceRow as table cells: template | status | time since.
-// Status and time are as wide as their widest real string plus padding (the
-// shared status width; "59 minutes ago", 92px in Geist at 13px, in the last
-// column's 24). The template takes the rest, down to the table's measured
-// minimum (min-w-preview-table), so nothing scrolls at 1024. There is no
-// action column: a status that needs a person is the link to it, so nothing
-// appears or moves when a plan starts to wait (#789).
+// Status and time are as wide as their widest real string plus padding
+// (measured in Geist at 13px: "waiting for approval" with its icon 142px in
+// the middle column's 16; "59 minutes ago" 92px in the last column's 24). The
+// template takes the rest, down to the table's measured minimum
+// (min-w-preview-table), so nothing scrolls at 1024. There is no action
+// column: a status that needs a person is the link to it, so nothing appears
+// or moves when a plan starts to wait (#789).
+const STATUS_WIDTH = "w-40";
 const TIME_WIDTH = "w-29";
 
 // openplan UI's PreviewPanel: the right side of the stacks index, the
@@ -88,7 +90,7 @@ export default function StackPreview({
         ) : templates.length === 0 ? (
           <NoTemplatesState stackId={stack.id} heading="h4" />
         ) : (
-          <DataTable columns={[undefined, statusColumnWidth, TIME_WIDTH]} className="min-w-preview-table">
+          <DataTable columns={[undefined, STATUS_WIDTH, TIME_WIDTH]} className="min-w-preview-table">
             {rows.map(({ stackTemplate, item, runPath }) => {
               const event = stackTemplateEvent(stackTemplate, item);
               return (

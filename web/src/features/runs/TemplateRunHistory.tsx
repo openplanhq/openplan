@@ -10,20 +10,23 @@ import { stackTemplateRunPath } from "../stacks/templateSelection";
 import StatusLabel from "../../shared/StatusLabel";
 import TinyTag from "../../shared/TinyTag";
 import { runIndicator } from "./runIndicator";
-import DataTable, { metaCellClass as cellClass, statusColumnWidth } from "../../shared/DataTable";
+import DataTable, { metaCellClass as cellClass } from "../../shared/DataTable";
 import TimeSince from "../../shared/TimeSince";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import LoadMoreButton from "../../shared/LoadMoreButton";
 
-// Run | Status | Changes | Started | By. Each bounded column is its widest
-// real string plus its padding, measured in Geist at 13px: the run "#10420"
-// (46.8, mono), a 6px gap and the destroy TinyTag (42.2), in the first
-// column's 24; the shared status width; the changes "+128 ~12 −34" (93.6);
-// the time "59 minutes ago" (92.3), each in a middle column's 16. The name is
-// the one unbounded column, so it goes last: the leftover width falls at the
-// row's end, and where the table is cut, the cut lands on the name.
-const COLUMNS = ["w-30", statusColumnWidth, "w-28", "w-27.5", undefined];
+// Run | Status | Changes | Started | By, each as a share of the table's 606px
+// minimum (min-w-runs-table), where it is its widest real string plus its
+// padding, measured in Geist at 13px: the run "#10420" (46.8, mono), a 6px gap
+// and the destroy TinyTag (42.2), in the first column's 24: 120; "waiting for
+// approval" with its icon (142): 160; "+128 ~12 −34" (93.6): 112; "59 minutes
+// ago" (92.3): 110, each in a middle column's 16; a name, 80 in the last
+// column's 24: 104. A wider panel grows every column in the same proportion,
+// so the spare width spreads across the row instead of pooling after a short
+// name (#803). A narrower one scrolls the table with the run held, and the
+// name, last, is what the cut lands on.
+const COLUMNS = ["w-120/606", "w-160/606", "w-112/606", "w-110/606", "w-104/606"];
 
 interface TemplateRunHistoryProps {
   stackId: string;
