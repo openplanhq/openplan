@@ -381,7 +381,7 @@ describe("StacksListScreen's preview", () => {
     expect(within(table).getByRole("link", { name: "network" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1");
   });
 
-  it("links a template with a plan waiting to the plan for review", async () => {
+  it("makes a waiting plan's status the link to review it", async () => {
     routesWith({
       [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ id: "st-1", pending_plan_run_id: "run-4" })]),
       [ATTENTION]: page([buildAttention("waiting_approval", { run: buildRun({ id: "run-4", run_number: 4, status: "waiting_approval" }) })])
@@ -390,10 +390,12 @@ describe("StacksListScreen's preview", () => {
 
     const table = await templatesTable();
 
-    expect(within(table).getByRole("link", { name: "Review plan" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/4");
+    const status = within(table).getByRole("link", { name: "waiting for approval" });
+    expect(status).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/4");
+    expect(status).toHaveAttribute("title", "Review plan #4");
   });
 
-  it("links a template whose run failed to that run", async () => {
+  it("makes a failed run's status the link to that run", async () => {
     routesWith({
       [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ id: "st-1" })]),
       [ATTENTION]: page([buildAttention("run_failed", { run: buildRun({ run_number: 3, status: "failed" }) })])
@@ -402,10 +404,33 @@ describe("StacksListScreen's preview", () => {
 
     const table = await templatesTable();
 
-    expect(within(table).getByRole("link", { name: "View run" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/3");
+    const status = within(table).getByRole("link", { name: "plan failed" });
+    expect(status).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/3");
+    expect(status).toHaveAttribute("title", "View run #3");
   });
 
-  it("names a template's repository and folder, linking to the folder at the ref the stack runs", async () => {
+  it("leaves a status that needs nobody as plain text", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ last_applied_at: "2026-11-28T08:40:12Z", live_state: "matches" })]) });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(within(table).getByText("applied").closest("a")).toBeNull();
+  });
+
+  it("leaves a failed destroy with no run on record as plain text, not a dead link", async () => {
+    routesWith({
+      [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ id: "st-1", lifecycle: "failed" })]),
+      [ATTENTION]: page([buildAttention("destroy_failed")])
+    });
+    renderStacks();
+
+    const table = await templatesTable();
+
+    expect(within(table).getByText("destroy failed").closest("a")).toBeNull();
+  });
+
+  it("names a template's repository and folder under its name, linking to the folder at the ref the stack runs", async () => {
     routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "modules/vm", source_ref: "main" })]) });
     renderStacks();
 
@@ -413,6 +438,7 @@ describe("StacksListScreen's preview", () => {
     const link = within(table).getByRole("link", { name: /^Repository: ?acme\/infra\/modules\/vm,/ });
 
     expect(link).toHaveAttribute("href", "https://github.com/acme/infra/tree/main/modules/vm");
+    expect(within(table).getByRole("button", { name: "Copy repository and folder" })).toBeInTheDocument();
   });
 
   it("keeps the whole repository and folder in the link's title, for when the cell cuts it", async () => {
@@ -431,6 +457,7 @@ describe("StacksListScreen's preview", () => {
     const table = await templatesTable();
 
     expect(within(table).getByRole("link", { name: /^Repository: ?acme\/infra,/ })).toHaveAttribute("href", "https://github.com/acme/infra/tree/main");
+    expect(within(table).getByRole("button", { name: "Copy repository" })).toBeInTheDocument();
   });
 
   it("links no repository when the template's revision can't be found", async () => {
@@ -440,6 +467,7 @@ describe("StacksListScreen's preview", () => {
     const table = await templatesTable();
 
     expect(within(table).queryByRole("link", { name: /^Repository:/ })).not.toBeInTheDocument();
+    expect(within(table).queryByRole("button", { name: /^Copy/ })).not.toBeInTheDocument();
   });
 
   it("says how long ago a template was applied", async () => {
@@ -469,16 +497,7 @@ describe("StacksListScreen's preview", () => {
     expect(within(table).queryByText("Never applied")).not.toBeInTheDocument();
   });
 
-  it("has no action column when no template has a run to open", async () => {
-    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate()]) });
-    renderStacks();
-
-    const table = await templatesTable();
-
-    expect(table.querySelectorAll("col")).toHaveLength(4);
-  });
-
-  it("adds the action column when one template has a run to open, empty on the others", async () => {
+  it("has three columns, whether or not a plan waits, and no action links", async () => {
     routesWith({
       [`${STACKS}/stack-1`]: stackRead(payments, {}, [
         buildStackTemplate({ id: "st-1", workspace_name: "network", pending_plan_run_id: "run-4" }),
@@ -489,11 +508,11 @@ describe("StacksListScreen's preview", () => {
     renderStacks();
 
     const table = await templatesTable();
-    await within(table).findByRole("link", { name: "Review plan" });
-    const dnsRow = within(table).getByRole("link", { name: "dns" }).closest("tr")!;
+    await within(table).findByRole("link", { name: "waiting for approval" });
 
-    expect(table.querySelectorAll("col")).toHaveLength(5);
-    expect(dnsRow.lastElementChild).toBeEmptyDOMElement();
+    expect(table.querySelectorAll("col")).toHaveLength(3);
+    expect(within(table).queryByText("Review plan")).not.toBeInTheDocument();
+    expect(within(table).queryByText("View run")).not.toBeInTheDocument();
   });
 
   it("offers Add template to someone who may operate the stack", async () => {
