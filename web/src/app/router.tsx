@@ -56,8 +56,10 @@ const devRoutes: RouteObject[] = import.meta.env.DEV
 // the shell never flashes an empty index.
 //
 // Routes that need a capability are wrapped in a <RequireCapability mode="route"> layout route.
-// The pages redesigned on openplan UI, which the shell puts on the grey canvas.
+// The pages redesigned on openplan UI, which the shell puts on the grey canvas,
+// and among them the SplitView pages, whose list rail it leaves flush.
 const canvas: RouteHandle = { canvas: true };
+const split: RouteHandle = { canvas: true, split: true };
 
 const routeConfig: RouteObject[] = [
   ...devRoutes,
@@ -74,7 +76,7 @@ const routeConfig: RouteObject[] = [
         element: <AppShell />,
         children: [
           { index: true, loader: () => redirect("/stacks") },
-          { path: "stacks", element: <StacksListScreen />, handle: canvas },
+          { path: "stacks", element: <StacksListScreen />, handle: split },
           // A static segment, so it outranks stacks/:stackId below.
           { path: "stacks/attention", element: <StackAttentionScreen />, handle: canvas },
           {
@@ -91,7 +93,7 @@ const routeConfig: RouteObject[] = [
               // panel, which every route below draws into.
               {
                 element: <StackPage />,
-                handle: canvas,
+                handle: split,
                 children: [
                   { index: true, element: <StackIndexPanel /> },
                   // The old template list is the stack's page now.
@@ -149,7 +151,7 @@ const routeConfig: RouteObject[] = [
           {
             path: "templates",
             element: <TemplatesPage />,
-            handle: canvas,
+            handle: split,
             children: [
               { index: true, element: <TemplatesIndexPanel /> },
               {

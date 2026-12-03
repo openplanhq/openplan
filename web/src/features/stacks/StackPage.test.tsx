@@ -75,12 +75,21 @@ describe("StackPage", () => {
     expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Payments");
   });
 
-  it("leads back to the stacks in its trail", async () => {
+  it("leads back to the stacks with this stack selected", async () => {
     routesWith(stackRead([network]));
 
     renderStackPage();
 
-    expect(await screen.findByRole("link", { name: "Stacks" })).toHaveAttribute("href", "/stacks");
+    expect(await screen.findByRole("link", { name: "Back to stacks" })).toHaveAttribute("href", "/stacks?stack=stack-1");
+  });
+
+  it("has no breadcrumb", async () => {
+    routesWith(stackRead([network]));
+
+    renderStackPage();
+    await templateList();
+
+    expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).not.toBeInTheDocument();
   });
 
   it("shows the stack's tags under its name", async () => {

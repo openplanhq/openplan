@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildStackTemplate } from "../../test/builders";
-import { defaultStackTemplate, stackTemplatePath, stackTemplateRunPath, templateTabOf } from "./templateSelection";
+import { defaultStackTemplate, stacksPath, stackTemplatePath, stackTemplateRunPath, templateTabOf } from "./templateSelection";
 
 describe("defaultStackTemplate", () => {
   it("is null for a stack with no templates", () => {
@@ -68,5 +68,12 @@ describe("stackTemplateRunPath", () => {
 
   it("is the run's number under the template's runs", () => {
     expect(stackTemplateRunPath("s", "t", 3)).toBe("/stacks/s/templates/t/runs/3");
+  });
+});
+
+describe("stacksPath", () => {
+  it("selects the stack in the query, its id encoded as a URL component", () => {
+    // encodeURIComponent: the space is %20, the slash %2F.
+    expect(stacksPath("a b/c")).toBe("/stacks?stack=a%20b%2Fc");
   });
 });

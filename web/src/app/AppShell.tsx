@@ -14,8 +14,10 @@ const isDebug = import.meta.env.DEV || import.meta.env.VITE_DEBUG === "true";
 
 // What a route tells the shell about its page. canvas marks a page redesigned
 // on openplan UI, whose white panels sit on the grey canvas; the rest keep the
-// white page until they are redesigned too.
-export type RouteHandle = { canvas?: boolean };
+// white page until they are redesigned too. split marks a canvas page drawn as
+// a SplitView, whose rail runs flush to the window's edge, so the shell gives
+// it no padding of its own.
+export type RouteHandle = { canvas?: boolean; split?: boolean };
 
 // Preflight leaves a link with the body's colour, so each link sets its own.
 const navLinkClass = cn(
@@ -25,7 +27,9 @@ const navLinkClass = cn(
 
 export default function AppShell() {
   const { me, logout, status } = useAuth();
-  const canvas = useMatches().some((match) => (match.handle as RouteHandle | undefined)?.canvas === true);
+  const handles = useMatches().map((match) => (match.handle as RouteHandle | undefined) ?? {});
+  const canvas = handles.some((handle) => handle.canvas === true);
+  const split = handles.some((handle) => handle.split === true);
 
   return (
     <div className={cn("min-h-screen", canvas && "bg-canvas")} data-canvas={canvas || undefined}>
@@ -36,9 +40,10 @@ export default function AppShell() {
         Skip to content
       </a>
       {/* z-5 keeps the overlays that open over this bar above it, such as
-          Base UI's popups (z-50). */}
-      <header className="sticky top-0 z-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b bg-background px-4 py-3 md:px-6">
-        <div className="flex items-center gap-4 md:gap-8">
+          Base UI's popups (z-50). Its height is fixed, because a split page's
+          rail sticks just under it. */}
+      <header className="sticky top-0 z-5 flex h-top-bar items-center justify-between gap-6 border-b bg-background px-6">
+        <div className="flex items-center gap-8">
           <span className="text-wordmark">openplan</span>
           <nav className="flex items-center gap-1" aria-label="Primary">
             {/* The section you are in is marked, with the muted fill its
@@ -60,7 +65,7 @@ export default function AppShell() {
           {status === "loading" && <span>Loading...</span>}
           {me && (
             <>
-              <span className="min-w-0 wrap-anywhere">
+              <span className="min-w-0 truncate" title={me.display_name}>
                 {me.display_name}
               </span>
               <Button
@@ -76,9 +81,10 @@ export default function AppShell() {
         </div>
       </header>
       {/* A canvas page takes the window's width: Stacks, a stack and Templates
-          are split views that use it, and the narrower ones (Environment,
-          Access, attention, Create stack) cap themselves, loading included. */}
-      <main className={cn("mx-auto w-full", canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
+          are split views that pad their own panel side, and the narrower ones
+          (Environment, Access, attention, Create stack) cap themselves,
+          loading included. */}
+      <main className={cn("mx-auto w-full", split ? undefined : canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
         <Outlet />
       </main>
       {isDebug && <DebugPanel />}
