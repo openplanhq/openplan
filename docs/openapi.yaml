@@ -65,8 +65,8 @@ info:
     - `type` is the contract: branch on it. Types are URIs under
       `https://openplan.run/problems/`; they are never renamed or reused, and
       they needn't resolve. A status whose meaning is the status alone (`401`,
-      `403`, `404`, `405`, `413` and the plain `500`) uses `about:blank`, and
-      a client branches on `status`.
+      `403`, `404`, `405`, `413`, the plain `500` and the session `503` below)
+      uses `about:blank`, and a client branches on `status`.
     - `title` is fixed per type. `detail` is one sentence about this
       occurrence, for people; never parse it.
     - `request_id` repeats the `X-Request-Id` header.
@@ -81,6 +81,11 @@ info:
     content breaks a rule; every problem with the request is in `errors`.
     `409` means the request is valid but the object's current state doesn't
     allow it, and each cause has its own type.
+
+    Any route that needs a session answers `503` when the API can't read the
+    session behind the cookie, such as while its database is down. Unlike a
+    `401`, it says nothing about the session itself, so retry rather than
+    sign in again.
 
     A request no route matches gets `404`, or `405` with an `Allow` header for
     a known path and the wrong method. The sign-in routes are the exception
