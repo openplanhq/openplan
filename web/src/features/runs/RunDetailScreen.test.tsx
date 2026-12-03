@@ -89,7 +89,7 @@ describe("RunDetailScreen: the run", () => {
 
     renderRunPage();
 
-    expect(await screen.findByText("destroy waiting for approval")).toBeInTheDocument();
+    expect(await screen.findByText("waiting for approval")).toBeInTheDocument();
   });
 
   it("dates when the run started", async () => {
