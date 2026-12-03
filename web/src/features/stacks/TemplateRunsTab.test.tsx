@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { StackTemplate } from "../../api/types";
 import { problemTypes } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
@@ -422,21 +422,51 @@ describe("TemplateRunsTab: history", () => {
     expect(within(await runRow(2)).getByRole("img", { name: "1 to add, 2 to change, 0 to destroy" })).toBeInTheDocument();
   });
 
-  it("names who started each run", async () => {
+  it("names who started each run, the whole name in its title for when it is cut", async () => {
     routesWith({ runs: page([buildRun({ run_number: 2, trigger_actor_display_name: "Grace" })]) });
 
     renderRunsTab();
 
     expect(await runRow(2)).toHaveTextContent("Grace");
+    expect(within(await runRow(2)).getByText("Grace")).toHaveAttribute("title", "Grace");
   });
 
-  it("dates each run", async () => {
-    // buildRun's 2026-03-14T05:21Z, in UTC.
+  it("says how long ago each run started", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
+    // Real timers again even if an assertion fails, so no later test runs on a fake clock.
+    try {
+      // buildRun's 2026-03-14T05:21Z.
+      routesWith({ runs: page([buildRun({ run_number: 2 })]) });
+
+      renderRunsTab();
+
+      const time = within(await runRow(2)).getByText("4 days ago");
+      expect(time.tagName).toBe("TIME");
+      expect(time).toHaveAttribute("datetime", "2026-03-14T05:21:00Z");
+      expect(time).toHaveAccessibleDescription(/^Started /);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists the runs with no header row: each cell says what it holds", async () => {
     routesWith({ runs: page([buildRun({ run_number: 2 })]) });
 
     renderRunsTab();
 
-    expect(await runRow(2)).toHaveTextContent("14 Mar, 05:21");
+    await runRow(2);
+    expect(screen.queryAllByRole("columnheader")).toHaveLength(0);
+  });
+
+  it("puts when a run started before who started it, so a cut falls on the name", async () => {
+    routesWith({ runs: page([buildRun({ run_number: 2, trigger_actor_display_name: "Grace" })]) });
+
+    renderRunsTab();
+
+    const cells = within(await runRow(2)).getAllByRole("cell");
+    expect(cells[3].querySelector("time")).not.toBeNull();
+    expect(cells[4]).toHaveTextContent("Grace");
   });
 
   it("says when the runs fail to load, rather than that there are none", async () => {

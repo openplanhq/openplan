@@ -3,9 +3,12 @@ import { cn } from "@/lib/utils"
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
+    // Edited from the CLI's output: no overflow-x-auto. DataTable's bordered
+    // frame is the one element that scrolls, so a pinned column sticks to it
+    // and its scroll shadows read it.
     <div
       data-slot="table-container"
-      className="relative w-full overflow-x-auto"
+      className="relative w-full"
     >
       <table
         data-slot="table"
