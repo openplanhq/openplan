@@ -55,6 +55,13 @@
   /* A row's second line, hints, chips, table headers, slugs (in mono). */
   --text-caption: 0.75rem;
   --text-caption--line-height: calc(1 / 0.75);
+  /* TinyTag's word: the floor the owner picked (issue 795), the smallest size
+     a word still reads at on a 1x screen with a step of blur to spare. Weight
+     and tracking come with it, since nothing lighter survives that small. */
+  --text-tiny: 0.5625rem;
+  --text-tiny--line-height: calc(0.8125 / 0.5625);
+  --text-tiny--font-weight: 600;
+  --text-tiny--letter-spacing: 0.02em;
   /* Log and error text, in mono: caption size, open leading for reading. */
   --text-log: 0.75rem;
   --text-log--line-height: 1.625;
