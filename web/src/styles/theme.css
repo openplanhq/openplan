@@ -71,6 +71,11 @@
      the line (an 8px gap and about five mono characters), so the slug is cut
      first and never vanishes. max-w-beside-slug. */
   --container-beside-slug: calc(100% - 3rem);
+  /* The stacks preview's table at its narrowest: the template column's
+     minimum (a typical name, 133px, plus its 24 of padding: 157) with status
+     160 and time 116: 433px. A 1024 window leaves the table 541px, so it never
+     scrolls there (#789). min-w-preview-table. */
+  --container-preview-table: 27.0625rem;
   /* An environment tab's list and add form: Name and Value share the room,
      and the last track fits a row's widest date ("Added 28 May 2026",
      122px), its delete and the inset; the add button fills it.

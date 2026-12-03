@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, BookMarked } from "lucide-react";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useStackQuery } from "../../api/queries";
 import type { AttentionItem, StackListItem, StackTemplate } from "../../api/types";
@@ -14,23 +14,24 @@ import RequestIdNote from "../../shared/RequestIdNote";
 import LoadingLine from "../../shared/LoadingLine";
 import DataTable, { tableCellClass } from "../../shared/DataTable";
 import TimeSince from "../../shared/TimeSince";
+import MiddleCut from "../../shared/MiddleCut";
+import CopyButton from "../../shared/CopyButton";
 import { modulePath, moduleTreeURL } from "../templates/templateLinks";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
-// openplan UI's ResourceRow as table cells: name | repository | status | time
-// since | action. Name and repository share what's left; status, time and
-// action are as wide as their widest real string plus the table's 16px
-// (measured in Geist at 13px: "waiting for approval" with its icon 142px,
-// "59 minutes ago" 92px, "Review plan" 74px). The action column is there only
-// when a row has an action, so a stack with nothing to review ends at its
-// time. Every cell holds meta-sized text and sets it as its own size, so all
-// share one baseline; the table's 14px would put the status and the action
-// 1px below the name.
+// openplan UI's ResourceRow as table cells: template | status | time since.
+// Status and time are as wide as their widest real string plus padding
+// (measured in Geist at 13px: "waiting for approval" with its icon 142px in
+// the middle column's 16; "59 minutes ago" 92px in the last column's 24). The template takes the rest, down to the
+// table's measured minimum (min-w-preview-table), so nothing scrolls at
+// 1024. There is no action column: a status that needs a person is the link
+// to it, so nothing appears or moves when a plan starts to wait (#789). Every
+// cell holds meta-sized text and sets it as its own size, so all share one
+// baseline; the table's 14px would put the status 1px below the name.
 const cellClass = cn(tableCellClass, "text-meta");
 const STATUS_WIDTH = "w-40";
-const TIME_WIDTH = "w-28";
-const ACTION_WIDTH = "w-24";
+const TIME_WIDTH = "w-29";
 
 // openplan UI's PreviewPanel: the right side of the stacks index, the
 // selected stack at a glance, with links into its sections and its own page.
@@ -52,7 +53,6 @@ export default function StackPreview({
     const item = attention.get(stackTemplate.id);
     return { stackTemplate, item, runPath: item ? attentionRunPath(item) : null };
   });
-  const hasAction = rows.some((row) => row.runPath !== null);
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -92,14 +92,11 @@ export default function StackPreview({
         ) : templates.length === 0 ? (
           <NoTemplatesState stackId={stack.id} heading="h4" />
         ) : (
-          <DataTable
-            columns={[undefined, undefined, STATUS_WIDTH, TIME_WIDTH, ...(hasAction ? [ACTION_WIDTH] : [])]}
-            className="min-w-2xl"
-          >
+          <DataTable columns={[undefined, STATUS_WIDTH, TIME_WIDTH]} className="min-w-preview-table">
             {rows.map(({ stackTemplate, item, runPath }) => {
               const event = stackTemplateEvent(stackTemplate, item);
               return (
-                <TableRow key={stackTemplate.id} className="h-13 border-divider hover:bg-transparent">
+                <TableRow key={stackTemplate.id} className="group h-13 border-divider hover:bg-transparent">
                   <TableCell className={cellClass}>
                     <Link
                       to={`${base}/templates/${stackTemplate.id}`}
@@ -108,25 +105,30 @@ export default function StackPreview({
                     >
                       {stackTemplateLabel(stackTemplate)}
                     </Link>
+                    <TemplateSource stackTemplate={stackTemplate} />
                   </TableCell>
                   <TableCell className={cellClass}>
-                    <ModuleLink stackTemplate={stackTemplate} />
-                  </TableCell>
-                  <TableCell className={cellClass}>
-                    <StackTemplateStatusLabel stackTemplate={stackTemplate} attention={item} />
+                    {runPath ? (
+                      <Link
+                        to={runPath}
+                        title={`${item?.kind === "waiting_approval" ? "Review plan" : "View run"} #${item?.run?.run_number}`}
+                        className="group/status rounded-sm"
+                      >
+                        {/* The underline goes on the label itself: an inline-flex box
+                            takes no decoration from the link around it. */}
+                        <StackTemplateStatusLabel
+                          stackTemplate={stackTemplate}
+                          attention={item}
+                          className="underline-offset-3 group-hover/status:underline group-focus-visible/status:underline"
+                        />
+                      </Link>
+                    ) : (
+                      <StackTemplateStatusLabel stackTemplate={stackTemplate} attention={item} />
+                    )}
                   </TableCell>
                   <TableCell className={cn(cellClass, "text-right text-muted-foreground")}>
                     {event?.at && <TimeSince at={event.at} event={event.verb} />}
                   </TableCell>
-                  {hasAction && (
-                    <TableCell className={cn(cellClass, "text-right")}>
-                      {runPath && (
-                        <Link to={runPath} className="text-meta font-medium text-primary hover:underline">
-                          {item?.kind === "waiting_approval" ? "Review plan" : "View run"}
-                        </Link>
-                      )}
-                    </TableCell>
-                  )}
                 </TableRow>
               );
             })}
@@ -137,44 +139,37 @@ export default function StackPreview({
   );
 }
 
-// Where a template's module lives: the book icon, as the Templates page marks
-// a repository (its word in a tooltip and, for a screen reader, in the link),
-// then owner/repo over the folder, muted, as the Templates list stacks a name
-// over its source. Both link to that folder at the ref the stack runs. The two
-// short lines fit the row's height, so every row stays one row tall; each is
-// cut on its own where ExternalLink would wrap, with the whole value in the
-// title. A template whose revision is gone has no repository, so no link.
-function ModuleLink({ stackTemplate }: { stackTemplate: StackTemplate }) {
+// Where a template's module lives, under its name: owner/repo and its folder,
+// muted, linking to that folder at the ref the stack runs. It is cut in the
+// middle, so the folder, which tells one repository's modules apart, stays
+// longest; the whole value is in its title and, on the row's hover or focus,
+// a copy button. A template whose revision is gone has no source to show.
+function TemplateSource({ stackTemplate }: { stackTemplate: StackTemplate }) {
   if (!stackTemplate.repo_owner || !stackTemplate.repo_name) {
     return null;
   }
-  const repository = `${stackTemplate.repo_owner}/${stackTemplate.repo_name}`;
   const path = modulePath(stackTemplate.root_path);
+  const source = `${stackTemplate.repo_owner}/${stackTemplate.repo_name}${path ? `/${path}` : ""}`;
   return (
-    <span className="flex min-w-0 items-start gap-1.5">
-      <span title="Repository" className="mt-0.5 flex shrink-0 text-subtle-foreground">
-        <BookMarked aria-hidden="true" className="size-3.5" />
-      </span>
+    <span className="flex min-w-0 items-center gap-1">
       <a
         href={moduleTreeURL(stackTemplate)}
         target="_blank"
         rel="noreferrer"
-        title={path ? `${repository}/${path}` : repository}
-        className="group flex min-w-0 flex-col font-mono whitespace-nowrap text-foreground hover:text-primary"
+        title={source}
+        // Named outright: the cut splits the text into boxes that a screen
+        // reader would read with stray breaks.
+        aria-label={`Repository: ${source}, on GitHub (opens in a new tab)`}
+        className="flex min-w-0 items-baseline font-mono text-caption text-muted-foreground hover:text-primary hover:underline"
       >
-        <span className="flex min-w-0 items-baseline text-meta">
-          <span className="sr-only">Repository: </span>
-          <span className="truncate group-hover:underline">{repository}</span>
-          <ArrowUpRight aria-hidden="true" strokeWidth={2.25} className="relative top-px ml-1 size-3 shrink-0 text-subtle-foreground" />
-        </span>
-        {path && (
-          <span className="truncate text-caption text-muted-foreground group-hover:underline">
-            <span className="sr-only">/</span>
-            {path}
-          </span>
-        )}
-        <span className="sr-only">, on GitHub (opens in a new tab)</span>
+        <MiddleCut value={source} />
+        <ArrowUpRight aria-hidden="true" strokeWidth={2.25} className="relative top-px ml-1 size-3 shrink-0 text-subtle-foreground" />
       </a>
+      <CopyButton
+        value={source}
+        label={path ? "Copy repository and folder" : "Copy repository"}
+        className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+      />
     </span>
   );
 }

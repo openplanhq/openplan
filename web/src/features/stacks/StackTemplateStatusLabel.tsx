@@ -84,10 +84,12 @@ export function stackTemplateActivity(stackTemplate: StackTemplate, attention: A
 
 export default function StackTemplateStatusLabel({
   stackTemplate,
-  attention
+  attention,
+  className
 }: {
   stackTemplate: StackTemplate;
   attention: AttentionItem | undefined;
+  className?: string;
 }) {
-  return <StatusLabel indicator={stackTemplateIndicator(stackTemplate, attention)} />;
+  return <StatusLabel indicator={stackTemplateIndicator(stackTemplate, attention)} className={className} />;
 }
