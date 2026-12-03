@@ -83,6 +83,11 @@
      160 and time 116: 433px. A 1024 window leaves the table 541px, so it never
      scrolls there (#789). min-w-preview-table. */
   --container-preview-table: 27.0625rem;
+  /* The runs table at its narrowest: run 120, status 160, changes 112,
+     started 110 and a name's minimum 104 (80 of name plus its 24 of
+     padding): 606px. A 1024 window leaves the table 539px, so it scrolls
+     there by 67, the run column held (#791). min-w-runs-table. */
+  --container-runs-table: 37.875rem;
   /* An environment tab's list and add form: Name and Value share the room,
      and the last track fits a row's widest date ("Added 28 May 2026",
      122px), its delete and the inset; the add button fills it.

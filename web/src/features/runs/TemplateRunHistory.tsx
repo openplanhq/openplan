@@ -2,7 +2,6 @@ import { Link } from "react-router-dom";
 import { useTemplateRunsQuery } from "../../api/queries";
 import type { TemplateRun } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
-import { formatDateTime } from "../../shared/formatTimestamp";
 import PlanDiff from "../../shared/PlanDiff";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import EmptyState from "../../shared/EmptyState";
@@ -11,16 +10,20 @@ import { stackTemplateRunPath } from "../stacks/templateSelection";
 import StatusLabel from "../../shared/StatusLabel";
 import TinyTag from "../../shared/TinyTag";
 import { runIndicator } from "./runIndicator";
-import DataTable, { tableCellClass } from "../../shared/DataTable";
+import DataTable, { metaCellClass as cellClass, statusColumnWidth } from "../../shared/DataTable";
+import TimeSince from "../../shared/TimeSince";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import LoadMoreButton from "../../shared/LoadMoreButton";
 
-// Each column's width is its content's (run 64, status 190, changes 110, time
-// 110) plus the table's padding. Every cell holds meta-sized text, and sets it
-// as its own size so all five share one baseline; the table's 14px would put a
-// 13px name 1px off its neighbours.
-const cellClass = cn(tableCellClass, "text-meta");
+// Run | Status | Changes | Started | By. Each bounded column is its widest
+// real string plus its padding, measured in Geist at 13px: the run "#10420"
+// (46.8, mono), a 6px gap and the destroy TinyTag (42.2), in the first
+// column's 24; the shared status width; the changes "+128 ~12 −34" (93.6);
+// the time "59 minutes ago" (92.3), each in a middle column's 16. The name is
+// the one unbounded column, so it goes last: the leftover width falls at the
+// row's end, and where the table is cut, the cut lands on the name.
+const COLUMNS = ["w-30", statusColumnWidth, "w-28", "w-27.5", undefined];
 
 interface TemplateRunHistoryProps {
   stackId: string;
@@ -28,8 +31,10 @@ interface TemplateRunHistoryProps {
 }
 
 // Every run recorded for a template, newest first, a page at a time with
-// Load more under the table: its number (the link to
-// it), where it is, what its plan would change, who started it and when. The
+// Load more under the table: its number (the link to it), where it is, what
+// its plan would change, when it started and who started it. There is no
+// header row: a run number, a status word, a diff, a time and a name each
+// say what they are. Below its minimum the table scrolls, the run held. The
 // rows take no actions: a plan is approved or discarded on its run, after
 // someone has read it, and a run planning or applying cannot be stopped.
 export default function TemplateRunHistory({ stackId, stackTemplateId }: TemplateRunHistoryProps) {
@@ -64,7 +69,7 @@ export default function TemplateRunHistory({ stackId, stackTemplateId }: Templat
       ) : (
         // Run fits "#1042" and its destroy tag (39 + 6 + 42, + 24 of padding);
         // the rest of the table's layout is issue 791's.
-        <DataTable columns={["w-28", "w-51.5", "w-31.5", undefined, "w-33.5"]} headings={["Run", "Status", "Changes", "Started by", "Time"]} className="min-w-2xl">
+        <DataTable columns={COLUMNS} pinFirstColumn label="Runs" className="min-w-runs-table">
           {runs.map((run) => (
             <RunRow key={run.id} run={run} to={stackTemplateRunPath(stackId, stackTemplateId, run.run_number)} />
           ))}
@@ -110,13 +115,11 @@ function RunRow({ run, to }: { run: TemplateRun; to: string }) {
       <TableCell className={cellClass}>
         {run.plan_summary && <PlanDiff summary={run.plan_summary} />}
       </TableCell>
-      <TableCell className={cn(cellClass, "truncate text-meta text-muted-foreground")} title={run.trigger_actor_display_name}>
-        {run.trigger_actor_display_name}
+      <TableCell className={cn(cellClass, "text-muted-foreground")}>
+        <TimeSince at={run.created_at} event="Started" />
       </TableCell>
-      <TableCell className={cn(cellClass, "text-meta text-muted-foreground")}>
-        <time dateTime={run.created_at} title={run.created_at}>
-          {formatDateTime(run.created_at)}
-        </time>
+      <TableCell className={cn(cellClass, "truncate text-muted-foreground")} title={run.trigger_actor_display_name}>
+        {run.trigger_actor_display_name}
       </TableCell>
     </TableRow>
   );
