@@ -112,9 +112,15 @@ export default function StackPreview({
                       <Link
                         to={runPath}
                         title={`${item?.kind === "waiting_approval" ? "Review plan" : "View run"} #${item?.run?.run_number}`}
-                        className="rounded-sm hover:underline focus-visible:underline focus-visible:-outline-offset-2"
+                        className="group/status rounded-sm focus-visible:-outline-offset-2"
                       >
-                        <StackTemplateStatusLabel stackTemplate={stackTemplate} attention={item} />
+                        {/* The underline goes on the label itself: an inline-flex box
+                            takes no decoration from the link around it. */}
+                        <StackTemplateStatusLabel
+                          stackTemplate={stackTemplate}
+                          attention={item}
+                          className="underline-offset-3 group-hover/status:underline group-focus-visible/status:underline"
+                        />
                       </Link>
                     ) : (
                       <StackTemplateStatusLabel stackTemplate={stackTemplate} attention={item} />
