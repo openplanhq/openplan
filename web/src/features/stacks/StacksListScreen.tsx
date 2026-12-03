@@ -115,10 +115,10 @@ export default function StacksListScreen() {
   const noStacks = stacks.length === 0 && query === "" && !stacksQuery.isPlaceholderData;
 
   // A new install has nothing to list, so its first screen is the page-level
-  // empty state alone, padded as the shell pads a page without a rail.
+  // empty state alone, with no rail.
   if (noStacks) {
     return (
-      <section className="p-8">
+      <section>
         {header()}
         {/* openplan UI's page-level EmptyState: a card, its one icon plain
             rather than on a tile. It says what a stack is for and offers the

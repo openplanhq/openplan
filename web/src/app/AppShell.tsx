@@ -14,10 +14,8 @@ const isDebug = import.meta.env.DEV || import.meta.env.VITE_DEBUG === "true";
 
 // What a route tells the shell about its page. canvas marks a page redesigned
 // on openplan UI, whose white panels sit on the grey canvas; the rest keep the
-// white page until they are redesigned too. split marks a canvas page drawn as
-// a SplitView, whose rail runs flush to the window's edge, so the shell gives
-// it no padding of its own.
-export type RouteHandle = { canvas?: boolean; split?: boolean };
+// white page until they are redesigned too.
+export type RouteHandle = { canvas?: boolean };
 
 // Preflight leaves a link with the body's colour, so each link sets its own.
 const navLinkClass = cn(
@@ -27,9 +25,7 @@ const navLinkClass = cn(
 
 export default function AppShell() {
   const { me, logout, status } = useAuth();
-  const handles = useMatches().map((match) => (match.handle as RouteHandle | undefined) ?? {});
-  const canvas = handles.some((handle) => handle.canvas === true);
-  const split = handles.some((handle) => handle.split === true);
+  const canvas = useMatches().some((match) => (match.handle as RouteHandle | undefined)?.canvas === true);
 
   return (
     <div className={cn("min-h-screen", canvas && "bg-canvas")} data-canvas={canvas || undefined}>
@@ -81,10 +77,10 @@ export default function AppShell() {
         </div>
       </header>
       {/* A canvas page takes the window's width: Stacks, a stack and Templates
-          are split views that pad their own panel side, and the narrower ones
-          (Environment, Access, attention, Create stack) cap themselves,
-          loading included. */}
-      <main className={cn("mx-auto w-full", split ? undefined : canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
+          are split views whose rail undoes this padding to sit flush, and the
+          narrower ones (Environment, Access, attention, Create stack) cap
+          themselves, loading included. */}
+      <main className={cn("mx-auto w-full", canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
         <Outlet />
       </main>
       {isDebug && <DebugPanel />}
@@ -105,7 +101,7 @@ function DebugPanel() {
   ];
 
   return (
-    <details className="mx-4 my-8 border-t pt-4 font-mono text-caption md:mx-6">
+    <details className="mx-6 my-8 border-t pt-4 font-mono text-caption">
       <summary className="cursor-pointer tracking-wide text-muted-foreground uppercase">IDs (debug)</summary>
       <dl className="mt-4 grid gap-2">
         {rows.map(([label, value]) => (

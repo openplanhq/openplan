@@ -8,12 +8,13 @@ import type { ReactNode } from "react";
 //
 // The rail stays in view under the top bar while the page scrolls, and is
 // exactly as tall as the window below it: each list keeps its filter (and a
-// stack's way back) at the top and scrolls its rows beneath. The routes that
-// draw one set the split handle, so the shell leaves the rail flush with the
-// window's edge.
+// stack's way back) at the top and scrolls its rows beneath. Its negative
+// margin undoes the p-8 the shell gives a canvas page, so the rail sits flush
+// with the window's edge; anything else such a page renders instead (an error,
+// Page not found, the first-run empty state) keeps the padding.
 export default function SplitView({ list, header, children }: { list: ReactNode; header?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="flex">
+    <div className="-m-8 flex">
       <div className="sticky top-top-bar flex h-below-top-bar w-90 shrink-0 flex-col border-r bg-card">{list}</div>
       <div className="min-w-0 flex-1 p-8">
         {header}
