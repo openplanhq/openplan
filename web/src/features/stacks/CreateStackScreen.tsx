@@ -45,7 +45,7 @@ export default function CreateStackScreen() {
 
   if (mutation.isSuccess && mutation.data) {
     return (
-      <section>
+      <section className="mx-auto max-w-140">
         <p className="text-meta text-muted-foreground">Redirecting to your new stack…</p>
       </section>
     );

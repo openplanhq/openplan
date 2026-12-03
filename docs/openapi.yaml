@@ -2728,7 +2728,11 @@ components:
 
     StackTemplate:
       type: object
-      description: One template revision installed into one stack.
+      description: |
+        One template revision installed into one stack. Its labels
+        (`source_ref`, `display_name`, `repo_owner`, `repo_name`,
+        `root_path`) come from the desired revision and are all empty when
+        that revision cannot be found.
       properties:
         id: { type: string }
         stack_id: { type: string }
@@ -2747,6 +2751,20 @@ components:
           description: |
             The desired revision's ref, resolved per request. A label, not
             stack template state — an installed template does not own a ref.
+        repo_owner:
+          type: string
+          description: |
+            The GitHub owner of the desired revision's repository, resolved
+            per request like `source_ref`.
+        repo_name:
+          type: string
+          description: |
+            The desired revision's repository name, resolved per request.
+        root_path:
+          type: string
+          description: |
+            The module's folder in that repository, as the desired revision
+            records it. Empty or `.` for the repository root.
         workspace_name: { type: string }
         display_name:
           type: string
@@ -2772,7 +2790,8 @@ components:
       required:
         [id, stack_id, key, template_id,
          desired_template_revision_id, last_applied_template_revision_id,
-         source_ref, workspace_name, display_name, config,
+         source_ref, repo_owner, repo_name, root_path,
+         workspace_name, display_name, config,
          last_applied_run_id, pending_plan_run_id, plan_state, live_state,
          created_by, lifecycle]
 

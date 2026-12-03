@@ -1262,7 +1262,12 @@ type stackTemplateResponse struct {
 	LastAppliedTemplateRevisionID string `json:"last_applied_template_revision_id"`
 	// SourceRef is the desired revision's ref, resolved per request. It is a
 	// label, not stack template state — an installed template does not own a ref.
-	SourceRef        string          `json:"source_ref"`
+	SourceRef string `json:"source_ref"`
+	// RepoOwner, RepoName and RootPath are where the desired revision's
+	// module lives, resolved per request like SourceRef.
+	RepoOwner        string          `json:"repo_owner"`
+	RepoName         string          `json:"repo_name"`
+	RootPath         string          `json:"root_path"`
 	WorkspaceName    string          `json:"workspace_name"`
 	DisplayName      string          `json:"display_name"`
 	Config           json.RawMessage `json:"config"`
@@ -1317,9 +1322,9 @@ func newStackResponse(stack domain.Stack, capabilities app.StackCapabilities) st
 	}
 }
 
-// newStackTemplateResponse takes the view rather than the record because two of
-// the fields it returns — display_name and source_ref — are resolved per read
-// from the desired revision and are not stack template state.
+// newStackTemplateResponse takes the view rather than the record because its
+// labels (display_name, source_ref and the repository fields) are resolved per
+// read from the desired revision and are not stack template state.
 func newStackTemplateResponse(view app.StackTemplateView) stackTemplateResponse {
 	stackTemplate := view.StackTemplate
 	// The stored config goes out as stored, so its numbers keep every digit
@@ -1339,6 +1344,9 @@ func newStackTemplateResponse(view app.StackTemplateView) stackTemplateResponse 
 		DesiredTemplateRevisionID:     string(stackTemplate.DesiredTemplateRevisionID),
 		LastAppliedTemplateRevisionID: string(stackTemplate.LastAppliedTemplateRevisionID),
 		SourceRef:                     view.SourceRef,
+		RepoOwner:                     view.RepoOwner,
+		RepoName:                      view.RepoName,
+		RootPath:                      view.RootPath,
 		WorkspaceName:                 stackTemplate.WorkspaceName,
 		DisplayName:                   view.DisplayName,
 		Config:                        config,
