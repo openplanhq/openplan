@@ -9,6 +9,7 @@ import EmptyState from "../../shared/EmptyState";
 import LoadError from "../../shared/LoadError";
 import { stackTemplateRunPath } from "../stacks/templateSelection";
 import StatusLabel from "../../shared/StatusLabel";
+import TinyTag from "../../shared/TinyTag";
 import { runIndicator } from "./runIndicator";
 import DataTable, { tableCellClass } from "../../shared/DataTable";
 import { TableCell, TableRow } from "@/components/ui/table";
@@ -61,7 +62,9 @@ export default function TemplateRunHistory({ stackId, stackTemplateId }: Templat
       {runs.length === 0 ? (
         <EmptyState title="No runs yet" titleAs="h3" description="Plan to see what this template would create." />
       ) : (
-        <DataTable columns={["w-22", "w-51.5", "w-31.5", undefined, "w-33.5"]} headings={["Run", "Status", "Changes", "Started by", "Time"]} className="min-w-2xl">
+        // Run fits "#1042" and its destroy tag (39 + 6 + 42, + 24 of padding);
+        // the rest of the table's layout is issue 791's.
+        <DataTable columns={["w-28", "w-51.5", "w-31.5", undefined, "w-33.5"]} headings={["Run", "Status", "Changes", "Started by", "Time"]} className="min-w-2xl">
           {runs.map((run) => (
             <RunRow key={run.id} run={run} to={stackTemplateRunPath(stackId, stackTemplateId, run.run_number)} />
           ))}
@@ -84,17 +87,25 @@ function RunRow({ run, to }: { run: TemplateRun; to: string }) {
   return (
     <TableRow className="h-12 border-divider hover:bg-transparent">
       <TableCell className={cellClass}>
-        <Link
-          to={to}
-          className="font-mono text-meta text-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2 pointer-coarse:py-3"
-        >
-          #{run.run_number}
-        </Link>
+        <span className="flex items-center gap-1.5">
+          <Link
+            to={to}
+            className="font-mono text-meta text-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2 pointer-coarse:py-3"
+          >
+            #{run.run_number}
+          </Link>
+          {/* A space, so the row reads "#2 destroy", not "#2destroy"; flex
+              lays it out as nothing. */}
+          {run.operation === "destroy" && (
+            <>
+              {" "}
+              <TinyTag>destroy</TinyTag>
+            </>
+          )}
+        </span>
       </TableCell>
       <TableCell className={cellClass}>
-        {/* A status that names its step can be wider than the column, so it
-            wraps here rather than running into the changes beside it. */}
-        <StatusLabel indicator={runIndicator(run)} className="whitespace-normal" />
+        <StatusLabel indicator={runIndicator(run)} />
       </TableCell>
       <TableCell className={cellClass}>
         {run.plan_summary && <PlanDiff summary={run.plan_summary} />}

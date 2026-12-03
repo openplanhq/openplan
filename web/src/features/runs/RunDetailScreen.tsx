@@ -21,6 +21,7 @@ import { buttonClass } from "../../shared/buttonClass";
 import BusyIcon from "../../shared/BusyIcon";
 import ErrorLine from "../../shared/ErrorLine";
 import ErrorPanel from "../../shared/ErrorPanel";
+import TinyTag from "../../shared/TinyTag";
 import InlineConfirm from "../../shared/InlineConfirm";
 import PlanDiff from "../../shared/PlanDiff";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
@@ -231,6 +232,7 @@ export default function RunDetailScreen() {
           <header className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex min-w-0 flex-wrap items-center gap-3">
               <h3 className="font-heading text-title">Run #{run.run_number}</h3>
+              {run.operation === "destroy" && <TinyTag>destroy</TinyTag>}
               <StatusLabel indicator={runIndicator(run)} />
             </div>
             {canApprove && (
