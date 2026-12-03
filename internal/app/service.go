@@ -1793,7 +1793,7 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 	desired, roleErr := authorization.GrantRelation(command.Role)
 	subject, subErr := authorization.SubjectFromOIDCSub(command.UserSub)
 	var problems []error
-	if roleErr != nil {
+	if roleErr != nil || !slices.Contains(stackRoles, desired) {
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueUnsupported, "role must be one a stack can grant", "role"))
 	}
 	if subErr != nil {
@@ -1977,10 +1977,19 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 	return nil
 }
 
-// platformRoles are the roles the platform grants. GrantRelation admits the
-// stack roles as well, and OpenFGA would refuse an owner on the platform only
-// at the write, as a server error; checking here makes it the caller's 400.
-// root is not among them: it comes from OPENPLAN_ROOT_SUBJECT at boot.
+// stackRoles and platformRoles are the roles a stack and the platform grant.
+// GrantRelation admits both sets for either, and OpenFGA would refuse an owner
+// on the platform, or an admin on a stack, only at the write, as a server
+// error; checking here makes it the caller's 422.
+var stackRoles = []authorization.Relation{
+	authorization.RelationViewer,
+	authorization.RelationOperator,
+	authorization.RelationApprover,
+	authorization.RelationOwner,
+}
+
+// root is not among the platform's roles: it comes from OPENPLAN_ROOT_SUBJECT
+// at boot.
 var platformRoles = []authorization.Relation{
 	authorization.RelationAdmin,
 	authorization.RelationEditor,

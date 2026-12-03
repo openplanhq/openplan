@@ -112,6 +112,18 @@ func TestAssignStackRole_ChangeIsAuditedWithOldAndNewRole(t *testing.T) {
 	}}, w.Store.Audit)
 }
 
+func TestAssignStackRole_PlatformRoleIsNotAStackRole(t *testing.T) {
+	// GrantRelation admits platform roles too; admin on a stack would
+	// otherwise fail only at the write, as a server error.
+	w := soleOwnerWorld(t)
+
+	_, err := w.Service.AssignStackRole(apptest.As(owner), app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "pat", Role: "admin"})
+
+	require.ErrorIs(t, err, app.ErrInvalidCommand)
+	assert.Equal(t, []fieldProblem{{Path: []string{"role"}, Issue: app.IssueUnsupported}}, fieldProblems(err))
+	assert.ElementsMatch(t, []string{"olive=owner", "pat=viewer"}, w.StackGrants())
+}
+
 func TestAssignPlatformRole_StackRoleIsNotAPlatformRole(t *testing.T) {
 	// GrantRelation admits stack roles too; owner on the platform would
 	// otherwise fail only at the write, as a server error.
