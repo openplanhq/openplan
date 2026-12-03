@@ -10,21 +10,21 @@ import { templatePath, templateTabOf } from "./templateRoutes";
 import type { Template, TemplateLatestSync } from "../../api/types";
 import { matchesTemplateFilter, templateDisplayName } from "./templateWorkflow";
 
-// The left side of /templates: every template by name, narrowed as the person
-// types. A row links to the same tab of its template, and pushes a history
-// entry: a template is a working page, and on a phone its own screen, so Back
-// returns to the list.
+// The rail of /templates: every template by name, narrowed as the person
+// types; the rows scroll under the filter. A row links to the same tab of its
+// template, and pushes a history entry: a template is a working page, so the
+// browser's Back returns to the template before.
 export default function TemplateList({ templates, selectedId }: { templates: Template[]; selectedId: string | null }) {
   const [filter, setFilter] = useState("");
   const tab = templateTabOf(useLocation().pathname);
   const visible = templates.filter((template) => matchesTemplateFilter(template, filter));
 
   return (
-    <div className="flex min-w-0 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="border-b border-divider p-3">
         <SearchField label="Filter templates" value={filter} onChange={setFilter} />
       </div>
-      <div className="flex flex-col p-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2">
         {templates.length === 0 ? (
           <p className="p-3 text-meta text-muted-foreground">
             No templates yet.

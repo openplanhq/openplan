@@ -6,6 +6,7 @@ import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import PageHeader from "../../shared/PageHeader";
+import SplitView from "../../shared/SplitView";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import LoadError from "../../shared/LoadError";
 import LoadingLine from "../../shared/LoadingLine";
@@ -17,14 +18,11 @@ import { templatesByName } from "./templateWorkflow";
 
 const registerLinkClass = cn(buttonClass("primary", "lg"), "pointer-coarse:h-11");
 
-// /templates: every registered template on the left, by name;
-// on the right, the selected template's panel, which is the route below
+// /templates: every registered template in the rail, by name; beside it the
+// page's header over the selected template's panel, which is the route below
 // rendered into <Outlet />. With no template in the URL, the index draws the
-// first one without changing the URL.
-//
-// The frame mirrors StackPage's classes, and both hand IndexOutletContext to
-// the index; the two pages differ in their guards and ids, so they share the
-// look, not a component.
+// first one without changing the URL. The header and the rail stand while the
+// templates load and when they fail; only the list waits.
 export default function TemplatesPage() {
   const tenantID = useTenantID();
   const templatesQuery = useTemplatesQuery(tenantID);
@@ -32,12 +30,24 @@ export default function TemplatesPage() {
   const templateMatch = useMatch("/templates/:templateId/*");
   const deleted = (useLocation().state as TemplatesLocationState | null)?.deletedTemplate ?? null;
 
+  const header = (
+    <PageHeader
+      title="Templates"
+      action={
+        <RequireCapability capability="can_manage_templates">
+          <Link to="/templates/new" className={registerLinkClass}>
+            <Plus data-icon="inline-start" aria-hidden="true" />
+            Register template
+          </Link>
+        </RequireCapability>
+      }
+    >
+      {deleted !== null && <DeletedNote name={deleted} />}
+    </PageHeader>
+  );
+
   if (templatesQuery.status === "pending") {
-    return (
-      <section>
-        <LoadingLine>Loading templates…</LoadingLine>
-      </section>
-    );
+    return <SplitView list={<LoadingLine className="px-5 py-4">Loading templates…</LoadingLine>} header={header} />;
   }
 
   if (templatesQuery.status === "error") {
@@ -45,12 +55,14 @@ export default function TemplatesPage() {
       return <>{boundary}</>;
     }
     return (
-      <section>
-        <PageHeader title="Templates" />
-        <LoadError error={templatesQuery.error} onRetry={() => void templatesQuery.refetch()}>
-          Something went wrong while loading templates.
-        </LoadError>
-      </section>
+      <SplitView
+        list={
+          <LoadError className="p-5" error={templatesQuery.error} onRetry={() => void templatesQuery.refetch()}>
+            Something went wrong while loading templates.
+          </LoadError>
+        }
+        header={header}
+      />
     );
   }
 
@@ -64,29 +76,9 @@ export default function TemplatesPage() {
   const outletContext: IndexOutletContext = { indexTemplateId: first?.id ?? null };
 
   return (
-    <section>
-      <PageHeader
-        title="Templates"
-        action={
-          <RequireCapability capability="can_manage_templates">
-            <Link to="/templates/new" className={registerLinkClass}>
-              <Plus data-icon="inline-start" aria-hidden="true" />
-              Register template
-            </Link>
-          </RequireCapability>
-        }
-      >
-        {deleted !== null && <DeletedNote name={deleted} />}
-      </PageHeader>
-      <div className="flex overflow-clip rounded-panel border bg-card">
-        <div className="flex w-90 min-w-0 shrink-0 flex-col border-r">
-          <TemplateList templates={templates} selectedId={selectedId} />
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <Outlet context={outletContext} />
-        </div>
-      </div>
-    </section>
+    <SplitView list={<TemplateList templates={templates} selectedId={selectedId} />} header={header}>
+      <Outlet context={outletContext} />
+    </SplitView>
   );
 }
 

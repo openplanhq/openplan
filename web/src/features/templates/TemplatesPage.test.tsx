@@ -63,6 +63,23 @@ describe("TemplatesPage", () => {
     expect(await screen.findByText("Something went wrong while loading templates.")).toBeInTheDocument();
   });
 
+  it("keeps Register template in the header while the templates load", () => {
+    routesWith(never);
+
+    renderTemplatesPage("/templates", publisher);
+
+    expect(screen.getByRole("link", { name: "Register template" })).toBeInTheDocument();
+  });
+
+  it("keeps Register template in the header when the templates fail to load", async () => {
+    routesWith(serverError());
+    renderTemplatesPage("/templates", publisher);
+
+    await screen.findByText("Something went wrong while loading templates.");
+
+    expect(screen.getByRole("link", { name: "Register template" })).toBeInTheDocument();
+  });
+
   it("loads the templates again on Retry", async () => {
     routesWith(inTurn(serverError(), page([vpc])));
     renderTemplatesPage("/templates");

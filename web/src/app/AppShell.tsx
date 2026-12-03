@@ -36,9 +36,10 @@ export default function AppShell() {
         Skip to content
       </a>
       {/* z-5 keeps the overlays that open over this bar above it, such as
-          Base UI's popups (z-50). */}
-      <header className="sticky top-0 z-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b bg-background px-4 py-3 md:px-6">
-        <div className="flex items-center gap-4 md:gap-8">
+          Base UI's popups (z-50). Its height is fixed, because a split page's
+          rail sticks just under it. */}
+      <header className="sticky top-0 z-5 flex h-top-bar items-center justify-between gap-6 border-b bg-background px-6">
+        <div className="flex items-center gap-8">
           <span className="text-wordmark">openplan</span>
           <nav className="flex items-center gap-1" aria-label="Primary">
             {/* The section you are in is marked, with the muted fill its
@@ -60,7 +61,7 @@ export default function AppShell() {
           {status === "loading" && <span>Loading...</span>}
           {me && (
             <>
-              <span className="min-w-0 wrap-anywhere">
+              <span className="min-w-0 truncate" title={me.display_name}>
                 {me.display_name}
               </span>
               <Button
@@ -76,8 +77,9 @@ export default function AppShell() {
         </div>
       </header>
       {/* A canvas page takes the window's width: Stacks, a stack and Templates
-          are split views that use it, and the narrower ones (Environment,
-          Access, attention, Create stack) cap themselves, loading included. */}
+          are split views whose rail undoes this padding to sit flush, and the
+          narrower ones (Environment, Access, attention, Create stack) cap
+          themselves, loading included. */}
       <main className={cn("mx-auto w-full", canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
         <Outlet />
       </main>
@@ -99,7 +101,7 @@ function DebugPanel() {
   ];
 
   return (
-    <details className="mx-4 my-8 border-t pt-4 font-mono text-caption md:mx-6">
+    <details className="mx-6 my-8 border-t pt-4 font-mono text-caption">
       <summary className="cursor-pointer tracking-wide text-muted-foreground uppercase">IDs (debug)</summary>
       <dl className="mt-4 grid gap-2">
         {rows.map(([label, value]) => (

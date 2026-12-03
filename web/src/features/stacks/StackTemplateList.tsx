@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { ArrowLeft, Plus } from "lucide-react";
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { AttentionItem, StackTemplate } from "../../api/types";
@@ -10,15 +10,20 @@ import { cn } from "@/lib/utils";
 import { failedOperation } from "./attention";
 import AttentionChips from "./AttentionChips";
 import { stackTemplateActivity } from "./StackTemplateStatusLabel";
-import { stackTemplatePath, templateTabOf } from "./templateSelection";
+import { stacksPath, stackTemplatePath, templateTabOf } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
 
-// The left side of the stack's page: its templates in the API's order,
-// narrowed as the person types, each a link to the same tab of that template.
-// Add template ends the list for people who may add one.
+// The stack page's rail: under its filter, the way back to the stacks, then
+// the stack's templates in the API's order, narrowed as the person types, each
+// a link to the same tab of that template. Add template ends the list for
+// people who may add one. The rows scroll; the filter and the way back stay.
+//
+// The way back lands on the stacks with this stack selected, where the person
+// most likely came from. It takes the breadcrumb's place (#806), as
+// Cloudflare's dashboard leads back from a domain to the domains.
 //
 // Rows push a history entry, unlike /stacks: a selection here is a working
-// page, and on a phone its own screen, so Back returns to the list.
+// page, so the browser's Back returns to the template before.
 export default function StackTemplateList({
   stackId,
   templates,
@@ -41,11 +46,21 @@ export default function StackTemplateList({
   const visible = query === "" ? templates : templates.filter((stackTemplate) => stackTemplateLabel(stackTemplate).toLowerCase().includes(query));
 
   return (
-    <div className="flex min-w-0 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="border-b border-divider p-3">
         <SearchField label="Filter templates" value={filter} onChange={setFilter} />
       </div>
-      <div className="flex flex-col gap-0.5 p-2">
+      <div className="px-2 pt-2">
+        <Link
+          to={stacksPath(stackId)}
+          className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-label text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:-outline-offset-2"
+        >
+          <ArrowLeft aria-hidden="true" className="size-4 shrink-0" />
+          Back to stacks
+        </Link>
+        <div aria-hidden="true" className="mx-0.5 mt-1 h-px bg-divider" />
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
         {templates.length === 0 ? (
           <p className="p-3 text-meta text-muted-foreground">
             No templates in this stack yet.

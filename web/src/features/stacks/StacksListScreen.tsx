@@ -10,12 +10,14 @@ import PageHeader from "../../shared/PageHeader";
 import { pluralWord } from "../../shared/plural";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import { attentionByStack, attentionByStackTemplate, attentionSummary } from "./attention";
+import { stacksPath } from "./templateSelection";
 import type { StackAttention } from "./attention";
 import AttentionChips from "./AttentionChips";
 import StackPreview from "./StackPreview";
 import { buttonClass } from "../../shared/buttonClass";
 import { listItemClass } from "../../shared/listItemClass";
 import SearchField from "../../shared/SearchField";
+import SplitView from "../../shared/SplitView";
 import LoadMoreButton from "../../shared/LoadMoreButton";
 import { useDebounce } from "../../shared/useDebounce";
 import EmptyState from "../../shared/EmptyState";
@@ -38,8 +40,9 @@ import { cn } from "@/lib/utils";
 // The list comes a page at a time, newest first, with Load more under it. The
 // filter goes to the server as q, so it finds a stack on a page not loaded.
 //
-// Built to openplan UI: PageHeader, AttentionSummary and SplitView below, with
-// the shared SearchField, ListItem and Chip; PreviewPanel in StackPreview.
+// Built to openplan UI: SplitView, its rail the list and its panel the
+// selected stack (PreviewPanel, in StackPreview), under PageHeader and
+// AttentionSummary; the shared SearchField, ListItem and Chip.
 
 // How long the filter waits for typing to pause before it asks the server.
 const FILTER_DEBOUNCE_MS = 250;
@@ -57,19 +60,16 @@ export default function StacksListScreen() {
   const canCreateStack = useAuth().me?.global_capabilities.can_create_stack === true;
   const [searchParams] = useSearchParams();
 
-  // The header stands while the stacks load and when they fail, so the page
-  // keeps its title and its one action, and only the panel below waits.
+  // The header and the rail stand while the stacks load and when they fail, so
+  // the page keeps its title, its one action and its frame, and only the list
+  // waits.
   const header = () => (
     <PageHeader
       title="Stacks"
       action={
         <RequireCapability capability="can_create_stack">
-          {/* A link that looks like the page's primary action. Full width
-              on a phone, where the header stacks. */}
-          <Link
-            className={cn(buttonClass("primary", "lg"), "w-full pointer-coarse:h-11 md:w-auto")}
-            to="/stacks/new"
-          >
+          {/* A link that looks like the page's primary action. */}
+          <Link className={cn(buttonClass("primary", "lg"), "pointer-coarse:h-11")} to="/stacks/new">
             <Plus data-icon="inline-start" aria-hidden="true" />
             Create stack
           </Link>
@@ -81,12 +81,7 @@ export default function StacksListScreen() {
   );
 
   if (status === "pending") {
-    return (
-      <section>
-        {header()}
-        <LoadingLine>Loading stacks…</LoadingLine>
-      </section>
-    );
+    return <SplitView list={<LoadingLine className="px-5 py-4">Loading stacks…</LoadingLine>} header={header()} />;
   }
 
   // A page after the first that fails leaves the stacks already shown; only a
@@ -95,14 +90,16 @@ export default function StacksListScreen() {
     if (boundary !== null) {
       return <>{boundary}</>;
     }
-    // openplan UI's ErrorLine in place of the panel, an outline Retry under it.
+    // openplan UI's ErrorLine in place of the list, an outline Retry under it.
     return (
-      <section>
-        {header()}
-        <LoadError live error={error} onRetry={() => void refetch()}>
-          Something went wrong while loading stacks.
-        </LoadError>
-      </section>
+      <SplitView
+        list={
+          <LoadError live className="p-5" error={error} onRetry={() => void refetch()}>
+            Something went wrong while loading stacks.
+          </LoadError>
+        }
+        header={header()}
+      />
     );
   }
 
@@ -117,14 +114,16 @@ export default function StacksListScreen() {
   // empty answer to no filter at all means the tenant has no stacks.
   const noStacks = stacks.length === 0 && query === "" && !stacksQuery.isPlaceholderData;
 
-  return (
-    <section>
-      {header()}
-      {noStacks ? (
-        // openplan UI's page-level EmptyState: a card, its one icon plain
-        // rather than on a tile. It is the first screen of a new install, so
-        // it says what a stack is for and offers the action that makes one;
-        // someone who may not create one learns how one reaches them.
+  // A new install has nothing to list, so its first screen is the page-level
+  // empty state alone, with no rail.
+  if (noStacks) {
+    return (
+      <section>
+        {header()}
+        {/* openplan UI's page-level EmptyState: a card, its one icon plain
+            rather than on a tile. It says what a stack is for and offers the
+            action that makes one; someone who may not create one learns how
+            one reaches them. */}
         <EmptyState
           variant="page"
           icon={Layers}
@@ -144,19 +143,20 @@ export default function StacksListScreen() {
             )
           }
         />
-      ) : (
-        // One panel: the list, then the selected stack. On a wide screen they
-        // sit side by side and the preview stays in view while the list
-        // scrolls; clip rather than hidden overflow, so the sticky still works.
-        <div className="flex flex-col overflow-clip rounded-panel border bg-card md:flex-row">
-          <div className="flex min-w-0 flex-col border-b md:w-90 md:shrink-0 md:border-r md:border-b-0">
-            <div className="border-b border-divider p-3">
-              <SearchField label="Filter stacks" value={filter} onChange={setFilter} />
-            </div>
+      </section>
+    );
+  }
+
+  return (
+    <SplitView
+      list={
+        <>
+          <div className="border-b border-divider p-3">
+            <SearchField label="Filter stacks" value={filter} onChange={setFilter} />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {stacks.length === 0 ? (
-              <p className="px-5 py-4 text-meta text-muted-foreground">
-                No stacks match this filter.
-              </p>
+              <p className="px-5 py-4 text-meta text-muted-foreground">No stacks match this filter.</p>
             ) : (
               <ul className="flex flex-col gap-0.5 p-2" aria-label="Stacks">
                 {stacks.map((stack) => (
@@ -176,12 +176,12 @@ export default function StacksListScreen() {
               />
             )}
           </div>
-          <div className="min-w-0 flex-1 md:sticky md:top-16 md:self-start">
-            {selected && <StackPreview stack={selected} attention={attentionByStackTemplate(attention)} />}
-          </div>
-        </div>
-      )}
-    </section>
+        </>
+      }
+      header={header()}
+    >
+      {selected && <StackPreview stack={selected} attention={attentionByStackTemplate(attention)} />}
+    </SplitView>
   );
 }
 
@@ -214,7 +214,7 @@ function AttentionSummary({ items }: { items: AttentionItem[] }) {
 function StackRow({ stack, selected, attention }: { stack: StackListItem; selected: boolean; attention: StackAttention | undefined }) {
   return (
     <Link
-      to={`?stack=${encodeURIComponent(stack.id)}`}
+      to={stacksPath(stack.id)}
       replace
       aria-current={selected ? "true" : undefined}
       className={listItemClass(selected)}

@@ -46,3 +46,8 @@ export function stackTemplatePath(stackId: string, stackTemplateId: string, sect
 export function stackTemplateRunPath(stackId: string, stackTemplateId: string, runNumber: number): string {
   return `${stackTemplatePath(stackId, stackTemplateId, "runs")}/${runNumber}`;
 }
+
+/** The stacks index with one stack selected, as its list row links to it. */
+export function stacksPath(selectedStackId: string): string {
+  return `/stacks?stack=${encodeURIComponent(selectedStackId)}`;
+}
