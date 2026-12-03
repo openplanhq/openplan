@@ -21,9 +21,9 @@ import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
 // openplan UI's ResourceRow as table cells: template | status | time since.
-// Status and time are as wide as their widest real string plus the table's
-// 16px (measured in Geist at 13px: "waiting for approval" with its icon
-// 142px, "59 minutes ago" 92px). The template takes the rest, down to the
+// Status and time are as wide as their widest real string plus padding
+// (measured in Geist at 13px: "waiting for approval" with its icon 142px in
+// the middle column's 16; "59 minutes ago" 92px in the last column's 24). The template takes the rest, down to the
 // table's measured minimum (min-w-preview-table), so nothing scrolls at
 // 1024. There is no action column: a status that needs a person is the link
 // to it, so nothing appears or moves when a plan starts to wait (#789). Every
@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils";
 // baseline; the table's 14px would put the status 1px below the name.
 const cellClass = cn(tableCellClass, "text-meta");
 const STATUS_WIDTH = "w-40";
-const TIME_WIDTH = "w-28";
+const TIME_WIDTH = "w-29";
 
 // openplan UI's PreviewPanel: the right side of the stacks index, the
 // selected stack at a glance, with links into its sections and its own page.
@@ -112,7 +112,7 @@ export default function StackPreview({
                       <Link
                         to={runPath}
                         title={`${item?.kind === "waiting_approval" ? "Review plan" : "View run"} #${item?.run?.run_number}`}
-                        className="group/status rounded-sm focus-visible:-outline-offset-2"
+                        className="group/status rounded-sm"
                       >
                         {/* The underline goes on the label itself: an inline-flex box
                             takes no decoration from the link around it. */}
@@ -157,17 +157,18 @@ function TemplateSource({ stackTemplate }: { stackTemplate: StackTemplate }) {
         target="_blank"
         rel="noreferrer"
         title={source}
+        // Named outright: the cut splits the text into boxes that a screen
+        // reader would read with stray breaks.
+        aria-label={`Repository: ${source}, on GitHub (opens in a new tab)`}
         className="flex min-w-0 items-baseline font-mono text-caption text-muted-foreground hover:text-primary hover:underline"
       >
-        <span className="sr-only">Repository: </span>
         <MiddleCut value={source} />
         <ArrowUpRight aria-hidden="true" strokeWidth={2.25} className="relative top-px ml-1 size-3 shrink-0 text-subtle-foreground" />
-        <span className="sr-only">, on GitHub (opens in a new tab)</span>
       </a>
       <CopyButton
         value={source}
         label={path ? "Copy repository and folder" : "Copy repository"}
-        className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+        className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
       />
     </span>
   );

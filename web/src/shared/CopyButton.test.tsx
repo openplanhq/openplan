@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import CopyButton from "./CopyButton";
@@ -36,5 +36,31 @@ describe("CopyButton", () => {
     await userEvent.tab();
 
     expect(screen.getByRole("button", { name: "Copy repository" })).toHaveFocus();
+  });
+
+  it("isn't there at all where the browser has no clipboard (plain http)", () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+
+    render(<CopyButton value="acme/infra" label="Copy repository" />);
+
+    expect(screen.queryByRole("button", { name: "Copy repository" })).not.toBeInTheDocument();
+  });
+
+  it("confirms a second copy made while the first is still showing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      stubClipboard(() => Promise.resolve());
+      render(<CopyButton value="acme/infra" label="Copy repository" />);
+      const button = screen.getByRole("button", { name: "Copy repository" });
+
+      await act(async () => fireEvent.click(button));
+      act(() => vi.advanceTimersByTime(1000));
+      await act(async () => fireEvent.click(button));
+      act(() => vi.advanceTimersByTime(1000));
+
+      expect(screen.getByRole("status")).toHaveTextContent("Copied");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

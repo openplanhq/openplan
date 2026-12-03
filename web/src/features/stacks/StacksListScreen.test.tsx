@@ -431,11 +431,13 @@ describe("StacksListScreen's preview", () => {
   });
 
   it("names a template's repository and folder under its name, linking to the folder at the ref the stack runs", async () => {
+    // A browser on https has a clipboard; jsdom has none, as plain http.
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: () => Promise.resolve() } });
     routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "modules/vm", source_ref: "main" })]) });
     renderStacks();
 
     const table = await templatesTable();
-    const link = within(table).getByRole("link", { name: /^Repository: ?acme\/infra\/modules\/vm,/ });
+    const link = within(table).getByRole("link", { name: "Repository: acme/infra/modules/vm, on GitHub (opens in a new tab)" });
 
     expect(link).toHaveAttribute("href", "https://github.com/acme/infra/tree/main/modules/vm");
     expect(within(table).getByRole("button", { name: "Copy repository and folder" })).toBeInTheDocument();
@@ -451,6 +453,8 @@ describe("StacksListScreen's preview", () => {
   });
 
   it("links to the ref itself for a module at the repository root", async () => {
+    // A browser on https has a clipboard; jsdom has none, as plain http.
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: () => Promise.resolve() } });
     routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "." })]) });
     renderStacks();
 
