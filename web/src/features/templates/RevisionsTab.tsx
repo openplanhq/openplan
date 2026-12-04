@@ -27,7 +27,7 @@ export default function RevisionsTab() {
       <p className="text-meta text-muted-foreground">
         Every commit registered, newest first. A stack keeps the revision it was added with until someone changes it.
       </p>
-      <DataTable columns={[undefined, "w-32", "w-52", "w-28"]} className="min-w-160">
+      <DataTable columns={[undefined, "w-32", "w-52", "w-30"]} className="min-w-160">
         {revisions.map((templateRevision) => {
           const indicator = revisionIndicator(templateRevision.status);
           return (

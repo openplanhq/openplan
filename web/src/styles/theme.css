@@ -94,10 +94,10 @@
      there by 81, the run column held (#791). min-w-runs-table. */
   --container-runs-table: 37.875rem;
   /* An environment tab's list and add form: Name and Value share the room,
-     and the last track fits a row's widest date ("Added 28 May 2026",
-     122px), its delete and the inset; the add button fills it.
+     and the last track fits a row's widest time ("Added 59 minutes ago",
+     136px, #778), its delete and the inset; the add button fills it.
      grid-cols-environment. */
-  --grid-template-columns-environment: repeat(2, minmax(0, 1fr)) 11rem;
+  --grid-template-columns-environment: repeat(2, minmax(0, 1fr)) 12rem;
   /* A live log's dots, counting one to four, 300ms a step: a 4ch run of mono
      dots clipped to 1ch, 2ch, 3ch, then 4ch. animate-log-dots. */
   --animate-log-dots: log-dots 1.2s steps(4, jump-none) infinite;
