@@ -1,12 +1,14 @@
 package workloadidentity_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -280,4 +282,45 @@ func TestNewIssuerRefusesAKeyThatIsNotRSA(t *testing.T) {
 	_, err = workloadidentity.NewIssuer(issuerURL, []string{encoded}, fixedClock)
 
 	assert.ErrorContains(t, err, "want RSA")
+}
+
+// Load can't tell why the store failed, and its error stops the api's start,
+// so it names what it was doing and passes the store's own cause on: a
+// dropped connection must not read as a changed credential key.
+func TestLoadPassesOnWhyTheKeysCannotBeRead(t *testing.T) {
+	dropped := func(context.Context, func() (string, error)) ([]string, error) {
+		return nil, errors.New("read workload identity keys: connection reset by peer")
+	}
+
+	_, err := workloadidentity.Load(t.Context(), dropped, issuerURL, fixedClock)
+
+	assert.EqualError(t, err, "read workload identity signing keys: read workload identity keys: connection reset by peer")
+}
+
+func TestLoadSignsWithTheNewestStoredKey(t *testing.T) {
+	older, newer := signingKey(t), signingKey(t)
+	stored := func(context.Context, func() (string, error)) ([]string, error) { return []string{older, newer}, nil }
+
+	issuer, err := workloadidentity.Load(t.Context(), stored, issuerURL, fixedClock)
+	require.NoError(t, err)
+
+	raw, err := issuer.Mint(planToken())
+	require.NoError(t, err)
+	fromNewer, err := newIssuer(t, newer).Mint(planToken())
+	require.NoError(t, err)
+	assert.Equal(t, keyID(t, fromNewer), keyID(t, raw))
+}
+
+// On first start the store has nothing, so Load hands it a generator; the key
+// that comes back is the one the issuer publishes.
+func TestLoadMakesAKeyWhenNoneIsStored(t *testing.T) {
+	empty := func(_ context.Context, generate func() (string, error)) ([]string, error) {
+		key, err := generate()
+		return []string{key}, err
+	}
+
+	issuer, err := workloadidentity.Load(t.Context(), empty, issuerURL, fixedClock)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, publishedKeys(t, issuer).Len())
 }

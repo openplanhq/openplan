@@ -1,6 +1,7 @@
 package workloadidentity
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -208,4 +209,19 @@ func (issuer *Issuer) JWKS() ([]byte, error) {
 		}
 	}
 	return json.Marshal(set)
+}
+
+// Load builds the install's issuer from the keys ensure returns, handing it
+// GenerateSigningKey for the first start, when there are none. ensure is the
+// key store's EnsureWorkloadIdentityKeys.
+//
+// Its error stops the api's start (owner, 2026-12-04), so it names what it
+// was doing and keeps the store's cause, which says when the credential key
+// has changed.
+func Load(ctx context.Context, ensure func(context.Context, func() (string, error)) ([]string, error), issuerURL string, now func() time.Time) (*Issuer, error) {
+	keys, err := ensure(ctx, GenerateSigningKey)
+	if err != nil {
+		return nil, fmt.Errorf("read workload identity signing keys: %w", err)
+	}
+	return NewIssuer(issuerURL, keys, now)
 }

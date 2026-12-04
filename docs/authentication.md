@@ -193,8 +193,10 @@ A non-browser caller therefore wants a credential openplan issues and can revoke
 — personal access tokens, the device authorization flow, or service accounts —
 not a re-used ID token. None of those exist yet.
 
-`/healthz` and the four `/v1/auth/*` routes below remain public, and they are
-the only paths that do: every other path needs a session, inside `/v1` or not,
+`/healthz`, the four `/v1/auth/*` routes below and the workload identity
+issuer's two documents (`/oidc/.well-known/openid-configuration` and
+`/oidc/.well-known/jwks.json`, which a cloud fetches to check a run's token)
+remain public, and they are the only paths that do: every other path needs a session, inside `/v1` or not,
 so a route added under a new prefix is protected by default. A missing,
 unknown, expired, or revoked cookie receives `401` as the API's RFC 9457
 problem document (`application/problem+json`, `"type": "about:blank"`,

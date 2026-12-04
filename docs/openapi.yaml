@@ -118,7 +118,7 @@ info:
 
 servers:
   - url: http://localhost:5173
-    description: Local development. The Vite dev server proxies /v1 and /healthz to the API.
+    description: Local development. The Vite dev server proxies /v1, /healthz and /oidc/ to the API.
   - url: http://localhost:8081
     description: The API process directly.
 
@@ -129,7 +129,7 @@ tags:
   - name: Health
     description: Liveness, for probes and smoke checks.
   - name: Authentication
-    description: Signing in and out. The only routes reachable without a session.
+    description: Signing in and out. Reachable without a session.
   - name: Identity
     description: Who the caller is and what they may do platform-wide.
   - name: Templates
@@ -148,6 +148,14 @@ tags:
     description: Searching people who have signed in at least once.
   - name: Queue
     description: The caller's own asynchronous work items.
+  - name: Workload identity
+    description: >-
+      The OIDC issuer named by the tokens template runs exchange for cloud
+      credentials. A cloud fetches these documents, with no session, to check
+      a run's token. Served at /oidc whatever OPENPLAN_WORKLOAD_IDENTITY_ISSUER
+      says, so an operator who publishes them elsewhere can copy them from
+      here; both answer 404 when the install has no credential key, and so no
+      signing key.
 
 paths:
   /healthz:
@@ -1802,6 +1810,79 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+
+  /oidc/.well-known/openid-configuration:
+    get:
+      tags: [Workload identity]
+      summary: Read the workload identity issuer's discovery document
+      operationId: getWorkloadIdentityDiscovery
+      security: []
+      responses:
+        "200":
+          description: >-
+            The discovery document. Cacheable for five minutes
+            (Cache-Control: public, max-age=300).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  issuer:
+                    type: string
+                    format: uri
+                    description: The issuer every token's iss names, with no trailing slash.
+                    example: https://openplan.example.com/oidc
+                  jwks_uri:
+                    type: string
+                    format: uri
+                    example: https://openplan.example.com/oidc/.well-known/jwks.json
+                  response_types_supported:
+                    type: array
+                    items: { type: string, const: id_token }
+                  subject_types_supported:
+                    type: array
+                    items: { type: string, const: public }
+                  id_token_signing_alg_values_supported:
+                    type: array
+                    items: { type: string, const: RS256 }
+                required: [issuer, jwks_uri, response_types_supported, subject_types_supported, id_token_signing_alg_values_supported]
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /oidc/.well-known/jwks.json:
+    get:
+      tags: [Workload identity]
+      summary: Read the workload identity issuer's signing keys
+      description: >-
+        The public half of every signing key, as a JSON Web Key Set. The newest
+        key signs; older ones stay listed so tokens they signed still verify.
+      operationId: getWorkloadIdentityKeys
+      security: []
+      responses:
+        "200":
+          description: The key set. Cacheable for five minutes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kty: { type: string, const: RSA }
+                        use: { type: string, const: sig }
+                        alg: { type: string, const: RS256 }
+                        kid:
+                          type: string
+                          description: The key's RFC 7638 thumbprint.
+                        n: { type: string }
+                        e: { type: string }
+                      required: [kty, use, alg, kid, n, e]
+                required: [keys]
+        "404":
+          $ref: "#/components/responses/NotFound"
 
 components:
   securitySchemes:

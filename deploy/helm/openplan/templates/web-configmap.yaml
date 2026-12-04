@@ -29,6 +29,13 @@ data:
             proxy_set_header Host $host;
         }
 
+        # The workload identity issuer's documents: a cloud fetches them
+        # from here to check a run's token.
+        location /oidc/ {
+            proxy_pass http://{{ include "openplan.fullname" . }}-api:8081;
+            proxy_set_header Host $host;
+        }
+
         location / {
             try_files $uri $uri/ /index.html;
         }

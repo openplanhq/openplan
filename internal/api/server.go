@@ -22,6 +22,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/queue"
+	"github.com/vishu42/openplan/internal/workloadidentity"
 )
 
 type Server struct {
@@ -37,6 +38,7 @@ type Server struct {
 	liveStreamsClosing chan struct{}
 	closeLiveStreams   sync.Once
 	auth               AuthConfig
+	identity           WorkloadIdentity
 	mux                *http.ServeMux
 	handler            http.Handler
 	debug              bool
@@ -54,6 +56,20 @@ func WithQueueReader(reader queue.Reader) ServerOption {
 // events.
 func WithLiveLogs(subscriber LiveLogSubscriber) ServerOption {
 	return func(server *Server) { server.liveLogs = subscriber }
+}
+
+// WorkloadIdentity is the OIDC issuer template runs' tokens name: the two
+// documents a cloud fetches to check them. *workloadidentity.Issuer
+// satisfies it.
+type WorkloadIdentity interface {
+	Discovery() ([]byte, error)
+	JWKS() ([]byte, error)
+}
+
+// WithWorkloadIdentity serves the issuer's documents under /oidc. Without it
+// they answer 404: an install with no credential key has no signing key.
+func WithWorkloadIdentity(identity WorkloadIdentity) ServerOption {
+	return func(server *Server) { server.identity = identity }
 }
 
 // CloseLiveStreams ends every open live log stream as still live, so each
@@ -157,6 +173,12 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	// Health routes.
 	// Reports process liveness for probes and local smoke checks.
 	server.mux.HandleFunc("GET /healthz", server.handleHealth)
+
+	// Workload identity routes.
+	// The issuer's discovery document and signing keys, which a cloud fetches
+	// to check a run's token.
+	server.mux.HandleFunc("GET "+workloadIdentityDiscoveryPath, server.handleWorkloadIdentityDocument(WorkloadIdentity.Discovery))
+	server.mux.HandleFunc("GET "+workloadIdentityJWKSPath, server.handleWorkloadIdentityDocument(WorkloadIdentity.JWKS))
 
 	// Identity route.
 	// Returns the authenticated principal's identity, global capabilities, and configured tenant.
@@ -300,7 +322,7 @@ func (response *unroutedResponse) Write(body []byte) (int, error) { return len(b
 func (response *unroutedResponse) WriteHeader(status int)         { response.status = status }
 
 // NewAuthenticatedServer requires a session on every route except the health
-// probe and the sign-in routes.
+// probe, the sign-in routes and the workload identity issuer's documents.
 func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debug bool, options ...ServerOption) *Server {
 	server := NewServer(service, tenantID, options...)
 	server.debug = debug
@@ -314,8 +336,10 @@ func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debu
 		server.auth.SessionIdleTTL,
 		// One clock for the whole server: sessions age by the time handlers stamp.
 		server.service.Clock.Now,
-		// Sign-in has to be reachable before there is a session.
+		// Sign-in has to be reachable before there is a session, and a cloud
+		// checking a run's token has none.
 		"/healthz", "/v1/auth/login", "/v1/auth/callback", "/v1/auth/logout", "/v1/auth/backchannel-logout",
+		workloadIdentityDiscoveryPath, workloadIdentityJWKSPath,
 	)(server.handler)
 	return server
 }
@@ -444,6 +468,34 @@ func writeRequestTooLarge(response http.ResponseWriter, err error) bool {
 
 func (server *Server) handleHealth(response http.ResponseWriter, request *http.Request) {
 	writeJSON(response, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// The issuer's documents are served at a fixed path: the default issuer is
+// <OPENPLAN_PUBLIC_URL>/oidc, and an operator who names another one copies
+// them from here.
+const (
+	workloadIdentityDiscoveryPath = workloadidentity.DefaultIssuerPath + workloadidentity.DiscoveryPath
+	workloadIdentityJWKSPath      = workloadidentity.DefaultIssuerPath + workloadidentity.JWKSPath
+)
+
+// handleWorkloadIdentityDocument serves one of the issuer's documents. They
+// are public by design and change only when a key is added, so a cloud may
+// cache them for five minutes.
+func (server *Server) handleWorkloadIdentityDocument(document func(WorkloadIdentity) ([]byte, error)) http.HandlerFunc {
+	return func(response http.ResponseWriter, _ *http.Request) {
+		if server.identity == nil {
+			writeAppError(response, app.ErrNotFound)
+			return
+		}
+		body, err := document(server.identity)
+		if err != nil {
+			writeAppError(response, err)
+			return
+		}
+		response.Header().Set("Content-Type", "application/json")
+		response.Header().Set("Cache-Control", "public, max-age=300")
+		_, _ = response.Write(body)
+	}
 }
 
 func (server *Server) handleSearchUsers(response http.ResponseWriter, request *http.Request) {
