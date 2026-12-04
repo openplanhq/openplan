@@ -1,0 +1,273 @@
+# Workload identity: AWS without static keys
+
+openplan can give a template's runs short-lived AWS credentials instead of a
+static access key. Before every Terraform command, openplan signs a token that
+names the installed template and the phase (`plan` or `apply`) the command
+runs in. AWS checks the signature against keys openplan publishes and swaps
+the token for temporary credentials of a role whose trust policy names that
+installed template and phase.
+
+No AWS secret is stored in openplan. Plan can run under a role limited to
+reading, so a template's plan, which runs before anyone approves, can't change
+infrastructure through it; see
+[What it doesn't protect against](#what-it-doesnt-protect-against).
+
+openplan never calls AWS itself: the token is written to a file in the run's
+sandbox, and the AWS SDK inside the provider (and the S3 state backend) does
+the exchange, as it does for EKS pods with IAM roles for service accounts.
+
+## Before you start
+
+**The issuer must be reachable from the internet.** AWS fetches openplan's
+discovery document and signing keys itself, over HTTPS on port 443:
+
+- `<issuer>/.well-known/openid-configuration`
+- `<issuer>/.well-known/jwks.json`
+
+The issuer is `OPENPLAN_WORKLOAD_IDENTITY_ISSUER`, and defaults to
+`<OPENPLAN_PUBLIC_URL>/oidc`, where the api serves both documents with no
+session. It must be `https://`, with no port. Check it from outside your
+network before anything else:
+
+```sh
+curl -fsS https://openplan.example.com/oidc/.well-known/openid-configuration
+```
+
+The document's `issuer` must be yours, exactly.
+
+**If AWS can't reach your openplan**, publish the two documents from a public
+bucket instead, as self-managed Kubernetes clusters do for IAM roles for
+service accounts:
+
+1. Pick the bucket's URL as the issuer, for example
+   `https://openplan-oidc.s3.eu-west-1.amazonaws.com`, and set
+   `OPENPLAN_WORKLOAD_IDENTITY_ISSUER` to it (Helm: `api.workloadIdentityIssuer`).
+   Restart the api: the documents it serves now name the bucket.
+2. Copy them from the api into the bucket, with `Content-Type: application/json`:
+
+   ```sh
+   curl -fsS https://openplan.internal.example/oidc/.well-known/openid-configuration > openid-configuration
+   curl -fsS https://openplan.internal.example/oidc/.well-known/jwks.json > jwks.json
+   aws s3 cp openid-configuration s3://openplan-oidc/.well-known/openid-configuration --content-type application/json
+   aws s3 cp jwks.json s3://openplan-oidc/.well-known/jwks.json --content-type application/json
+   ```
+
+3. Let the two objects be read publicly. New buckets block public policies, so
+   lift that on this bucket only (an account-level Block Public Access setting
+   overrides it; check that too):
+
+   ```sh
+   aws s3api put-public-access-block --bucket openplan-oidc --public-access-block-configuration \
+     BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=false,RestrictPublicBuckets=false
+   aws s3api put-bucket-policy --bucket openplan-oidc --policy '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::openplan-oidc/.well-known/*"}]}'
+   ```
+
+   Keep nothing else in the bucket, and copy `jwks.json` again whenever
+   openplan's signing keys change.
+
+**Choose the issuer once.** Every trust policy names it, in its principal and
+in every condition key. Changing it, or the `OPENPLAN_PUBLIC_URL` it defaults
+from, breaks every role until you create a provider for the new issuer and
+rewrite every trust policy. Set it explicitly if your public URL might change.
+
+**Upgrade every executor before you turn it on.** The token reaches the run
+through the executor; an executor older than this feature ignores it, and the
+AWS SDK would then look for credentials elsewhere, such as the node's role.
+
+**The signing key is as sensitive as `CREDENTIAL_ENCRYPTION_KEY`.** openplan
+generates it on its first start with a credential key, and stores it in
+Postgres encrypted with that key. Whoever has it can mint a token for any
+installed template. Workload identity needs `CREDENTIAL_ENCRYPTION_KEY`: an
+openplan without one serves no `/oidc` documents and shows no Workload
+identity section. If the credential key changes after the signing key was
+stored, the api refuses to start and says so.
+
+## Set up AWS
+
+### 1. Register openplan as an OIDC provider
+
+Once per AWS account:
+
+```sh
+aws iam create-open-id-connect-provider \
+  --url https://openplan.example.com/oidc \
+  --client-id-list sts.amazonaws.com
+```
+
+The URL is the issuer, exactly. `sts.amazonaws.com` is the audience openplan
+puts in its tokens; to use another, set
+`OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE` in the installed template's or the
+stack's Environment and list the same value here. No thumbprint is needed.
+
+### 2. Copy the subjects
+
+Open the installed template's **Environment** tab. Its **Workload identity**
+section shows the issuer, the audience, and the two subjects its tokens
+carry, one per phase, each with a copy button:
+
+```
+stack:<stack-id>:install:<install-id>:phase:plan
+stack:<stack-id>:install:<install-id>:phase:apply
+```
+
+They are built from ids, never names, so a new stack or installed template
+with an old one's name never inherits its access. The issuer and subjects are
+also in the API, as `workload_identity` on each installed template of
+`GET /v1/tenants/{tenant_id}/stacks/{stack_id}`.
+
+### 3. Create a plan role and an apply role
+
+Each role's trust policy names the issuer, the audience, and the subject of
+one phase. **Always check `sub`.** A trust policy that checks only `aud` lets
+every run of every installed template assume the role.
+
+Plan role, trusting one installed template's plan:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "Federated": "arn:aws:iam::123456789012:oidc-provider/openplan.example.com/oidc" },
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {
+      "StringEquals": {
+        "openplan.example.com/oidc:aud": "sts.amazonaws.com",
+        "openplan.example.com/oidc:sub": "stack:stack_8f2c…:install:stack_template_41aa…:phase:plan"
+      }
+    }
+  }]
+}
+```
+
+The apply role's trust policy is the same with `phase:apply`. To trust every
+installed template in a stack, including any added later by anyone who can add
+one, match the install with a wildcard:
+
+```json
+"StringLike": {
+  "openplan.example.com/oidc:sub": "stack:stack_8f2c…:install:*:phase:plan"
+}
+```
+
+(move `sub` from `StringEquals` to `StringLike`; keep `aud` in `StringEquals`).
+
+Keep both roles' maximum session duration at the one-hour default.
+
+**Permissions.** Both roles use the template's state backend. Plan takes the
+state lock and selects its workspace, which `tofu workspace select -or-create`
+writes, empty, on an installed template's first run. The apply role needs the
+same backend access, plus whatever the template creates, changes and destroys
+(a destroy run applies under the apply role too).
+
+Each installed template has a workspace of its own, so its state is at
+`env:/<workspace>/<key>` and its lock file at `env:/<workspace>/<key>.tflock`:
+`<key>` is the backend's `key`, `env:` its `workspace_key_prefix`, and
+`<workspace>` the installed template's `workspace_name` in the API. With the S3
+backend and `use_lockfile`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::<bucket>" },
+    { "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"],
+      "Resource": "arn:aws:s3:::<bucket>/env:/<workspace>/<key>" },
+    { "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::<bucket>/env:/<workspace>/<key>.tflock" }
+  ]
+}
+```
+
+Name the workspace, not `env:/*/`: a wildcard lets one installed template's
+plan rewrite the state of every other one that shares the key. With a DynamoDB
+lock table instead of `use_lockfile`, swap the `.tflock` statement for
+`dynamodb:GetItem`, `dynamodb:PutItem` and `dynamodb:DeleteItem` on the table.
+With SSE-KMS on the bucket, add `kms:Decrypt` and `kms:GenerateDataKey` on its
+key.
+
+For the plan role's reads, `ReadOnlyAccess` is the quick start, but it reads
+data too: every S3 object in the account (other stacks' state, and the secrets
+in it), DynamoDB items, SSM parameters. Prefer the `Describe*`, `Get*` and
+`List*` actions of the services the template manages.
+
+The template's own `backend` and `provider` blocks are unchanged: they read
+their credentials from the environment, as they did with static keys. A block
+that sets its own `access_key`, `profile` or `assume_role_with_web_identity`
+ignores workload identity. One that sets `assume_role` assumes that role from
+the phase's role: the phase's role needs `sts:AssumeRole` on it, and the
+command then has the assumed role's rights. Never let the plan role assume a
+role that can write.
+
+## Turn it on in openplan
+
+In the installed template's **Environment → Variables** (or the stack's, to
+cover every installed template in it):
+
+| Variable | Value |
+|---|---|
+| `OPENPLAN_AWS_PROVIDER_AUTH` | `true` |
+| `OPENPLAN_AWS_PLAN_ROLE_ARN` | the plan role's ARN |
+| `OPENPLAN_AWS_APPLY_ROLE_ARN` | the apply role's ARN |
+| `OPENPLAN_AWS_RUN_ROLE_ARN` | optional: one role for any phase without its own |
+| `OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE` | optional: an audience other than `sts.amazonaws.com` |
+
+They follow HCP Terraform's `TFC_AWS_*` variables. A phase role wins over the
+run role wherever each is set, so a plan role on the stack beats a run role on
+one installed template.
+
+**Remove any static AWS credential** from the installed template and its
+stack: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, their
+older spellings `AWS_ACCESS_KEY` and `AWS_SECRET_KEY`, and `AWS_PROFILE` or
+`AWS_DEFAULT_PROFILE`. The AWS SDK reads them before the token file, so plan
+would quietly run with the key's rights instead of its role; openplan refuses
+the run instead, naming the variable.
+
+## What a run gets
+
+For every Terraform command (`init`, workspace selection, `plan`, `apply`),
+openplan mints a fresh token and sets:
+
+- `AWS_ROLE_ARN`: the phase's role;
+- `AWS_WEB_IDENTITY_TOKEN_FILE`: the token, in a file in the sandbox's own
+  temporary directory, removed when the command ends;
+- `AWS_ROLE_SESSION_NAME`: the run's id, so CloudTrail shows which run did
+  what.
+
+A token lives for the command's Terraform timeout (`OPENPLAN_TERRAFORM_TIMEOUT`,
+45 minutes by default) plus a minute, so a long apply refreshes its AWS
+credentials without failing halfway. An apply approved a day after its plan
+gets its own token, naming `apply`. An auto-approved apply runs in the apply
+phase and assumes the apply role. The token is redacted from run logs and
+errors like any secret; the role ARN and the session name are not.
+
+## What it doesn't protect against
+
+- **The node's own role.** A run's sandbox can reach `169.254.169.254`, the
+  instance metadata service, when openplan runs on EC2 or EKS, and so can use
+  the node's role whatever its trust policies say. Require IMDSv2 on the node
+  (`HttpTokens=required`) with a PUT response hop limit of 1, or deny
+  `169.254.169.254/32` to the executor with a network policy, or give the node
+  no role worth taking. A hop limit alone doesn't block IMDSv1.
+- **A hostile template using its own token.** A template can read the token it
+  was handed and exchange it itself, from anywhere, until the token expires,
+  for credentials lasting up to the role's maximum session duration. It gets
+  only the phase's role, as in HCP Terraform; the plan role's permissions are
+  what keep a template's plan from changing anything.
+- **An auto-approved apply** has no plan to review: the template's code runs
+  under the apply role at once.
+
+## Troubleshooting
+
+| What you see | What to check |
+|---|---|
+| `No OpenIDConnect provider found in your account for <issuer>` | The provider's URL must equal the issuer exactly: scheme, host, path, no trailing slash. |
+| `Couldn't retrieve verification key from your identity provider` | AWS can't fetch `<issuer>/.well-known/…`, or took more than 5 seconds: the issuer isn't public, or the bucket objects aren't readable. |
+| `Incorrect token audience` | The audience isn't in the provider's `--client-id-list`. |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role ARN is wrong, or the trust policy's `aud` or `sub` doesn't match the token: compare it with the Environment tab, and check the phase. |
+| `OPENPLAN_AWS_PROVIDER_AUTH is true but no role is set for the plan phase` (or `apply`) | Set the phase's role, or `OPENPLAN_AWS_RUN_ROLE_ARN`. |
+| `OPENPLAN_AWS_PROVIDER_AUTH is "…"; set it to true or false` | The variable holds something else. |
+| `… but AWS_ACCESS_KEY_ID is also set` | Remove the static credential from the installed template's Environment and its stack's. |
+| `… this seal is from before them: start the run again` | The run was in flight while openplan was upgraded; start it again. |
+| The api won't start: `decrypt workload identity key (has CREDENTIAL_ENCRYPTION_KEY changed since it was stored?)` | Restore the credential key the signing key was stored with. |
