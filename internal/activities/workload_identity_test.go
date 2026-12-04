@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/activities"
+	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/runseal"
 	"github.com/vishu42/openplan/internal/workloadidentity"
 )
 
@@ -93,21 +95,6 @@ func TestTheApplyPhaseGetsTheApplyRoleAndSubject(t *testing.T) {
 	assert.Equal(t, "stack:stack-1:install:stack-template-1:phase:apply", sub)
 }
 
-// A seal queued before an upgrade carries no budget; it gets the default one,
-// as the run's commands do, rather than a token that dies in a minute.
-func TestAZeroLifetimeGetsTheDefaultCommandBudget(t *testing.T) {
-	f := awsInstall(t)
-	issuer := mintingIssuer(t)
-
-	credentials, err := f.sealWith(activities.NewControlActivities(f.db, nil, nil).WithWorkloadIdentity(issuer),
-		domain.SealRunCredentialsActivityInput{Phase: domain.RunPhasePlan})
-
-	require.NoError(t, err)
-	exp, _ := tokenClaims(t, issuer, credentials.IdentityToken.Value).Expiration()
-	// The default budget is 45 minutes, plus a minute of skew.
-	assert.Equal(t, time.Date(2026, 12, 4, 10, 46, 0, 0, time.UTC), exp.UTC())
-}
-
 func TestSealedCredentialsCarryNoTokenWhenAWSAuthIsOff(t *testing.T) {
 	f := newCredentialsFixture(t)
 	f.stack("AWS_REGION", "eu-west-1", false)
@@ -133,13 +120,32 @@ func TestTheRoleAndSessionNameReachTheLogUnredacted(t *testing.T) {
 	assert.Contains(t, credentials.Plain, "AWS_ROLE_SESSION_NAME")
 }
 
-func TestAWSAuthWithoutAnIssuerFailsTheCommandSayingWhy(t *testing.T) {
+// Without CREDENTIAL_ENCRYPTION_KEY the run fails sooner, decrypting its
+// Environment; with it the api has an issuer or refuses to start. So no
+// issuer here is a wiring fault, and the message presumes no cause.
+func TestAWSAuthWithoutAnIssuerFailsTheCommand(t *testing.T) {
 	f := awsInstall(t)
+	var none *workloadidentity.Issuer
 
-	_, err := f.sealWith(activities.NewControlActivities(f.db, nil, nil),
+	_, err := f.sealWith(activities.NewControlActivities(f.db, nil, nil).WithWorkloadIdentity(none),
 		domain.SealRunCredentialsActivityInput{Phase: domain.RunPhasePlan, TokenLifetime: 45 * time.Minute})
 
-	assert.ErrorContains(t, err, "OPENPLAN_AWS_PROVIDER_AUTH is true but this openplan has no workload identity issuer: it needs CREDENTIAL_ENCRYPTION_KEY")
+	assert.ErrorContains(t, err, "OPENPLAN_AWS_PROVIDER_AUTH is true but this openplan has no workload identity issuer")
+}
+
+// A failed read must stop the mint: a token naming no stack or install,
+// stack::install::phase:plan, matches a wildcard trust policy.
+func TestAWSAuthFailsWhenTheInstallCannotBeRead(t *testing.T) {
+	f := awsInstall(t)
+	ring := runseal.NewKeyRing()
+	publicKey, err := ring.Generate(domain.RunKeyID(tenant, run))
+	require.NoError(t, err)
+
+	_, err = activities.NewControlActivities(f.db, nil, nil).WithWorkloadIdentity(mintingIssuer(t)).SealRunCredentials(t.Context(),
+		domain.SealRunCredentialsActivityInput{TenantID: tenant, StackTemplateID: "stack-template-gone", RunID: run, PublicKey: publicKey, Phase: domain.RunPhasePlan, TokenLifetime: 45 * time.Minute})
+
+	assert.ErrorIs(t, err, app.ErrNotFound)
+	assert.ErrorContains(t, err, "read the install a workload identity token names")
 }
 
 func TestAWSAuthWithNoRoleFailsTheCommand(t *testing.T) {
@@ -152,13 +158,20 @@ func TestAWSAuthWithNoRoleFailsTheCommand(t *testing.T) {
 	assert.ErrorContains(t, err, "no role is set for the plan phase")
 }
 
-// A seal from a workflow older than workload identity names no phase; any
-// guess would mint a token no trust policy expects.
-func TestAWSAuthRefusesASealThatNamesNoPhase(t *testing.T) {
-	f := awsInstall(t)
+// A seal from a workflow older than workload identity names no phase and no
+// budget; any guess would mint a token no trust policy expects, or one that
+// expires mid-command.
+func TestAWSAuthRefusesASealFromBeforeWorkloadIdentity(t *testing.T) {
+	for name, input := range map[string]domain.SealRunCredentialsActivityInput{
+		"no phase":  {TokenLifetime: 45 * time.Minute},
+		"no budget": {Phase: domain.RunPhasePlan},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := awsInstall(t)
 
-	_, err := f.sealWith(activities.NewControlActivities(f.db, nil, nil).WithWorkloadIdentity(mintingIssuer(t)),
-		domain.SealRunCredentialsActivityInput{TokenLifetime: 45 * time.Minute})
+			_, err := f.sealWith(activities.NewControlActivities(f.db, nil, nil).WithWorkloadIdentity(mintingIssuer(t)), input)
 
-	assert.ErrorContains(t, err, `workload identity needs the run's phase, and this seal names "": plan the run again`)
+			assert.ErrorContains(t, err, "workload identity needs the run's phase and command budget, and this seal is from before them: start the run again")
+		})
+	}
 }

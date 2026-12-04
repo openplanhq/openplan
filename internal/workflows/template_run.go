@@ -48,7 +48,9 @@ var defaultRunRetryPolicy = &temporal.RetryPolicy{
 // terraformRetryPolicy is applied to long-running Terraform commands (plan,
 // apply). MaximumAttempts is temporarily pinned to 1 (no automatic retries) —
 // in Temporal, 0 means unlimited attempts, not zero retries, so 1 is the
-// value that disables retries.
+// value that disables retries. Unpinning it must reseal per attempt: a retry
+// reuses its input, and the workload identity token sealed in it lives only
+// one command's budget.
 var terraformRetryPolicy = &temporal.RetryPolicy{
 	InitialInterval:        time.Minute,
 	BackoffCoefficient:     2.0,

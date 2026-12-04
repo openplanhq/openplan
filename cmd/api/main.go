@@ -123,7 +123,7 @@ type apiDependencies struct {
 	newQueueController func(controlStore, app.WorkflowDispatcher) (queueController, error)
 	// registerControl attaches both workflows and every control activity to the
 	// worker polling the control queue.
-	registerControl func(temporalWorker, controlStore, activities.GitHubTokenSource, logsink.Stream, activities.PlanChangesReader, activities.TokenMinter)
+	registerControl func(temporalWorker, controlStore, activities.GitHubTokenSource, logsink.Stream, activities.PlanChangesReader, *workloadidentity.Issuer)
 }
 
 // optionalPort narrows the wired store to a port it may not implement, nil
@@ -255,7 +255,7 @@ func defaultAPIDependencies() apiDependencies {
 }
 
 // identity is nil on an install with no workload identity issuer.
-func registerControl(worker temporalWorker, store controlStore, gitHubTokens activities.GitHubTokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity activities.TokenMinter) {
+func registerControl(worker temporalWorker, store controlStore, gitHubTokens activities.GitHubTokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) {
 	for _, registration := range workflows.Registered() {
 		worker.RegisterWorkflowWithOptions(registration.Workflow, workflow.RegisterOptions{
 			Name: registration.Name,
@@ -481,13 +481,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 	// plan's executor uploaded of its resource changes; the var _ assertion
 	// under the imports keeps that true at compile time.
 	planChanges, _ := logReader.(activities.PlanChangesReader)
-	// The same nil guard as the server's: a nil *Issuer in the interface
-	// would read as an issuer.
-	var minter activities.TokenMinter
-	if workloadIssuer != nil {
-		minter = workloadIssuer
-	}
-	stopControlPlane, err := startControlPlane(ctx, cfg, deps, store, liveLogs, planChanges, minter)
+	stopControlPlane, err := startControlPlane(ctx, cfg, deps, store, liveLogs, planChanges, workloadIssuer)
 	if err != nil {
 		return err
 	}
@@ -515,7 +509,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 // keys, and the process that runs tenant Terraform must hold neither. The
 // returned function stops the queue loop, then the worker, then closes the
 // Temporal client.
-func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader, identity activities.TokenMinter) (func(), error) {
+func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) (func(), error) {
 	control, err := requiredPort[controlStore](store)
 	if err != nil {
 		return nil, fmt.Errorf("wire control plane store: %w", err)

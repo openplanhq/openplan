@@ -11,6 +11,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/runseal"
+	"github.com/vishu42/openplan/internal/workloadidentity"
 )
 
 // ControlStore is everything the control activities read and write.
@@ -69,7 +70,7 @@ type ControlActivities struct {
 	tokens   GitHubTokenSource
 	live     logsink.Stream
 	changes  PlanChangesReader
-	identity TokenMinter
+	identity *workloadidentity.Issuer
 }
 
 // WithPlanChanges reads each finished plan's resource changes from reader,
