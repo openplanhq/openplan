@@ -33,6 +33,7 @@ import (
 	"github.com/vishu42/openplan/internal/queue"
 	"github.com/vishu42/openplan/internal/temporal"
 	"github.com/vishu42/openplan/internal/workflows"
+	"github.com/vishu42/openplan/internal/workloadidentity"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	temporalworker "go.temporal.io/sdk/worker"
@@ -50,6 +51,9 @@ type postgresPool interface {
 }
 
 type appRepositories interface {
+	// EnsureWorkloadIdentityKeys is the install's workload identity signing
+	// keys, made on first use.
+	EnsureWorkloadIdentityKeys(ctx context.Context, generate func() (string, error)) ([]string, error)
 	app.StackRepository
 	app.StackOverviewRepository
 	app.StackTemplateRepository
@@ -383,6 +387,18 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 		return fmt.Errorf("wire service: %w", err)
 	}
 
+	// The signing key is kept encrypted with the credential cipher, so an
+	// install without one has no workload identity issuer: its /oidc documents
+	// answer 404 and a run that asks for AWS workload identity fails saying
+	// why. A key that is stored but won't open stops the start instead.
+	var workloadIssuer *workloadidentity.Issuer
+	if credentialCipher != nil {
+		workloadIssuer, err = workloadidentity.Load(ctx, store.EnsureWorkloadIdentityKeys, cfg.Security.WorkloadIdentityIssuer.String(), time.Now)
+		if err != nil {
+			return err
+		}
+	}
+
 	logReader, err := deps.newLogReader(cfg.ArtifactStore)
 	if err != nil {
 		return fmt.Errorf("wire log reader: %w", err)
@@ -432,7 +448,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 		return fmt.Errorf("seed root: %w", err)
 	}
 
-	handler := api.NewAuthenticatedServer(service, cfg.Security.TenantID, cfg.Debug,
+	serverOptions := []api.ServerOption{
 		api.WithQueueReader(store),
 		api.WithLiveLogs(deps.newLiveLogSubscriber(liveLogReaders)),
 		api.WithAuth(api.AuthConfig{
@@ -446,7 +462,12 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 			SessionAbsoluteTTL:  cfg.Security.SessionAbsoluteTTL,
 			SessionIdleTTL:      cfg.Security.SessionIdleTTL,
 		}),
-	)
+	}
+	// Only a real issuer: a nil *Issuer in the interface would not be nil.
+	if workloadIssuer != nil {
+		serverOptions = append(serverOptions, api.WithWorkloadIdentity(workloadIssuer))
+	}
+	handler := api.NewAuthenticatedServer(service, cfg.Security.TenantID, cfg.Debug, serverOptions...)
 	// Expired rows are swept alongside serving rather than by a separate job:
 	// the API is the only process that writes sessions, and a row nobody
 	// deletes keeps an encrypted ID token forever. It stops with the server,

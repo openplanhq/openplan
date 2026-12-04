@@ -12,6 +12,8 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/healthz": "http://localhost:8081",
+      // The workload identity issuer's documents, which a cloud fetches.
+      "/oidc/": "http://localhost:8081",
       "/v1": "http://localhost:8081"
     }
   },

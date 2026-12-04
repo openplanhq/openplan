@@ -253,6 +253,9 @@ services:
       # How long one Terraform command may run. The control plane owns it: it
       # is what tells Temporal when to give up on an executor.
       OPENPLAN_TERRAFORM_TIMEOUT: ${OPENPLAN_TERRAFORM_TIMEOUT:-45m}
+      # The issuer runs' AWS workload identity tokens name; empty means
+      # <OPENPLAN_PUBLIC_URL>/oidc.
+      OPENPLAN_WORKLOAD_IDENTITY_ISSUER: ${OPENPLAN_WORKLOAD_IDENTITY_ISSUER:-}
       # The Dex user root is granted to: the sub of admin@openplan.local in
       # deploy/dex/config.yaml. Required by the API -- without it the process
       # exits at startup and the service restart-loops.

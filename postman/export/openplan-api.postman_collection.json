@@ -1456,6 +1456,71 @@
       ]
     },
     {
+      "name": "Workload identity",
+      "description": "The OIDC issuer named by the tokens template runs exchange for cloud credentials. A cloud fetches these documents, with no session, to check a run's token. Served at /oidc whatever OPENPLAN_WORKLOAD_IDENTITY_ISSUER says, so an operator who publishes them elsewhere can copy them from here; both answer 404 when the install has no credential key, and so no signing key.",
+      "item": [
+        {
+          "name": "Read the workload identity issuer's discovery document",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/oidc/.well-known/openid-configuration",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "oidc",
+                ".well-known",
+                "openid-configuration"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Read the workload identity issuer's signing keys",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/oidc/.well-known/jwks.json",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "oidc",
+                ".well-known",
+                "jwks.json"
+              ]
+            },
+            "description": "The public half of every signing key, as a JSON Web Key Set. The newest key signs; older ones stay listed so tokens they signed still verify."
+          }
+        }
+      ]
+    },
+    {
       "name": "Users",
       "description": "Searching people who have signed in at least once.",
       "item": [
@@ -2285,7 +2350,7 @@
     },
     {
       "name": "Authentication",
-      "description": "Signing in and out. The only routes reachable without a session.",
+      "description": "Signing in and out. Reachable without a session.",
       "item": [
         {
           "name": "Start an OIDC sign-in",

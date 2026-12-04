@@ -1,6 +1,7 @@
 package workloadidentity
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -208,4 +209,19 @@ func (issuer *Issuer) JWKS() ([]byte, error) {
 		}
 	}
 	return json.Marshal(set)
+}
+
+// Load builds the install's issuer from the keys ensure returns, handing it
+// GenerateSigningKey for the first start, when there are none. ensure is the
+// key store's EnsureWorkloadIdentityKeys.
+//
+// A stored key that won't open means CREDENTIAL_ENCRYPTION_KEY changed since
+// it was stored, so every Environment secret is unreadable too; the error
+// says so, and the api refuses to start on it (owner, 2026-12-04).
+func Load(ctx context.Context, ensure func(context.Context, func() (string, error)) ([]string, error), issuerURL string, now func() time.Time) (*Issuer, error) {
+	keys, err := ensure(ctx, GenerateSigningKey)
+	if err != nil {
+		return nil, fmt.Errorf("workload identity signing key can't be read (has CREDENTIAL_ENCRYPTION_KEY changed since it was stored?): %w", err)
+	}
+	return NewIssuer(issuerURL, keys, now)
 }

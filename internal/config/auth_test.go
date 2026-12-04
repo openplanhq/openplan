@@ -47,6 +47,7 @@ func TestLoadAPIConfigRefusesAnUnsafeURL(t *testing.T) {
 		{"fragment", "OIDC_ISSUER_URL", "https://dex.example.com/dex#top", "must not include a fragment"},
 		{"empty fragment", "OIDC_ISSUER_URL", "https://dex.example.com/dex#", "must not include a fragment"},
 		{"relative", "OPENPLAN_PUBLIC_URL", "/app", "must be an absolute HTTP or HTTPS URL"},
+		{"query", "OPENPLAN_WORKLOAD_IDENTITY_ISSUER", "https://keys.example.com/oidc?v=1", "must not include a query"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+"/"+tc.claim, func(t *testing.T) {
@@ -66,6 +67,31 @@ func TestLoadAPIConfigDropsTheTrailingSlashFromThePublicURL(t *testing.T) {
 	assert.Equal(t, "https://openplan.example.com/base", cfg.Security.PublicURL.String())
 }
 
+// The workload identity issuer is a contract every cloud trust policy names,
+// and STS compares a token's iss with it byte for byte, so it has one
+// spelling: no trailing slash.
+func TestLoadAPIConfigDerivesTheIssuerFromThePublicURL(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_PUBLIC_URL", "https://openplan.example.com/").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://openplan.example.com/oidc", cfg.Security.WorkloadIdentityIssuer.String())
+}
+
+func TestLoadAPIConfigKeepsAPublicURLPathInTheIssuer(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_PUBLIC_URL", "https://example.com/openplan").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://example.com/openplan/oidc", cfg.Security.WorkloadIdentityIssuer.String())
+}
+
+// A firewalled install publishes its issuer documents from a public bucket.
+func TestLoadAPIConfigLetsTheIssuerBeSetToABucket(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_WORKLOAD_IDENTITY_ISSUER", "https://my-bucket.s3.eu-west-1.amazonaws.com/").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://my-bucket.s3.eu-west-1.amazonaws.com", cfg.Security.WorkloadIdentityIssuer.String())
+}
+
 func TestLoadAPIConfigLoadsAProductionInstall(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(productionAPIEnv().getenv)
 
@@ -83,6 +109,7 @@ func TestLoadAPIConfigInProductionRefusesAnHTTPURL(t *testing.T) {
 	}{
 		{"OIDC_ISSUER_URL", "http://id.example.com/dex"},
 		{"OPENPLAN_PUBLIC_URL", "http://openplan.example.com"},
+		{"OPENPLAN_WORKLOAD_IDENTITY_ISSUER", "http://keys.example.com"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -212,6 +239,7 @@ func TestSecurityConfigFormatsWithoutItsSecrets(t *testing.T) {
 			assert.NotContains(t, formatted, "b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0")
 			assert.NotContains(t, formatted, "openplan-api-local-only")
 			assert.Contains(t, formatted, "[REDACTED]")
+			assert.Contains(t, formatted, "WorkloadIdentityIssuer:http://localhost:5173/oidc")
 		})
 	}
 }
