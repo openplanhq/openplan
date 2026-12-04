@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,27 +17,10 @@ import (
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/postgres"
-	"github.com/vishu42/openplan/internal/postgres/postgrestest"
 )
 
 // The install's workload identity signing keys: made once, on first use, kept
 // encrypted with the credential cipher, and the same for every replica.
-
-// credentialCipher is the cipher the store under test holds. Every call makes
-// one from the same key, so an arranged row it encrypts is one the store can
-// open.
-func credentialCipher(t *testing.T) *encryption.Cipher {
-	t.Helper()
-	cipher, err := encryption.NewCipher(strings.Repeat("c", 32))
-	require.NoError(t, err)
-	return cipher
-}
-
-func workloadIdentityStore(t *testing.T) fixture {
-	t.Helper()
-	pool := postgrestest.MigratedPool(t)
-	return fixture{t: t, pool: pool, store: postgres.NewStore(pool, postgres.WithCredentialCipher(credentialCipher(t)))}
-}
 
 // storeWorkloadIdentityKey arranges a stored key, encrypted as the store
 // keeps it.
@@ -57,7 +41,7 @@ func generating(pem string, calls *int) func() (string, error) {
 
 func TestEnsureWorkloadIdentityKeysMakesOneOnFirstUse(t *testing.T) {
 	t.Parallel()
-	f := workloadIdentityStore(t)
+	f := newCipherFixture(t)
 	calls := 0
 
 	keys, err := f.store.EnsureWorkloadIdentityKeys(t.Context(), generating("pem-1", &calls))
@@ -69,7 +53,7 @@ func TestEnsureWorkloadIdentityKeysMakesOneOnFirstUse(t *testing.T) {
 
 func TestEnsureWorkloadIdentityKeysKeepsTheStoredKey(t *testing.T) {
 	t.Parallel()
-	f := workloadIdentityStore(t)
+	f := newCipherFixture(t)
 	f.storeWorkloadIdentityKey("pem-1")
 	calls := 0
 
@@ -85,7 +69,7 @@ func TestEnsureWorkloadIdentityKeysReturnsEveryKeyOldestFirst(t *testing.T) {
 	// The issuer signs with the last key, so the newest must come last. The
 	// newer key is written first, so a read in the order rows sit on disk
 	// returns them the wrong way round.
-	f := workloadIdentityStore(t)
+	f := newCipherFixture(t)
 	newer, err := credentialCipher(t).Encrypt("pem-new")
 	require.NoError(t, err)
 	older, err := credentialCipher(t).Encrypt("pem-old")
@@ -102,7 +86,7 @@ func TestEnsureWorkloadIdentityKeysReturnsEveryKeyOldestFirst(t *testing.T) {
 
 func TestEnsureWorkloadIdentityKeysStoresNoPlaintext(t *testing.T) {
 	t.Parallel()
-	f := workloadIdentityStore(t)
+	f := newCipherFixture(t)
 	calls := 0
 
 	_, err := f.store.EnsureWorkloadIdentityKeys(t.Context(), generating("pem-1", &calls))
@@ -120,10 +104,10 @@ func TestConcurrentStartsAgreeOnOneWorkloadIdentityKey(t *testing.T) {
 	// its own to offer. Each must come away with the same single key, or they
 	// publish different key sets and STS refuses the tokens of whichever
 	// replica didn't answer its JWKS fetch.
-	f := workloadIdentityStore(t)
+	f := newCipherFixture(t)
 	const replicas = 8
 	stores, name := replicaStores(t, f, replicas)
-	var generating atomic.Int32
+	var started atomic.Int32
 	release := make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseOnce) // a failed wait must not leave a replica holding its connection
@@ -133,13 +117,13 @@ func TestConcurrentStartsAgreeOnOneWorkloadIdentityKey(t *testing.T) {
 	for replica, store := range stores {
 		wg.Go(func() {
 			results[replica], errs[replica] = store.EnsureWorkloadIdentityKeys(t.Context(), func() (string, error) {
-				generating.Add(1)
+				started.Add(1)
 				<-release
 				return fmt.Sprintf("pem-%d", replica), nil
 			})
 		})
 	}
-	f.waitUntilNoReplicaCanReadFirst(name, &generating, replicas)
+	f.waitUntilNoReplicaCanReadFirst(name, &started, replicas)
 
 	releaseOnce()
 	wg.Wait()
@@ -170,14 +154,14 @@ func replicaStores(t *testing.T, f fixture, n int) ([]*postgres.Store, string) {
 // on a lock. Until then, the replica that generated first could store its key
 // before the others had looked, and they would agree whether or not anything
 // kept them from each making their own.
-func (f fixture) waitUntilNoReplicaCanReadFirst(name string, generating *atomic.Int32, replicas int) {
+func (f fixture) waitUntilNoReplicaCanReadFirst(name string, started *atomic.Int32, replicas int) {
 	f.t.Helper()
 	require.EventuallyWithT(f.t, func(c *assert.CollectT) {
 		var waiting int
 		require.NoError(c, f.pool.QueryRow(f.t.Context(), `
 			select count(*) from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'
 		`, name).Scan(&waiting))
-		assert.Equal(c, replicas, int(generating.Load())+waiting)
+		assert.Equal(c, replicas, int(started.Load())+waiting)
 	}, 10*time.Second, 10*time.Millisecond, "the replicas never all reached the keys")
 }
 
@@ -189,4 +173,37 @@ func TestEnsureWorkloadIdentityKeysNeedsTheCredentialCipher(t *testing.T) {
 	_, err := f.store.EnsureWorkloadIdentityKeys(t.Context(), generating("pem-1", &calls))
 
 	assert.ErrorIs(t, err, app.ErrCredentialEncryptionUnavailable)
+}
+
+func TestEnsureWorkloadIdentityKeysStoresNothingWhenGenerateFails(t *testing.T) {
+	t.Parallel()
+	// A failed first start must leave the table empty, so the next start
+	// makes a key instead of finding one it can't use.
+	f := newCipherFixture(t)
+	failed := errors.New("no entropy")
+
+	_, err := f.store.EnsureWorkloadIdentityKeys(t.Context(), func() (string, error) { return "", failed })
+
+	assert.ErrorIs(t, err, failed)
+	assert.Equal(t, 0, f.count(`select count(*) from workload_identity_keys`))
+}
+
+func TestAStoredKeyTheCipherCannotOpenFailsWithoutMakingAnother(t *testing.T) {
+	t.Parallel()
+	// The credential key changed since the signing key was stored. Making a
+	// second key would publish one nobody's trust policy has seen and hide
+	// the cause; failing names it.
+	f := newCipherFixture(t)
+	other, err := encryption.NewCipher(strings.Repeat("d", 32))
+	require.NoError(t, err)
+	encrypted, err := other.Encrypt("pem-under-another-key")
+	require.NoError(t, err)
+	f.exec(`insert into workload_identity_keys (private_key) values ($1)`, encrypted)
+	calls := 0
+
+	_, err = f.store.EnsureWorkloadIdentityKeys(t.Context(), generating("pem-1", &calls))
+
+	assert.ErrorContains(t, err, "decrypt workload identity key")
+	assert.Zero(t, calls)
+	assert.Equal(t, 1, f.count(`select count(*) from workload_identity_keys`))
 }

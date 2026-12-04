@@ -1,12 +1,14 @@
 package postgres_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/postgres"
 	"github.com/vishu42/openplan/internal/postgres/postgrestest"
 )
@@ -42,6 +44,24 @@ func newFixture(t *testing.T) fixture {
 	t.Helper()
 	pool := postgrestest.MigratedPool(t)
 	return fixture{t: t, pool: pool, store: postgres.NewStore(pool)}
+}
+
+// newCipherFixture is newFixture with a store that holds the credential
+// cipher, for what the store keeps encrypted.
+func newCipherFixture(t *testing.T) fixture {
+	t.Helper()
+	pool := postgrestest.MigratedPool(t)
+	return fixture{t: t, pool: pool, store: postgres.NewStore(pool, postgres.WithCredentialCipher(credentialCipher(t)))}
+}
+
+// credentialCipher is the cipher a cipher fixture's store holds. Every call
+// makes one from the same key, so a row a test arranges with it is one the
+// store can open.
+func credentialCipher(t *testing.T) *encryption.Cipher {
+	t.Helper()
+	cipher, err := encryption.NewCipher(strings.Repeat("c", 32))
+	require.NoError(t, err)
+	return cipher
 }
 
 func (f fixture) exec(sql string, args ...any) {

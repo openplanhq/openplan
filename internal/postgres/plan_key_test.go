@@ -2,16 +2,12 @@ package postgres_test
 
 import (
 	"encoding/base64"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/domain"
-	"github.com/vishu42/openplan/internal/encryption"
-	"github.com/vishu42/openplan/internal/postgres"
-	"github.com/vishu42/openplan/internal/postgres/postgrestest"
 )
 
 // A run's plan key is what opens its saved plan in the artifact store. It is
@@ -28,10 +24,7 @@ import (
 // credential cipher.
 func planKeyStore(t *testing.T, status domain.TemplateRunStatus) fixture {
 	t.Helper()
-	cipher, err := encryption.NewCipher(strings.Repeat("c", 32))
-	require.NoError(t, err)
-	pool := postgrestest.MigratedPool(t)
-	f := fixture{t: t, pool: pool, store: postgres.NewStore(pool, postgres.WithCredentialCipher(cipher))}
+	f := newCipherFixture(t)
 	f.stackTemplate(tenantA, webTemplate)
 	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
 		status: status, revision: desiredRevision, config: desiredConfig, number: 1})
