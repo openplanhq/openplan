@@ -236,7 +236,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		Activity: bodyRunTerraform,
 		Request: runTerraformRequest{
 			TerraformPath: path, WorkspaceName: input.WorkspaceName, Command: input.Command,
-			ConfigJSON: input.ConfigJSON, Environment: credentials.Environment,
+			ConfigJSON: input.ConfigJSON, Environment: credentials.Environment, IdentityToken: credentials.IdentityToken,
 		},
 		Mounts: []sandbox.Mount{{Path: workspace}},
 	}, spool)
@@ -615,6 +615,11 @@ func redactedValues(credentials domain.RunCredentials) []string {
 		if value != "" && !slices.Contains(credentials.Plain, name) && !slices.Contains(secrets, value) {
 			secrets = append(secrets, value)
 		}
+	}
+	// The workload identity token is never plain: until it expires it is the
+	// role it was minted for.
+	if token := credentials.IdentityToken; token != nil && token.Value != "" && !slices.Contains(secrets, token.Value) {
+		secrets = append(secrets, token.Value)
 	}
 	// Ties break by value, so overlapping values of one length are replaced
 	// in the same order on every run.

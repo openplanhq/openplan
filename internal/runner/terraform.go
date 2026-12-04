@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"sort"
@@ -24,8 +25,11 @@ type TerraformCommand struct {
 	ConfigJSON    json.RawMessage
 	// Environment contains resolved provider credentials for this subprocess only.
 	Environment map[string]string
-	Stdout      io.Writer
-	Stderr      io.Writer
+	// IdentityToken, when set, is written to a file for the command, and its
+	// FileVariable names that file in every process the command runs.
+	IdentityToken *domain.IdentityToken
+	Stdout        io.Writer
+	Stderr        io.Writer
 }
 
 // LocalTerraformRunner runs OpenTofu as a subprocess via the shared
@@ -88,6 +92,16 @@ func (runner *LocalTerraformRunner) Run(ctx context.Context, input TerraformComm
 	}
 	if strings.TrimSpace(input.WorkspaceName) == "" {
 		return Result{}, fmt.Errorf("workspace name is required")
+	}
+	if input.IdentityToken != nil {
+		path, err := writeIdentityTokenFile(input.IdentityToken.Value)
+		if err != nil {
+			return Result{}, &CommandError{Command: input.Command, Err: fmt.Errorf("workload identity token: %w", err)}
+		}
+		// The SDK re-reads the file whenever it refreshes, so it lives as
+		// long as the command, and goes however the command ends.
+		defer func() { _ = os.Remove(path) }()
+		input.Environment = withEntry(input.Environment, input.IdentityToken.FileVariable, path)
 	}
 
 	switch input.Command {
@@ -277,6 +291,33 @@ func writeVariableFile(config json.RawMessage) (string, error) {
 		return "", fmt.Errorf("write var file: %w", err)
 	}
 	return file.Name(), nil
+}
+
+// writeIdentityTokenFile writes a workload identity token to a new file in
+// TMPDIR and returns its path. In a sandbox TMPDIR is the sandbox's own tmpfs,
+// fresh for each command and outside the template tree, and os.CreateTemp
+// opens with O_EXCL and mode 0600, so nothing planted can redirect the write.
+func writeIdentityTokenFile(token string) (string, error) {
+	file, err := os.CreateTemp("", "openplan-identity-*")
+	if err != nil {
+		return "", fmt.Errorf("create token file: %w", err)
+	}
+	_, writeErr := file.WriteString(token)
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = os.Remove(file.Name())
+		return "", fmt.Errorf("write token file: %w", err)
+	}
+	return file.Name(), nil
+}
+
+// withEntry is environment with name set to value, leaving environment, the
+// caller's map, as it was.
+func withEntry(environment map[string]string, name, value string) map[string]string {
+	extended := make(map[string]string, len(environment)+1)
+	maps.Copy(extended, environment)
+	extended[name] = value
+	return extended
 }
 
 // sortedEnvironment converts credential variables into deterministic NAME=value process entries.
