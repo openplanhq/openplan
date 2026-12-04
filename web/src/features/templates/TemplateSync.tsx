@@ -266,17 +266,19 @@ function syncTime(sync: TemplateLatestSync | null | undefined): SyncTime | null 
   if (sync.status === "syncing" || sync.status === "stalled") {
     return sync.requested_at ? { at: sync.requested_at, started: true, event: "Started" } : null;
   }
-  return sync.completed_at ? { at: sync.completed_at, started: false, event: sync.status === "failed" ? "Failed" : "Synced" } : null;
+  return sync.completed_at ? { at: sync.completed_at, started: false, event: sync.status === "synced" || sync.status === "up_to_date" ? "Synced" : "Failed" } : null;
 }
 
 // The time after an outcome's words, " · 6 minutes ago", muted and at weight
-// 400 whatever the words around it.
+// 400 whatever the words around it. It sits inside the outcome line's or the
+// failure panel's live region, and it ticks: aria-live="off" keeps each tick
+// from reading the whole outcome out again.
 function When({ at }: { at: SyncTime | null }) {
   if (at === null) {
     return null;
   }
   return (
-    <span className="font-normal text-muted-foreground">
+    <span aria-live="off" className="font-normal text-muted-foreground">
       {" · "}
       {at.started && "started "}
       <TimeSince at={at.at} event={at.event} />

@@ -163,6 +163,38 @@ describe("TemplateSync", () => {
     expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date · 6 minutes ago");
   });
 
+  it("names an invalid sync's time as a failure", async () => {
+    atTwentyPast();
+    routesWith({ follow: json(withSync(vpc, sync("invalid", { error_summary: "variables.tf: unexpected token" }))) });
+    openVpc();
+
+    await pressSync();
+
+    expect(await screen.findByText("6 minutes ago")).toHaveAccessibleDescription(/^Failed /);
+  });
+
+  // The outcome line and a failure's panel are live regions: a time that
+  // ticks inside one would be read out again every minute.
+  it("keeps the ticking time out of what the outcome line announces", async () => {
+    atTwentyPast();
+    routesWith({ follow: json(withSync(vpc, sync("up_to_date"))) });
+    openVpc();
+
+    await pressSync();
+
+    expect((await screen.findByText("6 minutes ago")).closest("[aria-live], [role=alert], [role=status]")).toHaveAttribute("aria-live", "off");
+  });
+
+  it("keeps the ticking time out of what a failed sync's alert announces", async () => {
+    atTwentyPast();
+    routesWith({ follow: json(withSync(vpc, sync("failed", { error_summary: "git clone: repository not found" }))) });
+    openVpc();
+
+    await pressSync();
+
+    expect((await screen.findByText("6 minutes ago")).closest("[aria-live], [role=alert], [role=status]")).toHaveAttribute("aria-live", "off");
+  });
+
   it("says a sync failed, and when", async () => {
     atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("failed", { error_summary: "git clone: repository not found" }))) });
