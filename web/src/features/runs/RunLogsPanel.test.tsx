@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { TemplateRunExecution, TemplateRunLog } from "../../api/types";
 import { buildRun, buildRunLog } from "../../test/builders";
@@ -142,6 +143,40 @@ describe("RunLogsPanel: the list", () => {
     renderLogs([plan], { run: buildRun({ executions }), bodies: { "plan-1": text("") } });
 
     expect(await command("tofu plan")).toHaveTextContent("tofu plan05:21:03·12s");
+  });
+
+  it("gives a phase's start the exact-time card", async () => {
+    const executions: TemplateRunExecution[] = [
+      { phase: "plan", actor: "user-1", actor_display_name: "Ada", started_at: "2026-03-14T05:21:00Z" },
+      { phase: "apply", actor: "user-2", actor_display_name: "Grace", started_at: "2026-03-14T06:00:00Z" }
+    ];
+    renderLogs([plan, apply], { run: buildRun({ operation: "apply", executions }), bodies: { "apply-1": text("") } });
+
+    await userEvent.hover(within(await phaseHeader("Apply")).getByText("14 Mar, 06:00"));
+
+    // 14 March 2026 was a Saturday.
+    expect(await screen.findByText("Approved Saturday, 14 March 2026")).toBeInTheDocument();
+  });
+
+  it("opens a step's log from its time, which is no tab stop of its own", async () => {
+    // init is the earlier command, so its log starts closed.
+    const executions: TemplateRunExecution[] = [
+      {
+        phase: "plan",
+        actor: "user-1",
+        actor_display_name: "Ada",
+        started_at: "2026-03-14T05:21:00Z",
+        steps: [{ step: "initializing", started_at: "2026-03-14T05:21:01Z", finished_at: "2026-03-14T05:21:02Z" }]
+      }
+    ];
+    renderLogs([init, plan], { run: buildRun({ executions }), bodies: { "init-1": text("initialized"), "plan-1": text("") } });
+    const row = await command("tofu init");
+    const time = within(row).getByText("05:21:01");
+
+    await userEvent.click(time);
+
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(time).not.toHaveAttribute("tabindex");
   });
 });
 
