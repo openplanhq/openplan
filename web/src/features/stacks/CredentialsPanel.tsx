@@ -155,7 +155,9 @@ export default function CredentialsPanel({ kind, emptyTitle, emptyDescription, c
                   <ListedValue value={credential.value ?? ""} />
                 )}
                 <span className="flex min-w-0 items-center justify-end gap-2">
-                  <span className="truncate text-meta text-muted-foreground">Added <TimeSince at={credential.created_at} event="Added" /></span>
+                  {/* Not cut: the time is a focus stop, and a cut would clip its focus
+                      ring. grid-cols-environment's last track holds the widest. */}
+                  <span className="text-meta whitespace-nowrap text-muted-foreground">Added <TimeSince at={credential.created_at} event="Added" /></span>
                   <button
                     type="button"
                     className={cn(buttonClass("icon"), "shrink-0")}

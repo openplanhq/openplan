@@ -40,7 +40,7 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
   }
   const destroyed = !found && lastSeen?.id === id;
   const stackTemplate = found ?? (destroyed ? lastSeen : null);
-  // The attention list dates a failed destroy, which the template cannot.
+  // What needs a person on this template, which the status label reads.
   const attention = attentionByStackTemplate(useAttentionQuery(tenantID).data ?? []).get(id);
   useRefreshStackOnRunChange(stackId, stackTemplate?.id ?? "");
 
