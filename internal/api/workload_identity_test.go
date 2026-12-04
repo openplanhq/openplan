@@ -181,3 +181,14 @@ func fetch(t *testing.T, address string) []byte {
 	require.NoError(t, err)
 	return body
 }
+
+// An install with no credential key has no issuer, and the wiring passes a
+// nil one: nothing it serves may depend on one being there.
+func TestANilIssuerIsNoIssuer(t *testing.T) {
+	var none *workloadidentity.Issuer
+	server := api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, false, api.WithWorkloadIdentity(none))
+
+	response := serve(server, anonymous, newRequest(http.MethodGet, discoveryPath, ""))
+
+	assert.Equal(t, http.StatusNotFound, response.Code)
+}

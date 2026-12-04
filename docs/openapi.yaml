@@ -154,8 +154,8 @@ tags:
       credentials. A cloud fetches these documents, with no session, to check
       a run's token. Served at /oidc whatever OPENPLAN_WORKLOAD_IDENTITY_ISSUER
       says, so an operator who publishes them elsewhere can copy them from
-      here; both answer 404 when the install has no credential key, and so no
-      signing key.
+      here; both answer 404 when this openplan runs without
+      CREDENTIAL_ENCRYPTION_KEY, and so has no signing key.
 
 paths:
   /healthz:
@@ -2875,8 +2875,11 @@ components:
             runs: the issuer their tokens come from, and the `sub` claim each
             phase's token carries, so plan and apply can assume different
             roles. Built from ids, never names, so a new stack or install
-            never inherits an old one's access. Omitted when the install has
-            no credential key, and so no issuer.
+            never inherits an old one's access. Present whether or not the
+            installed template's Environment turns AWS workload identity on,
+            so the trust policy can be written first. Omitted when this
+            openplan has no workload identity issuer (it runs without
+            `CREDENTIAL_ENCRYPTION_KEY`).
           properties:
             issuer:
               type: string

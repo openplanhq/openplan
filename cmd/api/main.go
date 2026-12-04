@@ -448,7 +448,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 		return fmt.Errorf("seed root: %w", err)
 	}
 
-	serverOptions := []api.ServerOption{
+	handler := api.NewAuthenticatedServer(service, cfg.Security.TenantID, cfg.Debug,
 		api.WithQueueReader(store),
 		api.WithLiveLogs(deps.newLiveLogSubscriber(liveLogReaders)),
 		api.WithAuth(api.AuthConfig{
@@ -462,12 +462,8 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 			SessionAbsoluteTTL:  cfg.Security.SessionAbsoluteTTL,
 			SessionIdleTTL:      cfg.Security.SessionIdleTTL,
 		}),
-	}
-	// Only a real issuer: a nil *Issuer in the interface would not be nil.
-	if workloadIssuer != nil {
-		serverOptions = append(serverOptions, api.WithWorkloadIdentity(workloadIssuer))
-	}
-	handler := api.NewAuthenticatedServer(service, cfg.Security.TenantID, cfg.Debug, serverOptions...)
+		api.WithWorkloadIdentity(workloadIssuer),
+	)
 	// Expired rows are swept alongside serving rather than by a separate job:
 	// the API is the only process that writes sessions, and a row nobody
 	// deletes keeps an encrypted ID token forever. It stops with the server,

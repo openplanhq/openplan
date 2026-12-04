@@ -38,7 +38,7 @@ type Server struct {
 	liveStreamsClosing chan struct{}
 	closeLiveStreams   sync.Once
 	auth               AuthConfig
-	identity           WorkloadIdentity
+	identity           *workloadidentity.Issuer
 	mux                *http.ServeMux
 	handler            http.Handler
 	debug              bool
@@ -58,19 +58,16 @@ func WithLiveLogs(subscriber LiveLogSubscriber) ServerOption {
 	return func(server *Server) { server.liveLogs = subscriber }
 }
 
-// WorkloadIdentity is the OIDC issuer template runs' tokens name: its URL,
-// which a trust policy names, and the two documents a cloud fetches to check
-// the tokens. *workloadidentity.Issuer satisfies it.
-type WorkloadIdentity interface {
-	URL() string
-	Discovery() ([]byte, error)
-	JWKS() ([]byte, error)
-}
-
-// WithWorkloadIdentity serves the issuer's documents under /oidc. Without it
-// they answer 404: an install with no credential key has no signing key.
-func WithWorkloadIdentity(identity WorkloadIdentity) ServerOption {
-	return func(server *Server) { server.identity = identity }
+// WithWorkloadIdentity serves issuer's documents under /oidc and puts the
+// subjects a trust policy names into every stack template response. A nil
+// issuer, an install with no credential key and so no signing key, is no
+// issuer: the documents answer 404 and the subjects are left out.
+func WithWorkloadIdentity(issuer *workloadidentity.Issuer) ServerOption {
+	return func(server *Server) {
+		if issuer != nil {
+			server.identity = issuer
+		}
+	}
 }
 
 // CloseLiveStreams ends every open live log stream as still live, so each
@@ -178,8 +175,8 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	// Workload identity routes.
 	// The issuer's discovery document and signing keys, which a cloud fetches
 	// to check a run's token.
-	server.mux.HandleFunc("GET "+workloadIdentityDiscoveryPath, server.handleWorkloadIdentityDocument(WorkloadIdentity.Discovery))
-	server.mux.HandleFunc("GET "+workloadIdentityJWKSPath, server.handleWorkloadIdentityDocument(WorkloadIdentity.JWKS))
+	server.mux.HandleFunc("GET "+workloadIdentityDiscoveryPath, server.handleWorkloadIdentityDocument((*workloadidentity.Issuer).Discovery))
+	server.mux.HandleFunc("GET "+workloadIdentityJWKSPath, server.handleWorkloadIdentityDocument((*workloadidentity.Issuer).JWKS))
 
 	// Identity route.
 	// Returns the authenticated principal's identity, global capabilities, and configured tenant.
@@ -482,7 +479,7 @@ const (
 // handleWorkloadIdentityDocument serves one of the issuer's documents. They
 // are public by design and change only when a key is added, so a cloud may
 // cache them for five minutes.
-func (server *Server) handleWorkloadIdentityDocument(document func(WorkloadIdentity) ([]byte, error)) http.HandlerFunc {
+func (server *Server) handleWorkloadIdentityDocument(document func(*workloadidentity.Issuer) ([]byte, error)) http.HandlerFunc {
 	return func(response http.ResponseWriter, _ *http.Request) {
 		if server.identity == nil {
 			writeAppError(response, app.ErrNotFound)
@@ -1349,7 +1346,7 @@ type workloadIdentityResponse struct {
 	ApplySubject string `json:"apply_subject"`
 }
 
-func newWorkloadIdentityResponse(identity WorkloadIdentity, stackTemplate domain.StackTemplate) *workloadIdentityResponse {
+func newWorkloadIdentityResponse(identity *workloadidentity.Issuer, stackTemplate domain.StackTemplate) *workloadIdentityResponse {
 	if identity == nil {
 		return nil
 	}
@@ -1360,7 +1357,7 @@ func newWorkloadIdentityResponse(identity WorkloadIdentity, stackTemplate domain
 	}
 }
 
-func newStackViewResponse(view app.StackView, identity WorkloadIdentity) stackViewResponse {
+func newStackViewResponse(view app.StackView, identity *workloadidentity.Issuer) stackViewResponse {
 	templates := make([]stackTemplateResponse, 0, len(view.Templates))
 	for _, stackTemplate := range view.Templates {
 		templates = append(templates, newStackTemplateResponse(stackTemplate, identity))
@@ -1402,7 +1399,7 @@ func newStackResponse(stack domain.Stack, capabilities app.StackCapabilities) st
 // labels (display_name, source_ref and the repository fields) are resolved per
 // read from the desired revision and are not stack template state. identity
 // is the server's issuer, nil when it has none.
-func newStackTemplateResponse(view app.StackTemplateView, identity WorkloadIdentity) stackTemplateResponse {
+func newStackTemplateResponse(view app.StackTemplateView, identity *workloadidentity.Issuer) stackTemplateResponse {
 	stackTemplate := view.StackTemplate
 	// The stored config goes out as stored, so its numbers keep every digit
 	// (#694). A stored config is a validated object; anything else would be
