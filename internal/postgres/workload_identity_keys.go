@@ -48,7 +48,10 @@ func (store *Store) EnsureWorkloadIdentityKeys(ctx context.Context, generate fun
 		for _, encrypted := range stored {
 			key, err := store.Decrypt(encrypted)
 			if err != nil {
-				return fmt.Errorf("decrypt workload identity key: %w", err)
+				// Only a changed credential key makes a key this store wrote
+				// unreadable, and the api refuses to start on it, so the
+				// operator is told where to look.
+				return fmt.Errorf("decrypt workload identity key (has CREDENTIAL_ENCRYPTION_KEY changed since it was stored?): %w", err)
 			}
 			keys = append(keys, key)
 		}

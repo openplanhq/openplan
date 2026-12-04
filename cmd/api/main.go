@@ -395,7 +395,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 	if credentialCipher != nil {
 		workloadIssuer, err = workloadidentity.Load(ctx, store.EnsureWorkloadIdentityKeys, cfg.Security.WorkloadIdentityIssuer.String(), time.Now)
 		if err != nil {
-			return err
+			return fmt.Errorf("load workload identity issuer: %w", err)
 		}
 	}
 

@@ -284,15 +284,17 @@ func TestNewIssuerRefusesAKeyThatIsNotRSA(t *testing.T) {
 	assert.ErrorContains(t, err, "want RSA")
 }
 
-func TestLoadNamesTheCredentialKeyWhenTheSigningKeyCannotBeRead(t *testing.T) {
-	cannotOpen := func(context.Context, func() (string, error)) ([]string, error) {
-		return nil, errors.New("decrypt: cipher: message authentication failed")
+// Load can't tell why the store failed, and its error stops the api's start,
+// so it names what it was doing and passes the store's own cause on: a
+// dropped connection must not read as a changed credential key.
+func TestLoadPassesOnWhyTheKeysCannotBeRead(t *testing.T) {
+	dropped := func(context.Context, func() (string, error)) ([]string, error) {
+		return nil, errors.New("read workload identity keys: connection reset by peer")
 	}
 
-	_, err := workloadidentity.Load(t.Context(), cannotOpen, issuerURL, fixedClock)
+	_, err := workloadidentity.Load(t.Context(), dropped, issuerURL, fixedClock)
 
-	assert.ErrorContains(t, err, "CREDENTIAL_ENCRYPTION_KEY")
-	assert.ErrorContains(t, err, "decrypt: cipher: message authentication failed")
+	assert.EqualError(t, err, "read workload identity signing keys: read workload identity keys: connection reset by peer")
 }
 
 func TestLoadSignsWithTheNewestStoredKey(t *testing.T) {

@@ -322,7 +322,7 @@ func (response *unroutedResponse) Write(body []byte) (int, error) { return len(b
 func (response *unroutedResponse) WriteHeader(status int)         { response.status = status }
 
 // NewAuthenticatedServer requires a session on every route except the health
-// probe and the sign-in routes.
+// probe, the sign-in routes and the workload identity issuer's documents.
 func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debug bool, options ...ServerOption) *Server {
 	server := NewServer(service, tenantID, options...)
 	server.debug = debug

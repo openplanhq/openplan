@@ -203,7 +203,7 @@ func TestAStoredKeyTheCipherCannotOpenFailsWithoutMakingAnother(t *testing.T) {
 
 	_, err = f.store.EnsureWorkloadIdentityKeys(t.Context(), generating("pem-1", &calls))
 
-	assert.ErrorContains(t, err, "decrypt workload identity key")
+	assert.ErrorContains(t, err, "has CREDENTIAL_ENCRYPTION_KEY changed since it was stored?")
 	assert.Zero(t, calls)
 	assert.Equal(t, 1, f.count(`select count(*) from workload_identity_keys`))
 }

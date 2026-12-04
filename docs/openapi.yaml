@@ -118,7 +118,7 @@ info:
 
 servers:
   - url: http://localhost:5173
-    description: Local development. The Vite dev server proxies /v1 and /healthz to the API.
+    description: Local development. The Vite dev server proxies /v1, /healthz and /oidc/ to the API.
   - url: http://localhost:8081
     description: The API process directly.
 
