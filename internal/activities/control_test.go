@@ -207,11 +207,18 @@ func (f *credentialsFixture) add(credential domain.Credential, value string) {
 // would.
 func (f *credentialsFixture) seal() (domain.RunCredentials, error) {
 	f.t.Helper()
+	return f.sealWith(activities.NewControlActivities(f.db, nil, nil), domain.SealRunCredentialsActivityInput{})
+}
+
+// sealWith is seal through control, for input: the run, tenant, install and
+// key are filled in.
+func (f *credentialsFixture) sealWith(control *activities.ControlActivities, input domain.SealRunCredentialsActivityInput) (domain.RunCredentials, error) {
+	f.t.Helper()
 	ring := runseal.NewKeyRing()
 	publicKey, err := ring.Generate(domain.RunKeyID(tenant, run))
 	require.NoError(f.t, err)
-	sealed, err := activities.NewControlActivities(f.db, nil, nil).SealRunCredentials(context.Background(),
-		domain.SealRunCredentialsActivityInput{TenantID: tenant, StackTemplateID: stackTemplate, PublicKey: publicKey})
+	input.TenantID, input.StackTemplateID, input.RunID, input.PublicKey = tenant, stackTemplate, run, publicKey
+	sealed, err := control.SealRunCredentials(context.Background(), input)
 	if err != nil {
 		return domain.RunCredentials{}, err
 	}

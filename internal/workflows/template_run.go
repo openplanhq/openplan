@@ -48,7 +48,9 @@ var defaultRunRetryPolicy = &temporal.RetryPolicy{
 // terraformRetryPolicy is applied to long-running Terraform commands (plan,
 // apply). MaximumAttempts is temporarily pinned to 1 (no automatic retries) —
 // in Temporal, 0 means unlimited attempts, not zero retries, so 1 is the
-// value that disables retries.
+// value that disables retries. Unpinning it must reseal per attempt: a retry
+// reuses its input, and the workload identity token sealed in it lives only
+// one command's budget.
 var terraformRetryPolicy = &temporal.RetryPolicy{
 	InitialInterval:        time.Minute,
 	BackoffCoefficient:     2.0,
@@ -545,7 +547,7 @@ func (s *session) transferPlan(step domain.TemplateRunStep, activityName string,
 func (s *session) terraform(command domain.TerraformCommandType) (domain.RunTerraformActivityOutput, error) {
 	// Sealed for every command rather than once per run: credentials are read
 	// fresh each time, and an apply can start a day after its plan.
-	credentials, err := s.run.sealCredentials(s.ws.publicKey)
+	credentials, err := s.run.sealCredentials(s.ws.publicKey, s.ws.phase)
 	if err != nil {
 		return domain.RunTerraformActivityOutput{}, err
 	}
@@ -697,13 +699,17 @@ func (r *run) sealPlanKey(publicKey []byte, create bool) (domain.SealPlanKeyActi
 }
 
 // sealCredentials seals the stack template's credentials, read fresh, to
-// publicKey.
-func (r *run) sealCredentials(publicKey []byte) (domain.SealRunCredentialsActivityOutput, error) {
+// publicKey, for a command of phase: a workload identity token minted with
+// them names the phase and outlives the command's budget.
+func (r *run) sealCredentials(publicKey []byte, phase domain.RunPhase) (domain.SealRunCredentialsActivityOutput, error) {
 	var credentials domain.SealRunCredentialsActivityOutput
 	err := execute(r.ctx, domain.SealRunCredentialsActivityName, domain.SealRunCredentialsActivityInput{
 		TenantID:        r.input.TenantID,
 		StackTemplateID: r.input.StackTemplateID,
 		PublicKey:       publicKey,
+		RunID:           r.input.RunID,
+		Phase:           phase,
+		TokenLifetime:   r.terraformTimeout(),
 	}, &credentials)
 	return credentials, err
 }

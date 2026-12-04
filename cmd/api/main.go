@@ -123,7 +123,7 @@ type apiDependencies struct {
 	newQueueController func(controlStore, app.WorkflowDispatcher) (queueController, error)
 	// registerControl attaches both workflows and every control activity to the
 	// worker polling the control queue.
-	registerControl func(temporalWorker, controlStore, activities.GitHubTokenSource, logsink.Stream, activities.PlanChangesReader)
+	registerControl func(temporalWorker, controlStore, activities.GitHubTokenSource, logsink.Stream, activities.PlanChangesReader, *workloadidentity.Issuer)
 }
 
 // optionalPort narrows the wired store to a port it may not implement, nil
@@ -254,14 +254,15 @@ func defaultAPIDependencies() apiDependencies {
 	}
 }
 
-func registerControl(worker temporalWorker, store controlStore, gitHubTokens activities.GitHubTokenSource, live logsink.Stream, planChanges activities.PlanChangesReader) {
+// identity is nil on an install with no workload identity issuer.
+func registerControl(worker temporalWorker, store controlStore, gitHubTokens activities.GitHubTokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) {
 	for _, registration := range workflows.Registered() {
 		worker.RegisterWorkflowWithOptions(registration.Workflow, workflow.RegisterOptions{
 			Name: registration.Name,
 		})
 	}
 
-	control := activities.NewControlActivities(store, gitHubTokens, live).WithPlanChanges(planChanges)
+	control := activities.NewControlActivities(store, gitHubTokens, live).WithPlanChanges(planChanges).WithWorkloadIdentity(identity)
 	worker.RegisterActivityWithOptions(control.RecordTemplateRunStatus, activity.RegisterOptions{
 		Name: domain.RecordTemplateRunStatusActivityName,
 	})
@@ -476,7 +477,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 	// plan's executor uploaded of its resource changes; the var _ assertion
 	// under the imports keeps that true at compile time.
 	planChanges, _ := logReader.(activities.PlanChangesReader)
-	stopControlPlane, err := startControlPlane(ctx, cfg, deps, store, liveLogs, planChanges)
+	stopControlPlane, err := startControlPlane(ctx, cfg, deps, store, liveLogs, planChanges, workloadIssuer)
 	if err != nil {
 		return err
 	}
@@ -504,7 +505,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 // keys, and the process that runs tenant Terraform must hold neither. The
 // returned function stops the queue loop, then the worker, then closes the
 // Temporal client.
-func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader) (func(), error) {
+func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) (func(), error) {
 	control, err := requiredPort[controlStore](store)
 	if err != nil {
 		return nil, fmt.Errorf("wire control plane store: %w", err)
@@ -531,7 +532,7 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 
 	// TODO: no session worker here?
 	worker := deps.newWorker(temporalClient, domain.ControlTaskQueue, temporalworker.Options{})
-	deps.registerControl(worker, control, gitHubTokens, live, planChanges)
+	deps.registerControl(worker, control, gitHubTokens, live, planChanges, identity)
 	controller, err := deps.newQueueController(control, deps.newDispatcher(temporalClient, temporal.DispatcherOptions{
 		TerraformTimeout: cfg.TerraformTimeout,
 	}))
