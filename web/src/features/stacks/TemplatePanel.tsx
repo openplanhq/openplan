@@ -9,7 +9,7 @@ import StatusLabel from "../../shared/StatusLabel";
 import { useRefreshStackOnRunChange } from "../runs/useRefreshStackOnRunChange";
 import { attentionByStackTemplate } from "./attention";
 import { StackTemplateContext } from "./stackTemplateContext";
-import StackTemplateStatusLabel, { stackTemplateActivity } from "./StackTemplateStatusLabel";
+import StackTemplateStatusLabel from "./StackTemplateStatusLabel";
 import { stackTemplateLabel } from "./stackWorkflow";
 import TemplateTabs from "./TemplateTabs";
 import Separator from "../../shared/Separator";
@@ -52,7 +52,6 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
     );
   }
 
-  const activity = stackTemplateActivity(stackTemplate, attention);
   return (
     <StackTemplateContext.Provider value={{ stackId, stackTemplate }}>
       <div className="flex min-w-0 flex-col">
@@ -69,12 +68,6 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
               )}
               <Separator />
               <span className="font-mono text-caption">{stackTemplate.source_ref}</span>
-              {activity && !destroyed && (
-                <>
-                  <Separator />
-                  <span>{activity}</span>
-                </>
-              )}
             </div>
           </div>
           {!destroyed && <TemplateTabs stackId={stackId} stackTemplateId={stackTemplate.id} />}

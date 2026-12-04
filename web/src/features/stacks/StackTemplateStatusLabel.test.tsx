@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { buildAttention, buildRun, buildStackTemplate } from "../../test/builders";
-import StackTemplateStatusLabel, { stackTemplateActivity, stackTemplateEvent } from "./StackTemplateStatusLabel";
+import StackTemplateStatusLabel, { stackTemplateEvent } from "./StackTemplateStatusLabel";
 
 // 14 March 2026, 05:21 UTC; the tests run in UTC (vite.config.ts).
 const AT = "2026-03-14T05:21:00Z";
@@ -65,44 +65,6 @@ describe("StackTemplateStatusLabel", () => {
     render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "never" })} attention={undefined} />);
 
     expect(screen.getByText("not applied")).toHaveAttribute("data-tone", "idle");
-  });
-});
-
-describe("stackTemplateActivity", () => {
-  it("says when a waiting plan finished", () => {
-    expect(stackTemplateActivity(buildStackTemplate(), buildAttention("waiting_approval", { at: AT }))).toBe("Planned 14 Mar, 05:21");
-  });
-
-  it("says Planned alone when the waiting plan's time is unknown", () => {
-    expect(stackTemplateActivity(buildStackTemplate(), buildAttention("waiting_approval"))).toBe("Planned");
-  });
-
-  it("says when a run failed, over when the template was last applied", () => {
-    const applied = buildStackTemplate({ last_applied_at: "2026-01-02T00:00:00Z", live_state: "matches" });
-
-    expect(stackTemplateActivity(applied, buildAttention("run_failed", { at: AT }))).toBe("Failed 14 Mar, 05:21");
-  });
-
-  it("says nothing for a failed destroy whose time is unknown", () => {
-    const failed = buildStackTemplate({ lifecycle: "failed", last_applied_at: "2026-01-02T00:00:00Z" });
-
-    expect(stackTemplateActivity(failed, undefined)).toBe("");
-  });
-
-  it("says nothing while a destroy runs, rather than the apply it is undoing", () => {
-    const destroying = buildStackTemplate({ lifecycle: "destroying", last_applied_at: "2026-01-02T00:00:00Z" });
-
-    expect(stackTemplateActivity(destroying, undefined)).toBe("");
-  });
-
-  it("says when the template was last applied", () => {
-    const applied = buildStackTemplate({ last_applied_at: AT, live_state: "matches" });
-
-    expect(stackTemplateActivity(applied, undefined)).toBe("Applied 14 Mar 2026");
-  });
-
-  it("says Never applied for a template nobody has applied", () => {
-    expect(stackTemplateActivity(buildStackTemplate({ live_state: "never" }), undefined)).toBe("Never applied");
   });
 });
 
