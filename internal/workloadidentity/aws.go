@@ -22,7 +22,7 @@ const (
 
 	// AWSTokenFileVariable is where the AWS SDKs look for a web identity
 	// token, in every provider and in the S3 state backend alike.
-	AWSTokenFileVariable = "AWS_WEB_IDENTITY_TOKEN_FILE"
+	AWSTokenFileVariable = "AWS_WEB_IDENTITY_TOKEN_FILE" //nolint:gosec // a variable name, not a credential
 )
 
 // awsCredentialsBeforeWebIdentity are what the AWS SDKs' default credential
