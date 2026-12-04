@@ -15,6 +15,7 @@ import (
 
 // ControlStore is everything the control activities read and write.
 type ControlStore interface {
+	StackTemplateReader
 	StatusRecorder
 	LogMetadataRecorder
 	CredentialReader
@@ -64,10 +65,11 @@ type PlanChangesReader interface {
 // plane. They write product state or handle secrets, so they run in the API
 // process on the control queue, never next to tenant Terraform.
 type ControlActivities struct {
-	store   ControlStore
-	tokens  GitHubTokenSource
-	live    logsink.Stream
-	changes PlanChangesReader
+	store    ControlStore
+	tokens   GitHubTokenSource
+	live     logsink.Stream
+	changes  PlanChangesReader
+	identity TokenMinter
 }
 
 // WithPlanChanges reads each finished plan's resource changes from reader,
@@ -186,6 +188,9 @@ func (activities *ControlActivities) SealRunCredentials(ctx context.Context, inp
 	credentials, err := resolveCredentialEnvironment(ctx, activities.store, activities.store, input.TenantID, input.StackTemplateID)
 	if err != nil {
 		return domain.SealRunCredentialsActivityOutput{}, fmt.Errorf("resolve terraform credentials: %w", err)
+	}
+	if err := activities.attachWorkloadIdentity(ctx, input, &credentials); err != nil {
+		return domain.SealRunCredentialsActivityOutput{}, err
 	}
 	sealed, err := runseal.Seal(input.PublicKey, credentials)
 	if err != nil {

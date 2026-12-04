@@ -209,6 +209,14 @@ type SealRunCredentialsActivityInput struct {
 	TenantID        TenantID
 	StackTemplateID StackTemplateID
 	PublicKey       []byte
+	// RunID, Phase and TokenLifetime are what a workload identity token is
+	// minted for: the run and phase it names, and the command's budget it
+	// must outlive. A seal recorded before workload identity has none of
+	// them; zero TokenLifetime means DefaultTerraformTimeout, as it does for
+	// the command.
+	RunID         TemplateRunID
+	Phase         RunPhase
+	TokenLifetime time.Duration
 }
 
 // SealRunCredentialsActivityOutput carries the sealed environment map.
