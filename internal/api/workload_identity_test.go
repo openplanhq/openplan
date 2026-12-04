@@ -16,6 +16,7 @@ import (
 
 	"github.com/vishu42/openplan/internal/api"
 	"github.com/vishu42/openplan/internal/app/apptest"
+	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/workloadidentity"
 )
@@ -129,6 +130,47 @@ func TestATokenVerifiesAgainstTheServedDocuments(t *testing.T) {
 	assert.Equal(t, discovery.Issuer, iss)
 }
 
+// The subjects are the fixture's ids in the sub claim's format,
+// stack:<stack-id>:install:<install-id>:phase:<phase>: stack-1, and st-1
+// installed in it.
+func TestAStackTemplateNamesItsWorkloadIdentity(t *testing.T) {
+	h := newHarness(t, api.WithWorkloadIdentity(workloadIssuer(t)))
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks/stack-1", "")
+
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, map[string]any{
+		"issuer":        "https://openplan.example.com/oidc",
+		"plan_subject":  "stack:stack-1:install:st-1:phase:plan",
+		"apply_subject": "stack:stack-1:install:st-1:phase:apply",
+	}, onlyStackTemplate(t, response)["workload_identity"])
+}
+
+// Without an issuer no token can be minted, so there is no identity to trust.
+func TestNoWorkloadIdentityWithoutAnIssuer(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks/stack-1", "")
+
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.NotContains(t, onlyStackTemplate(t, response), "workload_identity")
+}
+
+// onlyStackTemplate is the one template a stack response lists, field by field.
+func onlyStackTemplate(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var body struct {
+		Templates []map[string]any `json:"templates"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	require.Len(t, body.Templates, 1)
+	return body.Templates[0]
+}
+
 func fetch(t *testing.T, address string) []byte {
 	t.Helper()
 	response, err := http.Get(address) //nolint:gosec,noctx // a test server this test started
@@ -138,4 +180,15 @@ func fetch(t *testing.T, address string) []byte {
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	return body
+}
+
+// An install with no credential key has no issuer, and the wiring passes a
+// nil one: nothing it serves may depend on one being there.
+func TestANilIssuerIsNoIssuer(t *testing.T) {
+	var none *workloadidentity.Issuer
+	server := api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, false, api.WithWorkloadIdentity(none))
+
+	response := serve(server, anonymous, newRequest(http.MethodGet, discoveryPath, ""))
+
+	assert.Equal(t, http.StatusNotFound, response.Code)
 }
