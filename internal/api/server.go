@@ -58,10 +58,11 @@ func WithLiveLogs(subscriber LiveLogSubscriber) ServerOption {
 	return func(server *Server) { server.liveLogs = subscriber }
 }
 
-// WorkloadIdentity is the OIDC issuer template runs' tokens name: the two
-// documents a cloud fetches to check them. *workloadidentity.Issuer
-// satisfies it.
+// WorkloadIdentity is the OIDC issuer template runs' tokens name: its URL,
+// which a trust policy names, and the two documents a cloud fetches to check
+// the tokens. *workloadidentity.Issuer satisfies it.
 type WorkloadIdentity interface {
+	URL() string
 	Discovery() ([]byte, error)
 	JWKS() ([]byte, error)
 }
@@ -728,7 +729,7 @@ func (server *Server) handleGetStack(response http.ResponseWriter, request *http
 		return
 	}
 
-	writeJSON(response, http.StatusOK, newStackViewResponse(view))
+	writeJSON(response, http.StatusOK, newStackViewResponse(view, server.identity))
 }
 
 // credentialRoutes serves one scope's credentials: a stack's, or a stack
@@ -842,7 +843,7 @@ func (server *Server) handleAddTemplateToStack(response http.ResponseWriter, req
 		return
 	}
 
-	writeJSON(response, http.StatusCreated, newStackTemplateResponse(stackTemplate))
+	writeJSON(response, http.StatusCreated, newStackTemplateResponse(stackTemplate, server.identity))
 }
 
 func (server *Server) handleUpdateStackTemplateConfig(response http.ResponseWriter, request *http.Request) {
@@ -868,7 +869,7 @@ func (server *Server) handleUpdateStackTemplateConfig(response http.ResponseWrit
 		return
 	}
 
-	writeJSON(response, http.StatusOK, newStackTemplateResponse(stackTemplate))
+	writeJSON(response, http.StatusOK, newStackTemplateResponse(stackTemplate, server.identity))
 }
 
 func (server *Server) handleChangeStackTemplateRevision(response http.ResponseWriter, request *http.Request) {
@@ -893,7 +894,7 @@ func (server *Server) handleChangeStackTemplateRevision(response http.ResponseWr
 		return
 	}
 
-	writeJSON(response, http.StatusOK, newStackTemplateResponse(stackTemplate))
+	writeJSON(response, http.StatusOK, newStackTemplateResponse(stackTemplate, server.identity))
 }
 
 func (server *Server) handleStartTemplateRun(response http.ResponseWriter, request *http.Request) {
@@ -1334,12 +1335,35 @@ type stackTemplateResponse struct {
 	LiveState string `json:"live_state"`
 	CreatedBy string `json:"created_by"`
 	Lifecycle string `json:"lifecycle"`
+	// WorkloadIdentity is omitted when the server has no issuer: no run of
+	// this install can get a token, so there is nothing to trust.
+	WorkloadIdentity *workloadIdentityResponse `json:"workload_identity,omitempty"`
 }
 
-func newStackViewResponse(view app.StackView) stackViewResponse {
+// workloadIdentityResponse is what a cloud trust policy names to trust this
+// install's runs: the issuer, and the subject each phase's token carries, so
+// plan and apply can be given different roles.
+type workloadIdentityResponse struct {
+	Issuer       string `json:"issuer"`
+	PlanSubject  string `json:"plan_subject"`
+	ApplySubject string `json:"apply_subject"`
+}
+
+func newWorkloadIdentityResponse(identity WorkloadIdentity, stackTemplate domain.StackTemplate) *workloadIdentityResponse {
+	if identity == nil {
+		return nil
+	}
+	return &workloadIdentityResponse{
+		Issuer:       identity.URL(),
+		PlanSubject:  workloadidentity.Subject(stackTemplate.StackID, stackTemplate.ID, domain.RunPhasePlan),
+		ApplySubject: workloadidentity.Subject(stackTemplate.StackID, stackTemplate.ID, domain.RunPhaseApply),
+	}
+}
+
+func newStackViewResponse(view app.StackView, identity WorkloadIdentity) stackViewResponse {
 	templates := make([]stackTemplateResponse, 0, len(view.Templates))
 	for _, stackTemplate := range view.Templates {
-		templates = append(templates, newStackTemplateResponse(stackTemplate))
+		templates = append(templates, newStackTemplateResponse(stackTemplate, identity))
 	}
 	return stackViewResponse{
 		Stack:     newStackResponse(view.Stack, view.Capabilities),
@@ -1376,8 +1400,9 @@ func newStackResponse(stack domain.Stack, capabilities app.StackCapabilities) st
 
 // newStackTemplateResponse takes the view rather than the record because its
 // labels (display_name, source_ref and the repository fields) are resolved per
-// read from the desired revision and are not stack template state.
-func newStackTemplateResponse(view app.StackTemplateView) stackTemplateResponse {
+// read from the desired revision and are not stack template state. identity
+// is the server's issuer, nil when it has none.
+func newStackTemplateResponse(view app.StackTemplateView, identity WorkloadIdentity) stackTemplateResponse {
 	stackTemplate := view.StackTemplate
 	// The stored config goes out as stored, so its numbers keep every digit
 	// (#694). A stored config is a validated object; anything else would be
@@ -1408,6 +1433,7 @@ func newStackTemplateResponse(view app.StackTemplateView) stackTemplateResponse 
 		LiveState:                     string(stackTemplate.LiveState()),
 		CreatedBy:                     string(stackTemplate.CreatedBy),
 		Lifecycle:                     string(stackTemplate.Lifecycle),
+		WorkloadIdentity:              newWorkloadIdentityResponse(identity, stackTemplate),
 	}
 	if !stackTemplate.LastAppliedAt.IsZero() {
 		response.LastAppliedAt = stackTemplate.LastAppliedAt.Format(time.RFC3339Nano)

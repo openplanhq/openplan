@@ -2868,6 +2868,30 @@ components:
         live_state: { $ref: "#/components/schemas/LiveState" }
         created_by: { type: string }
         lifecycle: { $ref: "#/components/schemas/StackTemplateLifecycle" }
+        workload_identity:
+          type: object
+          description: |
+            What a cloud trust policy names to trust this installed template's
+            runs: the issuer their tokens come from, and the `sub` claim each
+            phase's token carries, so plan and apply can assume different
+            roles. Built from ids, never names, so a new stack or install
+            never inherits an old one's access. Omitted when the install has
+            no credential key, and so no issuer.
+          properties:
+            issuer:
+              type: string
+              format: uri
+              description: The issuer every token's iss names, with no trailing slash.
+              example: https://openplan.example.com/oidc
+            plan_subject:
+              type: string
+              description: The sub of a plan's token.
+              example: stack:stack_01:install:stack_template_01:phase:plan
+            apply_subject:
+              type: string
+              description: The sub of an apply's token.
+              example: stack:stack_01:install:stack_template_01:phase:apply
+          required: [issuer, plan_subject, apply_subject]
       required:
         [id, stack_id, key, template_id,
          desired_template_revision_id, last_applied_template_revision_id,
