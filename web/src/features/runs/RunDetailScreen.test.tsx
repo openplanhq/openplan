@@ -125,7 +125,7 @@ describe("RunDetailScreen: the run", () => {
     serveRun(buildRun());
     renderRunPage();
 
-    const started = within(await fact("Started")).getByText("14 Mar, 05:21");
+    const started = within((await fact("Started")) as HTMLElement).getByText("14 Mar, 05:21");
     await userEvent.hover(started);
 
     expect(await screen.findByText("Started Saturday, 14 March 2026")).toBeInTheDocument();

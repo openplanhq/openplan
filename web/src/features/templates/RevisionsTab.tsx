@@ -1,6 +1,6 @@
 import { GitBranch, GitCommitHorizontal } from "lucide-react";
 import ExternalLink from "../../shared/ExternalLink";
-import { formatTimestamp } from "../../shared/formatTimestamp";
+import TimeSince from "../../shared/TimeSince";
 import StatusLabel from "../../shared/StatusLabel";
 import Tag from "../../shared/Tag";
 import DataTable, { tableCellClass as cellClass } from "../../shared/DataTable";
@@ -58,9 +58,7 @@ export default function RevisionsTab() {
                 </span>
               </TableCell>
               <TableCell className={cn(cellClass, "text-right text-meta text-muted-foreground")}>
-                <time dateTime={templateRevision.created_at} title={templateRevision.created_at}>
-                  {formatTimestamp(templateRevision.created_at)}
-                </time>
+                <TimeSince at={templateRevision.created_at} event="Registered" />
               </TableCell>
             </TableRow>
           );

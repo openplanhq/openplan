@@ -20,6 +20,18 @@ function sync(status: TemplateLatestSync["status"], overrides: Partial<TemplateL
   return { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...ended, ...overrides };
 }
 
+// The clock at 09:20 that day, seven minutes after the request and six after
+// any outcome. Only Date is fake, so the panel's polling keeps real timers;
+// the file's afterEach puts the real clock back.
+function atTwentyPast() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.parse("2026-03-14T09:20:00Z"));
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 const withSync = (template: Template, latest: TemplateLatestSync): Template => ({ ...template, latest_sync: latest });
 
 type Answer = Response | (() => Response | Promise<Response>);
@@ -81,12 +93,13 @@ describe("TemplateSync", () => {
   });
 
   it("says the sync is running, and since when, while it runs", async () => {
+    atTwentyPast();
     routesWith();
     openVpc();
 
     await pressSync();
 
-    expect(await screen.findByText("syncing")).toHaveTextContent("syncing · started 14 Mar, 09:13");
+    expect(await screen.findByText("syncing")).toHaveTextContent("syncing · started 7 minutes ago");
   });
 
   it("marks Sync unavailable while the sync runs", async () => {
@@ -112,12 +125,13 @@ describe("TemplateSync", () => {
   });
 
   it("says which commit a sync that found a new one synced, and when", async () => {
+    atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" }))) });
     openVpc();
 
     await pressSync();
 
-    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · 14 Mar, 09:14");
+    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · 6 minutes ago");
   });
 
   it("shows the commit a sync found as the template's latest commit", async () => {
@@ -140,21 +154,23 @@ describe("TemplateSync", () => {
   });
 
   it("says a sync that found no new commit left the template up to date", async () => {
+    atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("up_to_date"))) });
     openVpc();
 
     await pressSync();
 
-    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date · 14 Mar, 09:14");
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date · 6 minutes ago");
   });
 
   it("says a sync failed, and when", async () => {
+    atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("failed", { error_summary: "git clone: repository not found" }))) });
     openVpc();
 
     await pressSync();
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Sync failed · 14 Mar, 09:14");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sync failed · 6 minutes ago");
   });
 
   it("gives the reason a sync failed", async () => {
@@ -176,12 +192,13 @@ describe("TemplateSync", () => {
   });
 
   it("says a sync stalled, and when it started", async () => {
+    atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("stalled"))) });
     openVpc();
 
     await pressSync();
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Sync stalled · started 14 Mar, 09:13");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sync stalled · started 7 minutes ago");
   });
 
   it("tells someone who can sync to sync again after a stall", async () => {
@@ -274,27 +291,30 @@ describe("TemplateSync", () => {
   // sync is then the template's latest: it names the branch.
   describe("a sync of another branch", () => {
     it("names the branch it synced a commit from", async () => {
+    atTwentyPast();
       routesWith({ templates: page([withSync(vpc, sync("synced", { source_ref: "feat/karpenter", resolved_commit_sha: "c41f8a0000000000000000000000000000000000" }))]) });
 
       openVpc();
 
-      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0 from feat/karpenter · 14 Mar, 09:14");
+      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0 from feat/karpenter · 6 minutes ago");
     });
 
     it("names the branch it found nothing new on", async () => {
+    atTwentyPast();
       routesWith({ templates: page([withSync(vpc, sync("up_to_date", { source_ref: "feat/karpenter" }))]) });
 
       openVpc();
 
-      expect(await screen.findByText(/up to date/)).toHaveTextContent("feat/karpenter up to date · 14 Mar, 09:14");
+      expect(await screen.findByText(/up to date/)).toHaveTextContent("feat/karpenter up to date · 6 minutes ago");
     });
 
     it("names the branch whose sync failed, so it never reads as the template's own", async () => {
+    atTwentyPast();
       routesWith({ templates: page([withSync(vpc, sync("failed", { source_ref: "feat/typo", error_summary: "git clone: ref not found" }))]) });
 
       openVpc();
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("Sync of feat/typo failed · 14 Mar, 09:14");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Sync of feat/typo failed · 6 minutes ago");
     });
   });
 
