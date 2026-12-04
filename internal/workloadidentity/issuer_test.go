@@ -1,7 +1,13 @@
 package workloadidentity_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"testing"
 	"time"
 
@@ -244,4 +250,34 @@ func TestMintedTokenIsTypedJWT(t *testing.T) {
 	require.NoError(t, err)
 	typ, _ := message.Signatures()[0].ProtectedHeaders().Type()
 	assert.Equal(t, "JWT", typ)
+}
+
+func TestFormattingAnIssuerShowsOnlyItsURL(t *testing.T) {
+	issuer := newIssuer(t)
+
+	// Every verb a log line might use; none may reach the private key.
+	for _, verb := range []string{"%s", "%v", "%+v", "%#v", "%q"} {
+		assert.Equal(t, `workload identity issuer "https://openplan.example.com/oidc"`, fmt.Sprintf(verb, issuer), verb)
+	}
+}
+
+func TestMintRefusesATokenWithNoSubject(t *testing.T) {
+	token := planToken()
+	token.Subject = ""
+
+	_, err := newIssuer(t).Mint(token)
+
+	assert.ErrorContains(t, err, "subject")
+}
+
+func TestNewIssuerRefusesAKeyThatIsNotRSA(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	require.NoError(t, err)
+	encoded := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+
+	_, err = workloadidentity.NewIssuer(issuerURL, []string{encoded}, fixedClock)
+
+	assert.ErrorContains(t, err, "want RSA")
 }

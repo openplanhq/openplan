@@ -89,3 +89,25 @@ func TestTheAudienceVariableOverridesIt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "aws.workload.identity", role.Audience)
 }
+
+func TestAWSAuthRefusesAnAWSCredentialTheSDKWouldUseInstead(t *testing.T) {
+	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"} {
+		t.Run(name, func(t *testing.T) {
+			environment := map[string]string{
+				"OPENPLAN_AWS_PROVIDER_AUTH": "true",
+				"OPENPLAN_AWS_RUN_ROLE_ARN":  runRole,
+				name:                         "left over",
+			}
+
+			_, _, err := workloadidentity.AWSRoleFor(environment, domain.RunPhasePlan)
+
+			assert.EqualError(t, err, "OPENPLAN_AWS_PROVIDER_AUTH is true but "+name+" is also set, and the AWS SDK would use it instead of the role: remove it from this install's Environment and its stack's")
+		})
+	}
+}
+
+func TestAWSAuthWithNoApplyRoleNamesTheApplyVariable(t *testing.T) {
+	_, _, err := workloadidentity.AWSRoleFor(map[string]string{"OPENPLAN_AWS_PROVIDER_AUTH": "true"}, domain.RunPhaseApply)
+
+	assert.EqualError(t, err, "OPENPLAN_AWS_PROVIDER_AUTH is true but no role is set for the apply phase: set OPENPLAN_AWS_APPLY_ROLE_ARN or OPENPLAN_AWS_RUN_ROLE_ARN")
+}

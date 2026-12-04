@@ -130,6 +130,12 @@ func parseSigningKey(encoded string) (jwk.Key, error) {
 	return key, nil
 }
 
+// Format prints only the issuer's URL, whatever the verb: the default
+// formatting of its fields would print the private key into a log line.
+func (issuer *Issuer) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(state, "workload identity issuer %q", issuer.url)
+}
+
 // URL is the issuer, as every token's iss carries it.
 func (issuer *Issuer) URL() string { return issuer.url }
 

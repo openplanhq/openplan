@@ -25,6 +25,12 @@ const (
 	AWSTokenFileVariable = "AWS_WEB_IDENTITY_TOKEN_FILE"
 )
 
+// awsCredentialsBeforeWebIdentity are what the AWS SDKs' default credential
+// chain reads before the web identity token file. Left in an Environment that
+// turns workload identity on, any of them would win silently, and plan would
+// run with whatever that key may do instead of its read-only role.
+var awsCredentialsBeforeWebIdentity = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"}
+
 // AWSRole is the role a run's phase assumes, and the audience its token is
 // addressed to.
 type AWSRole struct {
@@ -44,6 +50,11 @@ func AWSRoleFor(environment map[string]string, phase domain.RunPhase) (AWSRole, 
 	case "true":
 	default:
 		return AWSRole{}, false, fmt.Errorf("%s is %q; set it to true or false", AWSProviderAuthVariable, auth)
+	}
+	for _, name := range awsCredentialsBeforeWebIdentity {
+		if environment[name] != "" {
+			return AWSRole{}, false, fmt.Errorf("%s is true but %s is also set, and the AWS SDK would use it instead of the role: remove it from this install's Environment and its stack's", AWSProviderAuthVariable, name)
+		}
 	}
 	phaseVariable := AWSPlanRoleVariable
 	if phase == domain.RunPhaseApply {
