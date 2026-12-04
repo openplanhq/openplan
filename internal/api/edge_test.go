@@ -63,7 +63,7 @@ func TestMe_WithoutAPrincipalIsTheSame401AsTheMiddlewares(t *testing.T) {
 	assert.JSONEq(t, unauthorizedBody, response.Body.String())
 }
 
-// internal/authentication's writeUnauthorized promises a test here keeps
+// internal/authentication's writeProblem promises a test here keeps
 // its 401 identical to the API's own. Compared as JSON: the API's encoder
 // ends the body with a newline the middleware's doesn't, which no client
 // parsing it can see.

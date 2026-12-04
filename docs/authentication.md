@@ -199,7 +199,11 @@ so a route added under a new prefix is protected by default. A missing,
 unknown, expired, or revoked cookie receives `401` as the API's RFC 9457
 problem document (`application/problem+json`, `"type": "about:blank"`,
 `"status": 401`); tokens,
-claims, and verifier details are never written to logs or responses.
+claims, and verifier details are never written to logs or responses. When
+the session can't be read at all, because Postgres is down or the lookup
+fails, the request gets `503` in the same shape instead. It still fails
+closed, but the browser shows a retryable error rather than sending every
+open tab to sign-in over a session that may be live.
 
 After authentication, the request context contains an `authentication.Principal` with
 the immutable subject and safe display claims — `Name`, `PreferredUsername`,
