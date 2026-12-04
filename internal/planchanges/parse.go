@@ -14,6 +14,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	version "github.com/hashicorp/go-version"
 	tfjson "github.com/hashicorp/terraform-json"
@@ -133,23 +134,21 @@ func resourceChange(resource *tfjson.ResourceChange) (domain.PlanResourceChange,
 		}
 	}
 
-	// Postgres text and jsonb can't hold a NUL, so any in tofu's strings are
-	// replaced here rather than failing the plan when FinishPlan stores them.
 	row := domain.PlanResourceChange{
-		Address:             scrubText(resource.Address),
-		PreviousAddress:     scrubText(resource.PreviousAddress),
-		ModuleAddress:       scrubText(resource.ModuleAddress),
-		Mode:                scrubText(string(resource.Mode)),
-		Type:                scrubText(resource.Type),
-		Name:                scrubText(resource.Name),
-		ProviderName:        scrubText(resource.ProviderName),
-		Deposed:             scrubText(resource.DeposedKey),
-		Action:              domain.PlanChangeAction(scrubText(string(action))),
+		Address:             fitText(resource.Address),
+		PreviousAddress:     fitText(resource.PreviousAddress),
+		ModuleAddress:       fitText(resource.ModuleAddress),
+		Mode:                fitText(string(resource.Mode)),
+		Type:                fitText(resource.Type),
+		Name:                fitText(resource.Name),
+		ProviderName:        fitText(resource.ProviderName),
+		Deposed:             fitText(resource.DeposedKey),
+		Action:              domain.PlanChangeAction(fitText(string(action))),
 		CreateBeforeDestroy: createBeforeDestroy,
-		ActionReason:        scrubText(string(resource.ActionReason)),
+		ActionReason:        fitText(string(resource.ActionReason)),
 	}
 	if importing {
-		row.ImportingID = scrubText(change.Importing.ID)
+		row.ImportingID = fitText(change.Importing.ID)
 	}
 	var err error
 	if len(change.ReplacePaths) > 0 {
@@ -316,6 +315,26 @@ func encodeValue(value any) (json.RawMessage, error) {
 	}
 	return encoded, nil
 }
+
+// fitText makes one of tofu's strings storable as a row's text field. A NUL
+// would fail the Postgres insert, so it is scrubbed; and the control plane
+// drops the whole list when any field is over the limit, so one long address
+// (a for_each over PEM certificates, say) is cut here, on a character
+// boundary, rather than hiding every other change.
+func fitText(text string) string {
+	text = scrubText(text)
+	if len(text) <= domain.MaxPlanChangeTextBytes {
+		return text
+	}
+	cut := domain.MaxPlanChangeTextBytes - len(textCutMarker)
+	for !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + textCutMarker
+}
+
+// textCutMarker ends a text field fitText cut.
+const textCutMarker = "…"
 
 // scrubText replaces each NUL with U+FFFD, the replacement character.
 func scrubText(text string) string {
