@@ -139,3 +139,15 @@ func TestNoTokenMeansNoTokenVariable(t *testing.T) {
 	_, set := envValue(executor.calls[0].Env, tokenVariable)
 	assert.False(t, set)
 }
+
+// Without its token the command must not run: the SDK would fall through its
+// credential chain to whatever else it finds, such as the node's own role.
+func TestACommandWhoseTokenCannotBeWrittenRunsNothing(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
+	executor := newFakeExecutor()
+
+	_, err := runner.NewLocalTerraformRunnerWithExecutor(executor).Run(context.Background(), withToken(command(domain.TerraformCommandInit)))
+
+	assert.ErrorContains(t, err, "workload identity token")
+	assert.Empty(t, executor.calls)
+}

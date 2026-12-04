@@ -94,7 +94,7 @@ func (runner *LocalTerraformRunner) Run(ctx context.Context, input TerraformComm
 		return Result{}, fmt.Errorf("workspace name is required")
 	}
 	if input.IdentityToken != nil {
-		path, err := writeIdentityTokenFile(input.IdentityToken.Value)
+		path, err := writeTempFile("openplan-identity-*", []byte(input.IdentityToken.Value))
 		if err != nil {
 			return Result{}, &CommandError{Command: input.Command, Err: fmt.Errorf("workload identity token: %w", err)}
 		}
@@ -260,11 +260,6 @@ func (runner *LocalTerraformRunner) runWithTerraformVariables(ctx context.Contex
 
 // writeVariableFile writes the run's config, byte for byte as stored, to a new
 // .tfvars.json file and returns its path, or "" when there are no variables.
-//
-// The file goes in TMPDIR, which in a sandbox is the sandbox's own tmpfs,
-// outside the template tree. os.CreateTemp picks a random name, opens it with
-// O_EXCL and mode 0600, so nothing a hostile template planted ahead of time,
-// such as a symlink, can redirect the write.
 func writeVariableFile(config json.RawMessage) (string, error) {
 	if len(config) == 0 {
 		return "", nil
@@ -279,34 +274,24 @@ func writeVariableFile(config json.RawMessage) (string, error) {
 	if len(variables) == 0 {
 		return "", nil
 	}
-
-	file, err := os.CreateTemp("", "openplan-*.tfvars.json")
-	if err != nil {
-		return "", fmt.Errorf("create var file: %w", err)
-	}
-	_, writeErr := file.Write(config)
-	closeErr := file.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		_ = os.Remove(file.Name())
-		return "", fmt.Errorf("write var file: %w", err)
-	}
-	return file.Name(), nil
+	return writeTempFile("openplan-*.tfvars.json", config)
 }
 
-// writeIdentityTokenFile writes a workload identity token to a new file in
-// TMPDIR and returns its path. In a sandbox TMPDIR is the sandbox's own tmpfs,
-// fresh for each command and outside the template tree, and os.CreateTemp
-// opens with O_EXCL and mode 0600, so nothing planted can redirect the write.
-func writeIdentityTokenFile(token string) (string, error) {
-	file, err := os.CreateTemp("", "openplan-identity-*")
+// writeTempFile writes content to a new file in TMPDIR, named by pattern as
+// os.CreateTemp names it, and returns its path. In a sandbox TMPDIR is the
+// sandbox's own tmpfs, fresh for each command and outside the template tree,
+// and os.CreateTemp opens with O_EXCL and mode 0600, so nothing a hostile
+// template planted ahead of time, such as a symlink, can redirect the write.
+func writeTempFile(pattern string, content []byte) (string, error) {
+	file, err := os.CreateTemp("", pattern)
 	if err != nil {
-		return "", fmt.Errorf("create token file: %w", err)
+		return "", fmt.Errorf("create %s: %w", pattern, err)
 	}
-	_, writeErr := file.WriteString(token)
+	_, writeErr := file.Write(content)
 	closeErr := file.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		_ = os.Remove(file.Name())
-		return "", fmt.Errorf("write token file: %w", err)
+		return "", fmt.Errorf("write %s: %w", file.Name(), err)
 	}
 	return file.Name(), nil
 }
