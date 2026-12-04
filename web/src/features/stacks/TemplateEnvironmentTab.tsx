@@ -4,10 +4,13 @@ import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import EnvironmentTabs from "./EnvironmentTabs";
 import { useStackTemplate } from "./stackTemplateContext";
 import LoadError from "../../shared/LoadError";
+import WorkloadIdentitySection from "./WorkloadIdentitySection";
 
 // /stacks/:stackId/templates/:stackTemplateId/environment — variables that
-// override the stack's environment for this template only. The route itself is
-// gated on canManageAccess, the same capability the stack Environment tab needs.
+// override the stack's environment for this template only, and, under them,
+// what a cloud trust policy names to trust this install's runs. The route
+// itself is gated on canManageAccess, the same capability the stack
+// Environment tab needs.
 export default function TemplateEnvironmentTab() {
   const tenantID = useTenantID();
   const { stackTemplate } = useStackTemplate();
@@ -30,7 +33,7 @@ export default function TemplateEnvironmentTab() {
   }
 
   return (
-    <div className="flex min-w-0 flex-col">
+    <div className="flex min-w-0 flex-col gap-7">
       <EnvironmentTabs
         secrets={{
           emptyTitle: "No secret overrides for this template",
@@ -48,6 +51,7 @@ export default function TemplateEnvironmentTab() {
         }}
         onDelete={(id) => remove.mutateAsync(id)}
       />
+      {stackTemplate.workload_identity && <WorkloadIdentitySection identity={stackTemplate.workload_identity} />}
     </div>
   );
 }
