@@ -220,7 +220,8 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	if err != nil {
 		return domain.RunTerraformActivityOutput{}, fmt.Errorf("open terraform log: %w", err)
 	}
-	spool := newRedactingWriter(newCappedWriter(file, spoolLimit), redactedValues(credentials))
+	secrets := redactedValues(credentials)
+	spool := newRedactingWriter(newCappedWriter(file, spoolLimit), secrets)
 	// The flusher tails the spool file, not the writer, so the command's
 	// output never waits on Valkey, and what it publishes is already
 	// redacted and capped.
@@ -236,7 +237,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		Activity: bodyRunTerraform,
 		Request: runTerraformRequest{
 			TerraformPath: path, WorkspaceName: input.WorkspaceName, Command: input.Command,
-			ConfigJSON: input.ConfigJSON, Environment: credentials.Environment,
+			ConfigJSON: input.ConfigJSON, Environment: credentials.Environment, IdentityToken: credentials.IdentityToken,
 		},
 		Mounts: []sandbox.Mount{{Path: workspace}},
 	}, spool)
@@ -251,7 +252,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		return domain.RunTerraformActivityOutput{}, fmt.Errorf("close terraform log: %w", closeErr)
 	}
 	if runErr != nil {
-		return domain.RunTerraformActivityOutput{}, terraformFailure(logsDir, input.LogName, runErr)
+		return domain.RunTerraformActivityOutput{}, terraformFailure(logsDir, input.LogName, redactedError(runErr, secrets))
 	}
 	var result runTerraformResult
 	if err := json.Unmarshal(data, &result); err != nil {
@@ -271,6 +272,21 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		}
 	}
 	return domain.RunTerraformActivityOutput{HasChanges: result.HasChanges, Summary: result.Summary}, nil
+}
+
+// redactedError is err with every secret masked. A sandbox's error can quote
+// what its command printed, such as a show's stderr, and it becomes the run's
+// error summary, read by every viewer of the stack; the spool's redaction
+// never sees it. An error with nothing to mask keeps its chain.
+func redactedError(err error, secrets []string) error {
+	text := err.Error()
+	for _, secret := range secrets {
+		text = strings.ReplaceAll(text, secret, string(redactedMark))
+	}
+	if text == err.Error() {
+		return err
+	}
+	return errors.New(text)
 }
 
 // commandErrorTail is how much of a failed command's spool is searched for its
@@ -615,6 +631,11 @@ func redactedValues(credentials domain.RunCredentials) []string {
 		if value != "" && !slices.Contains(credentials.Plain, name) && !slices.Contains(secrets, value) {
 			secrets = append(secrets, value)
 		}
+	}
+	// The workload identity token is never plain: until it expires it is the
+	// role it was minted for.
+	if token := credentials.IdentityToken; token != nil && token.Value != "" && !slices.Contains(secrets, token.Value) {
+		secrets = append(secrets, token.Value)
 	}
 	// Ties break by value, so overlapping values of one length are replaced
 	// in the same order on every run.

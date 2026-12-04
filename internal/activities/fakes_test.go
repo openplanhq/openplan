@@ -128,7 +128,8 @@ type bodiesSandbox struct {
 // terraformRequest is the part of the run-terraform body's request the tests
 // read, decoded by field name as the body decodes it.
 type terraformRequest struct {
-	Environment map[string]string
+	Environment   map[string]string
+	IdentityToken *domain.IdentityToken
 }
 
 func newBodiesSandbox() *bodiesSandbox {
