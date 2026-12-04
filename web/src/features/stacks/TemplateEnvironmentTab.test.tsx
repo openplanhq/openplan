@@ -123,7 +123,19 @@ describe("TemplateEnvironmentTab", () => {
     // The api doesn't send the audience: the default, named with its override.
     const audience = await screen.findByRole("definition", { name: "Audience" });
     expect(within(audience).getByText("sts.amazonaws.com")).toBeVisible();
-    expect(audience).toHaveTextContent("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE");
+    expect(audience).toHaveTextContent("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE, set here or on the stack, replaces it.");
+  });
+
+  it("names the variables that turn it on", async () => {
+    routesWith(page([]), buildStackTemplate({ workload_identity: workloadIdentity }));
+
+    renderEnvironmentTab();
+
+    // The names are the ones internal/workloadidentity/aws.go reads, from the
+    // stack's Environment and the install's, merged.
+    expect(await screen.findByRole("region", { name: "Workload identity" })).toHaveAccessibleDescription(
+      "Runs assume an AWS role with this identity when this install's or its stack's Environment sets OPENPLAN_AWS_PROVIDER_AUTH to true and names the role: OPENPLAN_AWS_PLAN_ROLE_ARN and OPENPLAN_AWS_APPLY_ROLE_ARN, or OPENPLAN_AWS_RUN_ROLE_ARN for both."
+    );
   });
 
   it("shows the plan and apply subjects to trust", async () => {
