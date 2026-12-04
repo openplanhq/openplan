@@ -82,6 +82,14 @@ identical. Keycloak administration endpoints are restricted to platform
 operators and backend service accounts. OpenFGA has no public ingress and is
 reachable only by authorized backend workloads.
 
+The workload identity issuer is the one boundary a cloud crosses inward: AWS
+fetches `/oidc/.well-known/openid-configuration` and `/oidc/.well-known/jwks.json`
+with no session, to check the tokens a run presents. They hold public keys
+only. The private key that signs those tokens is kept in Postgres, encrypted
+with `CREDENTIAL_ENCRYPTION_KEY`; whoever holds it can mint a token for any
+installed template, so it is as sensitive as that key. See
+[workload identity](workload-identity.md).
+
 Production service-to-service traffic is encrypted. Workload credentials and
 client secrets come from Kubernetes-backed secret delivery, are mounted or
 injected at runtime, and are never embedded in images or committed files.
@@ -94,12 +102,12 @@ credentials; production mode rejects those settings.
 |---|---|---|
 | Browser | Run the OIDC code flow, retain tokens in memory, present server-provided capabilities | Select actor or tenant identity, persist tokens, enforce security alone |
 | Keycloak | Authenticate users, issue access tokens, hold global roles, administer user lifecycle | Store stack roles or decide stack access |
-| API | Validate tokens, construct principals, enforce tenant and permission rules, create audits, authorize commands | Trust browser identities, send tokens downstream, fail open |
+| API | Validate tokens, construct principals, enforce tenant and permission rules, create audits, authorize commands; hold the workload identity signing key and mint each run command's token | Trust browser identities, send tokens downstream, fail open, let the signing key leave the process |
 | OpenFGA | Store direct stack relations and derive stack permissions | Hold global roles, accept browser traffic, store product or audit state |
 | Postgres | Store product state, immutable actor subjects, append-only audits, and durable relationship intents | Store bearer tokens, passwords, or Keycloak administrative tokens |
 | Temporal | Durably execute previously authorized commands and record immutable actor subjects | Authenticate browser requests or reinterpret API permissions |
 | Workers | Execute workflow activities using narrowly scoped runtime credentials | Receive browser tokens or expose authorization data |
-| Executor | Run each activity's tofu and git in a gVisor sandbox of its own, and hold each run's sealing key in memory only | Run template code outside a sandbox, open a path a sandbox wrote, or start when it can't apply a sandbox's limits |
+| Executor | Run each activity's tofu and git in a gVisor sandbox of its own, and hold each run's sealing key in memory only | Run template code outside a sandbox, open a path a sandbox wrote, start when it can't apply a sandbox's limits, or hold the workload identity signing key |
 | Object storage | Store redacted logs and artifacts under tenant/run keys | Decide access independently of the API |
 
 The authorization decision for starting a long-running command is made when the

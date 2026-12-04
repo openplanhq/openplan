@@ -194,7 +194,7 @@ What it does not cover:
 
 - Egress: a sandbox reaches whatever the executor reaches, through NAT. tofu reaches Temporal, the api, Postgres, Valkey and the cloud metadata address. Block the metadata address outside openplan (an IMDSv2 hop limit of 1 on AWS; a NetworkPolicy on Kubernetes).
 - Temporal has no access control yet (#246).
-- The run's own cloud credentials: tofu needs them, so a template's author can use or copy the credentials of whoever runs it.
+- The run's own cloud credentials: tofu needs them, so a template's author can use or copy the credentials of whoever runs it. With [workload identity](workload-identity.md) those are a token that lives one command's budget and a role per phase, so plan, which runs before approval, can be given a role that changes nothing.
 - Disk: a workspace has no quota.
 - Escaping gVisor: code that escapes lands as root in the executor container, which runs with `SYS_ADMIN` and with Docker's seccomp and AppArmor profiles off.
 
@@ -205,7 +205,7 @@ MVP executor deployments should use the following guardrails:
 - Run the executor as `docker-compose.yaml` does: root with `cap_drop: [ALL]`, `cap_add: [SYS_ADMIN, SETUID, SETGID, SETFCAP, CHOWN, NET_ADMIN, NET_RAW]`, `no-new-privileges`, `seccomp=unconfined`, `apparmor=unconfined`, `net.ipv4.ip_forward=1`, a private cgroup namespace, and the run root (mounted `exec`, since providers run from it) and sandbox state on tmpfs. On Kubernetes that takes the Pod Security level "privileged" and an allowed `net.ipv4.ip_forward` sysctl. The executor refuses to start without any of these.
 - Keep the sandboxes' subnet (`EXECUTOR_SANDBOX_SUBNET`, default `10.237.0.0/24`) clear of every network tofu must reach: addresses inside it route to the sandboxes' bridge.
 - Avoid host mounts and shared writable volumes beyond the artifacts volume.
-- Inject only the credential sets required for the target stack or template run, and prefer short-lived credentials.
+- Inject only the credential sets required for the target stack or template run, and prefer short-lived credentials: on AWS, [workload identity](workload-identity.md) instead of a static key.
 - Avoid persisting secret values to Postgres, object storage, Temporal payloads, or logs; known values are redacted before a log is spooled.
 - Separate executors by task queue or deployment if future tenants, templates, or credential sets require stronger trust boundaries.
 
@@ -511,6 +511,8 @@ Credential
 ```
 
 A run gets its stack's credentials with its installed template's on top: a template credential with the same name overrides the stack's.
+
+When those turn on AWS workload identity (`OPENPLAN_AWS_PROVIDER_AUTH=true`), the control plane also mints a token for each Terraform command in `SealRunCredentials` (`internal/activities/workload_identity.go`). The token is a JWT signed with the install's key, which is kept in Postgres encrypted with the credential key and never leaves the api. Its `sub` names the stack, the installed template and the phase; it lives the command's Terraform timeout plus a minute. It crosses Temporal sealed with the rest of the run's credentials, and the runner writes it to a file in the sandbox's own `/tmp` for the AWS SDK, setting `AWS_ROLE_ARN` to the phase's role. The token is redacted from the run's log and errors like any secret. The api publishes the issuer's discovery document and public keys at `/oidc/.well-known/`. See [workload identity](workload-identity.md).
 
 GitHub source access is not modeled as a stack credential. GitHub source access uses the tenant's GitHub App installation.
 
