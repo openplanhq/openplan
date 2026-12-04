@@ -192,9 +192,9 @@ Every executor activity that touches tenant content runs in a gVisor sandbox of 
 
 What it does not cover:
 
-- Egress: a sandbox reaches whatever the executor reaches, through NAT. tofu reaches Temporal, the api, Postgres, Valkey and the cloud metadata address. Block the metadata address outside openplan (an IMDSv2 hop limit of 1 on AWS; a NetworkPolicy on Kubernetes).
+- Egress: a sandbox reaches whatever the executor reaches, through NAT. tofu reaches Temporal, the api, Postgres, Valkey and the cloud metadata address. Block the metadata address outside openplan (on AWS, require IMDSv2 with a PUT response hop limit of 1, since a hop limit alone doesn't block IMDSv1; a NetworkPolicy on Kubernetes).
 - Temporal has no access control yet (#246).
-- The run's own cloud credentials: tofu needs them, so a template's author can use or copy the credentials of whoever runs it. With [workload identity](workload-identity.md) those are a token that lives one command's budget and a role per phase, so plan, which runs before approval, can be given a role that changes nothing.
+- The run's own cloud credentials: tofu needs them, so a template's author can use or copy the credentials of whoever runs it. With [workload identity](workload-identity.md) those are a token that lives one command's budget and a role per phase, so plan, which runs before approval, can be given a role limited to reading (and writing its own state).
 - Disk: a workspace has no quota.
 - Escaping gVisor: code that escapes lands as root in the executor container, which runs with `SYS_ADMIN` and with Docker's seccomp and AppArmor profiles off.
 
@@ -512,7 +512,7 @@ Credential
 
 A run gets its stack's credentials with its installed template's on top: a template credential with the same name overrides the stack's.
 
-When those turn on AWS workload identity (`OPENPLAN_AWS_PROVIDER_AUTH=true`), the control plane also mints a token for each Terraform command in `SealRunCredentials` (`internal/activities/workload_identity.go`). The token is a JWT signed with the install's key, which is kept in Postgres encrypted with the credential key and never leaves the api. Its `sub` names the stack, the installed template and the phase; it lives the command's Terraform timeout plus a minute. It crosses Temporal sealed with the rest of the run's credentials, and the runner writes it to a file in the sandbox's own `/tmp` for the AWS SDK, setting `AWS_ROLE_ARN` to the phase's role. The token is redacted from the run's log and errors like any secret. The api publishes the issuer's discovery document and public keys at `/oidc/.well-known/`. See [workload identity](workload-identity.md).
+When those turn on AWS workload identity (`OPENPLAN_AWS_PROVIDER_AUTH=true`), the control plane also mints a token for each Terraform command in `SealRunCredentials` (`internal/activities/workload_identity.go`). The token is a JWT signed with openplan's signing key, which is kept in Postgres encrypted with the credential key and never leaves the api. Its `sub` names the stack, the installed template and the phase; it lives the command's Terraform timeout plus a minute. It crosses Temporal sealed with the rest of the run's credentials, and the runner writes it to a file in the sandbox's own `/tmp`, named by `AWS_WEB_IDENTITY_TOKEN_FILE`; the control plane sets `AWS_ROLE_ARN` to the phase's role. The token is redacted from the run's log and errors like any secret. The api publishes the issuer's discovery document and public keys at `/oidc/.well-known/`. See [workload identity](workload-identity.md).
 
 GitHub source access is not modeled as a stack credential. GitHub source access uses the tenant's GitHub App installation.
 

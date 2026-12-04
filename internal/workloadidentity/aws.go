@@ -29,7 +29,12 @@ const (
 // chain reads before the web identity token file. Left in an Environment that
 // turns workload identity on, any of them would win silently, and plan would
 // run with whatever that key may do instead of its read-only role.
-var awsCredentialsBeforeWebIdentity = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"}
+// AWS_ACCESS_KEY, AWS_SECRET_KEY and AWS_DEFAULT_PROFILE are the SDK's older
+// spellings, which it still reads.
+var awsCredentialsBeforeWebIdentity = []string{
+	"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
+	"AWS_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_DEFAULT_PROFILE",
+}
 
 // AWSRole is the role a run's phase assumes, and the audience its token is
 // addressed to.

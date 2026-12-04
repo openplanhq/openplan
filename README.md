@@ -50,7 +50,7 @@ per stack.
 injected only while Terraform runs. Secrets are write-only; a value marked
 not sensitive, such as a region, can be read back. On AWS, runs can use
 [workload identity](docs/workload-identity.md) instead of a static key: a
-short-lived token per command, and a role that can't change anything for plan.
+short-lived token per command, and for plan, a role limited to reading.
 
 ![A stack's environment credentials](docs/ss/environment-credentials.png)
 
