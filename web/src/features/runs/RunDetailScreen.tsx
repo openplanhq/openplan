@@ -1,5 +1,4 @@
 import { useRef, useState } from "react";
-import type { ReactNode } from "react";
 import { Ban, Trash2 } from "lucide-react";
 import { useParams } from "react-router-dom";
 import {
@@ -19,6 +18,7 @@ import { useTenantID } from "../../auth/useTenantID";
 import { formatDateTime } from "../../shared/formatTimestamp";
 import { buttonClass } from "../../shared/buttonClass";
 import BusyIcon from "../../shared/BusyIcon";
+import { Detail, DetailList } from "../../shared/DetailList";
 import ErrorLine from "../../shared/ErrorLine";
 import ErrorPanel from "../../shared/ErrorPanel";
 import TinyTag from "../../shared/TinyTag";
@@ -311,13 +311,13 @@ export default function RunDetailScreen() {
             </InlineConfirm>
           )}
           {errorMessage && <ErrorLine>{errorMessage}</ErrorLine>}
-          <dl className="grid min-w-0 gap-x-6 gap-y-4 rounded-lg border px-5 py-4 sm:grid-cols-3">
-            <Fact term="Started">
+          <DetailList>
+            <Detail term="Started">
               <time dateTime={run.created_at} title={run.created_at}>
                 {formatDateTime(run.created_at)}
               </time>
-            </Fact>
-            <Fact term="Finished">
+            </Detail>
+            <Detail term="Finished">
               {run.completed_at ? (
                 <time dateTime={run.completed_at} title={run.completed_at}>
                   {formatDateTime(run.completed_at)}
@@ -325,17 +325,17 @@ export default function RunDetailScreen() {
               ) : (
                 "Not finished"
               )}
-            </Fact>
+            </Detail>
             {run.plan_summary && (
-              <Fact term="Changes">
+              <Detail term="Changes">
                 <PlanDiff summary={run.plan_summary} />
-              </Fact>
+              </Detail>
             )}
-            <Fact term="Started by">{run.trigger_actor_display_name}</Fact>
-            <Fact term="Source" mono>
+            <Detail term="Started by">{run.trigger_actor_display_name}</Detail>
+            <Detail term="Source" mono>
               {run.source_ref} @ {shortCommitSHA(run.resolved_commit_sha)}
-            </Fact>
-          </dl>
+            </Detail>
+          </DetailList>
           {run.command_error.trim() ? (
             <CommandErrorPanel run={run} logs={logsQuery.data} />
           ) : (
@@ -366,15 +366,5 @@ function CommandErrorPanel({ run, logs }: { run: TemplateRun; logs: TemplateRunL
       detailsCollapsed
       live={false}
     />
-  );
-}
-
-// One fact about a run: what it is, above its value.
-function Fact({ term, mono = false, children }: { term: string; mono?: boolean; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <dt className="text-caption text-muted-foreground">{term}</dt>
-      <dd className={cn("text-meta wrap-anywhere", mono && "font-mono")}>{children}</dd>
-    </div>
   );
 }

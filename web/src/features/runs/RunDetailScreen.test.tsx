@@ -49,9 +49,9 @@ function posts(requests: RecordedRequest[]) {
   return requests.filter((request) => request.method === "POST");
 }
 
-/** The value of one of the run's facts, under its term. */
-async function fact(term: string) {
-  return (await screen.findByText(term, { selector: "dt" })).nextElementSibling;
+/** The value of one of the run's facts, named by its term. */
+function fact(term: string) {
+  return screen.findByRole("definition", { name: term });
 }
 
 /** Runs, in the trail above the run (the template's tabs have a Runs too). */

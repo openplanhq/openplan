@@ -218,6 +218,17 @@ export interface StackTemplate {
   live_state: LiveState;
   created_by: string;
   lifecycle: string;
+  // What a cloud trust policy names to trust this install's runs. Absent when
+  // the api has no workload identity issuer.
+  workload_identity?: WorkloadIdentity;
+}
+
+// The issuer a run's token comes from and the `sub` each phase's token
+// carries, built from ids, so plan and apply can assume different roles.
+export interface WorkloadIdentity {
+  issuer: string;
+  plan_subject: string;
+  apply_subject: string;
 }
 
 // Both states are computed by the server from snapshots the client never sees.
