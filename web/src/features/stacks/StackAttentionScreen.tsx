@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { useAttentionQuery } from "../../api/queries";
 import type { AttentionItem } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
-import { formatDateTime } from "../../shared/formatTimestamp";
+import TimeSince from "../../shared/TimeSince";
 import PageHeader from "../../shared/PageHeader";
 import PlanDiff from "../../shared/PlanDiff";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
@@ -71,7 +71,7 @@ export default function StackAttentionScreen() {
           titleAs="h2"
           description="Nothing is waiting for approval and nothing has failed."
           action={
-            <Link to="/stacks" className={cn(buttonClass("outline"), "pointer-coarse:h-11")}>
+            <Link to="/stacks" className={buttonClass("outline")}>
               Back to stacks
             </Link>
           }
@@ -146,7 +146,7 @@ function attentionMeaning(item: AttentionItem): string | null {
 }
 
 // One item: what it is, why it needs a person, when, and the action that
-// resolves it. The columns stack on a phone.
+// resolves it.
 function AttentionRow({ item }: { item: AttentionItem }) {
   const waiting = item.kind === "waiting_approval";
   const runPath = attentionRunPath(item);
@@ -154,7 +154,7 @@ function AttentionRow({ item }: { item: AttentionItem }) {
   const templateName = stackTemplateLabel(item.stack_template);
 
   return (
-    <li className="flex flex-col gap-3 px-5 py-4 md:flex-row md:items-center md:gap-5">
+    <li className="flex items-center gap-5 px-5 py-4">
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {/* Named in full, since the separator between the two is hidden. */}
         <Link
@@ -170,15 +170,15 @@ function AttentionRow({ item }: { item: AttentionItem }) {
         </Link>
         <span className="text-meta text-muted-foreground">{attentionMeaning(item)}</span>
       </div>
-      {waiting && <div className="md:w-37.5 md:shrink-0">{item.run?.plan_summary && <PlanDiff summary={item.run.plan_summary} />}</div>}
-      <div className="text-meta text-muted-foreground md:w-37.5 md:shrink-0">
-        {item.at && <time dateTime={item.at}>{formatDateTime(item.at)}</time>}
+      {waiting && <div className="w-37.5 shrink-0">{item.run?.plan_summary && <PlanDiff summary={item.run.plan_summary} />}</div>}
+      <div className="w-37.5 shrink-0 text-meta text-muted-foreground">
+        {item.at && <TimeSince at={item.at} event={waiting ? "Planned" : "Failed"} />}
       </div>
-      <div className="flex md:w-30 md:shrink-0 md:justify-end">
+      <div className="flex w-30 shrink-0 justify-end">
         {runPath && (
           <Link
             to={runPath}
-            className={cn(buttonClass(waiting ? "primary" : "outline"), "pointer-coarse:h-11")}
+            className={buttonClass(waiting ? "primary" : "outline")}
           >
             {waiting ? "Review plan" : "View run"}
           </Link>

@@ -8,7 +8,7 @@ import ErrorLine from "../../shared/ErrorLine";
 import SecretInput from "../../shared/SecretInput";
 import ValueTextarea from "../../shared/ValueTextarea";
 import { fieldLabelClass, inputClass } from "../../shared/fieldClass";
-import { formatTimestamp } from "../../shared/formatTimestamp";
+import TimeSince from "../../shared/TimeSince";
 import EmptyState from "../../shared/EmptyState";
 import { pluralWord } from "../../shared/plural";
 import { useFieldErrors } from "../../shared/useFieldErrors";
@@ -155,10 +155,10 @@ export default function CredentialsPanel({ kind, emptyTitle, emptyDescription, c
                   <ListedValue value={credential.value ?? ""} />
                 )}
                 <span className="flex min-w-0 items-center justify-end gap-2">
-                  <span className="truncate text-meta text-muted-foreground">Added {formatTimestamp(credential.created_at)}</span>
+                  <span className="truncate text-meta text-muted-foreground">Added <TimeSince at={credential.created_at} event="Added" /></span>
                   <button
                     type="button"
-                    className={cn(buttonClass("icon"), "shrink-0 pointer-coarse:size-11")}
+                    className={cn(buttonClass("icon"), "shrink-0")}
                     disabled={busy}
                     onClick={() => void remove(credential.id)}
                     aria-label={`Delete ${credential.name}`}
@@ -246,7 +246,7 @@ export default function CredentialsPanel({ kind, emptyTitle, emptyDescription, c
           {/* The button names what it adds, so the form says which tab it
               belongs to right where someone submits it. Disabled while a
               request is out, which also stops Enter from sending twice. */}
-          <button type="submit" className={cn(buttonClass("outline", "lg"), "col-start-3 row-start-2 w-full pointer-coarse:h-11")} disabled={busy}>
+          <button type="submit" className={cn(buttonClass("outline", "lg"), "col-start-3 row-start-2 w-full")} disabled={busy}>
             {secret ? "Add secret" : "Add variable"}
           </button>
         </form>

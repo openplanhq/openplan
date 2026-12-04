@@ -1,5 +1,5 @@
 import { fireEvent, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AttentionItem } from "../../api/types";
 import { buildAttention, buildRun } from "../../test/builders";
 import { json, problem, stubFetch } from "../../test/fetch";
@@ -91,13 +91,33 @@ describe("StackAttentionScreen", () => {
     expect(await screen.findByRole("img", { name: "1 to add, 2 to change, 0 to destroy" })).toBeInTheDocument();
   });
 
-  it("dates an item in UTC, day, month and time", async () => {
-    stubFetch(attentionPage(waitingPlan));
+  it("dates a waiting plan by how long ago it was planned", async () => {
+    // waitingPlan's 2026-03-14T05:21Z, seen four days on. Only Date is fake.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
+    try {
+      stubFetch(attentionPage(waitingPlan));
 
-    renderAttention();
+      renderAttention();
 
-    // 2026-03-14T05:21:00Z, with TZ pinned to UTC by the test config.
-    expect(await screen.findByText("14 Mar, 05:21")).toBeInTheDocument();
+      expect(await screen.findByText("4 days ago")).toHaveAccessibleDescription(/^Planned /);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("dates a failed run as when it failed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
+    try {
+      stubFetch(attentionPage({ ...failedApply, at: "2026-03-14T05:21:00Z" }));
+
+      renderAttention();
+
+      expect(await screen.findByText("4 days ago")).toHaveAccessibleDescription(/^Failed /);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("links a waiting plan to its run for review", async () => {
