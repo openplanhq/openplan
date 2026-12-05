@@ -70,14 +70,26 @@ func (f fixture) exec(sql string, args ...any) {
 	require.NoError(f.t, err)
 }
 
-// stackTemplate installs an active stack template that wants desiredRevision
-// with desiredConfig, with nothing planned or applied yet.
+// stackTemplate installs tmpl-1 in stack-1 as an active stack template that
+// wants desiredRevision with desiredConfig, with nothing planned or applied
+// yet. Every reference is a key, so the stack, the template and both its
+// revisions are arranged too, unless the test arranged them first.
 func (f fixture) stackTemplate(tenant domain.TenantID, id domain.StackTemplateID) {
 	f.t.Helper()
+	f.exec(`insert into stacks (id, tenant_id, name, slug, created_by, created_at)
+		values ('stack-1', $1, 'web', 'web', 'user-1', now()) on conflict do nothing`, tenant)
+	f.exec(`insert into templates (id, tenant_id, repo_owner, repo_name, source_ref, root_path)
+		values ('tmpl-1', $1, 'acme', 'infra', 'main', 'web') on conflict do nothing`, tenant)
+	// Each revision's id doubles as its commit, so the two never share one.
+	f.exec(`insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref,
+			resolved_commit_sha, root_path, name, status)
+		values ($2, $1, 'tmpl-1', 'acme', 'infra', 'main', $2, 'web', 'web', 'active'),
+			($3, $1, 'tmpl-1', 'acme', 'infra', 'main', $3, 'web', 'web', 'active')
+		on conflict do nothing`, tenant, olderRevision, desiredRevision)
 	f.exec(`
-		insert into stack_templates (id, tenant_id, stack_id, key, workspace_name, lifecycle,
+		insert into stack_templates (id, tenant_id, stack_id, key, template_id, workspace_name, lifecycle,
 			desired_template_revision_id, desired_config_json)
-		values ($1, $2, 'stack-1', $1, 'default', 'active', $3, $4::jsonb)
+		values ($1, $2, 'stack-1', $1, 'tmpl-1', 'default', 'active', $3, $4::jsonb)
 	`, id, tenant, desiredRevision, desiredConfig)
 }
 
@@ -125,7 +137,8 @@ func (f fixture) execution(tenant domain.TenantID, runID domain.TemplateRunID, p
 }
 
 // snapshots are a stack template's pending-plan and last-applied columns as
-// stored. A null config reads as "", and a timestamp as whether it is set.
+// stored. A null reference or config reads as "", and a timestamp as whether
+// it is set.
 type snapshots struct {
 	pendingRunID    string
 	pendingRevision string
@@ -141,9 +154,9 @@ func (f fixture) snapshots(id domain.StackTemplateID) snapshots {
 	f.t.Helper()
 	var s snapshots
 	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), `
-		select pending_plan_run_id, pending_plan_template_revision_id,
+		select coalesce(pending_plan_run_id, ''), coalesce(pending_plan_template_revision_id, ''),
 			coalesce(pending_plan_config_json::text, ''), pending_plan_at is not null,
-			last_applied_run_id, last_applied_template_revision_id,
+			coalesce(last_applied_run_id, ''), coalesce(last_applied_template_revision_id, ''),
 			coalesce(last_applied_config_json::text, ''), last_applied_at is not null
 		from stack_templates where id = $1
 	`, id).Scan(&s.pendingRunID, &s.pendingRevision, &s.pendingConfig, &s.pendingAtSet,

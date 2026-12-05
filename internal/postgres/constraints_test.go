@@ -102,6 +102,18 @@ func TestInstallingATemplateThatWasDeletedIsNotFound(t *testing.T) {
 	assert.ErrorIs(t, err, app.ErrNotFound)
 }
 
+func TestInstallingARevisionThatWasDeletedIsNotFound(t *testing.T) {
+	t.Parallel()
+	// The revision went between the caller reading it and the install.
+	f := installable(t)
+	missing := install("st-1", "network")
+	missing.DesiredTemplateRevisionID = "rev-gone"
+
+	err := f.store.CreateStackTemplate(t.Context(), missing)
+
+	assert.ErrorIs(t, err, app.ErrNotFound)
+}
+
 func TestDeletingATemplateAStackStillHasInstalledIsRefused(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -163,6 +175,9 @@ func TestRegisteringAnotherRefOfATemplateWithALatestKeepsItsRef(t *testing.T) {
 	f := newFixture(t)
 	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
 	require.NoError(t, err)
+	f.exec(`insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref,
+			resolved_commit_sha, root_path, name, status)
+		values ('rev-1', $1, 'tmpl-1', 'acme', 'infra', 'main', 'aaa', 'web', 'web', 'active')`, tenantA)
 	f.exec(`update templates set latest_template_revision_id = 'rev-1' where id = 'tmpl-1'`)
 
 	again, err := f.store.CreateTemplate(t.Context(), source("tmpl-2", "feat/x"))

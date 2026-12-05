@@ -91,6 +91,101 @@ func TestMigrationRefusesTemplatesThatShareARepositoryAndPath(t *testing.T) {
 	assert.NotContains(t, appliedVersions(t, pool), "0052_template_identity_without_ref")
 }
 
+// migratedBefore is a schema migrated up to, not including, version: every
+// earlier migration applied and recorded the way Migrate records it, so the
+// next Migrate applies version and what follows.
+func migratedBefore(t *testing.T, version string) *pgxpool.Pool {
+	t.Helper()
+	pool := postgrestest.Pool(t)
+	_, err := pool.Exec(t.Context(), `create table schema_migrations (version text primary key, applied_at timestamptz not null default now())`)
+	require.NoError(t, err)
+	for _, earlier := range migrationFiles(t) {
+		if earlier >= version {
+			break
+		}
+		sql, err := os.ReadFile("migrations/" + earlier + ".sql")
+		require.NoError(t, err)
+		_, err = pool.Exec(t.Context(), string(sql))
+		require.NoError(t, err, earlier)
+		_, err = pool.Exec(t.Context(), `insert into schema_migrations (version) values ($1)`, earlier)
+		require.NoError(t, err)
+	}
+	return pool
+}
+
+const referenceKeys = "0054_references_are_foreign_keys"
+
+// beforeReferenceKeys arranges, the way rows were written before every
+// reference was a key, stack-1 with st-web installed from tmpl-1's rev-2 and
+// nothing applied or planned (an empty id for none), and run-web on st-web
+// naming runRevision.
+func beforeReferenceKeys(t *testing.T, stackID string, runRevision string) *pgxpool.Pool {
+	t.Helper()
+	pool := migratedBefore(t, referenceKeys)
+	_, err := pool.Exec(t.Context(), `
+		insert into stacks (id, tenant_id, name, slug, created_by, created_at)
+		values ('stack-1', 'tenant-a', 'web', 'web', 'user-1', now());
+		insert into templates (id, tenant_id, repo_owner, repo_name, source_ref, root_path)
+		values ('tmpl-1', 'tenant-a', 'acme', 'infra', 'main', 'web');
+		insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref,
+			resolved_commit_sha, root_path, name, status)
+		values ('rev-2', 'tenant-a', 'tmpl-1', 'acme', 'infra', 'main', 'abc123', 'web', 'web', 'active');
+	`)
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), `
+		insert into stack_templates (id, tenant_id, stack_id, key, template_id, workspace_name, lifecycle,
+			desired_template_revision_id)
+		values ('st-web', 'tenant-a', $1, 'web', 'tmpl-1', 'default', 'active', 'rev-2')
+	`, stackID)
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), `
+		insert into template_runs (id, tenant_id, stack_template_id, operation, status, template_revision_id,
+			run_number, source_ref, workspace_name, trigger_actor, created_at)
+		values ('run-web', 'tenant-a', 'st-web', 'apply', 'completed', $1, 1, 'main', 'default', 'user-1', now())
+	`, runRevision)
+	require.NoError(t, err)
+	return pool
+}
+
+func TestMigrationTurnsAnEmptyReferenceIntoNone(t *testing.T) {
+	t.Parallel()
+	pool := beforeReferenceKeys(t, "stack-1", "rev-2")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	var none bool
+	require.NoError(t, pool.QueryRow(t.Context(),
+		`select last_applied_run_id is null from stack_templates where id = 'st-web'`).Scan(&none))
+	assert.True(t, none)
+}
+
+func TestMigrationClearsARunsReferenceToARevisionThatIsGone(t *testing.T) {
+	t.Parallel()
+	// Deleting a template took its revisions while runs still named them,
+	// before the key could set those references null itself.
+	pool := beforeReferenceKeys(t, "stack-1", "rev-gone")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	var none bool
+	require.NoError(t, pool.QueryRow(t.Context(),
+		`select template_revision_id is null from template_runs where id = 'run-web'`).Scan(&none))
+	assert.True(t, none)
+}
+
+func TestMigrationRefusesAnInstallInAStackThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+	// Stacks are never deleted, so an install naming a missing one is damage
+	// to look at, not history to clear: the upgrade stops on it.
+	pool := beforeReferenceKeys(t, "stack-gone", "rev-2")
+
+	err := postgres.Migrate(t.Context(), pool)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "stack_templates_stack_id_fkey")
+	assert.NotContains(t, appliedVersions(t, pool), referenceKeys)
+}
+
 // poolOnSchema opens another pool on the schema config connects to.
 func poolOnSchema(t *testing.T, config *pgx.ConnConfig) *pgxpool.Pool {
 	t.Helper()
