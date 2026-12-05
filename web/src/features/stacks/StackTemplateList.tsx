@@ -1,15 +1,17 @@
 import { ArrowLeft, Plus } from "lucide-react";
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { AttentionItem, StackTemplate } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";
 import { listItemClass } from "../../shared/listItemClass";
 import SearchField from "../../shared/SearchField";
 import Separator from "../../shared/Separator";
+import TimeSince from "../../shared/TimeSince";
 import { cn } from "@/lib/utils";
 import { failedOperation } from "./attention";
 import AttentionChips from "./AttentionChips";
-import { stackTemplateActivity } from "./StackTemplateStatusLabel";
+import { stackTemplateEvent } from "./StackTemplateStatusLabel";
 import { stacksPath, stackTemplatePath, templateTabOf } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
 
@@ -112,7 +114,7 @@ function StackTemplateRow({
   attention: AttentionItem | undefined;
 }) {
   const label = stackTemplateLabel(stackTemplate);
-  const activity = stackTemplateActivity(stackTemplate, attention);
+  const activity = templateActivity(stackTemplate, attention);
   const runFailed = attention?.kind === "run_failed" ? failedOperation(attention) : null;
 
   return (
@@ -147,5 +149,27 @@ function StackTemplateRow({
         }}
       />
     </Link>
+  );
+}
+
+// What last happened to the template, as its row says it: a waiting plan, a
+// failed run or the last apply with how long ago, the verb alone when its time
+// is not on record, or Never applied for a template nothing is happening to.
+// The row is a link, so the time is no tab stop of its own; the link's name
+// carries it. The panel header says none of this: the status beside it and
+// the runs below already do (#778).
+function templateActivity(stackTemplate: StackTemplate, attention: AttentionItem | undefined): ReactNode | null {
+  const event = stackTemplateEvent(stackTemplate, attention);
+  if (event === null) {
+    const busy = stackTemplate.lifecycle === "failed" || stackTemplate.lifecycle === "destroying" || attention?.kind === "run_failed";
+    return !busy && stackTemplate.live_state === "never" ? "Never applied" : null;
+  }
+  if (!event.at) {
+    return event.verb;
+  }
+  return (
+    <>
+      {event.verb} <TimeSince at={event.at} event={event.verb} insideControl />
+    </>
   );
 }

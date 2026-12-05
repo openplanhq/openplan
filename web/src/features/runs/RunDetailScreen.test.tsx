@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { problemTypes } from "../../api/types";
@@ -117,6 +118,18 @@ describe("RunDetailScreen: the run", () => {
     renderRunPage();
 
     expect(await fact("Started")).toHaveTextContent("14 Mar, 05:21");
+  });
+
+  it("shows when the run started, exactly, on hover", async () => {
+    // buildRun's 2026-03-14T05:21Z, a Saturday, in UTC.
+    serveRun(buildRun());
+    renderRunPage();
+
+    const started = within((await fact("Started")) as HTMLElement).getByText("14 Mar, 05:21");
+    await userEvent.hover(started);
+
+    expect(await screen.findByText("Started Saturday, 14 March 2026")).toBeInTheDocument();
+    expect(started).not.toHaveAttribute("title");
   });
 
   it("says a run still waiting has not finished", async () => {

@@ -1,11 +1,11 @@
 import { GitBranch } from "lucide-react";
 import type { TemplateRevision } from "../../api/types";
-import { formatTimestamp } from "../../shared/formatTimestamp";
 import Tag from "../../shared/Tag";
+import TimeSince from "../../shared/TimeSince";
 import { cn } from "@/lib/utils";
 import { shortCommitSHA } from "./templateWorkflow";
 
-// One revision as a revision picker lists it: its branch, commit, date and
+// One revision as a revision picker lists it: its branch, commit, how long ago and
 // whether it is latest, each in a column of fixed width. Branch names differ
 // in length, so a joined "branch · commit · date" line leaves every option's
 // parts at different places (owner, 2026-11-30); fixed columns line them up.
@@ -18,7 +18,10 @@ export default function RevisionColumns({ revision, latest, className }: { revis
         <span className="min-w-0 truncate">{revision.source_ref}</span>
       </span>
       <span className="w-16 shrink-0 font-mono">{shortCommitSHA(revision.resolved_commit_sha)}</span>
-      <span className="w-24 shrink-0 font-sans whitespace-nowrap">{formatTimestamp(revision.created_at)}</span>
+      {/* Inside the picker's option, so no tab stop of its own. */}
+      <span className="w-24 shrink-0 font-sans">
+        <TimeSince at={revision.created_at} event="Registered" insideControl />
+      </span>
       {latest && <Tag>latest</Tag>}
     </span>
   );

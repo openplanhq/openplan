@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CredentialMetadata } from "../../api/types";
 import { buildCredential, buildStackView } from "../../test/builders";
 import { inTurn, invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
@@ -133,6 +133,23 @@ describe("EnvironmentScreen", () => {
     renderEnvironment();
 
     expect(await findTab("Secrets")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("dates each entry by how long ago it was added", async () => {
+    // Added 2026-03-14T05:21Z, seen four days on. Only Date is fake.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
+    try {
+      routesWith(page([buildCredential("AWS_SECRET_ACCESS_KEY", { sensitive: true, value: undefined, created_at: "2026-03-14T05:21:00Z" })]));
+      renderEnvironment();
+
+      const time = await screen.findByText("4 days ago");
+
+      expect(time.parentElement).toHaveTextContent("Added 4 days ago");
+      expect(time).toHaveAccessibleDescription(/^Added /);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lists only the secrets on the Secrets tab", async () => {

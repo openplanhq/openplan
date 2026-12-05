@@ -16,6 +16,7 @@ import { apiErrorMessage, classifyQueryError } from "../../api/problems";
 import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import { formatDateTime } from "../../shared/formatTimestamp";
+import { Timestamp } from "../../shared/TimeSince";
 import { buttonClass } from "../../shared/buttonClass";
 import BusyIcon from "../../shared/BusyIcon";
 import { Detail, DetailList } from "../../shared/DetailList";
@@ -275,7 +276,7 @@ export default function RunDetailScreen() {
                 <button
                   ref={openerRef}
                   type="button"
-                  className={cn(buttonClass("outline"), "text-destructive hover:text-destructive pointer-coarse:h-11")}
+                  className={cn(buttonClass("outline"), "text-destructive hover:text-destructive")}
                   aria-expanded={confirming === "end"}
                   onClick={() => setConfirming("end")}
                 >
@@ -313,15 +314,15 @@ export default function RunDetailScreen() {
           {errorMessage && <ErrorLine>{errorMessage}</ErrorLine>}
           <DetailList>
             <Detail term="Started">
-              <time dateTime={run.created_at} title={run.created_at}>
+              <Timestamp at={run.created_at} event="Started">
                 {formatDateTime(run.created_at)}
-              </time>
+              </Timestamp>
             </Detail>
             <Detail term="Finished">
               {run.completed_at ? (
-                <time dateTime={run.completed_at} title={run.completed_at}>
+                <Timestamp at={run.completed_at} event="Finished">
                   {formatDateTime(run.completed_at)}
-                </time>
+                </Timestamp>
               ) : (
                 "Not finished"
               )}

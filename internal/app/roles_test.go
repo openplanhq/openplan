@@ -68,6 +68,32 @@ func TestRevokeStackRole_RemovingTheLastOwnerIsAuditedAsLastOwner(t *testing.T) 
 	assert.Equal(t, domain.AuditReasonLastOwner, w.Store.Audit[0].Reason)
 }
 
+// A person can hold two roles on a stack after concurrent grant writes
+// (#422). Grants are listed by relation name, so approver and viewer each sit
+// on the side of owner that one sampled role would have missed it from.
+
+func TestAssignStackRole_DemotingTheLastOwnerWhoAlsoHoldsApproverIsRefused(t *testing.T) {
+	w := soleOwnerWorld(t)
+	w.GrantStack(owner, authorization.RelationApprover)
+	grants := w.StackGrants()
+
+	_, err := w.Service.AssignStackRole(apptest.As(owner), app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: owner, Role: "viewer"})
+
+	require.ErrorIs(t, err, app.ErrLastOwner)
+	assert.Equal(t, grants, w.StackGrants())
+}
+
+func TestRevokeStackRole_RemovingTheLastOwnerWhoAlsoHoldsViewerIsRefused(t *testing.T) {
+	w := soleOwnerWorld(t)
+	w.GrantStack(owner, authorization.RelationViewer)
+	grants := w.StackGrants()
+
+	err := w.Service.RevokeStackRole(apptest.As(owner), app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: owner})
+
+	require.ErrorIs(t, err, app.ErrLastOwner)
+	assert.Equal(t, grants, w.StackGrants())
+}
+
 func TestRevokeStackRole_OwnerWithAnotherOwnerBesideThemCanBeRemoved(t *testing.T) {
 	w := soleOwnerWorld(t)
 	w.GrantStack("oscar", authorization.RelationOwner)
@@ -110,6 +136,18 @@ func TestAssignStackRole_ChangeIsAuditedWithOldAndNewRole(t *testing.T) {
 		ActorSubject: owner, Action: domain.AuditActionGrant, TargetUser: "pat", TenantID: apptest.Tenant, StackID: apptest.StackID,
 		OldRole: "viewer", NewRole: "operator", Outcome: domain.AuditOutcomeSuccess,
 	}}, w.Store.Audit)
+}
+
+func TestAssignStackRole_PlatformRoleIsNotAStackRole(t *testing.T) {
+	// GrantRelation admits platform roles too; admin on a stack would
+	// otherwise fail only at the write, as a server error.
+	w := soleOwnerWorld(t)
+
+	_, err := w.Service.AssignStackRole(apptest.As(owner), app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "pat", Role: "admin"})
+
+	require.ErrorIs(t, err, app.ErrInvalidCommand)
+	assert.Equal(t, []fieldProblem{{Path: []string{"role"}, Issue: app.IssueUnsupported}}, fieldProblems(err))
+	assert.ElementsMatch(t, []string{"olive=owner", "pat=viewer"}, w.StackGrants())
 }
 
 func TestAssignPlatformRole_StackRoleIsNotAPlatformRole(t *testing.T) {

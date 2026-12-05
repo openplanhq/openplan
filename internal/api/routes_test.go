@@ -290,6 +290,20 @@ func TestAssignStackRole_PersonWhoNeverSignedInIsValidationFailed(t *testing.T) 
 		response.Body.String())
 }
 
+// admin is a role the platform grants, not a stack; OpenFGA would refuse
+// the write, which used to surface as a 500.
+func TestAssignStackRole_PlatformRoleIsValidationFailed(t *testing.T) {
+	h := grantHarness(t)
+
+	response := h.call("olive", http.MethodPut, patsStackGrant, `{"role":"admin"}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"role must be one a stack can grant","request_id":"req-1",`+
+		`"errors":[{"pointer":"#/role","issue":"unsupported","detail":"role must be one a stack can grant"}]}`,
+		response.Body.String())
+}
+
 func TestListStackGrants_IsEveryGrantInOnePage(t *testing.T) {
 	h := grantHarness(t)
 	h.world.GrantStack("pat", authorization.RelationViewer)

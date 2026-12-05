@@ -47,42 +47,55 @@ func RequireAuthentication(
 				return
 			}
 
-			principal, ok := authenticate(request, sessions, idleTTL, clock)
-			if !ok {
-				writeUnauthorized(response)
-				return
+			principal, err := authenticate(request, sessions, idleTTL, clock)
+			switch {
+			case errors.Is(err, errNoSession):
+				writeProblem(response, http.StatusUnauthorized, "Sign in to continue.")
+			case err != nil:
+				// The session may well be live: answering 401 would send every
+				// open tab to sign-in, losing unsaved input, over a database
+				// blip. A 503 fails closed all the same and the page can retry.
+				log.Printf("authentication middleware: session lookup failed: %v", err)
+				writeProblem(response, http.StatusServiceUnavailable, "Your session couldn't be checked. Try again in a moment.")
+			default:
+				next.ServeHTTP(response, request.WithContext(ContextWithPrincipal(request.Context(), principal)))
 			}
-			next.ServeHTTP(response, request.WithContext(ContextWithPrincipal(request.Context(), principal)))
 		})
 	}
 }
 
+// errNoSession is a request with no session that can authenticate it: no
+// cookie, or one naming a session that is unknown, ended or revoked.
+var errNoSession = errors.New("no live session")
+
+// authenticate returns the principal of the request's session, errNoSession
+// when it has none, or the store's error when the session couldn't be read.
 func authenticate(
 	request *http.Request,
 	sessions SessionStore,
 	idleTTL time.Duration,
 	clock func() time.Time,
-) (Principal, bool) {
+) (Principal, error) {
 	// A server built without WithAuth has no session store. Cookies cannot
 	// authenticate against nothing, and a nil interface would panic rather
 	// than 401, so treat it as no credential.
 	cookie, err := request.Cookie(SessionCookieName)
 	if err != nil || cookie.Value == "" || sessions == nil {
-		return Principal{}, false
+		return Principal{}, errNoSession
 	}
 
 	idHash := HashSessionID(cookie.Value)
 	session, err := sessions.SessionByHash(request.Context(), idHash)
+	if errors.Is(err, ErrSessionNotFound) {
+		return Principal{}, errNoSession
+	}
 	if err != nil {
-		if !errors.Is(err, ErrSessionNotFound) {
-			log.Printf("authentication middleware: session lookup failed: %v", err)
-		}
-		return Principal{}, false
+		return Principal{}, err
 	}
 
 	now := clock()
 	if !session.IsLive(now, idleTTL) {
-		return Principal{}, false
+		return Principal{}, errNoSession
 	}
 	// Slide the idle bound, but only once per interval: writing on every
 	// request would put a database write in front of every read.
@@ -108,24 +121,25 @@ func authenticate(
 		PreferredUsername: session.PreferredUsername,
 		Email:             session.Email,
 		ExpiresAt:         session.ExpiresAt(idleTTL),
-	}, true
+	}, nil
 }
 
-// writeUnauthorized answers with the RFC 9457 problem document internal/api's
-// writeAppError renders for ErrUnauthenticated. It is spelled out here
-// because internal/api imports this package, not the other way round; a test
-// there keeps the two identical. The request id comes from the response
-// header internal/api sets before this middleware runs, and is left out when
-// nothing set one.
-func writeUnauthorized(response http.ResponseWriter) {
+// writeProblem answers with an about:blank RFC 9457 problem document, the
+// shape internal/api's writeProblem renders. It is spelled out here because
+// internal/api imports this package, not the other way round; a test there
+// keeps the 401 identical to the one writeAppError renders for
+// ErrUnauthenticated. The request id comes from the response header
+// internal/api sets before this middleware runs, and is left out when nothing
+// set one.
+func writeProblem(response http.ResponseWriter, status int, detail string) {
 	body, _ := json.Marshal(struct { //nolint:errchkjson // strings and an int always marshal
 		Type      string `json:"type"`
 		Title     string `json:"title"`
 		Status    int    `json:"status"`
 		Detail    string `json:"detail"`
 		RequestID string `json:"request_id,omitempty"`
-	}{"about:blank", http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized, "Sign in to continue.", response.Header().Get("X-Request-Id")})
+	}{"about:blank", http.StatusText(status), status, detail, response.Header().Get("X-Request-Id")})
 	response.Header().Set("Content-Type", "application/problem+json")
-	response.WriteHeader(http.StatusUnauthorized)
+	response.WriteHeader(status)
 	_, _ = response.Write(body)
 }

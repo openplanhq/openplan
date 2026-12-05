@@ -1,6 +1,5 @@
 import { Check, Diff, Hourglass, LoaderCircle, Minus, TriangleAlert } from "lucide-react";
 import type { AttentionItem, StackTemplate } from "../../api/types";
-import { formatDateTime, formatTimestamp } from "../../shared/formatTimestamp";
 import StatusLabel from "../../shared/StatusLabel";
 import type { StatusIndicator } from "../../shared/StatusLabel";
 import { failedOperation } from "./attention";
@@ -65,21 +64,6 @@ export function stackTemplateEvent(stackTemplate: StackTemplate, attention: Atte
     return null;
   }
   return { verb: "Applied", at: stackTemplate.last_applied_at };
-}
-
-/** What last happened to the template, as the stack page's list and panel write it. */
-export function stackTemplateActivity(stackTemplate: StackTemplate, attention: AttentionItem | undefined): string {
-  const event = stackTemplateEvent(stackTemplate, attention);
-  if (event === null) {
-    // Only a template nothing is happening to was never applied.
-    const busy = stackTemplate.lifecycle === "failed" || stackTemplate.lifecycle === "destroying" || attention?.kind === "run_failed";
-    return !busy && stackTemplate.live_state === "never" ? "Never applied" : "";
-  }
-  if (!event.at) {
-    return event.verb;
-  }
-  // An apply is dated to the day; a plan or a failure, usually recent, to the minute.
-  return `${event.verb} ${event.verb === "Applied" ? formatTimestamp(event.at) : formatDateTime(event.at)}`;
 }
 
 export default function StackTemplateStatusLabel({

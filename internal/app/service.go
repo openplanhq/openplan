@@ -1726,13 +1726,13 @@ func (service *Service) grantViews(ctx context.Context, grants []authorization.G
 // held, so the subject is never left with no role in between, and a repeated
 // request writes nothing: OpenFGA refuses a write of a tuple that exists.
 //
-// guard, when set, sees object's grants and the subject's role before
+// guard, when set, sees object's grants and the ones the subject holds before
 // anything changes; an error from it leaves both as they were. The role the
 // subject held before is returned, "" for none.
 //
 // Only object's grants are read or changed, so a person's platform role and
 // their stack roles never touch each other.
-func (service *Service) convergeGrant(ctx context.Context, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants []authorization.Grant, currentRole string) error) (string, error) {
+func (service *Service) convergeGrant(ctx context.Context, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants, held []authorization.Grant) error) (string, error) {
 	grants, err := service.Authorization.ListGrants(ctx, object)
 	if err != nil {
 		return "", err
@@ -1749,7 +1749,7 @@ func (service *Service) convergeGrant(ctx context.Context, object authorization.
 		}
 	}
 	if guard != nil {
-		if err := guard(grants, currentRole); err != nil {
+		if err := guard(grants, held); err != nil {
 			return currentRole, err
 		}
 	}
@@ -1780,6 +1780,22 @@ func (service *Service) convergeGrant(ctx context.Context, object authorization.
 	return currentRole, nil
 }
 
+// soleOwner reports whether held, one person's grants on a stack, include
+// owner while grants, everyone's on it, hold no other owner: taking owner
+// from that person would leave the stack with none. It looks at every role
+// the person holds, not one of them, since a race (#422) can leave a person
+// with two.
+func soleOwner(grants, held []authorization.Grant) bool {
+	isOwner := func(grant authorization.Grant) bool { return grant.Relation() == authorization.RelationOwner }
+	owners := 0
+	for _, grant := range grants {
+		if isOwner(grant) {
+			owners++
+		}
+	}
+	return owners == 1 && slices.ContainsFunc(held, isOwner)
+}
+
 //nolint:gocognit // Authorization logic; split it only as a reviewed refactor.
 func (service *Service) AssignStackRole(ctx context.Context, command AssignStackRoleCommand) (AssignRoleResult, error) {
 	principal, _, err := service.guardStackWrite(ctx, writeAttempt{Operation: domain.AuditOperationAssignStackRole, TenantID: command.TenantID, TargetID: command.UserSub}, command.StackID, authorization.RelationCanManageAccess)
@@ -1793,7 +1809,7 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 	desired, roleErr := authorization.GrantRelation(command.Role)
 	subject, subErr := authorization.SubjectFromOIDCSub(command.UserSub)
 	var problems []error
-	if roleErr != nil {
+	if roleErr != nil || !slices.Contains(stackRoles, desired) {
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueUnsupported, "role must be one a stack can grant", "role"))
 	}
 	if subErr != nil {
@@ -1837,14 +1853,8 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 	var currentRole string
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
 		var err error
-		currentRole, err = service.convergeGrant(ctx, object, subject, desired, func(grants []authorization.Grant, currentRole string) error {
-			ownerCount := 0
-			for _, grant := range grants {
-				if grant.Relation() == authorization.RelationOwner {
-					ownerCount++
-				}
-			}
-			if currentRole == authorization.RelationOwner.String() && command.Role != authorization.RelationOwner.String() && ownerCount == 1 {
+		currentRole, err = service.convergeGrant(ctx, object, subject, desired, func(grants, held []authorization.Grant) error {
+			if desired != authorization.RelationOwner && soleOwner(grants, held) {
 				return fmt.Errorf("%w: assign another owner before changing this role", ErrLastOwner)
 			}
 			return nil
@@ -1925,18 +1935,14 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 
 		var held []authorization.Grant
 		var targetRole string
-		ownerCount := 0
 		for _, grant := range currentGrants {
-			if grant.Relation() == authorization.RelationOwner {
-				ownerCount++
-			}
 			if grant.Subject().String() == subject.String() {
 				held = append(held, grant)
 				targetRole = grant.Relation().String()
 			}
 		}
 
-		if targetRole == authorization.RelationOwner.String() && ownerCount == 1 {
+		if soleOwner(currentGrants, held) {
 			return fmt.Errorf("%w: cannot remove the last owner; assign another owner first", ErrLastOwner)
 		}
 
@@ -1977,10 +1983,19 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 	return nil
 }
 
-// platformRoles are the roles the platform grants. GrantRelation admits the
-// stack roles as well, and OpenFGA would refuse an owner on the platform only
-// at the write, as a server error; checking here makes it the caller's 400.
-// root is not among them: it comes from OPENPLAN_ROOT_SUBJECT at boot.
+// stackRoles and platformRoles are the roles a stack and the platform grant.
+// GrantRelation admits both sets for either, and OpenFGA would refuse an owner
+// on the platform, or an admin on a stack, only at the write, as a server
+// error; checking here makes it the caller's 422.
+var stackRoles = []authorization.Relation{
+	authorization.RelationViewer,
+	authorization.RelationOperator,
+	authorization.RelationApprover,
+	authorization.RelationOwner,
+}
+
+// root is not among the platform's roles: it comes from OPENPLAN_ROOT_SUBJECT
+// at boot.
 var platformRoles = []authorization.Relation{
 	authorization.RelationAdmin,
 	authorization.RelationEditor,

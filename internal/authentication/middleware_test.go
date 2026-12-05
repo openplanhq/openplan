@@ -154,15 +154,29 @@ func TestMiddlewareRefusesASessionPastItsAbsoluteBound(t *testing.T) {
 	assert.False(t, authenticated)
 }
 
-func TestMiddlewareRefusesWhenTheSessionLookupFails(t *testing.T) {
-	// A database outage must fail closed, not wave the request through.
+func TestMiddlewareRefusesAsUnavailableWhenTheSessionLookupFails(t *testing.T) {
+	// A database outage must fail closed, not wave the request through; and
+	// not as a 401 either, which sends the browser to sign-in although the
+	// session may be live.
 	sessions := storeHolding(signedInSession(requestTime))
 	sessions.lookup = errors.New("connection refused")
 
 	recorder, _, authenticated := serve(sessions, requestWithCookie("/v1/stacks", cookieValue))
 
-	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 	assert.False(t, authenticated)
+}
+
+func TestMiddlewareAnswersAFailedLookupWithTheProblemDocument(t *testing.T) {
+	sessions := storeHolding(signedInSession(requestTime))
+	sessions.lookup = errors.New("connection refused")
+
+	recorder, _, _ := serve(sessions, requestWithCookie("/v1/stacks", cookieValue))
+
+	assert.Equal(t, "application/problem+json", recorder.Header().Get("Content-Type"))
+	assert.JSONEq(t,
+		`{"type":"about:blank","title":"Service Unavailable","status":503,"detail":"Your session couldn't be checked. Try again in a moment."}`,
+		recorder.Body.String())
 }
 
 func TestMiddlewareDoesNotAcceptABearerTokenAsACredential(t *testing.T) {

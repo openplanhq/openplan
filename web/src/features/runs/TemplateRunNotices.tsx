@@ -4,9 +4,9 @@ import { useTemplateRunsQuery } from "../../api/queries";
 import type { StackTemplate, TemplateRun } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
-import { formatDateTime } from "../../shared/formatTimestamp";
 import PlanDiff from "../../shared/PlanDiff";
 import Separator from "../../shared/Separator";
+import TimeSince from "../../shared/TimeSince";
 import { stackTemplateRunPath } from "../stacks/templateSelection";
 import { cn } from "@/lib/utils";
 
@@ -28,7 +28,7 @@ export default function TemplateRunNotices({ stackId, stackTemplate }: { stackId
   return (
     <>
       {waiting && (
-        <div className="flex flex-col gap-4 rounded-lg border px-5 py-4 md:flex-row md:items-center md:gap-6">
+        <div className="flex items-center gap-6 rounded-lg border px-5 py-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="flex items-center gap-2 text-label">
               <Hourglass aria-hidden="true" className="size-4 shrink-0 text-warning" />
@@ -39,22 +39,20 @@ export default function TemplateRunNotices({ stackId, stackTemplate }: { stackId
               <Separator />
               <span>Planned by {waiting.trigger_actor_display_name}</span>
               <Separator />
-              <time dateTime={stackTemplate.pending_plan_at || waiting.created_at}>
-                {formatDateTime(stackTemplate.pending_plan_at || waiting.created_at)}
-              </time>
+              <TimeSince at={stackTemplate.pending_plan_at || waiting.created_at} event="Planned" />
             </span>
           </div>
           {waiting.plan_summary && <PlanDiff summary={waiting.plan_summary} />}
           <Link
             to={runPath(waiting)}
-            className={cn(buttonClass("primary"), "shrink-0 self-start pointer-coarse:h-11 md:self-auto")}
+            className={cn(buttonClass("primary"), "shrink-0")}
           >
             Review plan
           </Link>
         </div>
       )}
       {failed && (
-        <div className="flex flex-col gap-4 rounded-lg border px-5 py-4 md:flex-row md:items-center md:gap-6">
+        <div className="flex items-center gap-6 rounded-lg border px-5 py-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="flex items-center gap-2 text-label">
               <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
@@ -65,7 +63,7 @@ export default function TemplateRunNotices({ stackId, stackTemplate }: { stackId
           {failedRun && (
             <Link
               to={runPath(failedRun)}
-              className={cn(buttonClass("outline"), "shrink-0 self-start pointer-coarse:h-11 md:self-auto")}
+              className={cn(buttonClass("outline"), "shrink-0")}
             >
               View run
             </Link>

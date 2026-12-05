@@ -1,18 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { formatDateTime, formatDuration, formatExactTime, formatTimeOfDay, formatTimeSince, formatTimestamp } from "./formatTimestamp";
+import { formatDateTime, formatDuration, formatExactTime, formatTimeOfDay, formatTimeSince } from "./formatTimestamp";
 
 // The tests run in UTC (vite.config.ts).
 const AT = "2026-03-14T05:21:09Z";
-
-describe("formatTimestamp", () => {
-  it("is the day, short month and year", () => {
-    expect(formatTimestamp(AT)).toBe("14 Mar 2026");
-  });
-
-  it("shows an unparseable value as it came", () => {
-    expect(formatTimestamp("yesterday")).toBe("yesterday");
-  });
-});
 
 describe("formatDateTime", () => {
   it("is the day, short month and 24-hour time, without the year", () => {

@@ -1,5 +1,5 @@
 import { screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TemplateRevision } from "../../api/types";
 import { buildRevision, buildTemplate } from "../../test/builders";
 import { stubRoutes } from "../../test/fetch";
@@ -57,6 +57,10 @@ async function revisionRows() {
   const table = await screen.findByRole("table");
   return within(table).getAllByRole("row");
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("RevisionsTab", () => {
   it("says the list holds every commit registered, naming no one ref", async () => {
@@ -128,23 +132,30 @@ describe("RevisionsTab", () => {
     expect(rows.map((row) => within(row).queryByText("latest") !== null)).toEqual([false, true, false]);
   });
 
-  it("says when each revision was registered", async () => {
+  it("says how long ago each revision was registered", async () => {
+    // Registered 2026-03-14T05:21Z, seen four days on. Only Date is fake.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
     routesWith();
     renderTemplatesPage("/templates/tpl-1/revisions");
 
     const [, , row] = await revisionRows();
 
-    expect(row).toHaveTextContent("14 Mar 2026");
+    expect(within(row).getByText("4 days ago")).toHaveAccessibleDescription(/^Registered /);
   });
 
   it("says nothing of the validation of an active revision", async () => {
+    // Registered 2026-03-15, seen three days on.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
     routesWith();
     renderTemplatesPage("/templates/tpl-1/revisions");
 
     const [, row] = await revisionRows();
 
-    // The subject and latest, then the commit, its branch and the date, with nothing between.
-    expect(row).toHaveTextContent(/^Tag every subnetlatestCommit: 2222222, on GitHub \(opens in a new tab\)main15 Mar 2026$/);
+    // The subject and latest, then the commit, its branch and the time, with
+    // nothing between. The time's hidden description follows it in the text.
+    expect(row).toHaveTextContent(/^Tag every subnetlatestCommit: 2222222, on GitHub \(opens in a new tab\)main3 days ago/);
   });
 
   it("says a revision is validating", async () => {

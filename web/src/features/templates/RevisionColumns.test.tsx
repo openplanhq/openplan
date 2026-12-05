@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 import { buildRevision } from "../../test/builders";
 import RevisionColumns from "./RevisionColumns";
 
@@ -34,5 +35,25 @@ describe("RevisionColumns", () => {
     render(<RevisionColumns revision={featureRevision} latest={false} />);
 
     expect(screen.queryByText("latest")).not.toBeInTheDocument();
+  });
+
+  it("adds no focus stop of its own inside a picker option", async () => {
+    // Registered 2026-03-14T05:21Z (buildRevision), seen four days on. Only Date is fake.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
+    try {
+      render(
+        <button type="button">
+          <RevisionColumns revision={featureRevision} latest={false} />
+        </button>
+      );
+
+      await userEvent.tab();
+
+      expect(screen.getByRole("button")).toHaveFocus();
+      expect(screen.getByText("4 days ago")).not.toHaveAttribute("tabindex");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

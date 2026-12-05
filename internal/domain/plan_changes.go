@@ -75,8 +75,9 @@ const (
 	// MaxPlanChangesBytes caps the encoded changes, so they fit the sandbox's
 	// 1 MiB result frame with room for the rest of the result.
 	MaxPlanChangesBytes = 768 << 10
-	// maxPlanChangeTextBytes caps every string field: an address, a reason.
-	maxPlanChangeTextBytes = 2048
+	// MaxPlanChangeTextBytes caps every string field: an address, a reason.
+	// A longer one is cut to fit and ends in an ellipsis.
+	MaxPlanChangeTextBytes = 2048
 	// maxPlanChangesTotal bounds the count of a plan's changes, listed or
 	// not, well inside Postgres's integer: no real plan comes near it.
 	maxPlanChangesTotal = 1 << 24
@@ -185,7 +186,7 @@ func (change PlanResourceChange) validate() error {
 	} {
 		// Postgres text can't hold a NUL; the parser scrubs them, so one here
 		// was put there by something else.
-		if len(text) > maxPlanChangeTextBytes || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		if len(text) > MaxPlanChangeTextBytes || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 			return errors.New("a text field is too long, not UTF-8 or holds a NUL")
 		}
 	}

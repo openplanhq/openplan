@@ -637,6 +637,53 @@ func TestRead_ReplacesReplacePathsOverTheValueLimitWithAMark(t *testing.T) {
 	assert.Equal(t, tooLarge, string(row.ReplacePaths))
 }
 
+// The text limit is 2048 bytes; a field over it is cut to 2045 bytes and
+// ends in "…", which is 3 bytes in UTF-8.
+
+func TestRead_CutsALongAddressRatherThanDroppingTheList(t *testing.T) {
+	// A for_each key of 2100 characters, as in a for_each over PEM
+	// certificates: the address is 17 + 2100 + 2 = 2119 bytes. The prefix
+	// `null_resource.x["` is 17 bytes, so 2028 of the zeros fit before "…".
+	long := `null_resource.x["` + strings.Repeat("0", 2100) + `"]`
+
+	changes := readChanges(t, plan(
+		resource(long, `["create"]`, ""),
+		resource("null_resource.short", `["create"]`, ""),
+	))
+
+	assert.Equal(t, []string{
+		"null_resource.short",
+		`null_resource.x["` + strings.Repeat("0", 2028) + "…",
+	}, addressesOf(changes.Changes))
+}
+
+func TestRead_CutsALongImportID(t *testing.T) {
+	row := onlyRow(t, plan(resource("null_resource.x", `["no-op"]`,
+		`"importing":{"id":"`+strings.Repeat("i", 2100)+`"}`)))
+
+	assert.Equal(t, strings.Repeat("i", 2045)+"…", row.ImportingID)
+}
+
+func TestRead_KeepsATextFieldAtTheTextLimitWhole(t *testing.T) {
+	// `null_resource.x` is 15 bytes; 2033 more make exactly 2048.
+	address := "null_resource.x" + strings.Repeat("a", 2033)
+
+	row := onlyRow(t, plan(resource(address, `["create"]`, "")))
+
+	assert.Equal(t, address, row.Address)
+}
+
+func TestRead_CutsALongTextFieldOnACharacterBoundary(t *testing.T) {
+	// `null_resource.xy` is 16 bytes and each é is 2, so byte 2045 falls in
+	// the middle of the 1015th é. The cut backs off to the end of the 1014th:
+	// 16 + 2028 = 2044 bytes, then "…".
+	address := "null_resource.xy" + strings.Repeat("é", 1100)
+
+	row := onlyRow(t, plan(resource(address, `["create"]`, "")))
+
+	assert.Equal(t, "null_resource.xy"+strings.Repeat("é", 1014)+"…", row.Address)
+}
+
 // --- malformed and hostile input ---
 
 func TestRead_FailsOnJSONItCannotDecode(t *testing.T) {

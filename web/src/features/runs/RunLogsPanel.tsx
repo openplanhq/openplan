@@ -15,6 +15,7 @@ import type {
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import { formatDateTime } from "../../shared/formatTimestamp";
+import { Timestamp } from "../../shared/TimeSince";
 import { LogPhase, LogStep, logStepTime } from "../../shared/LogSteps";
 import StatusLabel from "../../shared/StatusLabel";
 import type { StatusLabelTone } from "../../shared/StatusLabel";
@@ -124,9 +125,9 @@ function phaseDetail(phase: RunPhase, executions: TemplateRunExecution[] | undef
   return (
     <>
       {approved ? "approved by" : "started by"} {execution.actor_display_name} ·{" "}
-      <time dateTime={execution.started_at} title={execution.started_at}>
+      <Timestamp at={execution.started_at} event={approved ? "Approved" : "Started"}>
         {formatDateTime(execution.started_at)}
-      </time>
+      </Timestamp>
     </>
   );
 }
