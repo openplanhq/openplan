@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Template, TemplateLatestSync } from "../../api/types";
 import { buildRevision, buildTemplate } from "../../test/builders";
-import { invalidFields, json, stubRoutes } from "../../test/fetch";
+import { invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
 import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf, viewer } from "./templatesPageTesting";
 
@@ -38,25 +38,40 @@ interface Server {
   follow?: Answer;
   /** Whether the list holds the revision a sync recorded once it says synced. */
   listsRevision?: boolean;
+  /** The answer to deleting the new template. */
+  remove?: Answer;
+}
+
+async function answerWith(answer: Answer): Promise<Response> {
+  return typeof answer === "function" ? answer() : answer.clone();
 }
 
 /** By default: dns registered already; Register creates vpc, whose sync is
-    followed without an answer. The list holds vpc once it is registered, and
-    with its revision once following it answers synced. */
-function routesWith({ register = json(registered), follow = never, listsRevision = true }: Server = {}) {
-  let state: "none" | "registered" | "synced" = "none";
-  const listed = { none: [dns], registered: [dns, registered], synced: [dns, listsRevision ? recorded : registered] };
+    followed without an answer. The list holds vpc once it is registered, with
+    its revision once following it answers synced, and no longer once it is
+    deleted, when reading it answers 404. */
+function routesWith({ register = json(registered), follow = never, listsRevision = true, remove = noContent() }: Server = {}) {
+  let state: "none" | "registered" | "synced" | "deleted" = "none";
+  const listed = { none: [dns], registered: [dns, registered], synced: [dns, listsRevision ? recorded : registered], deleted: [dns] };
   return stubRoutes({
     [TEMPLATES]: () => page(listed[state]),
     [`POST ${TEMPLATES}`]: async () => {
-      const answer = typeof register === "function" ? await register() : register.clone();
+      const answer = await answerWith(register);
       state = answer.ok ? "registered" : state;
       return answer;
     },
     [templateAt("tpl-9")]: async () => {
-      const answer = typeof follow === "function" ? await follow() : follow.clone();
+      if (state === "deleted") {
+        return problem({ type: "about:blank", title: "Not Found", status: 404 }, 404);
+      }
+      const answer = await answerWith(follow);
       const body: Template | null = answer.ok ? await answer.clone().json() : null;
       state = body?.latest_sync?.status === "synced" ? "synced" : state;
+      return answer;
+    },
+    [`DELETE ${templateAt("tpl-9")}`]: async () => {
+      const answer = await answerWith(remove);
+      state = answer.ok ? "deleted" : state;
       return answer;
     },
     [revisionsOf("tpl-1")]: page([buildRevision({ id: "rev-1", template_id: "tpl-1" })]),
@@ -326,6 +341,51 @@ describe("RegisterTemplatePanel", () => {
 
       await screen.findByRole("alert");
       expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Register template");
+    });
+
+    // The panel says nothing was registered, so nothing may be left behind:
+    // registering again with a root path fixed would add a second template
+    // beside it (#820).
+    it("deletes the template its sync left without a revision", async () => {
+      const requests = routesWith({ follow: json({ ...registered, latest_sync: sync("invalid", { error_summary: "no Terraform module at modules/vcp" }) }) });
+      openRegister();
+
+      await registerVpc();
+
+      await waitFor(() => expect(requests.find((request) => request.method === "DELETE")?.url).toBe(templateAt("tpl-9")));
+    });
+
+    it("leaves a template that has a revision in place", async () => {
+      const requests = routesWith({
+        register: json({ ...recorded, latest_sync: sync("syncing") }),
+        follow: json({ ...recorded, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) })
+      });
+      openRegister();
+
+      await registerVpc();
+
+      await screen.findByRole("alert");
+      expect(requests.filter((request) => request.method === "DELETE")).toEqual([]);
+    });
+
+    it("locks Register template until the template is deleted", async () => {
+      routesWith({ follow: json({ ...registered, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) }), remove: never });
+      openRegister();
+
+      await registerVpc();
+
+      await screen.findByRole("alert");
+      expect(screen.getByRole("button", { name: "Register template" })).toBeDisabled();
+    });
+
+    it("still gives the reason the sync failed when the template cannot be deleted", async () => {
+      routesWith({ follow: json({ ...registered, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) }), remove: serverError });
+      openRegister();
+
+      await registerVpc();
+
+      await waitFor(() => expect(screen.getByRole("button", { name: "Register template" })).toBeEnabled());
+      expect(screen.getByRole("alert")).toHaveTextContent("ref not found: mian");
     });
   });
 
