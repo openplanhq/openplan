@@ -37,7 +37,7 @@ func createTemplateSync(ctx context.Context, exec pgxExecutor, templateSync doma
 			template_id
 		) values (
 			$1, $2, $3, $4, $5, $6, $7,
-			$8, $9, $10, $11, $12, $13, nullif($14, '')
+			nullif($8, ''), $9, $10, $11, $12, $13, nullif($14, '')
 		)
 	`,
 		templateSync.ID,
@@ -208,7 +208,7 @@ func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.T
 		update template_syncs
 		set
 			status = $1,
-			template_revision_id = $2,
+			template_revision_id = nullif($2, ''),
 			resolved_commit_sha = $3,
 			error_summary = $4,
 			completed_at = case when $7 then coalesce(completed_at, now()) else completed_at end
@@ -323,7 +323,7 @@ func (store *Store) recordedSyncRevision(ctx context.Context, revision domain.Te
 	var status domain.TemplateSyncState
 	var revisionID domain.TemplateRevisionID
 	err := store.pool.QueryRow(ctx, `
-		select status, template_revision_id
+		select status, coalesce(template_revision_id, '')
 		from template_syncs
 		where tenant_id = $1
 			and id = $2
@@ -412,7 +412,7 @@ func createTemplate(ctx context.Context, exec pgxExecutor, template domain.Templ
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), coalesce($7::timestamptz, now()))
 		on conflict (tenant_id, repo_owner, repo_name, root_path) do update
 		set source_ref = excluded.source_ref, updated_at = now()
-		where templates.latest_template_revision_id = ''
+		where templates.latest_template_revision_id is null
 			and not exists (
 				select 1 from template_syncs s
 				where s.tenant_id = templates.tenant_id
@@ -551,7 +551,7 @@ const selectTemplatesSQL = `
 		tr.name,
 		coalesce(tr.description, ''),
 		coalesce(tr.tags_json, '[]'::jsonb),
-		st.latest_template_revision_id,
+		coalesce(st.latest_template_revision_id, ''),
 		st.created_at,
 		st.updated_at,
 		ls.status,
@@ -856,7 +856,8 @@ func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domai
 			created_by,
 			lifecycle
 		)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12::jsonb, $13, $14, $15, $16::jsonb, $17, $18, $19
+		select $1, $2, $3, $4, $5, nullif($6, ''), nullif($7, ''), $8, $9::jsonb, $10::jsonb, nullif($11, ''), $12::jsonb, $13,
+			nullif($14, ''), nullif($15, ''), $16::jsonb, $17, $18, $19
 		where exists (
 			select 1
 			from stacks
@@ -889,8 +890,11 @@ func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domai
 			return app.ErrDuplicateStackTemplateKey
 		}
 		// The template was deleted between the caller reading it and this
-		// insert; the key refuses the install rather than orphan it.
-		if foreignKeyViolation(err, "stack_templates_template_id_fkey") {
+		// insert, taking its revisions: the template's key or the desired
+		// revision's, whichever Postgres checks first, refuses the install
+		// rather than orphan it.
+		if foreignKeyViolation(err, "stack_templates_template_id_fkey") ||
+			foreignKeyViolation(err, "stack_templates_desired_template_revision_id_fkey") {
 			return app.ErrNotFound
 		}
 		return fmt.Errorf("create stack template: %w", err)
@@ -1007,7 +1011,7 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 			auto_approve,
 			run_number
 		) values (
-			$1, $2, $3, $4, $5, $6, $7, $8,
+			$1, $2, $3, nullif($4, ''), nullif($5, ''), $6, $7, $8,
 			$9, $10::jsonb, $11, $12, $13, $14, $15, $16, $17,
 			(
 				select coalesce(max(run_number), 0) + 1
@@ -1071,8 +1075,8 @@ const templateRunSelect = `
 		r.id,
 		r.tenant_id,
 		r.stack_template_id,
-		r.template_revision_id,
-		r.template_id,
+		coalesce(r.template_revision_id, ''),
+		coalesce(r.template_id, ''),
 		r.operation,
 		r.source_ref,
 		r.resolved_commit_sha,
@@ -1550,8 +1554,8 @@ func releaseRunPlan(ctx context.Context, exec pgxExecutor, tenantID domain.Tenan
 	if _, err := exec.Exec(ctx, `
 		update stack_templates
 		set
-			pending_plan_run_id = '',
-			pending_plan_template_revision_id = '',
+			pending_plan_run_id = null,
+			pending_plan_template_revision_id = null,
 			pending_plan_config_json = null,
 			pending_plan_at = null
 		where tenant_id = $1 and pending_plan_run_id = $2
@@ -1646,16 +1650,16 @@ const stackTemplateColumns = `
 	stack_id,
 	key,
 	coalesce(template_id, '') as template_id,
-	desired_template_revision_id,
-	last_applied_template_revision_id,
+	coalesce(desired_template_revision_id, '') as desired_template_revision_id,
+	coalesce(last_applied_template_revision_id, '') as last_applied_template_revision_id,
 	workspace_name,
 	installed_config_json,
 	desired_config_json,
-	last_applied_run_id,
+	coalesce(last_applied_run_id, '') as last_applied_run_id,
 	last_applied_config_json,
 	last_applied_at,
-	pending_plan_run_id,
-	pending_plan_template_revision_id,
+	coalesce(pending_plan_run_id, '') as pending_plan_run_id,
+	coalesce(pending_plan_template_revision_id, '') as pending_plan_template_revision_id,
 	pending_plan_config_json,
 	pending_plan_at,
 	created_by,
@@ -1912,7 +1916,7 @@ func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevisi
 		from prior
 		where tenant_id = $2
 			and id = $3
-		returning templates.latest_template_revision_id <> prior.latest_template_revision_id
+		returning templates.latest_template_revision_id is distinct from prior.latest_template_revision_id
 	`,
 		templateRevision.ID,
 		templateRevision.TenantID,

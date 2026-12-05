@@ -1,12 +1,16 @@
 package postgres_test
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/queue"
 )
 
 // sync records a sync of ref into template, in state, as RegisterTemplate and
@@ -83,4 +87,58 @@ func TestSyncingTheCommitAlreadyLatestIsUpToDate(t *testing.T) {
 	got := f.template("tmpl-1")
 	require.NotNil(t, got.LatestSync)
 	assert.True(t, got.LatestSync.UpToDate)
+}
+
+func TestRegisteringATemplateRecordsItsFirstSyncBeforeAnyRevision(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+
+	err = f.store.InTx(t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {
+		return repo.CreateTemplateSync(ctx, domain.TemplateSync{
+			ID: "sync-1", TenantID: tenantA, TemplateID: "tmpl-1", RepoOwner: "acme", RepoName: "infra",
+			SourceRef: "main", RootPath: "web", Status: domain.TemplateSyncStatePending,
+			RequestedBy: "user-1", RequestedAt: time.Now(),
+		})
+	})
+
+	require.NoError(t, err)
+	got := f.template("tmpl-1")
+	require.NotNil(t, got.LatestSync)
+	assert.Equal(t, domain.TemplateSyncStatePending, got.LatestSync.Status)
+}
+
+func TestRecordingASyncThatFailedBeforeFindingARevisionMarksItFailed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+
+	err = f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: tenantA, Status: domain.TemplateSyncStateFailed, ErrorSummary: "ref not found",
+	})
+
+	require.NoError(t, err)
+	got := f.template("tmpl-1")
+	require.NotNil(t, got.LatestSync)
+	assert.Equal(t, domain.TemplateSyncStateFailed, got.LatestSync.Status)
+}
+
+func TestRecordingARevisionForASyncThatAlreadyFailedSaysSo(t *testing.T) {
+	t.Parallel()
+	// A retried activity can arrive after its sync was failed, which recorded
+	// no revision: it records nothing and says why.
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateFailed)
+
+	_, err = f.store.RecordSyncedTemplateRevision(t.Context(), "sync-1", domain.TemplateRevision{
+		TenantID: tenantA, TemplateID: "tmpl-1", RepoOwner: "acme", RepoName: "infra", SourceRef: "main",
+		RootPath: "web", ResolvedCommitSHA: "aaa", Name: "infra", Status: domain.TemplateRevisionActive,
+	}, nil)
+
+	assert.ErrorContains(t, err, "it is already failed")
 }
