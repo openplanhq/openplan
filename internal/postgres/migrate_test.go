@@ -114,37 +114,50 @@ func migratedBefore(t *testing.T, version string) *pgxpool.Pool {
 	return pool
 }
 
-const referenceKeys = "0054_references_are_foreign_keys"
-
-// beforeReferenceKeys arranges, the way rows were written before every
-// reference was a key, stack-1 with st-web installed from tmpl-1's rev-2 and
-// nothing applied or planned (an empty id for none), and run-web on st-web
-// naming runRevision.
-func beforeReferenceKeys(t *testing.T, stackID string, runRevision string) *pgxpool.Pool {
+// mustExec runs sql on pool, failing the test if Postgres refuses it.
+func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	t.Helper()
-	pool := migratedBefore(t, referenceKeys)
-	_, err := pool.Exec(t.Context(), `
+	_, err := pool.Exec(t.Context(), sql, args...)
+	require.NoError(t, err)
+}
+
+// installedBefore is a schema migrated up to, not including, version, holding
+// stack-1, tmpl-1 with rev-1 and rev-2, and st-web installed in stackID wanting
+// rev-2 with {"size": "m"}, nothing planned or applied.
+func installedBefore(t *testing.T, version, stackID string) *pgxpool.Pool {
+	t.Helper()
+	pool := migratedBefore(t, version)
+	mustExec(t, pool, `
 		insert into stacks (id, tenant_id, name, slug, created_by, created_at)
 		values ('stack-1', 'tenant-a', 'web', 'web', 'user-1', now());
 		insert into templates (id, tenant_id, repo_owner, repo_name, source_ref, root_path)
 		values ('tmpl-1', 'tenant-a', 'acme', 'infra', 'main', 'web');
 		insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref,
 			resolved_commit_sha, root_path, name, status)
-		values ('rev-2', 'tenant-a', 'tmpl-1', 'acme', 'infra', 'main', 'abc123', 'web', 'web', 'active');
+		values ('rev-1', 'tenant-a', 'tmpl-1', 'acme', 'infra', 'main', 'aaa', 'web', 'web', 'active'),
+			('rev-2', 'tenant-a', 'tmpl-1', 'acme', 'infra', 'main', 'bbb', 'web', 'web', 'active');
 	`)
-	require.NoError(t, err)
-	_, err = pool.Exec(t.Context(), `
+	mustExec(t, pool, `
 		insert into stack_templates (id, tenant_id, stack_id, key, template_id, workspace_name, lifecycle,
-			desired_template_revision_id)
-		values ('st-web', 'tenant-a', $1, 'web', 'tmpl-1', 'default', 'active', 'rev-2')
+			desired_template_revision_id, desired_config_json)
+		values ('st-web', 'tenant-a', $1, 'web', 'tmpl-1', 'default', 'active', 'rev-2', '{"size": "m"}')
 	`, stackID)
-	require.NoError(t, err)
-	_, err = pool.Exec(t.Context(), `
+	return pool
+}
+
+const referenceKeys = "0054_references_are_foreign_keys"
+
+// beforeReferenceKeys is installedBefore 0054, the way rows were written before
+// every reference was a key (an empty id for none), with run-web, a finished
+// apply on st-web, naming runRevision.
+func beforeReferenceKeys(t *testing.T, stackID string, runRevision string) *pgxpool.Pool {
+	t.Helper()
+	pool := installedBefore(t, referenceKeys, stackID)
+	mustExec(t, pool, `
 		insert into template_runs (id, tenant_id, stack_template_id, operation, status, template_revision_id,
-			run_number, source_ref, workspace_name, trigger_actor, created_at)
-		values ('run-web', 'tenant-a', 'st-web', 'apply', 'completed', $1, 1, 'main', 'default', 'user-1', now())
+			run_number, source_ref, workspace_name, trigger_actor, created_at, completed_at)
+		values ('run-web', 'tenant-a', 'st-web', 'apply', 'completed', $1, 1, 'main', 'default', 'user-1', now(), now())
 	`, runRevision)
-	require.NoError(t, err)
 	return pool
 }
 
@@ -189,38 +202,24 @@ func TestMigrationRefusesAnInstallInAStackThatDoesNotExist(t *testing.T) {
 
 const snapshotsFromRuns = "0055_snapshots_from_runs"
 
-// beforeSnapshotsFromRuns arranges, the way rows were written before 0055,
-// st-web wanting rev-2 with {"size": "m"} and run-web, a plan of exactly that
-// waiting for approval, as its pending plan, with copiedRevision copied beside
-// the pointer as the plan's revision.
+// beforeSnapshotsFromRuns is installedBefore 0055 with run-web, a plan of
+// exactly what st-web wants, waiting for approval as its pending plan, and
+// copiedRevision copied beside the pointer as the plan's revision.
 func beforeSnapshotsFromRuns(t *testing.T, copiedRevision string) *pgxpool.Pool {
 	t.Helper()
-	pool := migratedBefore(t, snapshotsFromRuns)
-	_, err := pool.Exec(t.Context(), `
-		insert into stacks (id, tenant_id, name, slug, created_by, created_at)
-		values ('stack-1', 'tenant-a', 'web', 'web', 'user-1', now());
-		insert into templates (id, tenant_id, repo_owner, repo_name, source_ref, root_path)
-		values ('tmpl-1', 'tenant-a', 'acme', 'infra', 'main', 'web');
-		insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref,
-			resolved_commit_sha, root_path, name, status)
-		values ('rev-1', 'tenant-a', 'tmpl-1', 'acme', 'infra', 'main', 'aaa', 'web', 'web', 'active'),
-			('rev-2', 'tenant-a', 'tmpl-1', 'acme', 'infra', 'main', 'bbb', 'web', 'web', 'active');
-		insert into stack_templates (id, tenant_id, stack_id, key, template_id, workspace_name, lifecycle,
-			desired_template_revision_id, desired_config_json)
-		values ('st-web', 'tenant-a', 'stack-1', 'web', 'tmpl-1', 'default', 'active', 'rev-2', '{"size": "m"}');
+	pool := installedBefore(t, snapshotsFromRuns, "stack-1")
+	mustExec(t, pool, `
 		insert into template_runs (id, tenant_id, stack_template_id, operation, status, template_revision_id,
 			config_json, run_number, source_ref, workspace_name, trigger_actor, created_at)
 		values ('run-web', 'tenant-a', 'st-web', 'apply', 'waiting_approval', 'rev-2', '{"size": "m"}',
-			1, 'main', 'default', 'user-1', now());
+			1, 'main', 'default', 'user-1', now())
 	`)
-	require.NoError(t, err)
-	_, err = pool.Exec(t.Context(), `
+	mustExec(t, pool, `
 		update stack_templates
 		set pending_plan_run_id = 'run-web', pending_plan_template_revision_id = $1,
 			pending_plan_config_json = '{"size": "m"}', pending_plan_at = now()
 		where id = 'st-web'
 	`, copiedRevision)
-	require.NoError(t, err)
 	return pool
 }
 
@@ -250,6 +249,77 @@ func TestMigrationRefusesAnInstallWhosePlanCopyDiffersFromItsRun(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "st-web")
 	assert.NotContains(t, appliedVersions(t, pool), snapshotsFromRuns)
+}
+
+const runTimes = "0056_run_times"
+
+// beforeRunTimes is installedBefore 0056 with run-web on st-web in status,
+// created and completed at the given times, an empty one meaning none, as
+// older code could leave a run.
+func beforeRunTimes(t *testing.T, status, createdAt, completedAt string) *pgxpool.Pool {
+	t.Helper()
+	pool := installedBefore(t, runTimes, "stack-1")
+	mustExec(t, pool, `
+		insert into template_runs (id, tenant_id, stack_template_id, operation, status, template_revision_id,
+			run_number, source_ref, workspace_name, trigger_actor, created_at, completed_at)
+		values ('run-web', 'tenant-a', 'st-web', 'apply', $1, 'rev-2', 1, 'main', 'default', 'user-1',
+			nullif($2, '')::timestamptz, nullif($3, '')::timestamptz)
+	`, status, createdAt, completedAt)
+	return pool
+}
+
+// runHas reports whether run-web satisfies condition, a predicate on its row.
+func runHas(t *testing.T, pool *pgxpool.Pool, condition string) bool {
+	t.Helper()
+	var holds bool
+	require.NoError(t, pool.QueryRow(t.Context(), `select `+condition+` from template_runs where id = 'run-web'`).Scan(&holds))
+	return holds
+}
+
+func TestMigrationLeavesARunThatKeepsTheRuleAsItWas(t *testing.T) {
+	t.Parallel()
+	pool := beforeRunTimes(t, "completed", "2026-01-01T09:00:00Z", "2026-01-01T10:00:00Z")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	assert.True(t, runHas(t, pool,
+		"created_at = '2026-01-01T09:00:00Z' and completed_at = '2026-01-01T10:00:00Z'"))
+}
+
+func TestMigrationGivesARunWithoutACreationTimeItsCompletionTime(t *testing.T) {
+	t.Parallel()
+	pool := beforeRunTimes(t, "failed", "", "2026-01-01T10:00:00Z")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	assert.True(t, runHas(t, pool, "created_at = '2026-01-01T10:00:00Z'"))
+}
+
+func TestMigrationGivesARunWithNeitherTimeOne(t *testing.T) {
+	t.Parallel()
+	pool := beforeRunTimes(t, "queued", "", "")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	assert.True(t, runHas(t, pool, "created_at is not null"))
+}
+
+func TestMigrationGivesAFinishedRunWithoutACompletionTimeItsCreationTime(t *testing.T) {
+	t.Parallel()
+	pool := beforeRunTimes(t, "failed", "2026-01-01T09:00:00Z", "")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	assert.True(t, runHas(t, pool, "completed_at = '2026-01-01T09:00:00Z'"))
+}
+
+func TestMigrationTakesTheCompletionTimeFromARunStillInFlight(t *testing.T) {
+	t.Parallel()
+	pool := beforeRunTimes(t, "running", "2026-01-01T09:00:00Z", "2026-01-01T10:00:00Z")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	assert.True(t, runHas(t, pool, "completed_at is null"))
 }
 
 // poolOnSchema opens another pool on the schema config connects to.

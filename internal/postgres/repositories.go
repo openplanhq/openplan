@@ -804,7 +804,7 @@ func (store *Store) ListTenantStackTemplates(ctx context.Context, tenantID domai
 func (store *Store) ListTemplateRunsByStatus(ctx context.Context, tenantID domain.TenantID, status domain.TemplateRunStatus) ([]domain.TemplateRun, error) {
 	return queryRows(ctx, store.pool, "list template runs by status", scanTemplateRun, templateRunSelect+`
 		where r.tenant_id = $1 and r.status = $2
-		order by r.created_at desc nulls last, r.id desc
+		order by r.created_at desc, r.id desc
 	`, tenantID, status)
 }
 
@@ -817,7 +817,7 @@ func (store *Store) ListLatestTemplateRuns(ctx context.Context, tenantID domain.
 	// puts each template's newest run first.
 	query := strings.Replace(templateRunSelect, "select", "select distinct on (r.stack_template_id)", 1) + `
 		where r.tenant_id = $1
-		order by r.stack_template_id, r.created_at desc nulls last, r.id desc
+		order by r.stack_template_id, r.created_at desc, r.id desc
 	`
 	return queryRows(ctx, store.pool, "list latest template runs", scanTemplateRun, query, tenantID)
 }
@@ -972,7 +972,9 @@ func (store *Store) CreateTemplateRun(ctx context.Context, run domain.TemplateRu
 
 // createTemplateRun inserts run and returns the run number it was assigned. The
 // number is max + 1 within the stack template, computed by the insert itself;
-// see migration 0022 for why that needs no counter.
+// see migration 0022 for why that needs no counter. A new run has not
+// finished, so it is stored without a completion time, and one with no
+// creation time is given the time it is stored.
 func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.TemplateRun) (int, error) {
 	var runNumber int
 	err := exec.QueryRow(ctx, `
@@ -992,12 +994,11 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 			status,
 			trigger_actor,
 			created_at,
-			completed_at,
 			auto_approve,
 			run_number
 		) values (
 			$1, $2, $3, nullif($4, ''), nullif($5, ''), $6, $7, $8,
-			$9, $10::jsonb, $11, $12, $13, $14, $15, $16, $17,
+			$9, $10::jsonb, $11, $12, $13, $14, coalesce($15::timestamptz, now()), $16,
 			(
 				select coalesce(max(run_number), 0) + 1
 				from template_runs
@@ -1022,7 +1023,6 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 		run.Status,
 		run.TriggerActor,
 		nullTime(run.CreatedAt),
-		nullTime(run.CompletedAt),
 		run.AutoApprove,
 	).Scan(&runNumber)
 	// The gate against concurrent runs on one stack template: the insert is the
@@ -1111,7 +1111,6 @@ const templateRunSelect = `
 // scanTemplateRun scans one row of templateRunSelect.
 func scanTemplateRun(row pgx.Row) (domain.TemplateRun, error) {
 	var run domain.TemplateRun
-	var createdAt sql.NullTime
 	var completedAt sql.NullTime
 	var add, change, destroy *int
 	var planChangesState *string
@@ -1131,7 +1130,7 @@ func scanTemplateRun(row pgx.Row) (domain.TemplateRun, error) {
 		&run.Status,
 		&run.Step,
 		&run.TriggerActor,
-		&createdAt,
+		&run.CreatedAt,
 		&completedAt,
 		&run.ErrorSummary,
 		&run.CommandError,
@@ -1147,9 +1146,6 @@ func scanTemplateRun(row pgx.Row) (domain.TemplateRun, error) {
 	}
 	if planChangesState != nil {
 		run.PlanChangesState = domain.PlanChangesState(*planChangesState)
-	}
-	if createdAt.Valid {
-		run.CreatedAt = createdAt.Time
 	}
 	if completedAt.Valid {
 		run.CompletedAt = completedAt.Time
@@ -1214,7 +1210,7 @@ func (store *Store) ListTemplateRunsPage(ctx context.Context, tenantID domain.Te
 func (store *Store) ListTemplateRuns(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) ([]domain.TemplateRun, error) {
 	return queryRows(ctx, store.pool, "list template runs", scanTemplateRun, templateRunSelect+`
 		where r.tenant_id = $1 and r.stack_template_id = $2
-		order by r.created_at desc nulls last, r.id desc
+		order by r.created_at desc, r.id desc
 	`, tenantID, stackTemplateID)
 }
 
