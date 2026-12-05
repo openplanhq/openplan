@@ -26,8 +26,6 @@ func TestAReferenceToARowThatDoesNotExistIsRefused(t *testing.T) {
 	references := []struct{ table, column, row string }{
 		{"stack_templates", "stack_id", string(webTemplate)},
 		{"stack_templates", "desired_template_revision_id", string(webTemplate)},
-		{"stack_templates", "last_applied_template_revision_id", string(webTemplate)},
-		{"stack_templates", "pending_plan_template_revision_id", string(webTemplate)},
 		{"stack_templates", "last_applied_run_id", string(webTemplate)},
 		{"stack_templates", "pending_plan_run_id", string(webTemplate)},
 		{"template_runs", "stack_template_id", string(webRun)},

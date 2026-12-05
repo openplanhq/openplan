@@ -504,3 +504,28 @@ func TestEndingADestroyThatBeganDestroyingLeavesItsStackTemplateFailed(t *testin
 	assert.True(t, ended)
 	assert.Equal(t, "failed", lifecycle(f))
 }
+
+// An install points at the run of its pending plan and of its last apply;
+// what each ran with is the run's own, so the two can never disagree (#825).
+
+func TestAPendingPlanReadsTheRevisionAndConfigItsRunRanWith(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, olderRevision, olderConfig)
+	f.exec(`update stack_templates set pending_plan_run_id = $2, pending_plan_at = now() where id = $1`, webTemplate, webRun)
+
+	got := f.seen(tenantA, webTemplate)
+
+	assert.Equal(t, olderRevision, got.PendingPlanTemplateRevisionID)
+	assert.JSONEq(t, olderConfig, string(got.PendingPlanConfigJSON))
+}
+
+func TestALastApplyReadsTheRevisionAndConfigItsRunRanWith(t *testing.T) {
+	t.Parallel()
+	f := applying(t, olderRevision, olderConfig)
+	f.exec(`update stack_templates set last_applied_run_id = $2, last_applied_at = now() where id = $1`, webTemplate, webRun)
+
+	got := f.seen(tenantA, webTemplate)
+
+	assert.Equal(t, olderRevision, got.LastAppliedTemplateRevisionID)
+	assert.JSONEq(t, olderConfig, string(got.LastAppliedConfigJSON))
+}

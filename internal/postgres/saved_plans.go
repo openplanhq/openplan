@@ -133,8 +133,6 @@ func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityI
 				update stack_templates
 				set
 					last_applied_run_id = template_runs.id,
-					last_applied_template_revision_id = template_runs.template_revision_id,
-					last_applied_config_json = template_runs.config_json,
 					last_applied_at = now()
 				from template_runs
 				where template_runs.tenant_id = $1
@@ -165,8 +163,6 @@ func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityI
 			update stack_templates
 			set
 				pending_plan_run_id = template_runs.id,
-				pending_plan_template_revision_id = template_runs.template_revision_id,
-				pending_plan_config_json = template_runs.config_json,
 				pending_plan_at = now()
 			from template_runs
 			where template_runs.tenant_id = $1
