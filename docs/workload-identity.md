@@ -42,7 +42,11 @@ service accounts:
 1. Pick the bucket's URL as the issuer, for example
    `https://openplan-oidc.s3.eu-west-1.amazonaws.com`, and set
    `OPENPLAN_WORKLOAD_IDENTITY_ISSUER` to it (Helm: `api.workloadIdentityIssuer`).
-   Restart the api: the documents it serves now name the bucket.
+   Restart the api, and check that the documents it serves now name the
+   bucket as `issuer` and `jwks_uri` before you copy them. Copied while they
+   still name the api, they send AWS back to it: registering the provider then
+   fails with `OpenIdIdpCommunicationError: Could not connect to <issuer>`,
+   because IAM follows `jwks_uri` to fetch the certificate.
 2. Copy them from the api into the bucket, with `Content-Type: application/json`:
 
    ```sh
@@ -63,7 +67,16 @@ service accounts:
    ```
 
    Keep nothing else in the bucket, and copy `jwks.json` again whenever
-   openplan's signing keys change.
+   openplan's signing keys change. **Whoever can write to the bucket decides
+   which tokens AWS accepts**: anyone who can replace `jwks.json` can publish a
+   key of their own. Keep write access to yourself, and never give a template
+   run a credential that reaches it, such as a state-bucket key scoped to
+   every bucket.
+
+Any public HTTPS host works the same way. On Cloudflare R2, for example: a
+bucket of its own, its public `r2.dev` URL (fine for a test; connect a custom
+domain for anything lasting, since the issuer is permanent), and the two files
+uploaded under `.well-known/` with `Content-Type: application/json`.
 
 **Choose the issuer once.** Every trust policy names it, in its principal and
 in every condition key. Changing it, or the `OPENPLAN_PUBLIC_URL` it defaults
@@ -200,6 +213,30 @@ the phase's role: the phase's role needs `sts:AssumeRole` on it, and the
 command then has the assumed role's rights. Never let the plan role assume a
 role that can write.
 
+### 4. Check it with a template that only asks AWS who it is
+
+Before giving a role real permissions, prove the chain with a template that
+creates nothing and needs no state:
+
+```hcl
+terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "~> 6.0" }
+  }
+}
+
+provider "aws" { region = "eu-west-1" }
+
+data "aws_caller_identity" "me" {}
+
+output "aws_identity" { value = data.aws_caller_identity.me.arn }
+```
+
+`sts:GetCallerIdentity` needs no permission, so the roles need only their
+trust policies. Install it, turn workload identity on (below), and run it: the
+plan prints `arn:aws:sts::<account>:assumed-role/<plan role>/<run id>` and the
+apply the same with the apply role.
+
 ## Turn it on in openplan
 
 In the installed template's **Environment → Variables** (or the stack's, to
@@ -260,8 +297,13 @@ errors like any secret; the role ARN and the session name are not.
 
 ## Troubleshooting
 
+The AWS provider leads a failed sign-in with `Error: No valid credential
+sources found`; AWS's own reason is the error after it, or under **Show
+details** on the run page.
+
 | What you see | What to check |
 |---|---|
+| `OpenIdIdpCommunicationError: Could not connect to <issuer>`, registering the provider | AWS can't fetch the issuer's documents, or they name another host in `issuer` or `jwks_uri`: open `<issuer>/.well-known/openid-configuration` from outside your network. |
 | `No OpenIDConnect provider found in your account for <issuer>` | The provider's URL must equal the issuer exactly: scheme, host, path, no trailing slash. |
 | `Couldn't retrieve verification key from your identity provider` | AWS can't fetch `<issuer>/.well-known/…`, or took more than 5 seconds: the issuer isn't public, or the bucket objects aren't readable. |
 | `Incorrect token audience` | The audience isn't in the provider's `--client-id-list`. |
