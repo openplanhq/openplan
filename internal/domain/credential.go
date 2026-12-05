@@ -34,4 +34,15 @@ type Credential struct {
 type RunCredentials struct {
 	Environment map[string]string
 	Plain       []string
+	// IdentityToken is the command's workload identity token, when the
+	// install turned one on. It is a secret, redacted like any.
+	IdentityToken *IdentityToken `json:",omitempty"`
+}
+
+// IdentityToken is a workload identity token and the environment variable
+// that names the file the runner writes it to, which is where the cloud's
+// SDK reads it.
+type IdentityToken struct {
+	Value        string
+	FileVariable string
 }

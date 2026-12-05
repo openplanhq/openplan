@@ -49,6 +49,9 @@ type runTerraformRequest struct {
 	// refuses as not an object, where nil means no variables.
 	ConfigJSON  json.RawMessage `json:",omitempty"`
 	Environment map[string]string
+	// IdentityToken is the command's workload identity token, a secret like
+	// Environment's values.
+	IdentityToken *domain.IdentityToken `json:",omitempty"`
 }
 
 type runTerraformResult struct {
@@ -168,6 +171,7 @@ func (b *Bodies) runTerraform(ctx context.Context, request runTerraformRequest, 
 		Command:       request.Command,
 		ConfigJSON:    request.ConfigJSON,
 		Environment:   request.Environment,
+		IdentityToken: request.IdentityToken,
 		Stdout:        output,
 		Stderr:        output,
 	})

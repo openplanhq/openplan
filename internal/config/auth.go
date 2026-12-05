@@ -10,6 +10,7 @@ import (
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/strval"
+	"github.com/vishu42/openplan/internal/workloadidentity"
 )
 
 // DefaultOpenFGAStoreName is the store the embedded server adopts when
@@ -33,10 +34,15 @@ type SecurityConfig struct {
 	// granting admin requires already being one.
 	Root RootConfig
 
-	PublicURL            *url.URL
-	SessionEncryptionKey Secret
-	SessionAbsoluteTTL   time.Duration
-	SessionIdleTTL       time.Duration
+	PublicURL *url.URL
+	// WorkloadIdentityIssuer is the OIDC issuer template runs' tokens name:
+	// openplan's own /oidc unless the operator publishes the documents
+	// somewhere a cloud can reach, such as a public bucket. Every trust
+	// policy names it, so it is chosen once.
+	WorkloadIdentityIssuer *url.URL
+	SessionEncryptionKey   Secret
+	SessionAbsoluteTTL     time.Duration
+	SessionIdleTTL         time.Duration
 
 	OpenFGA OpenFGAConfig
 }
@@ -94,13 +100,14 @@ func (cfg OpenFGAConfig) GoString() string {
 
 func (cfg SecurityConfig) String() string {
 	return fmt.Sprintf(
-		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} Root:{Subject:%q} PublicURL:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s OpenFGA:%s}",
+		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} Root:{Subject:%q} PublicURL:%v WorkloadIdentityIssuer:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s OpenFGA:%s}",
 		cfg.TenantID,
 		cfg.OIDC.IssuerURL,
 		cfg.OIDC.ClientID,
 		cfg.OIDC.ClientSecret,
 		cfg.Root.Subject,
 		cfg.PublicURL,
+		cfg.WorkloadIdentityIssuer,
 		cfg.SessionEncryptionKey,
 		cfg.SessionAbsoluteTTL,
 		cfg.SessionIdleTTL,
@@ -128,6 +135,16 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 		return SecurityConfig{}, err
 	}
 	publicURL.Path = strings.TrimRight(publicURL.Path, "/")
+
+	defaultIssuer := *publicURL
+	defaultIssuer.Path += workloadidentity.DefaultIssuerPath
+	issuer, err := optionalConfigURL("OPENPLAN_WORKLOAD_IDENTITY_ISSUER", getenv("OPENPLAN_WORKLOAD_IDENTITY_ISSUER"), &defaultIssuer)
+	if err != nil {
+		return SecurityConfig{}, err
+	}
+	// STS compares a token's iss with the issuer byte for byte, so the
+	// issuer has one spelling.
+	issuer.Path = strings.TrimRight(issuer.Path, "/")
 
 	sessionKey, err := optionalEncryptionKey(getenv, "SESSION_ENCRYPTION_KEY")
 	if err != nil {
@@ -171,6 +188,9 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 		if publicURL.Scheme != "https" {
 			return SecurityConfig{}, configError("OPENPLAN_PUBLIC_URL must use HTTPS in production")
 		}
+		if issuer.Scheme != "https" {
+			return SecurityConfig{}, configError("OPENPLAN_WORKLOAD_IDENTITY_ISSUER must use HTTPS in production")
+		}
 		if err := refusePublishedKey("SESSION_ENCRYPTION_KEY", sessionKey); err != nil {
 			return SecurityConfig{}, err
 		}
@@ -186,10 +206,11 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 		OIDC:     oidc,
 		Root:     root,
 
-		PublicURL:            publicURL,
-		SessionEncryptionKey: sessionKey,
-		SessionAbsoluteTTL:   sessionAbsoluteTTL,
-		SessionIdleTTL:       sessionIdleTTL,
+		PublicURL:              publicURL,
+		WorkloadIdentityIssuer: issuer,
+		SessionEncryptionKey:   sessionKey,
+		SessionAbsoluteTTL:     sessionAbsoluteTTL,
+		SessionIdleTTL:         sessionIdleTTL,
 
 		OpenFGA: openFGA,
 	}, nil
@@ -270,6 +291,16 @@ func parseConfigURL(name, raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, configError("%s is required", name)
+	}
+	return parseAbsoluteURL(name, raw)
+}
+
+// optionalConfigURL is parseConfigURL for a setting that may be left unset,
+// in which case it is fallback.
+func optionalConfigURL(name, raw string, fallback *url.URL) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fallback, nil
 	}
 	return parseAbsoluteURL(name, raw)
 }

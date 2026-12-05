@@ -108,6 +108,7 @@ connects to Postgres or Temporal or starts its HTTP listener.
 | `OIDC_CLIENT_SECRET` | Yes | Required; the API is a confidential client and authenticates as one when it exchanges a code |
 | `OPENPLAN_PUBLIC_URL` | No | Required; the origin the browser reaches. The API derives its own OIDC redirect URI (`<OPENPLAN_PUBLIC_URL>/v1/auth/callback`) and post-logout redirect URI from it — never from `Host` or `X-Forwarded-Proto`, which an attacker can set |
 | `SESSION_ENCRYPTION_KEY` | Yes | Required 32-byte key (raw, base64, or hex) that seals the short-lived login transaction cookie (`state`, `nonce`, PKCE verifier, `return_to`) and encrypts each session row's stored ID token at rest |
+| `OPENPLAN_WORKLOAD_IDENTITY_ISSUER` | No | Optional OIDC issuer named by the tokens template runs exchange for AWS credentials; defaults to `<OPENPLAN_PUBLIC_URL>/oidc`. Must be `https://` with no port, reachable by AWS, and chosen once: see [workload identity](workload-identity.md) |
 | `OPENPLAN_SESSION_ABSOLUTE_TTL` | No | Optional hard cap on a session from sign-in, never extended; defaults to `8h` |
 | `OPENPLAN_SESSION_IDLE_TTL` | No | Optional idle bound, sliding on activity; defaults to `1h`; must not exceed `OPENPLAN_SESSION_ABSOLUTE_TTL` |
 | `OPENPLAN_ROOT_SUBJECT` | No | Required OIDC `sub` of the bootstrap administrator; see "Root" above |
@@ -193,8 +194,10 @@ A non-browser caller therefore wants a credential openplan issues and can revoke
 — personal access tokens, the device authorization flow, or service accounts —
 not a re-used ID token. None of those exist yet.
 
-`/healthz` and the four `/v1/auth/*` routes below remain public, and they are
-the only paths that do: every other path needs a session, inside `/v1` or not,
+`/healthz`, the four `/v1/auth/*` routes below and the workload identity
+issuer's two documents (`/oidc/.well-known/openid-configuration` and
+`/oidc/.well-known/jwks.json`, which a cloud fetches to check a run's token)
+remain public, and they are the only paths that do: every other path needs a session, inside `/v1` or not,
 so a route added under a new prefix is protected by default. A missing,
 unknown, expired, or revoked cookie receives `401` as the API's RFC 9457
 problem document (`application/problem+json`, `"type": "about:blank"`,

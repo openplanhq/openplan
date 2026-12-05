@@ -56,7 +56,7 @@ npm install
 npm run dev
 ```
 
-The Vite dev server proxies `/v1/*` and `/healthz` to the Go API. It binds port
+The Vite dev server proxies `/v1/*`, `/healthz` and `/oidc/*` to the Go API. It binds port
 `5173`, the same port the `web` container uses, so run one or the other rather
 than both.
 

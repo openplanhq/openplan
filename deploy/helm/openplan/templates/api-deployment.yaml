@@ -55,6 +55,10 @@ spec:
             - name: OPENPLAN_TERRAFORM_TIMEOUT
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.api.workloadIdentityIssuer }}
+            - name: OPENPLAN_WORKLOAD_IDENTITY_ISSUER
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.api.githubApp }}
             {{- if .id }}
             - name: GITHUB_APP_ID

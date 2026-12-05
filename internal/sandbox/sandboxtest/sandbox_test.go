@@ -121,7 +121,14 @@ func (r *run) write(t *testing.T, main string) {
 // credentials.
 func (r *run) terraform(ctx context.Context, t *testing.T, command domain.TerraformCommandType, env map[string]string) (domain.RunTerraformActivityOutput, error) {
 	t.Helper()
-	sealed, err := runseal.Seal(r.publicKey, domain.RunCredentials{Environment: env})
+	return r.terraformWith(ctx, t, command, domain.RunCredentials{Environment: env})
+}
+
+// terraformWith runs one command in the run's workspace with credentials as
+// the control plane would seal them.
+func (r *run) terraformWith(ctx context.Context, t *testing.T, command domain.TerraformCommandType, credentials domain.RunCredentials) (domain.RunTerraformActivityOutput, error) {
+	t.Helper()
+	sealed, err := runseal.Seal(r.publicKey, credentials)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +204,32 @@ if grep -a -l -F -f /tmp/pat /proc/[0-9]*/environ 2>/dev/null; then exit 1; fi
 exit 0`)
 	if err := r.apply(context.Background(), t, nil); err != nil {
 		t.Fatalf("tofu saw the worker's secret: %v\n%s", err, r.log(t, "apply-2.log"))
+	}
+}
+
+// A template that prints the workload identity token it was handed finds it
+// redacted in its log; the file is the runner's, 0600, in the sandbox's own
+// /tmp. This is the whole path, from the sealed credentials through the body
+// and the runner to tofu's process and back through the log.
+func TestATemplatePrintingItsTokenFindsItRedacted(t *testing.T) {
+	r := newRun(t, newRuntime(t, 512), config.ArtifactStoreConfig{})
+	r.template(t, `case "$AWS_WEB_IDENTITY_TOKEN_FILE" in /tmp/*) ;; *) echo "token file outside /tmp: $AWS_WEB_IDENTITY_TOKEN_FILE"; exit 1;; esac
+test "$(stat -c %a "$AWS_WEB_IDENTITY_TOKEN_FILE")" = 600 || { echo "token file mode $(stat -c %a "$AWS_WEB_IDENTITY_TOKEN_FILE")"; exit 1; }
+echo "token: $(cat "$AWS_WEB_IDENTITY_TOKEN_FILE")"`)
+	if _, err := r.terraform(context.Background(), t, domain.TerraformCommandInit, nil); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	token := &domain.IdentityToken{Value: "eyJ.sandbox-token-5d2b", FileVariable: "AWS_WEB_IDENTITY_TOKEN_FILE"}
+
+	_, err := r.terraformWith(context.Background(), t, domain.TerraformCommandApplyAutoApprove,
+		domain.RunCredentials{Environment: map[string]string{}, IdentityToken: token})
+
+	log := r.log(t, "apply-2.log")
+	if err != nil {
+		t.Fatalf("the probe failed: %v\n%s", err, log)
+	}
+	if strings.Contains(log, "sandbox-token-5d2b") || !strings.Contains(log, "token: ******") {
+		t.Fatalf("the token reached the log unredacted, or was never printed:\n%s", log)
 	}
 }
 

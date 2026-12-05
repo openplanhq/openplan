@@ -1,0 +1,3 @@
+$kind: collection
+description: The OIDC issuer named by the tokens template runs exchange for cloud credentials. A cloud fetches these documents, with no session, to check a run's token. Served at /oidc whatever OPENPLAN_WORKLOAD_IDENTITY_ISSUER says, so an operator who publishes them elsewhere can copy them from here; both answer 404 when this openplan runs without CREDENTIAL_ENCRYPTION_KEY, and so has no signing key.
+order: 7000

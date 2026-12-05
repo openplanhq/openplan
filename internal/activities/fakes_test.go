@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/activities"
+	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/config"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/planbundle"
@@ -47,6 +48,15 @@ type finishedPlan struct {
 
 func newControlStore() *controlStore {
 	return &controlStore{planKeys: map[string][]byte{}}
+}
+
+// GetStackTemplate is the one install the credentials tests arrange,
+// stack-template-1 in stack-1; any other is not found.
+func (*controlStore) GetStackTemplate(_ context.Context, tenantID domain.TenantID, id domain.StackTemplateID) (domain.StackTemplate, error) {
+	if id != stackTemplate {
+		return domain.StackTemplate{}, app.ErrNotFound
+	}
+	return domain.StackTemplate{ID: id, TenantID: tenantID, StackID: "stack-1"}, nil
 }
 
 func (*controlStore) RecordTemplateRunStatus(context.Context, domain.TemplateRunStatusActivityInput) error {
@@ -118,7 +128,8 @@ type bodiesSandbox struct {
 // terraformRequest is the part of the run-terraform body's request the tests
 // read, decoded by field name as the body decodes it.
 type terraformRequest struct {
-	Environment map[string]string
+	Environment   map[string]string
+	IdentityToken *domain.IdentityToken
 }
 
 func newBodiesSandbox() *bodiesSandbox {

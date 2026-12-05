@@ -123,7 +123,7 @@ info:
 
 servers:
   - url: http://localhost:5173
-    description: Local development. The Vite dev server proxies /v1 and /healthz to the API.
+    description: Local development. The Vite dev server proxies /v1, /healthz and /oidc/ to the API.
   - url: http://localhost:8081
     description: The API process directly.
 
@@ -134,7 +134,7 @@ tags:
   - name: Health
     description: Liveness, for probes and smoke checks.
   - name: Authentication
-    description: Signing in and out. The only routes reachable without a session.
+    description: Signing in and out. Reachable without a session.
   - name: Identity
     description: Who the caller is and what they may do platform-wide.
   - name: Templates
@@ -153,6 +153,14 @@ tags:
     description: Searching people who have signed in at least once.
   - name: Queue
     description: The caller's own asynchronous work items.
+  - name: Workload identity
+    description: >-
+      The OIDC issuer named by the tokens template runs exchange for cloud
+      credentials. A cloud fetches these documents, with no session, to check
+      a run's token. Served at /oidc whatever OPENPLAN_WORKLOAD_IDENTITY_ISSUER
+      says, so an operator who publishes them elsewhere can copy them from
+      here; both answer 404 when this openplan runs without
+      CREDENTIAL_ENCRYPTION_KEY, and so has no signing key.
 
 paths:
   /healthz:
@@ -1808,6 +1816,79 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
 
+  /oidc/.well-known/openid-configuration:
+    get:
+      tags: [Workload identity]
+      summary: Read the workload identity issuer's discovery document
+      operationId: getWorkloadIdentityDiscovery
+      security: []
+      responses:
+        "200":
+          description: >-
+            The discovery document. Cacheable for five minutes
+            (Cache-Control: public, max-age=300).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  issuer:
+                    type: string
+                    format: uri
+                    description: The issuer every token's iss names, with no trailing slash.
+                    example: https://openplan.example.com/oidc
+                  jwks_uri:
+                    type: string
+                    format: uri
+                    example: https://openplan.example.com/oidc/.well-known/jwks.json
+                  response_types_supported:
+                    type: array
+                    items: { type: string, const: id_token }
+                  subject_types_supported:
+                    type: array
+                    items: { type: string, const: public }
+                  id_token_signing_alg_values_supported:
+                    type: array
+                    items: { type: string, const: RS256 }
+                required: [issuer, jwks_uri, response_types_supported, subject_types_supported, id_token_signing_alg_values_supported]
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /oidc/.well-known/jwks.json:
+    get:
+      tags: [Workload identity]
+      summary: Read the workload identity issuer's signing keys
+      description: >-
+        The public half of every signing key, as a JSON Web Key Set. The newest
+        key signs; older ones stay listed so tokens they signed still verify.
+      operationId: getWorkloadIdentityKeys
+      security: []
+      responses:
+        "200":
+          description: The key set. Cacheable for five minutes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kty: { type: string, const: RSA }
+                        use: { type: string, const: sig }
+                        alg: { type: string, const: RS256 }
+                        kid:
+                          type: string
+                          description: The key's RFC 7638 thumbprint.
+                        n: { type: string }
+                        e: { type: string }
+                      required: [kty, use, alg, kid, n, e]
+                required: [keys]
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -2792,6 +2873,33 @@ components:
         live_state: { $ref: "#/components/schemas/LiveState" }
         created_by: { type: string }
         lifecycle: { $ref: "#/components/schemas/StackTemplateLifecycle" }
+        workload_identity:
+          type: object
+          description: |
+            What a cloud trust policy names to trust this installed template's
+            runs: the issuer their tokens come from, and the `sub` claim each
+            phase's token carries, so plan and apply can assume different
+            roles. Built from ids, never names, so a new stack or install
+            never inherits an old one's access. Present whether or not the
+            installed template's Environment turns AWS workload identity on,
+            so the trust policy can be written first. Omitted when this
+            openplan has no workload identity issuer (it runs without
+            `CREDENTIAL_ENCRYPTION_KEY`).
+          properties:
+            issuer:
+              type: string
+              format: uri
+              description: The issuer every token's iss names, with no trailing slash.
+              example: https://openplan.example.com/oidc
+            plan_subject:
+              type: string
+              description: The sub of a plan's token.
+              example: stack:stack_01:install:stack_template_01:phase:plan
+            apply_subject:
+              type: string
+              description: The sub of an apply's token.
+              example: stack:stack_01:install:stack_template_01:phase:apply
+          required: [issuer, plan_subject, apply_subject]
       required:
         [id, stack_id, key, template_id,
          desired_template_revision_id, last_applied_template_revision_id,

@@ -1,0 +1,9 @@
+$kind: http-request
+description: The public half of every signing key, as a JSON Web Key Set. The newest key signs; older ones stay listed so tokens they signed still verify.
+method: GET
+url: '{{base_url}}/oidc/.well-known/jwks.json'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 2000

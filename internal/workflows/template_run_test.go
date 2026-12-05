@@ -939,3 +939,41 @@ func TestControlPlaneWorkRunsOnTheControlQueue(t *testing.T) {
 	assert.Equal(t, domain.ControlTaskQueue, h.stepRecord(domain.TemplateRunStepInitializing).info.TaskQueue)
 	assert.Equal(t, domain.ControlTaskQueue, h.first(domain.FinishPlanActivityName).info.TaskQueue)
 }
+
+// --- Workload identity ---
+
+// Every Terraform command's credentials are sealed for the phase it runs in,
+// so a token minted for them names that phase, and lives as long as the
+// command may run.
+func TestThePlanPhaseSealsItsCredentialsForPlan(t *testing.T) {
+	h := newHarness(t)
+	input := runInput(domain.OperationPlan)
+	input.TerraformTimeout = 2 * time.Hour
+	h.planOutcome(domain.PlanOutcomePlanned)
+
+	err := h.run(domain.TemplatePlanWorkflowName, input)
+
+	require.NoError(t, err)
+	seals := inputsOf[domain.SealRunCredentialsActivityInput](h, domain.SealRunCredentialsActivityName)
+	require.NotEmpty(t, seals)
+	for _, seal := range seals {
+		assert.Equal(t, domain.RunPhasePlan, seal.Phase)
+		assert.Equal(t, domain.TemplateRunID("run-1"), seal.RunID)
+		assert.Equal(t, 2*time.Hour, seal.TokenLifetime)
+	}
+}
+
+func TestTheApplyPhaseSealsItsCredentialsForApply(t *testing.T) {
+	h := newHarness(t)
+
+	err := h.run(domain.TemplateApplyWorkflowName, runInput(domain.OperationApply))
+
+	require.NoError(t, err)
+	seals := inputsOf[domain.SealRunCredentialsActivityInput](h, domain.SealRunCredentialsActivityName)
+	require.NotEmpty(t, seals)
+	for _, seal := range seals {
+		assert.Equal(t, domain.RunPhaseApply, seal.Phase)
+		// No budget was stamped, so the command gets the default 45 minutes.
+		assert.Equal(t, 45*time.Minute, seal.TokenLifetime)
+	}
+}

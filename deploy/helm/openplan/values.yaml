@@ -102,6 +102,12 @@ api:
   # The longest one Terraform command may run, as a duration such as 90m.
   # Empty means openplan's default.
   terraformTimeout: ""
+  # The OIDC issuer template runs' workload identity tokens name. Empty means
+  # https://<ingress.host>/oidc, which a cloud must reach (HTTPS, no port). An
+  # install it can't reach copies the two /oidc/.well-known documents to a
+  # public bucket and names the bucket's URL here. Every cloud trust policy
+  # names the issuer, so choose it once.
+  workloadIdentityIssuer: ""
   # A GitHub App that clones private template repositories. Set the app ID and
   # the private key together, or neither, which leaves only public
   # repositories reachable.

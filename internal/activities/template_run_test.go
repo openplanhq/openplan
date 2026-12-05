@@ -112,8 +112,50 @@ func TestRunTerraformGivesTheCommandTheRunsCredentials(t *testing.T) {
 	assert.Equal(t, map[string]string{"AWS_REGION": "eu-west-1", "AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example"}, environment)
 }
 
+func TestRunTerraformGivesTheCommandItsIdentityToken(t *testing.T) {
+	token := &domain.IdentityToken{Value: "eyJ.token", FileVariable: "AWS_WEB_IDENTITY_TOKEN_FILE"}
+	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{}, IdentityToken: token})
+	var given *domain.IdentityToken
+
+	err := r.plan(func(request terraformRequest, _ io.Writer) (json.RawMessage, error) {
+		given = request.IdentityToken
+		return json.RawMessage(`{}`), nil
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, token, given)
+}
+
 // Run-log redaction (credentials, top tier): the spool is the log that is
 // uploaded and published live, so what it holds is what anyone sees.
+
+// A sandbox's own error text can quote what the command printed, and it
+// becomes the run's error summary, which every viewer of the stack reads.
+func TestRunTerraformRedactsTheSandboxsErrorText(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{
+		Environment:   map[string]string{"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example"},
+		IdentityToken: &domain.IdentityToken{Value: "eyJ.token", FileVariable: "AWS_WEB_IDENTITY_TOKEN_FILE"},
+	})
+
+	err := r.plan(prints("", ``, errors.New("show saved plan: exit status 1: panic: eyJ.token wJalrXUtnFEMI-example")))
+
+	require.Error(t, err)
+	assert.Equal(t, "run terraform: show saved plan: exit status 1: panic: ****** ******", err.Error())
+}
+
+// A template can print its own token, cat-ing the file it was handed. Until
+// it expires it assumes the role, so it is redacted like any secret.
+func TestRunTerraformRedactsTheIdentityTokenFromTheLog(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{
+		Environment:   map[string]string{},
+		IdentityToken: &domain.IdentityToken{Value: "eyJ.token", FileVariable: "AWS_WEB_IDENTITY_TOKEN_FILE"},
+	})
+
+	err := r.plan(prints("token eyJ.token\n", `{}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, "token ******\n", r.log())
+}
 
 func TestRunTerraformRedactsEverySensitiveValueFromTheLog(t *testing.T) {
 	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{
