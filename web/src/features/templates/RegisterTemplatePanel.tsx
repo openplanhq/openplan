@@ -6,7 +6,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { isSyncSettled } from "../../api/polling";
 import { apiErrorMessage } from "../../api/problems";
 import { queryKeys } from "../../api/queryKeys";
-import { useRegisterTemplateMutation, useTemplateQuery, useTemplatesQuery } from "../../api/queries";
+import { useDeleteTemplateMutation, useRegisterTemplateMutation, useTemplateQuery, useTemplatesQuery } from "../../api/queries";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorPanel from "../../shared/ErrorPanel";
@@ -27,19 +27,27 @@ const DEFAULTS = { owner: "hashicorp", repo: "", ref: "main", path: "." };
 // succeeds, the template opens once the refreshed list holds it with a
 // revision; registering a source again syncs it again and opens the same
 // template. A failure keeps the fields as typed and says so in an
-// ErrorPanel, the server's reason as written in it.
+// ErrorPanel, the server's reason as written in it. Since that says nothing
+// was registered, a failed sync's template that has no revision is deleted:
+// left in the list, registering again with a root path fixed would add a
+// second template beside it, the path being what identifies one (#820).
 export default function RegisterTemplatePanel() {
   const tenantID = useTenantID();
   const [repoOwner, setRepoOwner] = useState(DEFAULTS.owner);
   const [repoName, setRepoName] = useState(DEFAULTS.repo);
   const [sourceRef, setSourceRef] = useState(DEFAULTS.ref);
   const [rootPath, setRootPath] = useState(DEFAULTS.path);
-  const [templateID, setTemplateID] = useState("");
-  const [requestError, setRequestError] = useState("");
+  // The template the last attempt registered, followed while its sync runs,
+  // or why it failed when nothing is left to read that from: the server's
+  // refusal, or the reason of a sync whose template was deleted. One state,
+  // so the panel never follows a template it deleted.
+  const [attempt, setAttempt] = useState({ templateID: "", error: "" });
+  const { templateID } = attempt;
 
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const registerTemplateMutation = useRegisterTemplateMutation(tenantID);
+  const deleteTemplateMutation = useDeleteTemplateMutation(tenantID);
   const templateQuery = useTemplateQuery(tenantID, templateID);
   const templates = useTemplatesQuery(tenantID).data ?? [];
 
@@ -62,10 +70,17 @@ export default function RegisterTemplatePanel() {
   const busy = registerTemplateMutation.isPending || (templateID !== "" && !settled && pollError === "") || opening;
   // Stalled counts as failed: the sync did not finish.
   const failed = settled && !succeeded;
-  const failure = requestError || pollError || (failed ? sync?.error_summary || "Registration failed" : "");
+  const syncError = failed ? sync?.error_summary || "Registration failed" : "";
+  // Without a revision, no stack can have installed it; a stalled sync still
+  // running across the delete finds its template gone and ends.
+  const leftover = failed && templateQuery.data?.latest_template_revision_id === "";
+  // Registering again before the delete lands could find the template it is
+  // about to delete.
+  const removing = deleteTemplateMutation.isPending;
+  const failure = attempt.error || pollError || syncError;
   // A poll that fails says nothing about the registration itself, which may
   // still finish; registering again now could race it.
-  const unchecked = requestError === "" && pollError !== "";
+  const unchecked = attempt.error === "" && pollError !== "";
 
   useEffect(() => {
     if (templateID === "") {
@@ -76,6 +91,18 @@ export default function RegisterTemplatePanel() {
     // the revision, which only a refetch of the list shows.
     void queryClient.invalidateQueries({ queryKey: queryKeys.templates(tenantID), exact: true });
   }, [templateID, succeeded, queryClient]);
+
+  useEffect(() => {
+    if (!leftover) {
+      return;
+    }
+    // Stop following the template first, so its poll never reads the 404
+    // (retried for seconds with the form locked), and keep the reason, which
+    // goes with it. A delete that fails leaves the template listed as sync
+    // failed, for its own page's Delete.
+    setAttempt({ templateID: "", error: syncError });
+    deleteTemplateMutation.mutate(templateID);
+  }, [leftover]);
 
   useEffect(() => {
     if (opened) {
@@ -95,14 +122,13 @@ export default function RegisterTemplatePanel() {
     if (busy) {
       return;
     }
-    setRequestError("");
     // Drop any earlier attempt, so a retry follows its own sync.
-    setTemplateID("");
+    setAttempt({ templateID: "", error: "" });
     try {
       const registered = await registerTemplateMutation.mutateAsync({ repo_owner: repoOwner, repo_name: repoName, source_ref: sourceRef, root_path: rootPath });
-      setTemplateID(registered.id);
+      setAttempt({ templateID: registered.id, error: "" });
     } catch (error) {
-      setRequestError(apiErrorMessage(error, "Request failed"));
+      setAttempt({ templateID: "", error: apiErrorMessage(error, "Request failed") });
     }
   }
 
@@ -143,7 +169,7 @@ export default function RegisterTemplatePanel() {
             the button, and the row's top margin stands in for the form's gap,
             so the empty region adds no space. */}
         <div className="flex flex-col">
-          <button type="submit" className={cn(buttonClass("primary"), "self-start pointer-coarse:h-11")} disabled={busy}>
+          <button type="submit" className={cn(buttonClass("primary"), "self-start pointer-coarse:h-11")} disabled={busy || removing}>
             <BusyIcon busy={busy} icon={Plus} />
             Register template
           </button>
