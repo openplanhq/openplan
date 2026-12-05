@@ -143,9 +143,10 @@ export default function CredentialsPanel({ kind, emptyTitle, emptyDescription, c
               // multi-line value keeps the name, date and delete on its
               // first line.
               <li key={credential.id} className="col-span-3 grid min-h-12 grid-cols-subgrid items-baseline py-2 pr-2 pl-3">
-                <span className={cn("min-w-0 truncate font-mono text-meta", secret && "col-span-2")} title={credential.name}>
-                  {credential.name}
-                </span>
+                {/* Wrapped, never cut: the name is how an entry is told apart,
+                    and two sharing a prefix read the same once cut (#829). It
+                    wraps anywhere, as a name does in the Variables tab. */}
+                <span className={cn("min-w-0 font-mono text-meta wrap-anywhere", secret && "col-span-2")}>{credential.name}</span>
                 {!secret && (
                   // The value a variable was saved with. It is the content
                   // here, so it takes the name's colour, inset like the Value
