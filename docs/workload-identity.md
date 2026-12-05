@@ -68,14 +68,15 @@ service accounts:
 
    Keep nothing else in the bucket, and copy `jwks.json` again whenever
    openplan's signing keys change. **Whoever can write to the bucket decides
-   which tokens AWS accepts**: anyone who can replace `jwks.json` can publish a
-   key of their own. Keep write access to yourself, and never give a template
+   which tokens AWS accepts**: anyone who can replace either file can point AWS
+   at a key of their own. Keep write access to yourself, and never give a template
    run a credential that reaches it, such as a state-bucket key scoped to
    every bucket.
 
 Any public HTTPS host works the same way. On Cloudflare R2, for example: a
-bucket of its own, its public `r2.dev` URL (fine for a test; connect a custom
-domain for anything lasting, since the issuer is permanent), and the two files
+bucket of its own, its public `r2.dev` URL (rate-limited and meant for development, so
+fine for a test; connect a custom domain for anything lasting, since the
+issuer is permanent), and the two files
 uploaded under `.well-known/` with `Content-Type: application/json`.
 
 **Choose the issuer once.** Every trust policy names it, in its principal and
@@ -213,30 +214,6 @@ the phase's role: the phase's role needs `sts:AssumeRole` on it, and the
 command then has the assumed role's rights. Never let the plan role assume a
 role that can write.
 
-### 4. Check it with a template that only asks AWS who it is
-
-Before giving a role real permissions, prove the chain with a template that
-creates nothing and needs no state:
-
-```hcl
-terraform {
-  required_providers {
-    aws = { source = "hashicorp/aws", version = "~> 6.0" }
-  }
-}
-
-provider "aws" { region = "eu-west-1" }
-
-data "aws_caller_identity" "me" {}
-
-output "aws_identity" { value = data.aws_caller_identity.me.arn }
-```
-
-`sts:GetCallerIdentity` needs no permission, so the roles need only their
-trust policies. Install it, turn workload identity on (below), and run it: the
-plan prints `arn:aws:sts::<account>:assumed-role/<plan role>/<run id>` and the
-apply the same with the apply role.
-
 ## Turn it on in openplan
 
 In the installed template's **Environment → Variables** (or the stack's, to
@@ -260,6 +237,33 @@ older spellings `AWS_ACCESS_KEY` and `AWS_SECRET_KEY`, and `AWS_PROFILE` or
 `AWS_DEFAULT_PROFILE`. The AWS SDK reads them before the token file, so plan
 would quietly run with the key's rights instead of its role; openplan refuses
 the run instead, naming the variable.
+
+## Check it with a template that only asks AWS who it is
+
+Before relying on the roles' permissions, prove the chain with a template that
+creates nothing and needs no state:
+
+```hcl
+terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "~> 6.0" }
+  }
+}
+
+provider "aws" { region = "eu-west-1" }
+
+data "aws_caller_identity" "me" {}
+
+output "aws_identity" { value = data.aws_caller_identity.me.arn }
+```
+
+`sts:GetCallerIdentity` needs no permission, so the roles need only their
+trust policies. Install it, turn workload identity on (above), and run a plan:
+it prints `arn:aws:sts::<account>:assumed-role/<plan role>/<run id>`. Then run
+an apply with **auto-approve**, which plans and applies under the apply role
+and prints the same with it. An approved apply reuses the plan's saved result
+and, with nothing to change in AWS, never calls it: it shows the plan role
+again and proves nothing about the apply role.
 
 ## What a run gets
 
@@ -298,8 +302,8 @@ errors like any secret; the role ARN and the session name are not.
 ## Troubleshooting
 
 The AWS provider leads a failed sign-in with `Error: No valid credential
-sources found`; AWS's own reason is the error after it, or under **Show
-details** on the run page.
+sources found`; AWS's own reason is the `Error:` after it, in the command's log
+on the run page. The run's error panel shows only the first error.
 
 | What you see | What to check |
 |---|---|
