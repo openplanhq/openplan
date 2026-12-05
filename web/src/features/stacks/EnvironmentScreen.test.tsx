@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { CredentialMetadata } from "../../api/types";
 import { buildCredential, buildStackView } from "../../test/builders";
@@ -17,6 +17,19 @@ const serverError = () => problem({ type: "about:blank", title: "Internal Server
 
 const awsKey = buildCredential("AWS_SECRET_ACCESS_KEY", { sensitive: true, value: undefined });
 const awsRegion = buildCredential("AWS_REGION", { value: "us-east-1" });
+const caBundle = buildCredential("CA_BUNDLE", { value: "one\ntwo\nthree\nfour\nfive\n" });
+
+/**
+ * jsdom lays nothing out, so a test that cares whether a value is cut sets
+ * the heights every element reports; only a listed value reads them. The
+ * returned object can be changed to change what they report.
+ */
+function valueHeights(heights: { scrollHeight: number; clientHeight: number }) {
+  for (const key of ["scrollHeight", "clientHeight"] as const) {
+    vi.spyOn(Element.prototype, key, "get").mockImplementation(() => heights[key]);
+  }
+  return heights;
+}
 
 /** The list, then no answer to what comes next on its path: an add left in flight. */
 function listThenNoAnswer(items: CredentialMetadata[]) {
@@ -189,14 +202,89 @@ describe("EnvironmentScreen", () => {
     expect(screen.getByText("us-east-1")).toBeVisible();
   });
 
-  it("shows a long variable's first three lines and counts the rest", async () => {
-    routesWith(page([buildCredential("CA_BUNDLE", { value: "one\ntwo\nthree\nfour\nfive\n" })]));
+  it("offers Show all when three lines cut a variable's value", async () => {
+    // Five lines of 18px in a box held to three: 90px of value, 54px shown.
+    valueHeights({ scrollHeight: 90, clientHeight: 54 });
+    routesWith(page([caBundle]));
     renderEnvironment();
 
     await openVariables();
 
-    // Five lines; the final line break ends the fifth rather than starting a sixth.
-    expect(screen.getByText("2 more lines")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show all of CA_BUNDLE" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("offers no Show all when a variable's value fits in three lines", async () => {
+    valueHeights({ scrollHeight: 36, clientHeight: 36 });
+    routesWith(page([caBundle]));
+    renderEnvironment();
+
+    await openVariables();
+
+    expect(screen.queryByRole("button", { name: /^Show all/ })).not.toBeInTheDocument();
+  });
+
+  it("offers no Show all when three lines miss the value by a pixel", async () => {
+    // Zoom leaves the heights a fraction apart, which rounds to a pixel.
+    valueHeights({ scrollHeight: 55, clientHeight: 54 });
+    routesWith(page([caBundle]));
+    renderEnvironment();
+
+    await openVariables();
+
+    expect(screen.queryByRole("button", { name: /^Show all/ })).not.toBeInTheDocument();
+  });
+
+  it("opens a cut value in full with Show all", async () => {
+    valueHeights({ scrollHeight: 90, clientHeight: 54 });
+    routesWith(page([caBundle]));
+    renderEnvironment();
+    await openVariables();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show all of CA_BUNDLE" }));
+
+    expect(screen.getByRole("button", { name: "Show less of CA_BUNDLE" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("closes an opened value with Show less", async () => {
+    valueHeights({ scrollHeight: 90, clientHeight: 54 });
+    routesWith(page([caBundle]));
+    renderEnvironment();
+    await openVariables();
+    fireEvent.click(screen.getByRole("button", { name: "Show all of CA_BUNDLE" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show less of CA_BUNDLE" }));
+
+    expect(screen.getByRole("button", { name: "Show all of CA_BUNDLE" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("measures a value again when its box resizes", async () => {
+    // The Variables tab starts hidden, and a hidden box measures 0; its
+    // values are measured again when it shows, as on a narrower window.
+    let resized = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        callback: () => void;
+        constructor(callback: () => void) {
+          this.callback = callback;
+        }
+        observe() {
+          resized = this.callback;
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    const heights = valueHeights({ scrollHeight: 0, clientHeight: 0 });
+    routesWith(page([caBundle]));
+    renderEnvironment();
+    await openVariables();
+    expect(screen.queryByRole("button", { name: /^Show all/ })).not.toBeInTheDocument();
+
+    Object.assign(heights, { scrollHeight: 90, clientHeight: 54 });
+    act(() => resized());
+
+    expect(screen.getByRole("button", { name: "Show all of CA_BUNDLE" })).toBeInTheDocument();
   });
 
   it("says the stack has no secrets yet, and where they apply", async () => {
