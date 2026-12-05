@@ -97,12 +97,7 @@ func (f fixture) stackTemplate(tenant domain.TenantID, id domain.StackTemplateID
 // plan with changes leaves it.
 func (f fixture) pendingPlan(id domain.StackTemplateID, runID domain.TemplateRunID) {
 	f.t.Helper()
-	f.exec(`
-		update stack_templates
-		set pending_plan_run_id = $2, pending_plan_template_revision_id = $3,
-			pending_plan_config_json = $4::jsonb, pending_plan_at = now()
-		where id = $1
-	`, id, runID, desiredRevision, desiredConfig)
+	f.exec(`update stack_templates set pending_plan_run_id = $2, pending_plan_at = now() where id = $1`, id, runID)
 }
 
 // run is a template run as arranged: one row of template_runs, carrying the
@@ -136,9 +131,9 @@ func (f fixture) execution(tenant domain.TenantID, runID domain.TemplateRunID, p
 	`, tenant, runID, phase, status)
 }
 
-// snapshots are a stack template's pending-plan and last-applied columns as
-// stored. A null reference or config reads as "", and a timestamp as whether
-// it is set.
+// snapshots are a stack template's pending plan and last apply as stored: the
+// run each points at, that run's revision and config, and whether its time is
+// set. No run reads as "" throughout.
 type snapshots struct {
 	pendingRunID    string
 	pendingRevision string
@@ -154,11 +149,14 @@ func (f fixture) snapshots(id domain.StackTemplateID) snapshots {
 	f.t.Helper()
 	var s snapshots
 	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), `
-		select coalesce(pending_plan_run_id, ''), coalesce(pending_plan_template_revision_id, ''),
-			coalesce(pending_plan_config_json::text, ''), pending_plan_at is not null,
-			coalesce(last_applied_run_id, ''), coalesce(last_applied_template_revision_id, ''),
-			coalesce(last_applied_config_json::text, ''), last_applied_at is not null
-		from stack_templates where id = $1
+		select coalesce(st.pending_plan_run_id, ''), coalesce(pending.template_revision_id, ''),
+			coalesce(pending.config_json::text, ''), st.pending_plan_at is not null,
+			coalesce(st.last_applied_run_id, ''), coalesce(applied.template_revision_id, ''),
+			coalesce(applied.config_json::text, ''), st.last_applied_at is not null
+		from stack_templates st
+		left join template_runs pending on pending.id = st.pending_plan_run_id
+		left join template_runs applied on applied.id = st.last_applied_run_id
+		where st.id = $1
 	`, id).Scan(&s.pendingRunID, &s.pendingRevision, &s.pendingConfig, &s.pendingAtSet,
 		&s.appliedRunID, &s.appliedRevision, &s.appliedConfig, &s.appliedAtSet))
 	return s

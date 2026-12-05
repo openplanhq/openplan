@@ -834,6 +834,8 @@ func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domai
 	}
 	desiredTemplateRevisionID := stackTemplate.DesiredTemplateRevisionID
 
+	// A new install has no pending plan and no last apply: both point at its
+	// runs, which come after it.
 	result, err := store.pool.Exec(ctx, `
 		insert into stack_templates (
 			id,
@@ -842,22 +844,13 @@ func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domai
 			key,
 			template_id,
 			desired_template_revision_id,
-			last_applied_template_revision_id,
 			workspace_name,
 			installed_config_json,
 			desired_config_json,
-			last_applied_run_id,
-			last_applied_config_json,
-			last_applied_at,
-			pending_plan_run_id,
-			pending_plan_template_revision_id,
-			pending_plan_config_json,
-			pending_plan_at,
 			created_by,
 			lifecycle
 		)
-		select $1, $2, $3, $4, $5, nullif($6, ''), nullif($7, ''), $8, $9::jsonb, $10::jsonb, nullif($11, ''), $12::jsonb, $13,
-			nullif($14, ''), nullif($15, ''), $16::jsonb, $17, $18, $19
+		select $1, $2, $3, $4, $5, nullif($6, ''), $7, $8::jsonb, $9::jsonb, $10, $11
 		where exists (
 			select 1
 			from stacks
@@ -871,17 +864,9 @@ func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domai
 		key,
 		stackTemplate.TemplateID,
 		desiredTemplateRevisionID,
-		stackTemplate.LastAppliedTemplateRevisionID,
 		stackTemplate.WorkspaceName,
 		configJSON,
 		desiredConfigJSON,
-		stackTemplate.LastAppliedRunID,
-		nullJSON(stackTemplate.LastAppliedConfigJSON),
-		nullTime(stackTemplate.LastAppliedAt),
-		stackTemplate.PendingPlanRunID,
-		stackTemplate.PendingPlanTemplateRevisionID,
-		nullJSON(stackTemplate.PendingPlanConfigJSON),
-		nullTime(stackTemplate.PendingPlanAt),
 		stackTemplate.CreatedBy,
 		stackTemplate.Lifecycle,
 	)
@@ -1555,8 +1540,6 @@ func releaseRunPlan(ctx context.Context, exec pgxExecutor, tenantID domain.Tenan
 		update stack_templates
 		set
 			pending_plan_run_id = null,
-			pending_plan_template_revision_id = null,
-			pending_plan_config_json = null,
 			pending_plan_at = null
 		where tenant_id = $1 and pending_plan_run_id = $2
 	`, tenantID, runID); err != nil {
@@ -1582,8 +1565,6 @@ func recordStackTemplateLastApplied(ctx context.Context, writer stackTemplateLas
 		update stack_templates
 		set
 			last_applied_run_id = template_runs.id,
-			last_applied_template_revision_id = template_runs.template_revision_id,
-			last_applied_config_json = template_runs.config_json,
 			last_applied_at = now()
 		from template_runs
 		where stack_templates.tenant_id = $1
@@ -1643,7 +1624,10 @@ func recordInterruptedDestroyLifecycle(ctx context.Context, writer stackTemplate
 }
 
 // stackTemplateColumns are a stack_templates row's columns in the order
-// scanStackTemplate scans them, for a select list or a returning clause.
+// scanStackTemplate scans them, for a select list or a returning clause. The
+// revision and config of the last apply and of the pending plan are their
+// runs', read by primary key; with no run they are null, which scans as no
+// revision and a nil config.
 const stackTemplateColumns = `
 	id,
 	tenant_id,
@@ -1651,16 +1635,16 @@ const stackTemplateColumns = `
 	key,
 	coalesce(template_id, '') as template_id,
 	coalesce(desired_template_revision_id, '') as desired_template_revision_id,
-	coalesce(last_applied_template_revision_id, '') as last_applied_template_revision_id,
+	coalesce((select r.template_revision_id from template_runs r where r.id = stack_templates.last_applied_run_id), '') as last_applied_template_revision_id,
 	workspace_name,
 	installed_config_json,
 	desired_config_json,
 	coalesce(last_applied_run_id, '') as last_applied_run_id,
-	last_applied_config_json,
+	(select r.config_json from template_runs r where r.id = stack_templates.last_applied_run_id) as last_applied_config_json,
 	last_applied_at,
 	coalesce(pending_plan_run_id, '') as pending_plan_run_id,
-	coalesce(pending_plan_template_revision_id, '') as pending_plan_template_revision_id,
-	pending_plan_config_json,
+	coalesce((select r.template_revision_id from template_runs r where r.id = stack_templates.pending_plan_run_id), '') as pending_plan_template_revision_id,
+	(select r.config_json from template_runs r where r.id = stack_templates.pending_plan_run_id) as pending_plan_config_json,
 	pending_plan_at,
 	created_by,
 	lifecycle
@@ -1942,10 +1926,9 @@ func templateGone(id domain.TemplateID) error {
 	return fmt.Errorf("template %s: %w (%w)", id, app.ErrNotFound, os.ErrNotExist)
 }
 
-// nullJSON keeps an absent config absent. The snapshot config columns are
-// nullable precisely so "never recorded" stays distinguishable from "recorded
-// as the empty object", which is what an all-optional template's config is, so
-// empty must not be coerced to '{}' the way domain.ConfigOrEmpty does.
+// nullJSON keeps an absent JSON value absent: a resource change with no
+// before (a create) is not one whose before is the empty object, so empty
+// must not be coerced to '{}' the way domain.ConfigOrEmpty does.
 func nullJSON(input json.RawMessage) any {
 	if len(input) == 0 {
 		return nil
