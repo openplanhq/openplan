@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Trash2 } from "lucide-react";
 import { apiErrorMessage } from "../../api/problems";
@@ -10,7 +10,6 @@ import ValueTextarea from "../../shared/ValueTextarea";
 import { fieldLabelClass, inputClass } from "../../shared/fieldClass";
 import TimeSince from "../../shared/TimeSince";
 import EmptyState from "../../shared/EmptyState";
-import { pluralWord } from "../../shared/plural";
 import { useFieldErrors } from "../../shared/useFieldErrors";
 import LoadingLine from "../../shared/LoadingLine";
 import { Input } from "@/components/ui/input";
@@ -148,11 +147,10 @@ export default function CredentialsPanel({ kind, emptyTitle, emptyDescription, c
                   {credential.name}
                 </span>
                 {!secret && (
-                  // The value a variable was saved with, a line per line it
-                  // holds, each cut to the row; the whole of it is in the
-                  // title. It is the content here, so it takes the name's
-                  // colour, inset like the Value box's text.
-                  <ListedValue value={credential.value ?? ""} />
+                  // The value a variable was saved with. It is the content
+                  // here, so it takes the name's colour, inset like the Value
+                  // box's text.
+                  <ListedValue name={credential.name} value={credential.value ?? ""} />
                 )}
                 <span className="flex min-w-0 items-center justify-end gap-2">
                   {/* Not cut: the time is a focus stop, and a cut would clip its focus
@@ -258,31 +256,56 @@ export default function CredentialsPanel({ kind, emptyTitle, emptyDescription, c
   );
 }
 
-/** How many of a variable's lines its row shows before saying how many more. */
-const LISTED_LINES = 3;
-
 /**
- * A saved variable's value in its row: up to three lines, each cut to the
- * column, then how many more it holds. A CA certificate runs to twenty lines
- * and a chain to seventy, and a row that showed them all would bury the
- * other entries and push the form off the screen. The whole value stays in
- * the title.
+ * A saved variable's value in its row, wrapped to the column, so an ARN or a
+ * URL reads whole and can be selected (#822). It stops at three lines as
+ * drawn: a CA certificate runs to twenty lines and a chain to seventy, and a
+ * row that showed them all would bury the other entries and push the form
+ * off the screen. Show all opens the rest in place, and is there only when
+ * the three lines hide something.
  */
-function ListedValue({ value }: { value: string }) {
-  // A final line break ends the last line; it doesn't start another.
-  const lines = value.replace(/\n$/, "").split("\n");
-  const more = lines.length - LISTED_LINES;
+function ListedValue({ name, value }: { name: string; value: string }) {
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  const box = useRef<HTMLSpanElement>(null);
+  const valueId = useId();
+
+  // Whether three lines hide anything depends on the column's width, so it
+  // is measured, and again whenever the box resizes: a narrower window, or
+  // the Variables tab coming out of hiding (a hidden box measures 0). Zoom
+  // leaves the heights a fraction apart, so it allows a pixel.
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element || open) {
+      return;
+    }
+    const measure = () => setCut(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [open, value]);
+
+  const word = open ? "Show less" : "Show all";
   return (
     // Its first line is the row's baseline, so a flex column, whose
     // baseline is its first child's.
     <span className="flex min-w-0 flex-col pl-3.25">
-      <span className="overflow-hidden font-mono text-meta text-ellipsis whitespace-pre" title={value}>
-        {lines.slice(0, LISTED_LINES).join("\n")}
+      <span ref={box} id={valueId} className={cn("font-mono text-meta whitespace-pre-wrap wrap-anywhere", !open && "line-clamp-3")}>
+        {value}
       </span>
-      {more > 0 && (
-        <span className="text-caption text-muted-foreground">
-          {more} more {pluralWord(more, "line", "lines")}
-        </span>
+      {(open || cut) && (
+        // Named for its variable, as Delete is: a list can hold several.
+        <button
+          type="button"
+          className={cn(buttonClass("quiet"), "self-start")}
+          aria-expanded={open}
+          aria-controls={valueId}
+          aria-label={`${word} of ${name}`}
+          onClick={() => setOpen(!open)}
+        >
+          {word}
+        </button>
       )}
     </span>
   );
