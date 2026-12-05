@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import TimeSince from "./TimeSince";
+import TimeSince, { Timestamp } from "./TimeSince";
 
 // Applied at 08:40:12 UTC on Saturday 28 November 2026; the tests run in UTC.
 const AT = "2026-11-28T08:40:12Z";
@@ -49,5 +49,52 @@ describe("TimeSince", () => {
     act(() => vi.advanceTimersByTime(15_000));
 
     expect(screen.getByText("1 minute ago")).toBeInTheDocument();
+  });
+
+  it("shows an unreadable instant as it came", () => {
+    render(<TimeSince at="not a time" event="Applied" />);
+
+    expect(screen.getByText("not a time")).toBeInTheDocument();
+  });
+
+  it("adds no focus stop of its own inside a control", async () => {
+    render(
+      <a href="/x">
+        <TimeSince at={AT} event="Applied" insideControl />
+      </a>
+    );
+
+    await userEvent.tab();
+
+    expect(screen.getByRole("link")).toHaveFocus();
+    expect(screen.getByText("4 days ago")).not.toHaveAttribute("tabindex");
+    expect(screen.getByText("4 days ago")).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("still shows the exact time on hover inside a control", async () => {
+    render(
+      <a href="/x">
+        <TimeSince at={AT} event="Applied" insideControl />
+      </a>
+    );
+
+    await userEvent.hover(screen.getByText("4 days ago"));
+
+    expect(await screen.findByText("Applied Saturday, 28 November 2026")).toBeInTheDocument();
+  });
+});
+
+describe("Timestamp", () => {
+  it("shows the exact time behind an exact label", async () => {
+    render(
+      <Timestamp at={AT} event="Started">
+        28 Nov, 08:40
+      </Timestamp>
+    );
+
+    await userEvent.tab();
+
+    expect(screen.getByText("28 Nov, 08:40")).toHaveFocus();
+    expect(await screen.findByText("Started Saturday, 28 November 2026")).toBeInTheDocument();
   });
 });

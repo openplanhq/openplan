@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../../api/queryKeys";
 import type { AttentionItem, StackTemplate } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
@@ -326,5 +326,123 @@ describe("StackPage", () => {
 
     // One under the list, one in the panel.
     expect(await screen.findAllByRole("link", { name: "Add template" })).toHaveLength(2);
+  });
+});
+
+// What last happened to each template, in its rail row, as time since: the
+// clock is four days after AT. Only Date is fake, so the fetch stubs and the
+// tooltip keep real timers.
+describe("StackPage: what last happened", () => {
+  // Saturday 14 March 2026, 05:21 UTC; the tests run in UTC.
+  const AT = "2026-03-14T05:21:00Z";
+  const applied = buildStackTemplate({ id: "st-1", workspace_name: "network", live_state: "matches", last_applied_at: AT });
+  const dnsTemplate = { id: "st-2", workspace_name: "dns", display_name: "" };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("dates a template's last apply in its row", async () => {
+    routesWith(stackRead([applied]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(templateRow("network")).toHaveTextContent("Applied 4 days ago");
+  });
+
+  it("dates a waiting plan in its row", async () => {
+    routesWith(stackRead([network, dnsWaiting]), [buildAttention("waiting_approval", { stack_template: dnsTemplate, at: AT })]);
+    renderStackPage();
+
+    await templateList();
+
+    // The attention list arrives after the stack: wait for its time.
+    await within(templateRow("dns")).findByText("4 days ago");
+    expect(templateRow("dns")).toHaveTextContent("Planned 4 days ago");
+  });
+
+  it("says Planned alone when the waiting plan's time is unknown", async () => {
+    routesWith(stackRead([network, dnsWaiting]), [buildAttention("waiting_approval", { stack_template: dnsTemplate })]);
+    renderStackPage();
+
+    await templateList();
+
+    expect(await within(templateRow("dns")).findByText("Planned")).toBeInTheDocument();
+  });
+
+  it("dates a failed run in its row, over the last apply", async () => {
+    const dnsApplied = buildStackTemplate({ id: "st-2", workspace_name: "dns", live_state: "matches", last_applied_at: "2026-01-02T00:00:00Z" });
+    routesWith(stackRead([network, dnsApplied]), [buildAttention("run_failed", { stack_template: dnsTemplate, at: AT })]);
+    renderStackPage();
+
+    await templateList();
+
+    // The attention list arrives after the stack: wait for its time.
+    await within(templateRow("dns")).findByText("4 days ago");
+    expect(templateRow("dns")).toHaveTextContent("Failed 4 days ago");
+  });
+
+  it("dates nothing for a failed destroy whose time is unknown", async () => {
+    routesWith(stackRead([buildStackTemplate({ id: "st-1", workspace_name: "network", lifecycle: "failed", last_applied_at: AT })]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(templateRow("network")).not.toHaveTextContent(/Applied|Planned|Failed/);
+  });
+
+  it("dates nothing while a destroy runs, rather than the apply it is undoing", async () => {
+    routesWith(stackRead([buildStackTemplate({ id: "st-1", workspace_name: "network", lifecycle: "destroying", last_applied_at: AT })]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(templateRow("network")).not.toHaveTextContent(/Applied|Planned|Failed/);
+  });
+
+  it("says Never applied for a template nobody has applied", async () => {
+    routesWith(stackRead([network]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(templateRow("network")).toHaveTextContent("Never applied");
+  });
+
+  it("names a row's time in the link, which stays the row's one tab stop", async () => {
+    routesWith(stackRead([applied]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(templateRow("network")).toHaveAccessibleName(/Applied 4 days ago/);
+    expect(within(templateRow("network")).getByText("4 days ago")).not.toHaveAttribute("tabindex");
+  });
+
+  it("opens a template from its row's time", async () => {
+    const dnsApplied = buildStackTemplate({ id: "st-2", workspace_name: "dns", live_state: "matches", last_applied_at: AT });
+    routesWith(stackRead([network, dnsApplied]));
+    renderStackPage();
+    await templateList();
+
+    fireEvent.click(within(templateRow("dns")).getByText("4 days ago"));
+
+    expect(templateRow("dns")).toHaveAttribute("aria-current", "true");
+  });
+
+  it("says only the status and ref in the panel header", async () => {
+    routesWith(stackRead([applied]));
+    renderStackPage();
+
+    const header = (await panelHeading()).parentElement;
+
+    expect(header).toHaveTextContent("main");
+    expect(header).not.toHaveTextContent(/Applied|Planned|Failed|Never applied/);
   });
 });

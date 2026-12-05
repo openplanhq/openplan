@@ -11,10 +11,9 @@ import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorPanel from "../../shared/ErrorPanel";
-import { formatDateTime } from "../../shared/formatTimestamp";
 import StatusLabel from "../../shared/StatusLabel";
+import TimeSince from "../../shared/TimeSince";
 import BusyIcon from "../../shared/BusyIcon";
-import { cn } from "@/lib/utils";
 import { shortCommitSHA } from "./templateWorkflow";
 
 // Sync asks the server to read the template's ref again, so a branch it
@@ -156,7 +155,7 @@ export default function TemplateSync({
               <RequireCapability capability="can_manage_templates">
                 <button
                   type="button"
-                  className={cn(buttonClass("subtle", "sm"), "pointer-coarse:h-11")}
+                  className={buttonClass("subtle", "sm")}
                   aria-disabled={syncing ? "true" : undefined}
                   onClick={() => void handleSync()}
                 >
@@ -251,31 +250,38 @@ export default function TemplateSync({
   );
 }
 
+interface SyncTime {
+  at: string;
+  started: boolean;
+  /** The card's first word for the time. */
+  event: "Started" | "Failed" | "Synced";
+}
+
 // When a sync ended; for one still running, or stalled, when it started,
 // since it has not ended.
-function syncTime(sync: TemplateLatestSync | null | undefined): { at: string; started: boolean } | null {
+function syncTime(sync: TemplateLatestSync | null | undefined): SyncTime | null {
   if (!sync) {
     return null;
   }
   if (sync.status === "syncing" || sync.status === "stalled") {
-    return sync.requested_at ? { at: sync.requested_at, started: true } : null;
+    return sync.requested_at ? { at: sync.requested_at, started: true, event: "Started" } : null;
   }
-  return sync.completed_at ? { at: sync.completed_at, started: false } : null;
+  return sync.completed_at ? { at: sync.completed_at, started: false, event: sync.status === "synced" || sync.status === "up_to_date" ? "Synced" : "Failed" } : null;
 }
 
-// The time after an outcome's words, " · 21 Oct, 09:13", muted and at weight
-// 400 whatever the words around it, as the stack page's "Applied <date>" is.
-function When({ at }: { at: { at: string; started: boolean } | null }) {
+// The time after an outcome's words, " · 6 minutes ago", muted and at weight
+// 400 whatever the words around it. It sits inside the outcome line's or the
+// failure panel's live region, and it ticks: aria-live="off" keeps each tick
+// from reading the whole outcome out again.
+function When({ at }: { at: SyncTime | null }) {
   if (at === null) {
     return null;
   }
   return (
-    <span className="font-normal text-muted-foreground">
+    <span aria-live="off" className="font-normal text-muted-foreground">
       {" · "}
       {at.started && "started "}
-      <time dateTime={at.at} title={at.at}>
-        {formatDateTime(at.at)}
-      </time>
+      <TimeSince at={at.at} event={at.event} />
     </span>
   );
 }

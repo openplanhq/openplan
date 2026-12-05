@@ -307,13 +307,21 @@ describe("TemplateRunsTab: notices", () => {
     expect(await screen.findByText("Planned by Grace")).toBeInTheDocument();
   });
 
-  it("dates the waiting plan by when it finished planning", async () => {
-    // 2026-03-15T09:00Z in UTC, as en-GB day, short month and 24-hour time.
-    routesWith({ template: { pending_plan_at: "2026-03-15T09:00:00Z" }, runs: page([waitingApply]) });
+  it("dates the waiting plan by how long ago it finished planning", async () => {
+    // Finished planning 2026-03-15T09:00Z, seen three days on. Only Date is fake.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T09:00:00Z"));
+    try {
+      routesWith({ template: { pending_plan_at: "2026-03-15T09:00:00Z" }, runs: page([waitingApply]) });
 
-    renderRunsTab();
+      renderRunsTab();
 
-    expect(await screen.findByText("15 Mar, 09:00")).toBeInTheDocument();
+      const time = await screen.findByText("3 days ago");
+      expect(time).toHaveAttribute("datetime", "2026-03-15T09:00:00Z");
+      expect(time).toHaveAccessibleDescription(/^Planned /);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens the waiting run with Review plan", async () => {

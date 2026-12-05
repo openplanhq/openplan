@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { formatDuration, formatTimeOfDay } from "./formatTimestamp";
 import Separator from "./Separator";
+import { Timestamp } from "./TimeSince";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ScrollArea, ScrollAreaContent, ScrollAreaScrollbar, ScrollAreaThumb, ScrollAreaViewport } from "@/components/ui/scroll-area";
 
@@ -53,7 +54,7 @@ interface LogStepProps {
 export function LogStep({ name, label, meta, open, onOpenChange, children }: LogStepProps) {
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} render={<li />}>
-      <CollapsibleTrigger className="group flex min-h-10 w-full items-center gap-2 px-4 text-left font-mono text-meta outline-none transition-colors hover:bg-canvas focus-visible:inset-ring-2 focus-visible:inset-ring-ring pointer-coarse:min-h-11">
+      <CollapsibleTrigger className="group flex min-h-10 w-full items-center gap-2 px-4 text-left font-mono text-meta outline-none transition-colors hover:bg-canvas focus-visible:inset-ring-2 focus-visible:inset-ring-ring">
         <ChevronRight
           className="size-3.5 shrink-0 text-subtle-foreground transition-transform group-aria-expanded:rotate-90"
           aria-hidden="true"
@@ -89,9 +90,10 @@ export function logStepTime(step: { started_at: string; finished_at?: string } |
   const took = step.finished_at ? formatDuration(step.started_at, step.finished_at) : "";
   return (
     <>
-      <time dateTime={step.started_at} title={step.started_at}>
+      {/* Inside the step's button, so no tab stop of its own. */}
+      <Timestamp at={step.started_at} event="Started" insideControl>
         {formatTimeOfDay(step.started_at)}
-      </time>
+      </Timestamp>
       {took && (
         <>
           <Separator />

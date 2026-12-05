@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Template, TemplateVariable } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
 import { buildRevision, buildStackTemplate, buildStackView, buildTemplate, buildVariable } from "../../test/builders";
@@ -232,13 +232,20 @@ describe("AddStackTemplateScreen", () => {
   });
 
   it("defaults to the newest revision on the template's ref that passed validation, marked latest", async () => {
-    routesWith();
-    renderAddTemplate();
+    // rev-b was registered 2026-03-14T05:21Z; the clock is four days on. Only Date is fake.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
+    try {
+      routesWith();
+      renderAddTemplate();
 
-    await pick("network");
+      await pick("network");
 
-    // rev-c is the template's latest but invalid, so rev-b leads.
-    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/^main.*bbbbbbb.*14 Mar 2026.*latest/);
+      // rev-c is the template's latest but invalid, so rev-b leads.
+      expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/^main.*bbbbbbb.*4 days ago.*latest/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("defaults past a newer commit from another branch", async () => {

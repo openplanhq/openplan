@@ -9,7 +9,7 @@ import StatusLabel from "../../shared/StatusLabel";
 import { useRefreshStackOnRunChange } from "../runs/useRefreshStackOnRunChange";
 import { attentionByStackTemplate } from "./attention";
 import { StackTemplateContext } from "./stackTemplateContext";
-import StackTemplateStatusLabel, { stackTemplateActivity } from "./StackTemplateStatusLabel";
+import StackTemplateStatusLabel from "./StackTemplateStatusLabel";
 import { stackTemplateLabel } from "./stackWorkflow";
 import TemplateTabs from "./TemplateTabs";
 import Separator from "../../shared/Separator";
@@ -40,7 +40,7 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
   }
   const destroyed = !found && lastSeen?.id === id;
   const stackTemplate = found ?? (destroyed ? lastSeen : null);
-  // The attention list dates a failed destroy, which the template cannot.
+  // What needs a person on this template, which the status label reads.
   const attention = attentionByStackTemplate(useAttentionQuery(tenantID).data ?? []).get(id);
   useRefreshStackOnRunChange(stackId, stackTemplate?.id ?? "");
 
@@ -52,7 +52,6 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
     );
   }
 
-  const activity = stackTemplateActivity(stackTemplate, attention);
   return (
     <StackTemplateContext.Provider value={{ stackId, stackTemplate }}>
       <div className="flex min-w-0 flex-col">
@@ -69,12 +68,6 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
               )}
               <Separator />
               <span className="font-mono text-caption">{stackTemplate.source_ref}</span>
-              {activity && !destroyed && (
-                <>
-                  <Separator />
-                  <span>{activity}</span>
-                </>
-              )}
             </div>
           </div>
           {!destroyed && <TemplateTabs stackId={stackId} stackTemplateId={stackTemplate.id} />}

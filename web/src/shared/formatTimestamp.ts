@@ -15,7 +15,9 @@ function formatWith(formatter: Intl.DateTimeFormat, isoTimestamp: string): strin
   return Number.isNaN(parsed.getTime()) ? isoTimestamp : formatter.format(parsed);
 }
 
-export function formatTimestamp(isoTimestamp: string): string {
+// The day, short month and year: "14 Mar 2026". Time since uses it for an
+// earlier year; every other date in the product reads as time since.
+function formatTimestamp(isoTimestamp: string): string {
   return formatWith(FORMATTER, isoTimestamp);
 }
 

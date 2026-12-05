@@ -17,6 +17,7 @@ import { apiErrorMessage, classifyQueryError } from "../../api/problems";
 import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import { formatDateTime } from "../../shared/formatTimestamp";
+import { Timestamp } from "../../shared/TimeSince";
 import { buttonClass } from "../../shared/buttonClass";
 import BusyIcon from "../../shared/BusyIcon";
 import ErrorLine from "../../shared/ErrorLine";
@@ -275,7 +276,7 @@ export default function RunDetailScreen() {
                 <button
                   ref={openerRef}
                   type="button"
-                  className={cn(buttonClass("outline"), "text-destructive hover:text-destructive pointer-coarse:h-11")}
+                  className={cn(buttonClass("outline"), "text-destructive hover:text-destructive")}
                   aria-expanded={confirming === "end"}
                   onClick={() => setConfirming("end")}
                 >
@@ -311,17 +312,17 @@ export default function RunDetailScreen() {
             </InlineConfirm>
           )}
           {errorMessage && <ErrorLine>{errorMessage}</ErrorLine>}
-          <dl className="grid min-w-0 gap-x-6 gap-y-4 rounded-lg border px-5 py-4 sm:grid-cols-3">
+          <dl className="grid min-w-0 gap-x-6 gap-y-4 rounded-lg border px-5 py-4 grid-cols-3">
             <Fact term="Started">
-              <time dateTime={run.created_at} title={run.created_at}>
+              <Timestamp at={run.created_at} event="Started">
                 {formatDateTime(run.created_at)}
-              </time>
+              </Timestamp>
             </Fact>
             <Fact term="Finished">
               {run.completed_at ? (
-                <time dateTime={run.completed_at} title={run.completed_at}>
+                <Timestamp at={run.completed_at} event="Finished">
                   {formatDateTime(run.completed_at)}
-                </time>
+                </Timestamp>
               ) : (
                 "Not finished"
               )}
