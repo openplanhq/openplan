@@ -183,9 +183,10 @@ func (stackTemplate StackTemplate) matchesDesired(recorded snapshot) bool {
 	}
 	// Nil is "no config was ever recorded", which is not the same as "recorded
 	// as empty". A template whose variables are all optional stores '{}' and
-	// compares equal here like any other config; only a row whose run ID is set
-	// while its config snapshot is null reaches this branch, and there is
-	// nothing to vouch for it, so it reads as pending work.
+	// compares equal here like any other config. The store reads a recorded
+	// config from its run, which always has one, so only a StackTemplate built
+	// some other way can name a run with no config here; nothing vouches for
+	// it, so it reads as pending work.
 	if recorded.configJSON == nil {
 		return false
 	}

@@ -187,12 +187,15 @@ func TestMigrationRefusesAnInstallInAStackThatDoesNotExist(t *testing.T) {
 	assert.NotContains(t, appliedVersions(t, pool), referenceKeys)
 }
 
-func TestMigrationKeepsAPendingPlanThatMatchesMatching(t *testing.T) {
-	t.Parallel()
-	// Before 0055 an install kept copies of its pending plan's revision and
-	// config; after it they are read from the plan's run, and an install whose
-	// plan matched still does, so its apply stays allowed.
-	pool := migratedBefore(t, "0055_snapshots_from_runs")
+const snapshotsFromRuns = "0055_snapshots_from_runs"
+
+// beforeSnapshotsFromRuns arranges, the way rows were written before 0055,
+// st-web wanting rev-2 with {"size": "m"} and run-web, a plan of exactly that
+// waiting for approval, as its pending plan, with copiedRevision copied beside
+// the pointer as the plan's revision.
+func beforeSnapshotsFromRuns(t *testing.T, copiedRevision string) *pgxpool.Pool {
+	t.Helper()
+	pool := migratedBefore(t, snapshotsFromRuns)
 	_, err := pool.Exec(t.Context(), `
 		insert into stacks (id, tenant_id, name, slug, created_by, created_at)
 		values ('stack-1', 'tenant-a', 'web', 'web', 'user-1', now());
@@ -200,7 +203,8 @@ func TestMigrationKeepsAPendingPlanThatMatchesMatching(t *testing.T) {
 		values ('tmpl-1', 'tenant-a', 'acme', 'infra', 'main', 'web');
 		insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref,
 			resolved_commit_sha, root_path, name, status)
-		values ('rev-2', 'tenant-a', 'tmpl-1', 'acme', 'infra', 'main', 'abc123', 'web', 'web', 'active');
+		values ('rev-1', 'tenant-a', 'tmpl-1', 'acme', 'infra', 'main', 'aaa', 'web', 'web', 'active'),
+			('rev-2', 'tenant-a', 'tmpl-1', 'acme', 'infra', 'main', 'bbb', 'web', 'web', 'active');
 		insert into stack_templates (id, tenant_id, stack_id, key, template_id, workspace_name, lifecycle,
 			desired_template_revision_id, desired_config_json)
 		values ('st-web', 'tenant-a', 'stack-1', 'web', 'tmpl-1', 'default', 'active', 'rev-2', '{"size": "m"}');
@@ -208,18 +212,44 @@ func TestMigrationKeepsAPendingPlanThatMatchesMatching(t *testing.T) {
 			config_json, run_number, source_ref, workspace_name, trigger_actor, created_at)
 		values ('run-web', 'tenant-a', 'st-web', 'apply', 'waiting_approval', 'rev-2', '{"size": "m"}',
 			1, 'main', 'default', 'user-1', now());
-		update stack_templates
-		set pending_plan_run_id = 'run-web', pending_plan_template_revision_id = 'rev-2',
-			pending_plan_config_json = '{"size": "m"}', pending_plan_at = now()
-		where id = 'st-web';
 	`)
 	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), `
+		update stack_templates
+		set pending_plan_run_id = 'run-web', pending_plan_template_revision_id = $1,
+			pending_plan_config_json = '{"size": "m"}', pending_plan_at = now()
+		where id = 'st-web'
+	`, copiedRevision)
+	require.NoError(t, err)
+	return pool
+}
+
+func TestMigrationKeepsAPendingPlanThatMatchesMatching(t *testing.T) {
+	t.Parallel()
+	// Before 0055 an install kept copies of its pending plan's revision and
+	// config; after it they are read from the plan's run, and an install whose
+	// plan matched still does, so its apply stays allowed.
+	pool := beforeSnapshotsFromRuns(t, "rev-2")
 
 	require.NoError(t, postgres.Migrate(t.Context(), pool))
 
 	got, err := postgres.NewStore(pool).GetStackTemplate(t.Context(), "tenant-a", "st-web")
 	require.NoError(t, err)
 	assert.Equal(t, domain.PlanMatches, got.PlanState())
+}
+
+func TestMigrationRefusesAnInstallWhosePlanCopyDiffersFromItsRun(t *testing.T) {
+	t.Parallel()
+	// A copy no writer could have made: dropping it would change what the
+	// install reports, here from a stale plan to one the apply gate lets
+	// through, so the upgrade stops and names the install instead.
+	pool := beforeSnapshotsFromRuns(t, "rev-1")
+
+	err := postgres.Migrate(t.Context(), pool)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "st-web")
+	assert.NotContains(t, appliedVersions(t, pool), snapshotsFromRuns)
 }
 
 // poolOnSchema opens another pool on the schema config connects to.
