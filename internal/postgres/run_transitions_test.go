@@ -325,3 +325,19 @@ func TestAStackTemplatesLatestRunIsItsNewest(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []domain.TemplateRunID{"run-c"}, runIDs(runs))
 }
+
+func TestEveryStackTemplateThatHasRunHasItsNewestRunListed(t *testing.T) {
+	t.Parallel()
+	// st-web has three runs and st-db one; st-new, installed but never run,
+	// has none to list.
+	f := history(t)
+	f.stackTemplate(tenantA, dbTemplate)
+	f.run(run{tenant: tenantA, id: dbRun, stackTemplate: dbTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunCompleted, revision: desiredRevision, config: desiredConfig, number: 1})
+	f.stackTemplate(tenantA, "st-new")
+
+	runs, err := f.store.ListLatestTemplateRuns(t.Context(), tenantA)
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []domain.TemplateRunID{"run-c", dbRun}, runIDs(runs))
+}
