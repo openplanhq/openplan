@@ -216,6 +216,43 @@ func TestAddingACredentialWithANameTheStackHasIsADuplicate(t *testing.T) {
 	assert.ErrorIs(t, err, app.ErrDuplicateCredentialName)
 }
 
+// running arranges st-web with run-web running on it.
+func running(t *testing.T) fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunRunning, revision: desiredRevision, config: desiredConfig, number: 1})
+	return f
+}
+
+func TestARunInAFinalStatusWithoutACompletionTimeIsRefused(t *testing.T) {
+	t.Parallel()
+	f := running(t)
+
+	_, err := f.pool.Exec(t.Context(), `update template_runs set status = 'completed' where id = $1`, webRun)
+
+	requireRefused(t, err, "23514")
+}
+
+func TestARunStillInFlightWithACompletionTimeIsRefused(t *testing.T) {
+	t.Parallel()
+	f := running(t)
+
+	_, err := f.pool.Exec(t.Context(), `update template_runs set completed_at = now() where id = $1`, webRun)
+
+	requireRefused(t, err, "23514")
+}
+
+func TestARunWithoutACreationTimeIsRefused(t *testing.T) {
+	t.Parallel()
+	f := running(t)
+
+	_, err := f.pool.Exec(t.Context(), `update template_runs set created_at = null where id = $1`, webRun)
+
+	requireRefused(t, err, "23502")
+}
+
 func TestRecordingALogOfARunThatDoesNotExistIsNotFound(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

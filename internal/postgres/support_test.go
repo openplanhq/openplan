@@ -1,9 +1,11 @@
 package postgres_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -113,13 +115,17 @@ type run struct {
 	number        int
 }
 
+// A run in a final status has finished, so it is arranged with a completion
+// time, as every path that ends a run gives it one.
 func (f fixture) run(r run) {
 	f.t.Helper()
 	f.exec(`
 		insert into template_runs (id, tenant_id, stack_template_id, operation, status,
-			template_revision_id, config_json, run_number, source_ref, workspace_name, trigger_actor, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 'main', 'default', 'user-1', now())
-	`, r.id, r.tenant, r.stackTemplate, r.operation, r.status, r.revision, r.config, r.number)
+			template_revision_id, config_json, run_number, source_ref, workspace_name, trigger_actor, created_at,
+			completed_at)
+		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 'main', 'default', 'user-1', now(),
+			case when $9 then now() end)
+	`, r.id, r.tenant, r.stackTemplate, r.operation, r.status, r.revision, r.config, r.number, r.status.Terminal())
 }
 
 // execution records a workflow execution of the run's phase in status.
@@ -184,4 +190,13 @@ func (f fixture) seen(tenant domain.TenantID, id domain.StackTemplateID) domain.
 	stackTemplate, err := f.store.GetStackTemplate(f.t.Context(), tenant, id)
 	require.NoError(f.t, err)
 	return stackTemplate
+}
+
+// requireRefused fails unless err is Postgres refusing a write with the given
+// SQLSTATE: 23502 for a null, 23503 for a foreign key, 23514 for a check.
+func requireRefused(t *testing.T, err error, sqlState string) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	require.True(t, errors.As(err, &pgErr), "want SQLSTATE %s, got %v", sqlState, err)
+	require.Equal(t, sqlState, pgErr.Code)
 }

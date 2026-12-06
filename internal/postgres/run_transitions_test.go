@@ -256,3 +256,72 @@ func TestARunInFlightOnOneStackTemplateDoesNotHoldUpAnother(t *testing.T) {
 
 	assert.Equal(t, 1, number)
 }
+
+func TestARunStoredWithoutACreationTimeIsGivenOne(t *testing.T) {
+	t.Parallel()
+	// queuedRun has no CreatedAt: the store stamps it rather than store none.
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	_, err := f.store.CreateTemplateRun(t.Context(), queuedRun("run-new"))
+	require.NoError(t, err)
+
+	got, err := f.store.GetTemplateRun(t.Context(), tenantA, "run-new")
+
+	require.NoError(t, err)
+	assert.False(t, got.CreatedAt.IsZero())
+}
+
+// history arranges st-web with three finished runs created an hour apart in
+// the order run-b, run-a, run-c, and numbered that way, so newest first by
+// creation is neither their id order nor its reverse.
+func history(t *testing.T) fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	start := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	for i, id := range []domain.TemplateRunID{"run-b", "run-a", "run-c"} {
+		f.run(run{tenant: tenantA, id: id, stackTemplate: webTemplate, operation: domain.OperationApply,
+			status: domain.TemplateRunCompleted, revision: desiredRevision, config: desiredConfig, number: i + 1})
+		created := start.Add(time.Duration(i) * time.Hour)
+		f.exec(`update template_runs set created_at = $2, completed_at = $2 where id = $1`, id, created)
+	}
+	return f
+}
+
+func runIDs(runs []domain.TemplateRun) []domain.TemplateRunID {
+	ids := make([]domain.TemplateRunID, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	return ids
+}
+
+func TestAStackTemplatesRunsListNewestFirst(t *testing.T) {
+	t.Parallel()
+	f := history(t)
+
+	runs, err := f.store.ListTemplateRuns(t.Context(), tenantA, webTemplate)
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateRunID{"run-c", "run-a", "run-b"}, runIDs(runs))
+}
+
+func TestTheRunsInAStatusListNewestFirst(t *testing.T) {
+	t.Parallel()
+	f := history(t)
+
+	runs, err := f.store.ListTemplateRunsByStatus(t.Context(), tenantA, domain.TemplateRunCompleted)
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateRunID{"run-c", "run-a", "run-b"}, runIDs(runs))
+}
+
+func TestAStackTemplatesLatestRunIsItsNewest(t *testing.T) {
+	t.Parallel()
+	f := history(t)
+
+	runs, err := f.store.ListLatestTemplateRuns(t.Context(), tenantA)
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateRunID{"run-c"}, runIDs(runs))
+}

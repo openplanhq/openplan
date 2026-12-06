@@ -1,11 +1,9 @@
 package postgres_test
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -39,10 +37,7 @@ func TestAReferenceToARowThatDoesNotExistIsRefused(t *testing.T) {
 			_, err := f.pool.Exec(t.Context(),
 				fmt.Sprintf(`update %s set %s = 'gone' where id = $1`, reference.table, reference.column), reference.row)
 
-			// 23503 is foreign_key_violation.
-			var pgErr *pgconn.PgError
-			require.True(t, errors.As(err, &pgErr), "want a foreign key violation, got %v", err)
-			assert.Equal(t, "23503", pgErr.Code)
+			requireRefused(t, err, "23503")
 		})
 	}
 }
