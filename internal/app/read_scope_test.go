@@ -94,7 +94,7 @@ func givenAnotherStacksRun(w *apptest.World) {
 	givenEveryReadTarget(w)
 	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
 	w.Store.StackTemplates["st-2"] = domain.StackTemplate{ID: "st-2", TenantID: apptest.Tenant, StackID: "stack-2", TemplateID: apptest.TemplateID, Lifecycle: domain.StackTemplateActive}
-	w.Store.Runs["run-other"] = domain.TemplateRun{ID: "run-other", TenantID: apptest.Tenant, StackTemplateID: "st-2", Status: domain.TemplateRunCompleted, RunNumber: 3}
+	w.Store.Runs["run-other"] = domain.TemplateRun{ID: "run-other", TenantID: apptest.Tenant, StackTemplateID: "st-2", Status: domain.TemplateRunCompleted, RunNumber: 3, CompletedAt: apptest.Now}
 	w.Store.Logs = append(w.Store.Logs, plan1Log("run-other"), domain.TemplateRunLog{
 		TenantID: apptest.Tenant, RunID: "run-other", Name: "apply-1", RunPhase: domain.RunPhaseApply, Seq: 1,
 		Command: domain.TerraformCommandApply, State: domain.TemplateRunLogComplete, ObjectKey: "logs/run-other/apply-1",
@@ -460,8 +460,14 @@ func givenAttention(w *apptest.World) {
 	install := func(id domain.StackTemplateID, stackID domain.StackID) {
 		w.Store.StackTemplates[id] = domain.StackTemplate{ID: id, TenantID: apptest.Tenant, StackID: stackID, TemplateID: apptest.TemplateID, DesiredTemplateRevisionID: apptest.RevisionID, Lifecycle: domain.StackTemplateActive}
 	}
+	// A finished run ends when it starts here, as the store holds every run in
+	// a final status to a completion time.
 	run := func(id domain.TemplateRunID, stackTemplateID domain.StackTemplateID, operation domain.OperationType, status domain.TemplateRunStatus, createdAt time.Time) {
-		w.Store.Runs[id] = domain.TemplateRun{ID: id, TenantID: apptest.Tenant, StackTemplateID: stackTemplateID, Operation: operation, Status: status, CreatedAt: createdAt}
+		var completedAt time.Time
+		if status.Terminal() {
+			completedAt = createdAt
+		}
+		w.Store.Runs[id] = domain.TemplateRun{ID: id, TenantID: apptest.Tenant, StackTemplateID: stackTemplateID, Operation: operation, Status: status, CreatedAt: createdAt, CompletedAt: completedAt}
 	}
 	install("st-1b", apptest.StackID)
 	install("st-1c", apptest.StackID)
@@ -494,6 +500,22 @@ func TestListAttention_ListsOnlyWhatIsOnStacksTheCallerCanView(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"waiting_approval run-7", "run_failed run-1b"}, attentionRuns(items))
+}
+
+// run-1b started at 09:00 and failed at 09:45: the failure is when it ended.
+func TestListAttention_AFailedRunIsDatedByWhenItEnded(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenAttention(w)
+	failed := w.Store.Runs["run-1b"]
+	failed.CompletedAt = time.Date(2026, 11, 29, 9, 45, 0, 0, time.UTC)
+	w.Store.Runs["run-1b"] = failed
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"waiting_approval run-7", "run_failed run-1b"}, attentionRuns(items))
+	assert.Equal(t, time.Date(2026, 11, 29, 9, 45, 0, 0, time.UTC), items[1].At)
 }
 
 // The failures tie at 09:00, so they go by stack template id.

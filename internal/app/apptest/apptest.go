@@ -461,8 +461,7 @@ func (s *Store) DiscardTemplateRun(_ context.Context, discard domain.TemplateRun
 	if !ok || (run.Status != domain.TemplateRunWaitingApproval && run.Status != domain.TemplateRunApproved) {
 		return false, nil
 	}
-	run.Status = domain.TemplateRunCanceled
-	s.Runs[run.ID] = run
+	s.Runs[run.ID] = withStatus(run, domain.TemplateRunCanceled)
 	return true, nil
 }
 
@@ -471,8 +470,7 @@ func (s *Store) EndTemplateRun(_ context.Context, end domain.TemplateRunEnd) (bo
 	if !ok || (run.Status != domain.TemplateRunQueued && run.Status != domain.TemplateRunRunning) {
 		return false, nil
 	}
-	run.Status = domain.TemplateRunFailed
-	s.Runs[run.ID] = run
+	s.Runs[run.ID] = withStatus(run, domain.TemplateRunFailed)
 	s.Ends = append(s.Ends, end)
 	return true, nil
 }
@@ -931,9 +929,19 @@ func (w *World) GivenPlanWaitingApproval() {
 
 // GivenRunStatus moves the fixture's run to status, leaving the rest as is.
 func (w *World) GivenRunStatus(status domain.TemplateRunStatus) {
-	run := w.Store.Runs[RunID]
+	w.Store.Runs[RunID] = withStatus(w.Store.Runs[RunID], status)
+}
+
+// withStatus is run in status, keeping the store's rule that a run has a
+// completion time exactly while its status is final (migration 0056): one
+// that ends here ends now.
+func withStatus(run domain.TemplateRun, status domain.TemplateRunStatus) domain.TemplateRun {
 	run.Status = status
-	w.Store.Runs[RunID] = run
+	run.CompletedAt = time.Time{}
+	if status.Terminal() {
+		run.CompletedAt = Now
+	}
+	return run
 }
 
 // GivenStackCredential stores one credential owned by the fixture's stack,

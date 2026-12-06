@@ -182,18 +182,13 @@ func runFailedItems(
 		if !ok {
 			continue
 		}
-		// A run that failed before it recorded an end has only its request
-		// time to go by.
-		at := run.CompletedAt
-		if at.IsZero() {
-			at = run.CreatedAt
-		}
+		// A failed run always has a completion time (migration 0056).
 		items = append(items, AttentionItem{
 			Kind:          AttentionRunFailed,
 			Stack:         stacks[stackTemplate.StackID],
 			StackTemplate: StackTemplateView{StackTemplate: stackTemplate},
 			Run:           &run,
-			At:            at,
+			At:            run.CompletedAt,
 		})
 	}
 	return items
