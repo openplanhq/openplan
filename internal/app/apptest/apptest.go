@@ -552,14 +552,14 @@ func (s *Store) GetTemplateRevision(_ context.Context, tenantID domain.TenantID,
 	return revision, nil
 }
 
-func (s *Store) ListTemplateRevisions(_ context.Context, tenantID domain.TenantID) ([]domain.TemplateRevision, error) {
+func (s *Store) ListTemplateRevisionsByID(_ context.Context, tenantID domain.TenantID, ids []domain.TemplateRevisionID) ([]domain.TemplateRevision, error) {
 	var revisions []domain.TemplateRevision
-	for _, revision := range s.Revisions {
-		if revision.TenantID == tenantID {
+	for _, id := range ids {
+		if revision, ok := s.Revisions[id]; ok && revision.TenantID == tenantID {
 			revisions = append(revisions, revision)
 		}
 	}
-	return sortNewestFirst(revisions, revisionKey), nil
+	return revisions, nil
 }
 
 // GetTemplateRevisionVariables answers a revision the tenant doesn't have as

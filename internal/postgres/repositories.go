@@ -379,14 +379,15 @@ func scanTemplateVariable(row pgx.Row) (domain.TemplateVariable, error) {
 	return variable, err
 }
 
-// ListTemplateRevisions returns every revision of the tenant, newest first.
-func (store *Store) ListTemplateRevisions(ctx context.Context, tenantID domain.TenantID) ([]domain.TemplateRevision, error) {
-	return queryRows(ctx, store.pool, "list template revisions", scanTemplateRevision, `
+// ListTemplateRevisionsByID returns the tenant's revisions among ids, in no
+// particular order. An id the tenant has no revision for is left out.
+func (store *Store) ListTemplateRevisionsByID(ctx context.Context, tenantID domain.TenantID, ids []domain.TemplateRevisionID) ([]domain.TemplateRevision, error) {
+	return queryRows(ctx, store.pool, "list template revisions by id", scanTemplateRevision, `
 		select`+templateRevisionColumns+`
 		from template_revisions
 		where tenant_id = $1
-		order by created_at desc, id desc
-	`, tenantID)
+			and id = any($2)
+	`, tenantID, ids)
 }
 
 // CreateTemplate stores the template unless its repository and root path

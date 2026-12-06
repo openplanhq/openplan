@@ -168,7 +168,9 @@ type TemplateRunRepository interface {
 
 // TemplateRevisionRepository persists immutable template metadata and inferred variables.
 type TemplateRevisionRepository interface {
-	ListTemplateRevisions(ctx context.Context, tenantID domain.TenantID) ([]domain.TemplateRevision, error)
+	// ListTemplateRevisionsByID returns the tenant's revisions among ids, in no
+	// particular order, leaving out an id the tenant has no revision for.
+	ListTemplateRevisionsByID(ctx context.Context, tenantID domain.TenantID, ids []domain.TemplateRevisionID) ([]domain.TemplateRevision, error)
 	GetTemplateRevisionVariables(ctx context.Context, tenantID domain.TenantID, templateRevisionID domain.TemplateRevisionID) ([]domain.TemplateVariable, error)
 }
 
@@ -1408,12 +1410,17 @@ func (service *Service) GetStack(ctx context.Context, command GetStackCommand) (
 
 // labelStackTemplates fills each view's labels (name, ref, repository) from
 // its desired revision. A view whose revision is not found keeps them empty
-// rather than guessing. One lookup covers every view.
+// rather than guessing. One lookup covers every view, and reads only the
+// revisions they want, not every revision the tenant has recorded.
 func (service *Service) labelStackTemplates(ctx context.Context, tenantID domain.TenantID, views ...*StackTemplateView) error {
 	if len(views) == 0 {
 		return nil
 	}
-	revisions, err := service.TemplateRevisions.ListTemplateRevisions(ctx, tenantID)
+	ids := make([]domain.TemplateRevisionID, 0, len(views))
+	for _, view := range views {
+		ids = append(ids, view.DesiredTemplateRevisionID)
+	}
+	revisions, err := service.TemplateRevisions.ListTemplateRevisionsByID(ctx, tenantID, ids)
 	if err != nil {
 		return fmt.Errorf("list template revisions: %w", err)
 	}

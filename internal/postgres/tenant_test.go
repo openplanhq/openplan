@@ -132,7 +132,7 @@ func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 			return len(templates), err
 		}},
 		{"template revisions", func(ctx context.Context, store *postgres.Store) (int, error) {
-			revisions, err := store.ListTemplateRevisions(ctx, tenantB)
+			revisions, err := store.ListTemplateRevisionsByID(ctx, tenantB, []domain.TemplateRevisionID{desiredRevision})
 			return len(revisions), err
 		}},
 		{"runs", func(ctx context.Context, store *postgres.Store) (int, error) {
