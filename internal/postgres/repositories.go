@@ -813,13 +813,26 @@ func (store *Store) ListTemplateRunsByStatus(ctx context.Context, tenantID domai
 // lifecycle. The attention list reads it to tell a failed plan or apply that
 // is still the template's last word from one a later run has superseded.
 func (store *Store) ListLatestTemplateRuns(ctx context.Context, tenantID domain.TenantID) ([]domain.TemplateRun, error) {
-	// distinct on keeps the first row per template in the order below, which
-	// puts each template's newest run first.
-	query := strings.Replace(templateRunSelect, "select", "select distinct on (r.stack_template_id)", 1) + `
+	// A template's newest run is its highest run number, so each template is
+	// one probe of the run-number index rather than a read and sort of every
+	// run the tenant has had. A template with no runs finds none.
+	return queryRows(ctx, store.pool, "list latest template runs", scanTemplateRun, templateRunSelect+`
 		where r.tenant_id = $1
-		order by r.stack_template_id, r.created_at desc, r.id desc
-	`
-	return queryRows(ctx, store.pool, "list latest template runs", scanTemplateRun, query, tenantID)
+			and r.id in (
+				select newest.id
+				from stack_templates st
+				cross join lateral (
+					select n.id
+					from template_runs n
+					where n.tenant_id = st.tenant_id
+						and n.stack_template_id = st.id
+					order by n.run_number desc
+					limit 1
+				) newest
+				where st.tenant_id = $1
+			)
+		order by r.stack_template_id
+	`, tenantID)
 }
 
 func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domain.StackTemplate) error {
