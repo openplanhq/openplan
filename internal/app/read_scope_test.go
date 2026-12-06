@@ -404,6 +404,20 @@ func TestGetStack_ListsOnlyTheTenantsTemplatesOnIt(t *testing.T) {
 	assert.Equal(t, apptest.StackTemplateID, view.Templates[0].ID)
 }
 
+// st-1 wants rev-2, which the fixture names "network": that is the name the
+// stack shows for it.
+func TestGetStack_TemplateIsLabelledFromItsDesiredRevision(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	view, err := w.Service.GetStack(apptest.As(reader), app.GetStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID})
+
+	require.NoError(t, err)
+	require.Len(t, view.Templates, 1)
+	assert.Equal(t, "network", view.Templates[0].DisplayName)
+}
+
 // st-y, on stack-1, names rev-x, which only another tenant has, so it is left
 // unlabelled rather than named after that tenant's revision.
 func TestGetStack_TemplateIsNotLabelledFromAnotherTenantsRevision(t *testing.T) {

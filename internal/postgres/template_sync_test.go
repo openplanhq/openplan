@@ -142,3 +142,16 @@ func TestRecordingARevisionForASyncThatAlreadyFailedSaysSo(t *testing.T) {
 
 	assert.ErrorContains(t, err, "it is already failed")
 }
+
+func TestListingRevisionsByIDReadsOnlyThoseAskedFor(t *testing.T) {
+	t.Parallel()
+	// The fixture records rev-1 and rev-2; rev-gone was never recorded.
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+
+	revisions, err := f.store.ListTemplateRevisionsByID(t.Context(), tenantA, []domain.TemplateRevisionID{desiredRevision, "rev-gone"})
+
+	require.NoError(t, err)
+	require.Len(t, revisions, 1)
+	assert.Equal(t, desiredRevision, revisions[0].ID)
+}
