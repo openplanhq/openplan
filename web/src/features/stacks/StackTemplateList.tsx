@@ -6,7 +6,6 @@ import type { AttentionItem, StackTemplate } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";
 import { listItemClass } from "../../shared/listItemClass";
 import SearchField from "../../shared/SearchField";
-import Separator from "../../shared/Separator";
 import TimeSince from "../../shared/TimeSince";
 import { cn } from "@/lib/utils";
 import { failedOperation } from "./attention";
@@ -119,23 +118,20 @@ function StackTemplateRow({
 
   return (
     <Link to={to} aria-current={selected ? "true" : undefined} className={listItemClass(selected)}>
-      <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={cn("truncate font-mono text-meta leading-label font-medium", selected && "text-primary-strong")} title={label}>
           {label}
         </span>
-        {/* A branch can be a long ref. It gives way, cut with its full text in
-            a title, so what last happened (a failed destroy's time, say)
-            stays readable and nothing runs under the chips. */}
-        <span className="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground">
+        {/* What last happened sits at the row's right edge, so every row's
+            time ends in one column whatever its branch's length. A branch
+            can be a long ref: it gives way, cut with its full text in a
+            title, so the time (a failed destroy's, say) stays readable and
+            nothing runs under the chips. */}
+        <span className="flex min-w-0 items-center gap-3 text-caption text-muted-foreground">
           <span className="min-w-0 truncate font-mono" title={stackTemplate.source_ref}>
             {stackTemplate.source_ref}
           </span>
-          {activity && (
-            <>
-              <Separator className="shrink-0" />
-              <span className="shrink-0">{activity}</span>
-            </>
-          )}
+          {activity && <span className="ml-auto shrink-0">{activity}</span>}
         </span>
       </span>
       <AttentionChips
