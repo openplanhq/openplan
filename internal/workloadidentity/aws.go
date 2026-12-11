@@ -66,7 +66,8 @@ func AWSRoleFor(environment map[string]string, phase domain.RunPhase) (AWSRole, 
 }
 
 // ConnectionEnvironment is what a connected AWS connection puts in its
-// scope's runs: workload identity on, with its two roles. The run path reads
+// scope's runs: workload identity on, with its two roles and the audience
+// they trust (Connect AWS always trusts the default). The run path reads
 // them as it reads the same variables set by hand, so a connection is the
 // manual setup, filled in. A waiting connection puts nothing: nobody has
 // said its roles exist.
@@ -78,5 +79,6 @@ func ConnectionEnvironment(connection domain.AWSConnection) map[string]string {
 		AWSProviderAuthVariable: "true",
 		AWSPlanRoleVariable:     connection.PlanRoleARN(),
 		AWSApplyRoleVariable:    connection.ApplyRoleARN(),
+		AWSAudienceVariable:     DefaultAWSAudience,
 	}
 }

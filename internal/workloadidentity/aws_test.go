@@ -119,9 +119,10 @@ func TestAConnectedConnectionTurnsAWSAuthOnWithItsRoles(t *testing.T) {
 	}
 
 	assert.Equal(t, map[string]string{
-		"OPENPLAN_AWS_PROVIDER_AUTH":  "true",
-		"OPENPLAN_AWS_PLAN_ROLE_ARN":  "arn:aws:iam::111111111111:role/openplan-web-1a2b3c4d-plan",
-		"OPENPLAN_AWS_APPLY_ROLE_ARN": "arn:aws:iam::111111111111:role/openplan-web-1a2b3c4d-apply",
+		"OPENPLAN_AWS_PROVIDER_AUTH":              "true",
+		"OPENPLAN_AWS_PLAN_ROLE_ARN":              "arn:aws:iam::111111111111:role/openplan-web-1a2b3c4d-plan",
+		"OPENPLAN_AWS_APPLY_ROLE_ARN":             "arn:aws:iam::111111111111:role/openplan-web-1a2b3c4d-apply",
+		"OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE": "sts.amazonaws.com",
 	}, workloadidentity.ConnectionEnvironment(connection))
 }
 

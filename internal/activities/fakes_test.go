@@ -35,7 +35,10 @@ type controlStore struct {
 	// stackConnection and templateConnection are what the store's run read
 	// returns; the real store returns connected ones only.
 	stackConnection, templateConnection *domain.AWSConnection
-	planKeys                            map[string][]byte
+	// connectionsErr, when set, fails the connections read, as a lost
+	// database does.
+	connectionsErr error
+	planKeys       map[string][]byte
 	// finishedPlans holds every plan FinishTemplatePlan recorded, with the
 	// changes it was handed.
 	finishedPlans []finishedPlan
@@ -84,7 +87,7 @@ func (s *controlStore) ListCredentialsForStackTemplate(context.Context, domain.T
 }
 
 func (s *controlStore) ConnectedAWSConnectionsForStackTemplate(context.Context, domain.TenantID, domain.StackTemplateID) (stack, template *domain.AWSConnection, err error) {
-	return s.stackConnection, s.templateConnection, nil
+	return s.stackConnection, s.templateConnection, s.connectionsErr
 }
 
 func (s *controlStore) CreatePlanKey(_ context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]byte, error) {

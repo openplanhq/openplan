@@ -1,6 +1,7 @@
 package activities_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -126,4 +127,72 @@ func TestAStaticKeyBesideAConnectionStillGetsAToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "AKIAEXAMPLE", credentials.Environment["AWS_ACCESS_KEY_ID"])
 	assert.NotNil(t, credentials.IdentityToken)
+}
+
+// A hand-set run role means one role for both phases; the phase roles a
+// connection beneath it brings would otherwise win (AWSRoleFor prefers a
+// phase's own role) and sign the run in to another account.
+func TestTheTemplatesOwnRunRoleBeatsTheStacksConnection(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.db.stackConnection = connection("111111111111", domain.AWSConnectionConnected)
+	f.template("OPENPLAN_AWS_RUN_ROLE_ARN", "arn:aws:iam::999999999999:role/set-by-hand", false)
+
+	plan, err := f.sealPhase(domain.RunPhasePlan)
+	require.NoError(t, err)
+	apply, err := f.sealPhase(domain.RunPhaseApply)
+	require.NoError(t, err)
+
+	assert.Equal(t, "arn:aws:iam::999999999999:role/set-by-hand", plan.Environment["AWS_ROLE_ARN"])
+	assert.Equal(t, "arn:aws:iam::999999999999:role/set-by-hand", apply.Environment["AWS_ROLE_ARN"])
+}
+
+func TestTheStacksOwnRunRoleBeatsTheStacksConnection(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.db.stackConnection = connection("111111111111", domain.AWSConnectionConnected)
+	f.stack("OPENPLAN_AWS_RUN_ROLE_ARN", "arn:aws:iam::999999999999:role/set-by-hand", false)
+
+	credentials, err := f.sealPhase(domain.RunPhaseApply)
+
+	require.NoError(t, err)
+	assert.Equal(t, "arn:aws:iam::999999999999:role/set-by-hand", credentials.Environment["AWS_ROLE_ARN"])
+}
+
+// A connection's roles trust the audience Connect AWS sets, so a stack's
+// hand-set audience must not reach the tokens of a template connection
+// above it.
+func TestATemplateConnectionsTokenCarriesTheAudienceItsRolesTrust(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.stack("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", "custom-audience", false)
+	f.db.templateConnection = connection("222222222222", domain.AWSConnectionConnected)
+	issuer := mintingIssuer(t)
+
+	credentials, err := f.sealWith(activities.NewControlActivities(f.db, nil, nil).WithWorkloadIdentity(issuer),
+		domain.SealRunCredentialsActivityInput{Phase: domain.RunPhasePlan, TokenLifetime: 45 * time.Minute})
+
+	require.NoError(t, err)
+	audience, _ := tokenClaims(t, issuer, credentials.IdentityToken.Value).Audience()
+	assert.Equal(t, []string{"sts.amazonaws.com"}, audience)
+}
+
+func TestAHandSetRoleMarkedSensitiveStaysSensitiveOverAConnection(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.db.stackConnection = connection("111111111111", domain.AWSConnectionConnected)
+	f.template("OPENPLAN_AWS_PLAN_ROLE_ARN", "arn:aws:iam::111111111111:role/set-by-hand", true)
+
+	credentials, err := f.sealPhase(domain.RunPhasePlan)
+
+	require.NoError(t, err)
+	assert.NotContains(t, credentials.Plain, "OPENPLAN_AWS_PLAN_ROLE_ARN")
+}
+
+// Failing closed: a run that couldn't read its connections must not go on
+// without them, where the provider would fall back to whatever credentials
+// the sandbox can find.
+func TestARunWhoseConnectionsCannotBeReadIsNotSealed(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.db.connectionsErr = errors.New("connection refused")
+
+	_, err := f.sealPhase(domain.RunPhasePlan)
+
+	assert.ErrorContains(t, err, "connection refused")
 }
