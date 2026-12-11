@@ -196,3 +196,33 @@ func TestARunWhoseConnectionsCannotBeReadIsNotSealed(t *testing.T) {
 
 	assert.ErrorContains(t, err, "connection refused")
 }
+
+// The run role clears only what a connection brought: a phase role set by
+// hand beside it keeps its phase.
+func TestAHandSetPlanRoleKeepsItsPhaseBesideAHandSetRunRole(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.db.stackConnection = connection("111111111111", domain.AWSConnectionConnected)
+	f.template("OPENPLAN_AWS_PLAN_ROLE_ARN", "arn:aws:iam::999999999999:role/hand-plan", false)
+	f.template("OPENPLAN_AWS_RUN_ROLE_ARN", "arn:aws:iam::999999999999:role/hand-run", false)
+
+	plan, err := f.sealPhase(domain.RunPhasePlan)
+	require.NoError(t, err)
+	apply, err := f.sealPhase(domain.RunPhaseApply)
+	require.NoError(t, err)
+
+	assert.Equal(t, "arn:aws:iam::999999999999:role/hand-plan", plan.Environment["AWS_ROLE_ARN"])
+	assert.Equal(t, "arn:aws:iam::999999999999:role/hand-run", apply.Environment["AWS_ROLE_ARN"])
+}
+
+// A stack's hand-set run role lies beneath a template connection, so the
+// template's own connection wins there.
+func TestATemplateConnectionBeatsTheStacksHandSetRunRole(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.stack("OPENPLAN_AWS_RUN_ROLE_ARN", "arn:aws:iam::999999999999:role/hand-run", false)
+	f.db.templateConnection = connection("222222222222", domain.AWSConnectionConnected)
+
+	credentials, err := f.sealPhase(domain.RunPhaseApply)
+
+	require.NoError(t, err)
+	assert.Equal(t, "arn:aws:iam::222222222222:role/openplan-web-1a2b3c4d-apply", credentials.Environment["AWS_ROLE_ARN"])
+}
