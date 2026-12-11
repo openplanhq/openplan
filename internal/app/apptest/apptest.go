@@ -67,25 +67,29 @@ type State struct {
 	Syncs          []domain.TemplateSync
 	Credentials    []domain.Credential
 	AWSConnections []domain.AWSConnection
-	Enqueued       []queue.Request
-	Approvals      []domain.TemplateRunApproval
-	Ends           []domain.TemplateRunEnd
-	Audit          []domain.SecurityAuditEvent
+	// IdentityProviders are the AWS accounts known to hold openplan's
+	// identity provider, by "<tenant>/<account>".
+	IdentityProviders []string
+	Enqueued          []queue.Request
+	Approvals         []domain.TemplateRunApproval
+	Ends              []domain.TemplateRunEnd
+	Audit             []domain.SecurityAuditEvent
 }
 
 func (s State) Clone() State {
 	return State{
-		Stacks:         maps.Clone(s.Stacks),
-		StackTemplates: maps.Clone(s.StackTemplates),
-		Runs:           maps.Clone(s.Runs),
-		Templates:      maps.Clone(s.Templates),
-		Syncs:          slices.Clone(s.Syncs),
-		Credentials:    slices.Clone(s.Credentials),
-		AWSConnections: slices.Clone(s.AWSConnections),
-		Enqueued:       slices.Clone(s.Enqueued),
-		Approvals:      slices.Clone(s.Approvals),
-		Ends:           slices.Clone(s.Ends),
-		Audit:          slices.Clone(s.Audit),
+		Stacks:            maps.Clone(s.Stacks),
+		StackTemplates:    maps.Clone(s.StackTemplates),
+		Runs:              maps.Clone(s.Runs),
+		Templates:         maps.Clone(s.Templates),
+		Syncs:             slices.Clone(s.Syncs),
+		Credentials:       slices.Clone(s.Credentials),
+		AWSConnections:    slices.Clone(s.AWSConnections),
+		IdentityProviders: slices.Clone(s.IdentityProviders),
+		Enqueued:          slices.Clone(s.Enqueued),
+		Approvals:         slices.Clone(s.Approvals),
+		Ends:              slices.Clone(s.Ends),
+		Audit:             slices.Clone(s.Audit),
 	}
 }
 
@@ -382,9 +386,14 @@ func (s *Store) ListCredentialsForStackTemplate(context.Context, domain.TenantID
 // start replaces a waiting one and is refused beside a connected one, and
 // confirming again keeps the first confirmation.
 
+// awsConnectionOwner is the row's owner id in scope, or "" when the row
+// belongs to the other scope.
 func awsConnectionOwner(connection domain.AWSConnection, scope domain.CredentialScope) string {
 	if scope == domain.CredentialScopeStackTemplate {
 		return string(connection.StackTemplateID)
+	}
+	if connection.StackTemplateID != "" {
+		return ""
 	}
 	return string(connection.StackID)
 }
@@ -403,7 +412,13 @@ func awsConnectionScope(connection domain.AWSConnection) (domain.CredentialScope
 }
 
 func (s *Store) PutWaitingAWSConnection(_ context.Context, connection domain.AWSConnection) (domain.AWSConnection, error) {
+	// Postgres refuses a row with no owner or two (aws_connections_one_owner).
+	if (connection.StackID == "") == (connection.StackTemplateID == "") {
+		return domain.AWSConnection{}, fmt.Errorf("aws connection %s: exactly one of stack and stack template", connection.ID)
+	}
 	connection.Status = domain.AWSConnectionWaiting
+	connection.ConnectedBy = ""
+	connection.ConnectedAt = time.Time{}
 	scope, owner := awsConnectionScope(connection)
 	i := s.awsConnectionIndex(connection.TenantID, scope, owner)
 	if i < 0 {
@@ -428,6 +443,10 @@ func (s *Store) ConfirmAWSConnection(_ context.Context, tenantID domain.TenantID
 		s.AWSConnections[i].ConnectedBy = by
 		s.AWSConnections[i].ConnectedAt = at
 	}
+	provider := string(tenantID) + "/" + s.AWSConnections[i].AccountID
+	if !slices.Contains(s.IdentityProviders, provider) {
+		s.IdentityProviders = append(s.IdentityProviders, provider)
+	}
 	return s.AWSConnections[i], nil
 }
 
@@ -448,10 +467,8 @@ func (s *Store) GetAWSConnection(_ context.Context, tenantID domain.TenantID, sc
 	return s.AWSConnections[i], nil
 }
 
-func (s *Store) AWSAccountConnected(_ context.Context, tenantID domain.TenantID, accountID string) (bool, error) {
-	return slices.ContainsFunc(s.AWSConnections, func(connection domain.AWSConnection) bool {
-		return connection.TenantID == tenantID && connection.AccountID == accountID && connection.Status == domain.AWSConnectionConnected
-	}), nil
+func (s *Store) AWSAccountHasIdentityProvider(_ context.Context, tenantID domain.TenantID, accountID string) (bool, error) {
+	return slices.Contains(s.IdentityProviders, string(tenantID)+"/"+accountID), nil
 }
 
 // Template runs.

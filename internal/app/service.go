@@ -151,7 +151,7 @@ type AWSConnectionRepository interface {
 	ConfirmAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string, by domain.UserID, at time.Time) (domain.AWSConnection, error)
 	DeleteAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) error
 	GetAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) (domain.AWSConnection, error)
-	AWSAccountConnected(ctx context.Context, tenantID domain.TenantID, accountID string) (bool, error)
+	AWSAccountHasIdentityProvider(ctx context.Context, tenantID domain.TenantID, accountID string) (bool, error)
 }
 
 // CredentialCipher protects credential values before persistence, and opens

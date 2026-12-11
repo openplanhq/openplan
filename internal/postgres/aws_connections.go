@@ -59,20 +59,28 @@ func (store *Store) PutWaitingAWSConnection(ctx context.Context, connection doma
 	return stored, nil
 }
 
-// ConfirmAWSConnection marks the scope's connection connected. Confirming
-// again keeps the first confirmation: who said the roles exist, and when,
-// is the record.
+// ConfirmAWSConnection marks the scope's connection connected, and records
+// that its account now holds openplan's identity provider. Confirming again
+// keeps the first confirmation: who said the roles exist, and when, is the
+// record.
 func (store *Store) ConfirmAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string, by domain.UserID, at time.Time) (domain.AWSConnection, error) {
 	column, err := scopeColumn(scope)
 	if err != nil {
 		return domain.AWSConnection{}, err
 	}
 	connection, err := scanAWSConnection(store.pool.QueryRow(ctx, fmt.Sprintf(`
-		update aws_connections
-		set status = 'connected', connected_by = coalesce(connected_by, $3), connected_at = coalesce(connected_at, $4)
-		where tenant_id = $1 and %s = $2
-		returning %s
-	`, column, awsConnectionColumns), tenantID, ownerID, by, at))
+		with confirmed as (
+			update aws_connections
+			set status = 'connected', connected_by = coalesce(connected_by, $3), connected_at = coalesce(connected_at, $4)
+			where tenant_id = $1 and %s = $2
+			returning %s
+		), provider as (
+			insert into aws_identity_providers (tenant_id, account_id, recorded_at)
+			select tenant_id, account_id, connected_at from confirmed
+			on conflict do nothing
+		)
+		select %s from confirmed
+	`, column, awsConnectionColumns, awsConnectionColumns), tenantID, ownerID, by, at))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.AWSConnection{}, app.ErrNotFound
 	}
@@ -117,18 +125,19 @@ func (store *Store) GetAWSConnection(ctx context.Context, tenantID domain.Tenant
 	return connection, nil
 }
 
-// AWSAccountConnected says whether a connected connection names accountID,
-// in which case openplan's identity provider is already in that account.
-// A waiting one doesn't count: its stack may never have been created.
-func (store *Store) AWSAccountConnected(ctx context.Context, tenantID domain.TenantID, accountID string) (bool, error) {
-	var connected bool
+// AWSAccountHasIdentityProvider says whether openplan knows accountID holds
+// its identity provider: a connection there was confirmed, and disconnecting
+// since doesn't change that. A waiting one doesn't count: its stack may never
+// have been created.
+func (store *Store) AWSAccountHasIdentityProvider(ctx context.Context, tenantID domain.TenantID, accountID string) (bool, error) {
+	var has bool
 	err := store.pool.QueryRow(ctx, `
-		select exists (select 1 from aws_connections where tenant_id = $1 and account_id = $2 and status = 'connected')
-	`, tenantID, accountID).Scan(&connected)
+		select exists (select 1 from aws_identity_providers where tenant_id = $1 and account_id = $2)
+	`, tenantID, accountID).Scan(&has)
 	if err != nil {
-		return false, fmt.Errorf("read aws account connections: %w", err)
+		return false, fmt.Errorf("read aws identity providers: %w", err)
 	}
-	return connected, nil
+	return has, nil
 }
 
 // ConnectedAWSConnectionsForStackTemplate returns the connected connections

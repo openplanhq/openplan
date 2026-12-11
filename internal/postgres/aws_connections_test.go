@@ -205,19 +205,87 @@ func TestAnotherTenantsConnectionIsInvisible(t *testing.T) {
 	assert.ErrorIs(t, err, app.ErrNotFound)
 }
 
-func TestAnAccountIsConnectedOnlyByAConnectedRow(t *testing.T) {
+func TestAWaitingConnectionDoesNotMeanTheAccountHasTheProvider(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
 	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
 	require.NoError(t, err)
 
-	waiting, err := f.store.AWSAccountConnected(t.Context(), tenantA, "111111111111")
+	has, err := f.store.AWSAccountHasIdentityProvider(t.Context(), tenantA, "111111111111")
+
+	require.NoError(t, err)
+	assert.False(t, has, "its CloudFormation stack may never have been created")
+}
+
+func TestAConfirmedConnectionMeansTheAccountHasTheProvider(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
 	require.NoError(t, err)
 	_, err = f.store.ConfirmAWSConnection(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1", "user-1", connectedAt)
 	require.NoError(t, err)
-	connected, err := f.store.AWSAccountConnected(t.Context(), tenantA, "111111111111")
+
+	has, err := f.store.AWSAccountHasIdentityProvider(t.Context(), tenantA, "111111111111")
+
+	require.NoError(t, err)
+	assert.True(t, has)
+}
+
+// The provider is kept in AWS when a connection's stack is deleted
+// (DeletionPolicy Retain), so connecting again after a disconnect must not
+// try to create it a second time.
+func TestAnAccountKeepsItsProviderAfterDisconnecting(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
+	require.NoError(t, err)
+	_, err = f.store.ConfirmAWSConnection(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1", "user-1", connectedAt)
+	require.NoError(t, err)
+	require.NoError(t, f.store.DeleteAWSConnection(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1"))
+
+	has, err := f.store.AWSAccountHasIdentityProvider(t.Context(), tenantA, "111111111111")
+
+	require.NoError(t, err)
+	assert.True(t, has)
+}
+
+func TestATemplateStartReplacesAWaitingConnectionAndIsRefusedBesideAConnectedOne(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, "st-web")
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), templateConnection("conn-1", "st-web", "111111111111"))
+	require.NoError(t, err)
+	replaced, err := f.store.PutWaitingAWSConnection(t.Context(), templateConnection("conn-2", "st-web", "222222222222"))
+	require.NoError(t, err)
+	_, err = f.store.ConfirmAWSConnection(t.Context(), tenantA, domain.CredentialScopeStackTemplate, "st-web", "user-1", connectedAt)
 	require.NoError(t, err)
 
-	assert.False(t, waiting, "a waiting connection hasn't made the provider yet")
-	assert.True(t, connected)
+	_, err = f.store.PutWaitingAWSConnection(t.Context(), templateConnection("conn-3", "st-web", "333333333333"))
+
+	assert.Equal(t, domain.AWSConnectionID("conn-1"), replaced.ID, "a replaced connection keeps its id")
+	assert.Equal(t, "222222222222", replaced.AccountID)
+	assert.ErrorIs(t, err, app.ErrAWSConnectionExists)
+}
+
+func TestStartingForAStackThatDoesNotExistIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
+
+	assert.ErrorIs(t, err, app.ErrNotFound)
+}
+
+func TestAWaitingRowWithSomeoneWhoConfirmedItIsRefused(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+
+	_, err := f.pool.Exec(t.Context(), `
+		insert into aws_connections (id, tenant_id, stack_id, account_id, cloudformation_stack, plan_role_name,
+			apply_role_name, plan_policy_arns, apply_policy_arns, create_identity_provider, status,
+			started_by, started_at, connected_by)
+		values ('conn-1', $1, 'stack-1', '111111111111', 's', 'p', 'a', '{x}', '{y}', true, 'waiting', 'user-1', now(), 'user-2')
+	`, tenantA)
+
+	assert.ErrorContains(t, err, "aws_connections_connected_by")
 }

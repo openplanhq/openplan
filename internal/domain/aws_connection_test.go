@@ -46,6 +46,9 @@ func TestAPolicyARNMustNameAPolicy(t *testing.T) {
 		"arn:aws:iam::123456789012:role/deploy",
 		"ReadOnlyAccess",
 		"arn:aws:iam::12345:policy/deploy",
+		// CloudFormation's list parameter splits on commas, which IAM
+		// allows in a policy name.
+		"arn:aws:iam::123456789012:policy/deploy,staging",
 		"",
 	} {
 		t.Run("refused "+arn, func(t *testing.T) {
