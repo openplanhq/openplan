@@ -47,13 +47,17 @@ function typedPolicies(text: string): TypedPolicy[] {
  *
  * Whether AWS registers openplan's identity provider is left to the server,
  * which knows of connections in the account the page doesn't, unless the
- * person ticks or unticks the box, or the page starts it ticked.
+ * person ticks or unticks the box, or the page ticks it: over roles set by
+ * hand, or for an account where the page knows of a confirmed connection.
  */
 export default function ConnectAwsForm({
   owner,
   heading,
+  headingLevel = 2,
   scope,
+  account: knownAccount = "",
   registered: registeredAtStart,
+  registeredIn = [],
   issuer,
   notes,
   handoff,
@@ -62,10 +66,15 @@ export default function ConnectAwsForm({
 }: {
   owner: CredentialOwner;
   heading: string;
+  headingLevel?: 2 | 3;
   /** Who the connection signs in, under the heading. */
   scope: string;
+  /** The account to start with, such as the stack's connection's. */
+  account?: string;
   /** Starts "already registered" ticked: roles set by hand mean a provider exists. */
   registered: boolean;
+  /** Accounts with a confirmed connection: "already registered" ticks for them. */
+  registeredIn?: string[];
   /** openplan's issuer, "" when the page doesn't know it. */
   issuer: string;
   /** What the scope's Environment sets that will win over the roles. */
@@ -79,9 +88,9 @@ export default function ConnectAwsForm({
   const tenantID = useTenantID();
   const { start } = useAwsConnectionWrites(tenantID, owner);
   const { errors, show, clear } = useFieldErrors("#/");
-  const [account, setAccount] = useState("");
-  const [registered, setRegistered] = useState(registeredAtStart);
-  const [touched, setTouched] = useState(false);
+  const [account, setAccount] = useState(knownAccount);
+  // The person's tick, once they make one.
+  const [ticked, setTicked] = useState<boolean | null>(null);
   const [plan, setPlan] = useState<"preset" | "own">("preset");
   const [planOwn, setPlanOwn] = useState("");
   const [apply, setApply] = useState<"" | "power" | "admin" | "own">("");
@@ -94,6 +103,8 @@ export default function ConnectAwsForm({
   const planPolicies: TypedPolicy[] = plan === "own" ? typedPolicies(planOwn) : [{ arn: READ_ONLY, line: 0 }];
   const applyPolicies: TypedPolicy[] =
     apply === "own" ? typedPolicies(applyOwn) : apply === "" ? [] : [{ arn: apply === "power" ? POWER_USER : ADMINISTRATOR, line: 0 }];
+  const shownAccount = account.replace(/[\s-]/g, "");
+  const registered = ticked ?? (registeredAtStart || registeredIn.includes(shownAccount));
   const createsProvider = !registered;
 
   const go = async (action: "open" | "copy") => {
@@ -104,7 +115,7 @@ export default function ConnectAwsForm({
       account_id: account,
       plan_policy_arns: planPolicies.map((policy) => policy.arn),
       apply_policy_arns: applyPolicies.map((policy) => policy.arn),
-      ...(touched || registeredAtStart ? { create_identity_provider: createsProvider } : {})
+      ...(ticked !== null || registered ? { create_identity_provider: createsProvider } : {})
     };
     setPending(action);
     onStart();
@@ -133,7 +144,7 @@ export default function ConnectAwsForm({
   const summary = start.isError
     ? apiErrorMessage(start.error, "Something went wrong while starting the connection.", (pointer) => /^#\/(account_id|plan_policy_arns|apply_policy_arns)(\/|$)/.test(pointer))
     : "";
-  const shownAccount = account.replace(/[\s-]/g, "");
+  const Heading = headingLevel === 3 ? "h3" : "h2";
 
   return (
     <form
@@ -145,7 +156,7 @@ export default function ConnectAwsForm({
       }}
     >
       <div className="flex flex-col gap-1">
-        <h2 className="text-section-title">{heading}</h2>
+        <Heading className="text-section-title">{heading}</Heading>
         <p className="text-meta text-muted-foreground">{scope}</p>
       </div>
 
@@ -172,10 +183,7 @@ export default function ConnectAwsForm({
             type="checkbox"
             className={choiceClass}
             checked={registered}
-            onChange={(event) => {
-              setRegistered(event.target.checked);
-              setTouched(true);
-            }}
+            onChange={(event) => setTicked(event.target.checked)}
           />
           openplan is already registered in this account
         </label>

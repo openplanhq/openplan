@@ -122,7 +122,9 @@ describe("StackPage", () => {
 
     renderStackPage();
 
-    expect(await screen.findByRole("link", { name: "Cloud credentials" })).toHaveAttribute("href", "/stacks/stack-1/cloud-credentials");
+    // The selected template's tab of the same name links to its own.
+    const links = await screen.findAllByRole("link", { name: "Cloud credentials" });
+    expect(links.map((link) => link.getAttribute("href"))).toContain("/stacks/stack-1/cloud-credentials");
   });
 
   it("lists the stack's templates in the order the API gives them", async () => {

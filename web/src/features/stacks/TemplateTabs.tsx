@@ -9,6 +9,7 @@ import type { TemplateTab } from "./templateSelection";
 // revision keeps Settings lit. Environment shows only to people who may
 // manage access, the capability its route requires; while the stack's
 // capabilities load, it stays hidden, as RequireCapability would keep it.
+// Cloud credentials is everyone's: a viewer reads how the template signs in.
 export default function TemplateTabs({ stackId, stackTemplateId }: { stackId: string; stackTemplateId: string }) {
   const current = templateTabOf(useLocation().pathname);
   const canManageAccess = useStackCapabilities(stackId)?.can_manage_access === true;
@@ -16,6 +17,7 @@ export default function TemplateTabs({ stackId, stackTemplateId }: { stackId: st
     ["runs", "Runs"],
     ["variables", "Variables"],
     ...(canManageAccess ? ([["environment", "Environment"]] as [TemplateTab, string][]) : []),
+    ["cloud-credentials", "Cloud credentials"],
     ["settings", "Settings"]
   ];
 

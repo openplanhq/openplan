@@ -1,6 +1,7 @@
-import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, Hourglass, Info, Unplug } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, Hourglass, Info, KeyRound, Unplug } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
+import { Link } from "react-router-dom";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { useAwsConnectionWrites } from "../../api/queries";
 import { apiErrorMessage } from "../../api/problems";
@@ -24,6 +25,10 @@ import { cn } from "@/lib/utils";
 // for someone to create its roles in AWS, then connected. openplan can't see
 // AWS, so "connected" is only ever what a person said; until then the page
 // says who is finishing it and since when, and what to do when AWS refuses.
+
+// Where setting AWS up by hand is written down, on the default branch, so
+// the link holds before and after a release.
+export const BY_HAND_DOCS = "https://github.com/openplanhq/openplan/blob/HEAD/docs/workload-identity.md";
 
 const ACCESS_KEY = "AWS_ACCESS_KEY_ID";
 const PROVIDER_AUTH = "OPENPLAN_AWS_PROVIDER_AUTH";
@@ -136,6 +141,34 @@ export function useHandoff() {
 
 export type Handoff = ReturnType<typeof useHandoff>;
 
+/**
+ * What a Cloud credentials place keeps around its connection: whether the
+ * form is open, whether focus follows a change, and the hand-off. The form
+ * closes once a connection exists, so coming back to none (a cancel, a
+ * disconnect) shows the place, not the form.
+ */
+export function useConnectFlow(connection: AWSConnection | null | undefined) {
+  const handoff = useHandoff();
+  const [connecting, setConnecting] = useState(false);
+  // Set once the person changes something here, so the view that follows
+  // takes focus rather than leave it on a button that went away.
+  const [moved, setMoved] = useState(false);
+  if (connection && connecting) {
+    setConnecting(false);
+  }
+  return {
+    handoff,
+    connecting,
+    moved,
+    markMoved: () => setMoved(true),
+    connect: () => {
+      setMoved(true);
+      setConnecting(true);
+    },
+    cancel: () => setConnecting(false)
+  };
+}
+
 /** A ref that takes focus when its element mounts, if asked to then. */
 export function useFocusOnMount<T extends HTMLElement>(focus: boolean): RefObject<T | null> {
   const ref = useRef<T>(null);
@@ -163,6 +196,8 @@ interface StatusProps {
   focusOnMount: boolean;
   /** Called as the person changes the connection, before the answer. */
   onChange: () => void;
+  /** On a template's tab, under the panel's own title. */
+  headingLevel?: 2 | 3;
   /** What follows the connected view: which templates sign in with it. */
   children?: ReactNode;
 }
@@ -171,7 +206,8 @@ export default function AwsConnectionStatus(props: StatusProps) {
   return props.connection.status === "waiting" ? <Waiting {...props} /> : <Connected {...props} />;
 }
 
-function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onChange }: StatusProps) {
+function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onChange, headingLevel = 2 }: StatusProps) {
+  const Heading = headingLevel === 3 ? "h3" : "h2";
   const { me } = useAuth();
   const tenantID = useTenantID();
   const { start, confirm, disconnect } = useAwsConnectionWrites(tenantID, owner);
@@ -183,9 +219,9 @@ function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onC
   return (
     <section aria-labelledby={`${owner.id}-aws`} className="flex flex-col gap-6">
       <div className="flex flex-col gap-1.5">
-        <h2 id={`${owner.id}-aws`} ref={headingRef} tabIndex={-1} className="text-section-title outline-none">
+        <Heading id={`${owner.id}-aws`} ref={headingRef} tabIndex={-1} className="text-section-title outline-none">
           {canManage ? "Finish in AWS" : "AWS"}
-        </h2>
+        </Heading>
         <p className="flex flex-wrap items-baseline gap-x-2 text-meta text-muted-foreground">
           <StatusLabel icon={Hourglass} tone="attention" strong>
             {mine ? "waiting for you to finish in AWS" : `waiting for ${connection.started_by_display_name} to finish in AWS`}
@@ -412,7 +448,8 @@ function StackName({ children }: { children: string }) {
   return <span className="font-mono text-foreground">{children}</span>;
 }
 
-function Connected({ owner, connection, name, who, canManage, notes, focusOnMount, onChange, children }: StatusProps) {
+function Connected({ owner, connection, name, who, canManage, notes, focusOnMount, onChange, headingLevel = 2, children }: StatusProps) {
+  const Heading = headingLevel === 3 ? "h3" : "h2";
   const tenantID = useTenantID();
   const { disconnect } = useAwsConnectionWrites(tenantID, owner);
   const headingRef = useFocusOnMount<HTMLHeadingElement>(focusOnMount);
@@ -423,9 +460,9 @@ function Connected({ owner, connection, name, who, canManage, notes, focusOnMoun
     <section aria-labelledby={`${owner.id}-aws`} className="flex flex-col gap-7">
       <div className="flex items-start justify-between gap-6">
         <div className="flex flex-col gap-1.5">
-          <h2 id={`${owner.id}-aws`} ref={headingRef} tabIndex={-1} className="text-section-title outline-none">
+          <Heading id={`${owner.id}-aws`} ref={headingRef} tabIndex={-1} className="text-section-title outline-none">
             AWS
-          </h2>
+          </Heading>
           <StatusLabel icon={Check} tone="success" className="self-start">
             connected
           </StatusLabel>
@@ -473,7 +510,7 @@ function Connected({ owner, connection, name, who, canManage, notes, focusOnMoun
 }
 
 /** Where the connection lives in AWS, what its roles may do, and who signs in with them. */
-function ConnectionFacts({ connection, who }: { connection: AWSConnection; who: string }) {
+export function ConnectionFacts({ connection, who }: { connection: AWSConnection; who: string }) {
   return (
     <DetailList>
       <Detail term="Account" mono>
@@ -506,5 +543,116 @@ function RoleFact({ name, policies }: { name: string; policies: string[] }) {
         {policies.length === 1 ? "policy" : "policies"}: {policies.map(policyName).join(", ")}
       </span>
     </>
+  );
+}
+
+/** The names in an Environment that win over a connection's roles: its keys, and, from a layer above the connection, its phase role ARNs. */
+export function winners(aws: EnvironmentAWS, { roles }: { roles: boolean }): string[] {
+  return [...(aws.keys ? [ACCESS_KEY] : []), ...(roles ? aws.roles : [])];
+}
+
+/** What in one Environment wins over connected roles: information only (the owner's call). */
+export function WinningEntries({ names, whose }: { names: string[]; whose: string }) {
+  if (names.length === 0) {
+    return null;
+  }
+  return (
+    <InfoNote>
+      Runs use {listed(names.map((name) => <Code key={name}>{name}</Code>))} from {whose} Environment, which {names.length === 1 ? "takes" : "take"} precedence
+      over these roles.
+    </InfoNote>
+  );
+}
+
+/** What in one Environment will win over the roles about to be created, said before connecting. */
+export function FormNotes({ aws, whose, roles }: { aws: EnvironmentAWS; whose: string; roles: boolean }) {
+  const overrides = roles ? aws.roles : [];
+  return (
+    <>
+      {aws.keys && (
+        <InfoNote>
+          {whose} Environment has <Code>{ACCESS_KEY}</Code>. While it's there, runs keep using those keys ahead of the roles.
+        </InfoNote>
+      )}
+      {overrides.length > 0 && (
+        <InfoNote>
+          {whose} Environment sets {listed(overrides.map((name) => <Code key={name}>{name}</Code>))}. While {overrides.length === 1 ? "it's" : "they're"} there,
+          runs keep using {overrides.length === 1 ? "that role" : "those roles"} ahead of these.
+        </InfoNote>
+      )}
+    </>
+  );
+}
+
+/** An Environment that signs in with roles by itself: they're shown, and Connect AWS is still offered. */
+export function HandSet({
+  whose,
+  where = "the Environment",
+  environmentPath,
+  roles,
+  winning,
+  headingLevel = 2,
+  onConnect,
+  focusOnMount
+}: {
+  whose: string;
+  /** Which Environment, where more than one could be meant: "staging's Environment". */
+  where?: string;
+  environmentPath: string;
+  roles: NonNullable<EnvironmentAWS["handSet"]>;
+  /** Whether its phase roles will win over a connection. */
+  winning: boolean;
+  headingLevel?: 2 | 3;
+  onConnect: () => void;
+  focusOnMount: boolean;
+}) {
+  const connectRef = useFocusOnMount<HTMLButtonElement>(focusOnMount);
+  const headingId = useId();
+  const Heading = headingLevel === 3 ? "h3" : "h2";
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col gap-7">
+      <div className="flex items-start justify-between gap-6">
+        <div className="flex flex-col gap-1.5">
+          <Heading id={headingId} className="text-section-title">
+            AWS
+          </Heading>
+          <StatusLabel icon={KeyRound} tone="settled" className="self-start">
+            signs in with roles set by hand in {where}
+          </StatusLabel>
+        </div>
+        <button ref={connectRef} type="button" className={cn(buttonClass("outline", "lg"), "shrink-0")} onClick={onConnect}>
+          Connect AWS
+        </button>
+      </div>
+      <dl className="grid grid-cols-2 gap-x-8 gap-y-4">
+        <HandSetRole term="Plan role" entry={roles.plan} />
+        <HandSetRole term="Apply role" entry={roles.apply} />
+      </dl>
+      {winning && (
+        <InfoNote>
+          Entries in {whose}{" "}
+          <Link to={environmentPath} className="font-medium text-primary hover:underline">
+            Environment
+          </Link>{" "}
+          win over a connection, so after you connect, runs keep these roles until you remove them there.
+        </InfoNote>
+      )}
+    </section>
+  );
+}
+
+function HandSetRole({ term, entry }: { term: string; entry?: CredentialMetadata }) {
+  return (
+    <Detail term={term}>
+      {entry && (
+        <>
+          {/* A secret's value never comes back: its name says where it is. */}
+          {entry.value ? <span className="block font-mono">{entry.value}</span> : <span className="block text-muted-foreground">a secret</span>}
+          <span className="block text-muted-foreground">
+            from <Code>{entry.name}</Code>
+          </span>
+        </>
+      )}
+    </Detail>
   );
 }

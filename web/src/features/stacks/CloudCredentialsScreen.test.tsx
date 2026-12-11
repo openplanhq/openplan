@@ -333,6 +333,18 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "dns its own connection 444455556666" })).toBeInTheDocument();
   });
 
+  it("links a template's own connection to the template's tab", async () => {
+    routesWith({
+      connection: json(connected),
+      templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
+      more: { [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" })) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("link", { name: "its own connection" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-2/cloud-credentials");
+  });
+
   it("asks before disconnecting and says what stays in AWS", async () => {
     const requests = routesWith({ connection: json(connected) });
     renderCloudCredentials();

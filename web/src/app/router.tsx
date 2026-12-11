@@ -19,6 +19,7 @@ import TemplateSettingsTab from "../features/stacks/TemplateSettingsTab";
 import ChangeRevisionScreen from "../features/stacks/ChangeRevisionScreen";
 import EnvironmentScreen from "../features/stacks/EnvironmentScreen";
 import CloudCredentialsScreen from "../features/stacks/CloudCredentialsScreen";
+import TemplateCloudCredentialsTab from "../features/stacks/TemplateCloudCredentialsTab";
 import RegisterTemplatePanel from "../features/templates/RegisterTemplatePanel";
 import RevisionsTab from "../features/templates/RevisionsTab";
 import RegistryTemplatePanel from "../features/templates/TemplatePanel";
@@ -118,6 +119,7 @@ const routeConfig: RouteObject[] = [
                         element: <RequireCapability capability="can_manage_access" mode="route" />,
                         children: [{ index: true, element: <TemplateEnvironmentTab /> }]
                       },
+                      { path: "cloud-credentials", element: <TemplateCloudCredentialsTab /> },
                       { path: "settings", element: <TemplateSettingsTab /> },
                       {
                         path: "change-revision",

@@ -1,31 +1,23 @@
-import { Cloud, KeyRound } from "lucide-react";
-import { useState } from "react";
+import { Cloud } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { useAwsConnectionQuery, useCredentials, useStackQuery } from "../../api/queries";
-import type { AWSConnection, CredentialMetadata, StackTemplate } from "../../api/types";
+import type { AWSConnection, StackTemplate } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
-import Code from "../../shared/Code";
 import DataTable, { metaCellClass } from "../../shared/DataTable";
-import { Detail } from "../../shared/DetailList";
 import EmptyState from "../../shared/EmptyState";
 import ExternalLink from "../../shared/ExternalLink";
 import LoadError from "../../shared/LoadError";
 import LoadingLine from "../../shared/LoadingLine";
 import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
-import StatusLabel from "../../shared/StatusLabel";
 import { cn } from "@/lib/utils";
-import AwsConnectionStatus, { environmentAWS, InfoNote, listed, useFocusOnMount, useHandoff } from "./AwsConnectionStatus";
-import type { EnvironmentAWS } from "./AwsConnectionStatus";
+import AwsConnectionStatus, { BY_HAND_DOCS, environmentAWS, FormNotes, HandSet, useConnectFlow, useFocusOnMount, WinningEntries, winners } from "./AwsConnectionStatus";
 import ConnectAwsForm from "./ConnectAwsForm";
+import { stackTemplatePath } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
-
-// Where setting AWS up by hand is written down, on the default branch, so
-// the link holds before and after a release.
-const BY_HAND_DOCS = "https://github.com/openplanhq/openplan/blob/HEAD/docs/workload-identity.md";
 
 /**
  * /stacks/:stackId/cloud-credentials: how every template in a stack signs in
@@ -47,17 +39,8 @@ export default function CloudCredentialsScreen() {
   const get = useAwsConnectionQuery(tenantID, owner);
   const environment = useCredentials(tenantID, { scope: "stacks", id: canManage ? stackId : "" }).list;
   const boundary = useQueryErrorBoundary(get.error);
-  const handoff = useHandoff();
-  const [connecting, setConnecting] = useState(false);
-  // Set once the person changes something here, so the view that follows
-  // takes focus rather than leave it on a button that went away.
-  const [moved, setMoved] = useState(false);
   const connection = get.data;
-  // The form is for starting one; once one exists, coming back to an empty
-  // page (a disconnect, a cancel) shows the page, not the form.
-  if (connection && connecting) {
-    setConnecting(false);
-  }
+  const flow = useConnectFlow(connection);
 
   let content: ReactNode;
   if (!stackView || get.status === "pending" || (canManage && environment.status === "pending")) {
@@ -74,10 +57,7 @@ export default function CloudCredentialsScreen() {
     // An Environment that failed to load says nothing: the page then shows
     // no notes about it, rather than hold the connection back.
     const aws = environmentAWS(environment.data ?? []);
-    const startConnecting = () => {
-      setMoved(true);
-      setConnecting(true);
-    };
+    const whose = `${stackName}'s`;
     if (connection) {
       content = (
         <Card>
@@ -87,10 +67,10 @@ export default function CloudCredentialsScreen() {
             name={stackName}
             who={`Every template in ${stackName}`}
             canManage={canManage}
-            handoff={handoff}
-            notes={<WinningEntries aws={aws} stackName={stackName} />}
-            focusOnMount={moved}
-            onChange={() => setMoved(true)}
+            handoff={flow.handoff}
+            notes={<WinningEntries names={winners(aws, { roles: true })} whose={whose} />}
+            focusOnMount={flow.moved}
+            onChange={flow.markMoved}
           >
             {connection.status === "connected" && stackView.templates.length > 0 && (
               <TemplateConnections stackId={stackId} templates={stackView.templates} connection={connection} />
@@ -98,7 +78,7 @@ export default function CloudCredentialsScreen() {
           </AwsConnectionStatus>
         </Card>
       );
-    } else if (connecting) {
+    } else if (flow.connecting) {
       content = (
         <Card>
           <ConnectAwsForm
@@ -107,21 +87,28 @@ export default function CloudCredentialsScreen() {
             scope={`For every template in ${stackName}, and any added later.`}
             registered={aws.handSet !== null}
             issuer={stackView.templates.find((stackTemplate) => stackTemplate.workload_identity)?.workload_identity?.issuer ?? ""}
-            notes={<FormNotes aws={aws} stackName={stackName} />}
-            handoff={handoff}
-            onStart={() => setMoved(true)}
-            onCancel={() => setConnecting(false)}
+            notes={<FormNotes aws={aws} whose={whose} roles />}
+            handoff={flow.handoff}
+            onStart={flow.markMoved}
+            onCancel={flow.cancel}
           />
         </Card>
       );
     } else if (aws.handSet) {
       content = (
         <Card>
-          <HandSet stackId={stackId} stackName={stackName} roles={aws.handSet} winning={aws.roles.length > 0} onConnect={startConnecting} focusOnMount={moved} />
+          <HandSet
+            whose={whose}
+            environmentPath={`/stacks/${stackId}/environment`}
+            roles={aws.handSet}
+            winning={aws.roles.length > 0}
+            onConnect={flow.connect}
+            focusOnMount={flow.moved}
+          />
         </Card>
       );
     } else {
-      content = <NotConnected stackName={stackName} canManage={canManage} onConnect={startConnecting} focusOnMount={moved} />;
+      content = <NotConnected stackName={stackName} canManage={canManage} onConnect={flow.connect} focusOnMount={flow.moved} />;
     }
   }
 
@@ -169,105 +156,6 @@ function NotConnected({ stackName, canManage, onConnect, focusOnMount }: { stack
   );
 }
 
-/** A stack whose Environment signs in with roles by itself: they're shown, and Connect AWS is still offered. */
-function HandSet({
-  stackId,
-  stackName,
-  roles,
-  winning,
-  onConnect,
-  focusOnMount
-}: {
-  stackId: string;
-  stackName: string;
-  roles: NonNullable<EnvironmentAWS["handSet"]>;
-  /** Whether its phase roles will win over a connection. */
-  winning: boolean;
-  onConnect: () => void;
-  focusOnMount: boolean;
-}) {
-  const connectRef = useFocusOnMount<HTMLButtonElement>(focusOnMount);
-  return (
-    <section aria-labelledby="hand-set-aws" className="flex flex-col gap-7">
-      <div className="flex items-start justify-between gap-6">
-        <div className="flex flex-col gap-1.5">
-          <h2 id="hand-set-aws" className="text-section-title">
-            AWS
-          </h2>
-          <StatusLabel icon={KeyRound} tone="settled" className="self-start">
-            signs in with roles set by hand in the Environment
-          </StatusLabel>
-        </div>
-        <button ref={connectRef} type="button" className={cn(buttonClass("outline", "lg"), "shrink-0")} onClick={onConnect}>
-          Connect AWS
-        </button>
-      </div>
-      <dl className="grid grid-cols-2 gap-x-8 gap-y-4">
-        <HandSetRole term="Plan role" entry={roles.plan} />
-        <HandSetRole term="Apply role" entry={roles.apply} />
-      </dl>
-      {winning && (
-        <InfoNote>
-          Entries in {stackName}'s{" "}
-          <Link to={`/stacks/${stackId}/environment`} className="font-medium text-primary hover:underline">
-            Environment
-          </Link>{" "}
-          win over a connection, so after you connect, runs keep these roles until you remove them there.
-        </InfoNote>
-      )}
-    </section>
-  );
-}
-
-function HandSetRole({ term, entry }: { term: string; entry?: CredentialMetadata }) {
-  return (
-    <Detail term={term}>
-      {entry && (
-        <>
-          {/* A secret's value never comes back: its name says where it is. */}
-          {entry.value ? <span className="block font-mono">{entry.value}</span> : <span className="block text-muted-foreground">a secret</span>}
-          <span className="block text-muted-foreground">
-            from <Code>{entry.name}</Code>
-          </span>
-        </>
-      )}
-    </Detail>
-  );
-}
-
-/** What in the stack's Environment wins over a connection, said before connecting. */
-function FormNotes({ aws, stackName }: { aws: EnvironmentAWS; stackName: string }) {
-  return (
-    <>
-      {aws.keys && (
-        <InfoNote>
-          {stackName}'s Environment has <Code>AWS_ACCESS_KEY_ID</Code>. While it's there, runs keep using those keys ahead of the roles.
-        </InfoNote>
-      )}
-      {aws.roles.length > 0 && (
-        <InfoNote>
-          {stackName}'s Environment sets {listed(aws.roles.map((name) => <Code key={name}>{name}</Code>))}. While{" "}
-          {aws.roles.length === 1 ? "it's" : "they're"} there, runs keep using {aws.roles.length === 1 ? "that role" : "those roles"} ahead of these.
-        </InfoNote>
-      )}
-    </>
-  );
-}
-
-/** What in the stack's Environment wins over a connected connection: information only (the owner's call). */
-function WinningEntries({ aws, stackName }: { aws: EnvironmentAWS; stackName: string }) {
-  const names = [...(aws.keys ? ["AWS_ACCESS_KEY_ID"] : []), ...aws.roles];
-  if (names.length === 0) {
-    return null;
-  }
-  return (
-    <InfoNote>
-      Runs use {listed(names.map((name) => <Code key={name}>{name}</Code>))} from {stackName}'s Environment, which {names.length === 1 ? "takes" : "take"} precedence over these
-      roles.
-    </InfoNote>
-  );
-}
-
 // "its own connection", the widest word, plus the cell's padding; an account
 // is 12 mono digits. The template's name takes what is left.
 const SIGNS_IN_WIDTH = "w-36";
@@ -303,7 +191,14 @@ function TemplateConnectionRow({ stackId, stackTemplate, connection }: { stackId
           {label}
         </Link>
       </TableCell>
-      <TableCell className={metaCellClass}>{signsInWith && (signsInWith === connection ? "this connection" : "its own connection")}</TableCell>
+      <TableCell className={metaCellClass}>
+        {signsInWith === connection && "this connection"}
+        {signsInWith && signsInWith !== connection && (
+          <Link to={stackTemplatePath(stackId, stackTemplate.id, "cloud-credentials")} className="text-primary hover:underline">
+            its own connection
+          </Link>
+        )}
+      </TableCell>
       <TableCell className={cn(metaCellClass, "font-mono text-muted-foreground")}>{signsInWith?.account_id}</TableCell>
     </TableRow>
   );
