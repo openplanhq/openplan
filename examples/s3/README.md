@@ -1,4 +1,4 @@
-# connect-aws-bucket
+# s3
 
 The S3 bucket that holds Connect AWS's CloudFormation template, one locked copy
 per openplan release, for the prefilled one-click link in #843. AWS's
@@ -6,7 +6,7 @@ prefilled links load a template only from Amazon S3, so this bucket is what
 makes the link work. openplan never fetches from it: the person's AWS console
 does, from whichever account they connect.
 
-Install it as an openplan template with `examples/connect-aws-bucket` as the
+Install it as an openplan template with `examples/s3` as the
 root path, or apply it from a laptop.
 
 ## What keeps it safe
