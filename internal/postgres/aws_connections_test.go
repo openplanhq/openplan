@@ -289,3 +289,58 @@ func TestAWaitingRowWithSomeoneWhoConfirmedItIsRefused(t *testing.T) {
 
 	assert.ErrorContains(t, err, "aws_connections_connected_by")
 }
+
+// Each query filters by tenant on its own; Get's test above doesn't cover
+// these, and dropping any one filter would let tenant B act on A's row.
+
+func TestAnotherTenantCannotConfirmAConnection(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
+	require.NoError(t, err)
+
+	_, err = f.store.ConfirmAWSConnection(t.Context(), tenantB, domain.CredentialScopeStack, "stack-1", "user-1", connectedAt)
+
+	assert.ErrorIs(t, err, app.ErrNotFound)
+}
+
+func TestAnotherTenantCannotDisconnectAConnection(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
+	require.NoError(t, err)
+
+	err = f.store.DeleteAWSConnection(t.Context(), tenantB, domain.CredentialScopeStack, "stack-1")
+
+	assert.ErrorIs(t, err, app.ErrNotFound)
+}
+
+func TestAnotherTenantsProviderIsNotThisTenants(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
+	require.NoError(t, err)
+	_, err = f.store.ConfirmAWSConnection(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1", "user-1", connectedAt)
+	require.NoError(t, err)
+
+	has, err := f.store.AWSAccountHasIdentityProvider(t.Context(), tenantB, "111111111111")
+
+	require.NoError(t, err)
+	assert.False(t, has)
+}
+
+func TestAnotherTenantsRunSeesNoConnection(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, "st-web")
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
+	require.NoError(t, err)
+	_, err = f.store.ConfirmAWSConnection(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1", "user-1", connectedAt)
+	require.NoError(t, err)
+
+	stack, template, err := f.store.ConnectedAWSConnectionsForStackTemplate(t.Context(), tenantB, "st-web")
+
+	require.NoError(t, err)
+	assert.Nil(t, stack)
+	assert.Nil(t, template)
+}
