@@ -133,6 +133,18 @@ func (service *Service) DisconnectAWS(ctx context.Context, scope AWSConnectionSc
 	return service.AWSConnections.DeleteAWSConnection(ctx, scope.TenantID, scope.Scope, scope.owner())
 }
 
+// CancelAWSConnection drops the scope's start while it is still waiting, for
+// a page that showed it waiting. Someone may have confirmed it since; then
+// it is connected, runs sign in with it, and it is refused with
+// ErrAWSConnectionExists rather than disconnected unasked.
+func (service *Service) CancelAWSConnection(ctx context.Context, scope AWSConnectionScope) error {
+	attempt := writeAttempt{Operation: domain.AuditOperationDisconnectAWS, TenantID: scope.TenantID, TargetID: scope.owner()}
+	if _, _, err := service.guardAWSConnectionWrite(ctx, attempt, scope); err != nil {
+		return err
+	}
+	return service.AWSConnections.DeleteWaitingAWSConnection(ctx, scope.TenantID, scope.Scope, scope.owner())
+}
+
 // GetAWSConnection reads the scope's connection for anyone who can see its
 // stack: account ids and role names are no secret, and the page shows them.
 func (service *Service) GetAWSConnection(ctx context.Context, scope AWSConnectionScope) (AWSConnectionView, error) {

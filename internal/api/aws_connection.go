@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
@@ -81,8 +82,21 @@ func (routes awsConnectionRoutes) confirm(response http.ResponseWriter, request 
 	routes.answer(response, view, err)
 }
 
+// disconnect removes the connection. With status=waiting it only cancels a
+// start, which is what a page showing "waiting" means by Cancel: someone
+// may have confirmed it since, and that one is refused, not removed.
 func (routes awsConnectionRoutes) disconnect(response http.ResponseWriter, request *http.Request) {
-	if err := routes.server.service.DisconnectAWS(request.Context(), routes.connectionScope(request)); err != nil {
+	scope := routes.connectionScope(request)
+	var err error
+	switch status := request.URL.Query().Get("status"); status {
+	case "":
+		err = routes.server.service.DisconnectAWS(request.Context(), scope)
+	case string(domain.AWSConnectionWaiting):
+		err = routes.server.service.CancelAWSConnection(request.Context(), scope)
+	default:
+		err = fmt.Errorf("%w: status may only be waiting", app.ErrInvalidQuery)
+	}
+	if err != nil {
 		writeAppError(response, err)
 		return
 	}

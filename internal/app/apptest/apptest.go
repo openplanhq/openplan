@@ -459,6 +459,18 @@ func (s *Store) DeleteAWSConnection(_ context.Context, tenantID domain.TenantID,
 	return nil
 }
 
+func (s *Store) DeleteWaitingAWSConnection(_ context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) error {
+	i := s.awsConnectionIndex(tenantID, scope, ownerID)
+	if i < 0 {
+		return app.ErrNotFound
+	}
+	if s.AWSConnections[i].Status == domain.AWSConnectionConnected {
+		return app.ErrAWSConnectionExists
+	}
+	s.AWSConnections = slices.Delete(s.AWSConnections, i, i+1)
+	return nil
+}
+
 func (s *Store) GetAWSConnection(_ context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) (domain.AWSConnection, error) {
 	i := s.awsConnectionIndex(tenantID, scope, ownerID)
 	if i < 0 {
