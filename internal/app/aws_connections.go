@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/authorization"
@@ -145,11 +146,8 @@ func (service *Service) GetAWSConnection(ctx context.Context, scope AWSConnectio
 			return AWSConnectionView{}, err
 		}
 	case domain.CredentialScopeStackTemplate:
-		stackTemplate, err := service.StackTemplates.GetStackTemplate(ctx, scope.TenantID, scope.StackTemplateID)
+		stackTemplate, err := service.authorizeStackTemplate(ctx, scope.TenantID, scope.StackTemplateID, authorization.RelationCanView)
 		if err != nil {
-			return AWSConnectionView{}, err
-		}
-		if err := authorizeStack(ctx, service.Authorization, stackTemplate.StackID, authorization.RelationCanView); err != nil {
 			return AWSConnectionView{}, err
 		}
 		stackID = stackTemplate.StackID
@@ -191,7 +189,10 @@ func (service *Service) guardAWSConnectionWrite(ctx context.Context, attempt wri
 func validateStartAWSConnection(command StartAWSConnectionCommand) (string, error) {
 	var problems []error
 	account, err := domain.NormalizeAWSAccountID(command.AccountID)
-	if err != nil {
+	switch {
+	case strings.TrimSpace(command.AccountID) == "":
+		problems = append(problems, fieldError(ErrInvalidCommand, IssueRequired, "account_id is required", "account_id"))
+	case err != nil:
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat, "account_id must be 12 digits", "account_id"))
 	}
 	problems = append(problems, validatePolicyARNs("plan_policy_arns", command.PlanPolicyARNs)...)

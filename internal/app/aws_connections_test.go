@@ -45,7 +45,7 @@ func TestStartAWSConnection_AnOwnerStartsAWaitingConnection(t *testing.T) {
 	// The fixture stack is "Payments", id stack-1; `printf %s stack-1 |
 	// sha256sum` starts 66de313f.
 	assert.Equal(t, domain.AWSConnection{
-		ID: view.Connection.ID, TenantID: apptest.Tenant, StackID: apptest.StackID, AccountID: "123456789012",
+		ID: "new-conn-1", TenantID: apptest.Tenant, StackID: apptest.StackID, AccountID: "123456789012",
 		CloudFormationStack: "openplan-payments-66de313f",
 		PlanRoleName:        "openplan-payments-66de313f-plan", ApplyRoleName: "openplan-payments-66de313f-apply",
 		PlanPolicyARNs: []string{readOnlyPolicy}, ApplyPolicyARNs: []string{adminPolicy}, CreateIdentityProvider: true,
@@ -235,4 +235,48 @@ func TestDisconnectAWS_AViewerIsForbidden(t *testing.T) {
 
 	assert.ErrorIs(t, err, app.ErrForbidden)
 	assert.Len(t, w.Store.AWSConnections, 1)
+}
+
+// templateConnectWorld is the fixture stack with st-1 installed, owned by
+// olive, who has started a connection for st-1 alone.
+func templateConnectWorld(t *testing.T) (*apptest.World, app.AWSConnectionScope) {
+	t.Helper()
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(owner, authorization.RelationOwner)
+	scope := app.AWSConnectionScope{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: apptest.StackTemplateID}
+	_, err := w.Service.StartAWSConnection(apptest.As(owner), app.StartAWSConnectionCommand{AWSConnectionScope: scope,
+		AccountID: "123456789012", PlanPolicyARNs: []string{readOnlyPolicy}, ApplyPolicyARNs: []string{adminPolicy}})
+	require.NoError(t, err)
+	return w, scope
+}
+
+func TestGetAWSConnection_AViewerReadsATemplatesConnection(t *testing.T) {
+	w, scope := templateConnectWorld(t)
+	w.GrantStack(stackViewer, authorization.RelationViewer)
+
+	view, err := w.Service.GetAWSConnection(apptest.As(stackViewer), scope)
+
+	require.NoError(t, err)
+	assert.Equal(t, apptest.StackTemplateID, view.Connection.StackTemplateID)
+	assert.Equal(t, apptest.StackID, view.StackID)
+}
+
+// Someone who can't see the template's stack learns nothing about its
+// connection, not even that it exists.
+func TestGetAWSConnection_ATemplatesConnectionIsNotFoundForSomeoneWhoCantSeeItsStack(t *testing.T) {
+	w, scope := templateConnectWorld(t)
+
+	_, err := w.Service.GetAWSConnection(apptest.As("otto"), scope)
+
+	assert.ErrorIs(t, err, app.ErrNotFound)
+}
+
+func TestStartAWSConnection_AMissingAccountIsRequired(t *testing.T) {
+	w := connectWorld(t)
+
+	_, err := w.Service.StartAWSConnection(apptest.As(owner), startStack(""))
+
+	require.Len(t, app.FieldErrors(err), 1)
+	assert.Equal(t, app.IssueRequired, app.FieldErrors(err)[0].Issue)
 }

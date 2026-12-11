@@ -233,17 +233,20 @@ func stackPageOrderBefore(left, right domain.Stack) bool {
 // authorizeStackTemplate loads a stack template and authorizes relation on the
 // stack that owns it. A template that doesn't exist is ErrNotFound, the same
 // answer as one the caller can't view, so the two can't be told apart.
-func (service *Service) authorizeStackTemplate(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID, relation authorization.Relation) error {
+func (service *Service) authorizeStackTemplate(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID, relation authorization.Relation) (domain.StackTemplate, error) {
 	// Fails an unauthenticated or unconfigured request before the repository
 	// read; authorizeStack below re-derives the principal for the Check.
 	if _, err := requirePrincipalAndAuthorizer(ctx, service.Authorization); err != nil {
-		return err
+		return domain.StackTemplate{}, err
 	}
 	stackTemplate, err := service.StackTemplates.GetStackTemplate(ctx, tenantID, stackTemplateID)
 	if err != nil {
-		return err
+		return domain.StackTemplate{}, err
 	}
-	return authorizeOwningStack(ctx, service.Authorization, stackTemplate, relation)
+	if err := authorizeOwningStack(ctx, service.Authorization, stackTemplate, relation); err != nil {
+		return domain.StackTemplate{}, err
+	}
+	return stackTemplate, nil
 }
 
 // authorizeOwningStack authorizes relation on the stack a loaded stack template
@@ -576,7 +579,7 @@ func (service *Service) authorizedTemplateRun(ctx context.Context, tenantID doma
 	if err != nil {
 		return domain.TemplateRun{}, err
 	}
-	if err := service.authorizeStackTemplate(ctx, tenantID, run.StackTemplateID, relation); err != nil {
+	if _, err := service.authorizeStackTemplate(ctx, tenantID, run.StackTemplateID, relation); err != nil {
 		return domain.TemplateRun{}, err
 	}
 	return run, nil
