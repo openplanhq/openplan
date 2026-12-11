@@ -66,6 +66,7 @@ type State struct {
 	Templates      map[domain.TemplateID]domain.Template
 	Syncs          []domain.TemplateSync
 	Credentials    []domain.Credential
+	AWSConnections []domain.AWSConnection
 	Enqueued       []queue.Request
 	Approvals      []domain.TemplateRunApproval
 	Ends           []domain.TemplateRunEnd
@@ -80,6 +81,7 @@ func (s State) Clone() State {
 		Templates:      maps.Clone(s.Templates),
 		Syncs:          slices.Clone(s.Syncs),
 		Credentials:    slices.Clone(s.Credentials),
+		AWSConnections: slices.Clone(s.AWSConnections),
 		Enqueued:       slices.Clone(s.Enqueued),
 		Approvals:      slices.Clone(s.Approvals),
 		Ends:           slices.Clone(s.Ends),
@@ -374,6 +376,82 @@ func (s *Store) DeleteCredential(_ context.Context, _ domain.TenantID, id domain
 
 func (s *Store) ListCredentialsForStackTemplate(context.Context, domain.TenantID, domain.StackTemplateID) ([]domain.Credential, error) {
 	return nil, ErrUnused
+}
+
+// AWS connections, with the Postgres store's semantics: one per scope, a
+// start replaces a waiting one and is refused beside a connected one, and
+// confirming again keeps the first confirmation.
+
+func awsConnectionOwner(connection domain.AWSConnection, scope domain.CredentialScope) string {
+	if scope == domain.CredentialScopeStackTemplate {
+		return string(connection.StackTemplateID)
+	}
+	return string(connection.StackID)
+}
+
+func (s *Store) awsConnectionIndex(tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) int {
+	return slices.IndexFunc(s.AWSConnections, func(connection domain.AWSConnection) bool {
+		return connection.TenantID == tenantID && awsConnectionOwner(connection, scope) == ownerID
+	})
+}
+
+func awsConnectionScope(connection domain.AWSConnection) (domain.CredentialScope, string) {
+	if connection.StackTemplateID != "" {
+		return domain.CredentialScopeStackTemplate, string(connection.StackTemplateID)
+	}
+	return domain.CredentialScopeStack, string(connection.StackID)
+}
+
+func (s *Store) PutWaitingAWSConnection(_ context.Context, connection domain.AWSConnection) (domain.AWSConnection, error) {
+	connection.Status = domain.AWSConnectionWaiting
+	scope, owner := awsConnectionScope(connection)
+	i := s.awsConnectionIndex(connection.TenantID, scope, owner)
+	if i < 0 {
+		s.AWSConnections = append(s.AWSConnections, connection)
+		return connection, nil
+	}
+	if s.AWSConnections[i].Status == domain.AWSConnectionConnected {
+		return domain.AWSConnection{}, app.ErrAWSConnectionExists
+	}
+	connection.ID = s.AWSConnections[i].ID
+	s.AWSConnections[i] = connection
+	return connection, nil
+}
+
+func (s *Store) ConfirmAWSConnection(_ context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string, by domain.UserID, at time.Time) (domain.AWSConnection, error) {
+	i := s.awsConnectionIndex(tenantID, scope, ownerID)
+	if i < 0 {
+		return domain.AWSConnection{}, app.ErrNotFound
+	}
+	if s.AWSConnections[i].Status != domain.AWSConnectionConnected {
+		s.AWSConnections[i].Status = domain.AWSConnectionConnected
+		s.AWSConnections[i].ConnectedBy = by
+		s.AWSConnections[i].ConnectedAt = at
+	}
+	return s.AWSConnections[i], nil
+}
+
+func (s *Store) DeleteAWSConnection(_ context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) error {
+	i := s.awsConnectionIndex(tenantID, scope, ownerID)
+	if i < 0 {
+		return app.ErrNotFound
+	}
+	s.AWSConnections = slices.Delete(s.AWSConnections, i, i+1)
+	return nil
+}
+
+func (s *Store) GetAWSConnection(_ context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) (domain.AWSConnection, error) {
+	i := s.awsConnectionIndex(tenantID, scope, ownerID)
+	if i < 0 {
+		return domain.AWSConnection{}, app.ErrNotFound
+	}
+	return s.AWSConnections[i], nil
+}
+
+func (s *Store) AWSAccountConnected(_ context.Context, tenantID domain.TenantID, accountID string) (bool, error) {
+	return slices.ContainsFunc(s.AWSConnections, func(connection domain.AWSConnection) bool {
+		return connection.TenantID == tenantID && connection.AccountID == accountID && connection.Status == domain.AWSConnectionConnected
+	}), nil
 }
 
 // Template runs.
@@ -741,6 +819,7 @@ func NewWorld(t *testing.T) *World {
 		StackOverview:            s,
 		StackTemplates:           s,
 		Credentials:              s,
+		AWSConnections:           s,
 		CredentialCipher:         cipher,
 		TemplateRuns:             s,
 		TemplateRevisionMetadata: s,

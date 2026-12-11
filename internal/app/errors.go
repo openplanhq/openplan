@@ -152,6 +152,7 @@ func Sentinels() []error {
 		ErrCredentialNameInvalid,
 		ErrDuplicateCredentialName,
 		ErrCredentialEncryptionUnavailable,
+		ErrAWSConnectionExists,
 		ErrTemplateInUse,
 		ErrTemplateRunLogLive,
 		ErrTemplateRunLogLost,
