@@ -19,6 +19,7 @@ import (
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/runseal"
 	"github.com/vishu42/openplan/internal/sandbox"
+	"github.com/vishu42/openplan/internal/workloadidentity"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 )
@@ -57,6 +58,10 @@ type TemplateRunLogStore interface {
 type CredentialReader interface {
 	// ListCredentialsForStackTemplate returns encrypted credentials inherited by a template.
 	ListCredentialsForStackTemplate(context.Context, domain.TenantID, domain.StackTemplateID) ([]domain.Credential, error)
+	// ConnectedAWSConnectionsForStackTemplate returns the connected AWS
+	// connections a template's runs sign in with: its stack's and its own,
+	// either nil.
+	ConnectedAWSConnectionsForStackTemplate(context.Context, domain.TenantID, domain.StackTemplateID) (stack, template *domain.AWSConnection, err error)
 }
 
 type CredentialDecryptor interface {
@@ -651,35 +656,89 @@ func redactedValues(credentials domain.RunCredentials) []string {
 // resolveCredentialEnvironment decrypts inherited Stack credentials and applies
 // StackTemplate overrides. The entry that wins a name decides whether that
 // name is plain, so an override changes sensitivity along with the value.
+//
+// Each scope's AWS connection lies beneath that scope's own entries, so the
+// layers are, lowest first: the stack's connection, the stack's entries, the
+// template's connection, the template's entries. Anything set by hand in an
+// Environment wins over a connection, as a static key does (owner,
+// 2026-12-08).
 func resolveCredentialEnvironment(ctx context.Context, reader CredentialReader, decryptor CredentialDecryptor, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) (domain.RunCredentials, error) {
 	credentials, err := reader.ListCredentialsForStackTemplate(ctx, tenantID, stackTemplateID)
 	if err != nil {
 		return domain.RunCredentials{}, err
 	}
-	environment := make(map[string]string, len(credentials))
-	sensitive := make(map[string]bool, len(credentials))
-	// Stack entries first, then template entries over them.
-	for _, fromTemplate := range []bool{false, true} {
+	stackConnection, templateConnection, err := reader.ConnectedAWSConnectionsForStackTemplate(ctx, tenantID, stackTemplateID)
+	if err != nil {
+		return domain.RunCredentials{}, fmt.Errorf("read aws connections: %w", err)
+	}
+	layers := newRunEnvironment()
+	for _, scope := range []struct {
+		connection   *domain.AWSConnection
+		fromTemplate bool
+	}{{stackConnection, false}, {templateConnection, true}} {
+		if scope.connection != nil {
+			layers.connect(*scope.connection)
+		}
 		for _, credential := range credentials {
-			if (credential.StackTemplateID != "") != fromTemplate {
+			if (credential.StackTemplateID != "") != scope.fromTemplate {
 				continue
 			}
 			value, err := decryptor.Decrypt(credential.Ciphertext)
 			if err != nil {
 				return domain.RunCredentials{}, fmt.Errorf("decrypt %q: %w", credential.Name, err)
 			}
-			environment[credential.Name] = value
-			sensitive[credential.Name] = credential.Sensitive
+			layers.set(credential.Name, value, credential.Sensitive)
 		}
 	}
+	return layers.credentials(), nil
+}
+
+// runEnvironment is a run's Environment as its layers are laid on, lowest
+// first: what each name holds, whether that value is sensitive, and whether
+// an AWS connection put it there.
+type runEnvironment struct {
+	values         map[string]string
+	sensitive      map[string]bool
+	fromConnection map[string]bool
+}
+
+func newRunEnvironment() runEnvironment {
+	return runEnvironment{values: map[string]string{}, sensitive: map[string]bool{}, fromConnection: map[string]bool{}}
+}
+
+// connect lays a connection's settings on. Role ARNs are no secret, and an
+// AWS error naming the role is useless with it redacted, so they are plain.
+func (layers runEnvironment) connect(connection domain.AWSConnection) {
+	for name, value := range workloadidentity.ConnectionEnvironment(connection) {
+		layers.values[name], layers.sensitive[name], layers.fromConnection[name] = value, false, true
+	}
+}
+
+// set lays one entry set by hand on. A hand-set run role is one role for
+// both phases, so it also clears the phase roles a connection beneath it
+// brought, which AWSRoleFor would otherwise prefer.
+func (layers runEnvironment) set(name, value string, sensitive bool) {
+	layers.values[name], layers.sensitive[name], layers.fromConnection[name] = value, sensitive, false
+	if name != workloadidentity.AWSRunRoleVariable {
+		return
+	}
+	for _, phaseRole := range []string{workloadidentity.AWSPlanRoleVariable, workloadidentity.AWSApplyRoleVariable} {
+		if layers.fromConnection[phaseRole] {
+			delete(layers.values, phaseRole)
+			delete(layers.sensitive, phaseRole)
+		}
+	}
+}
+
+func (layers runEnvironment) credentials() domain.RunCredentials {
 	var plain []string
-	for name, isSensitive := range sensitive {
+	for name, isSensitive := range layers.sensitive {
 		if !isSensitive {
 			plain = append(plain, name)
 		}
 	}
 	slices.Sort(plain)
-	return domain.RunCredentials{Environment: environment, Plain: plain}, nil
+	return domain.RunCredentials{Environment: layers.values, Plain: plain}
 }
 
 func terraformPath(input domain.RunTerraformActivityInput) string {

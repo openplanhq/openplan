@@ -85,12 +85,9 @@ func (store *Store) CreateCredential(ctx context.Context, credential domain.Cred
 // scope owner, oldest first: the order they were added in, so a new one lands
 // at the end of the list rather than somewhere in the middle (#570).
 func (store *Store) ListCredentials(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) ([]domain.Credential, error) {
-	column := "stack_id"
-	if scope == domain.CredentialScopeStackTemplate {
-		column = "stack_template_id"
-	}
-	if scope != domain.CredentialScopeStack && scope != domain.CredentialScopeStackTemplate {
-		return nil, app.ErrInvalidCommand
+	column, err := scopeColumn(scope)
+	if err != nil {
+		return nil, err
 	}
 	return queryRows(ctx, store.pool, "list credentials", scanCredential, fmt.Sprintf(`
 		select id, tenant_id, stack_id, stack_template_id, name, ciphertext, sensitive, created_at
@@ -98,6 +95,20 @@ func (store *Store) ListCredentials(ctx context.Context, tenantID domain.TenantI
 		where tenant_id = $1 and %s = $2
 		order by created_at, id
 	`, column), tenantID, ownerID)
+}
+
+// scopeColumn is the owner column a scope reads: every table owned by a
+// stack or by one install keeps the owner in stack_id or stack_template_id.
+// It is only ever spliced into SQL from this fixed pair, never from input.
+func scopeColumn(scope domain.CredentialScope) (string, error) {
+	switch scope {
+	case domain.CredentialScopeStack:
+		return "stack_id", nil
+	case domain.CredentialScopeStackTemplate:
+		return "stack_template_id", nil
+	default:
+		return "", app.ErrInvalidCommand
+	}
 }
 
 // DeleteCredential removes one tenant-owned credential record by ID.
