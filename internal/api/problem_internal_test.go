@@ -62,6 +62,7 @@ var documentedProblems = map[error]problemOf{
 	app.ErrDuplicateStackTemplateKey:          {http.StatusConflict, "https://openplan.run/problems/duplicate-stack-template-key"},
 	app.ErrDuplicateCredentialName:            {http.StatusConflict, "https://openplan.run/problems/duplicate-credential-name"},
 	app.ErrLastOwner:                          {http.StatusConflict, "https://openplan.run/problems/last-owner"},
+	app.ErrAWSConnectionExists:                {http.StatusConflict, "https://openplan.run/problems/aws-connection-exists"},
 	app.ErrTemplateRunLogLive:                 {http.StatusConflict, "https://openplan.run/problems/log-live"},
 	app.ErrTemplateRunLogLost:                 {http.StatusNotFound, "https://openplan.run/problems/log-lost"},
 	app.ErrStackTemplateConfigInvalid:         {http.StatusUnprocessableEntity, "https://openplan.run/problems/validation-failed"},

@@ -169,6 +169,11 @@ var problemTypes = []problemType{
 		detail: "A credential with this name already exists here.", field: "name",
 	},
 	{
+		sentinel: app.ErrAWSConnectionExists, status: http.StatusConflict, slug: "aws-connection-exists",
+		title:  "AWS is already connected here",
+		detail: "Disconnect it first, then connect again.",
+	},
+	{
 		sentinel: app.ErrLastOwner, status: http.StatusConflict, slug: "last-owner",
 		title:  "The stack needs an owner",
 		detail: "This is the stack's last owner. Make someone else owner first.",
