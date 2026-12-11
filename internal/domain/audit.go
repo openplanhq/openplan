@@ -49,6 +49,9 @@ const (
 	AuditOperationApproveRun                  AuditOperation = "approve_run"
 	AuditOperationDiscardRun                  AuditOperation = "discard_run"
 	AuditOperationEndRun                      AuditOperation = "end_run"
+	AuditOperationStartAWSConnection          AuditOperation = "start_aws_connection"
+	AuditOperationConfirmAWSConnection        AuditOperation = "confirm_aws_connection"
+	AuditOperationDisconnectAWS               AuditOperation = "disconnect_aws"
 )
 
 // AuditReason is the stable reason a failure event records. Forbidden and not

@@ -1,0 +1,11 @@
+$kind: http-request
+description: |-
+  The connection, waiting or connected. Anyone who can view the stack
+  can read it: account ids and role names are no secret.
+method: GET
+url: '{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 5000

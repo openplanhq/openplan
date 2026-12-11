@@ -1,0 +1,13 @@
+$kind: http-request
+description: |-
+  Records that the roles were created in AWS, by the caller, now. From
+  then on runs in the scope sign in with them, beneath anything set by
+  hand in the Environment. openplan can't check it. Confirming again
+  keeps the first confirmation.
+method: POST
+url: '{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection/confirm'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 8000

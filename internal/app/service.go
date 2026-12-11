@@ -351,6 +351,7 @@ type Service struct {
 	StackIDs                 StackIDGenerator
 	StackTemplateIDs         StackTemplateIDGenerator
 	CredentialIDs            CredentialIDGenerator
+	AWSConnectionIDs         AWSConnectionIDGenerator
 	RunIDs                   TemplateRunIDGenerator
 	SyncIDs                  TemplateSyncIDGenerator
 	TemplateIDs              TemplateIDGenerator
@@ -391,6 +392,9 @@ func NewService(service Service) *Service {
 	}
 	if service.CredentialIDs == nil {
 		service.CredentialIDs = randomIDs{}
+	}
+	if service.AWSConnectionIDs == nil {
+		service.AWSConnectionIDs = randomIDs{}
 	}
 
 	return &service
@@ -2473,7 +2477,7 @@ func (service *Service) ListTemplateRuns(ctx context.Context, command ListTempla
 		return Page[domain.TemplateRun]{}, err
 	}
 
-	if err := service.authorizeStackTemplate(ctx, command.TenantID, command.StackTemplateID, authorization.RelationCanView); err != nil {
+	if _, err := service.authorizeStackTemplate(ctx, command.TenantID, command.StackTemplateID, authorization.RelationCanView); err != nil {
 		return Page[domain.TemplateRun]{}, fmt.Errorf("list template runs: %w", err)
 	}
 
@@ -2511,7 +2515,7 @@ func (service *Service) GetTemplateRunByNumber(ctx context.Context, command GetT
 		// Run numbers start at 1, so this one names no run.
 		return domain.TemplateRun{}, ErrNotFound
 	}
-	if err := service.authorizeStackTemplate(ctx, command.TenantID, command.StackTemplateID, authorization.RelationCanView); err != nil {
+	if _, err := service.authorizeStackTemplate(ctx, command.TenantID, command.StackTemplateID, authorization.RelationCanView); err != nil {
 		return domain.TemplateRun{}, fmt.Errorf("get template run by number: %w", err)
 	}
 	run, err := service.TemplateRuns.GetTemplateRunByNumber(ctx, command.TenantID, command.StackTemplateID, command.RunNumber)
@@ -3152,4 +3156,8 @@ func (randomIDs) NewStackTemplateID() domain.StackTemplateID {
 
 func (randomIDs) NewCredentialID() domain.CredentialID {
 	return domain.RandomID[domain.CredentialID]("credential")
+}
+
+func (randomIDs) NewAWSConnectionID() domain.AWSConnectionID {
+	return domain.RandomID[domain.AWSConnectionID]("aws_connection")
 }

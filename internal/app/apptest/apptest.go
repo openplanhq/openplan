@@ -807,6 +807,9 @@ func (ids *IDs) NewStackTemplateID() domain.StackTemplateID {
 func (ids *IDs) NewCredentialID() domain.CredentialID {
 	return domain.CredentialID(ids.next("cred"))
 }
+func (ids *IDs) NewAWSConnectionID() domain.AWSConnectionID {
+	return domain.AWSConnectionID(ids.next("conn"))
+}
 
 // World is a service wired to one store, one cipher, one Temporal and a real
 // authorization engine, with builders that put it in a named state.
@@ -850,6 +853,7 @@ func NewWorld(t *testing.T) *World {
 		StackIDs:                 ids,
 		StackTemplateIDs:         ids,
 		CredentialIDs:            ids,
+		AWSConnectionIDs:         ids,
 		RunIDs:                   ids,
 		SyncIDs:                  ids,
 		TemplateIDs:              ids,

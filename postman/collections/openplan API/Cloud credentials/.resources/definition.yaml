@@ -1,0 +1,7 @@
+$kind: collection
+description: |
+  Connect AWS: a stack's, or one template's, sign-in to AWS through a plan
+  and an apply role that a CloudFormation stack in the person's own
+  account creates. Runs then plan and apply under those roles, beneath
+  anything set by hand in the Environment.
+order: 6000
