@@ -27,7 +27,13 @@ const ownWaiting = buildAWSConnection({
   quick_create_url: LINK
 });
 const ownConnected = buildAWSConnection({ scope: "stack_template", account_id: "444455556666", plan_role_name: "openplan-payments-1d3f20c1-plan" });
+const stackWaiting = buildAWSConnection({ status: "waiting", connected_by: null, connected_by_display_name: null, connected_at: null, started_by: "user-2", started_by_display_name: "Sam Park" });
 const notFound = () => problem({ type: "about:blank", title: "Not Found", status: 404 }, 404);
+// The stack's Environment signing in with a run role by itself.
+const handSet = [
+  buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "true" }),
+  buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-terraform" })
+];
 
 type Answer = Response | (() => Response);
 
@@ -200,6 +206,59 @@ describe("TemplateCloudCredentialsTab", () => {
     await screen.findByText("Only network");
 
     expect(screen.queryByText(/OPENPLAN_AWS_RUN_ROLE_ARN/)).not.toBeInTheDocument();
+  });
+
+  it("says the template signs in with roles set by hand in the stack's Environment", async () => {
+    routesWith({ more: { [`${STACK}/credentials`]: json({ items: handSet, next_cursor: null }) } });
+
+    renderTab();
+
+    expect(await screen.findByText("signs in with roles set by hand in Payments's Environment")).toBeInTheDocument();
+  });
+
+  it("starts “already registered” ticked over roles set by hand in the stack's Environment", async () => {
+    routesWith({ more: { [`${STACK}/credentials`]: json({ items: handSet, next_cursor: null }) } });
+    renderTab();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+
+    expect(screen.getByRole("checkbox", { name: "openplan is already registered in this account" })).toBeChecked();
+  });
+
+  it("says the stack's connection is waiting for someone to finish in AWS", async () => {
+    routesWith({ stackConnection: json(stackWaiting) });
+
+    renderTab();
+
+    expect(await screen.findByText("waiting for Sam Park to finish in AWS")).toBeInTheDocument();
+  });
+
+  it("links a waiting stack connection to the stack's page rather than offer to connect the stack", async () => {
+    routesWith({ stackConnection: json(stackWaiting) });
+
+    renderTab();
+
+    expect(await screen.findByRole("link", { name: "Payments's Cloud credentials page" })).toHaveAttribute("href", "/stacks/stack-1/cloud-credentials");
+  });
+
+  it("notes the stack's keys over the template's own connection", async () => {
+    routesWith({
+      connection: json(ownConnected),
+      more: { [`${STACK}/credentials`]: json({ items: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })], next_cursor: null }) }
+    });
+
+    renderTab();
+
+    expect(await findSentence("Payments's Environment sets AWS_ACCESS_KEY_ID, which runs use ahead of these roles while it's there.")).toBeInTheDocument();
+  });
+
+  it("says disconnecting sends runs back to the stack's roles", async () => {
+    routesWith({ stackConnection: json(stackConnected), connection: json(ownConnected) });
+    renderTab();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    expect(screen.getByRole("group", { name: "Confirm" })).toHaveTextContent(/^Disconnect network from AWS\?Runs go back to signing in with Payments's roles\./);
   });
 
   it("offers a viewer nothing to connect", async () => {

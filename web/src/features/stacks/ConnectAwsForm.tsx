@@ -16,7 +16,8 @@ import { fieldLabelClass, inputClass, textareaClass } from "../../shared/fieldCl
 import { useFieldErrors } from "../../shared/useFieldErrors";
 import { cn } from "@/lib/utils";
 import type { Handoff } from "./AwsConnectionStatus";
-import { issuerHost, policyName, raceNotice } from "./AwsConnectionStatus";
+import type { Race } from "./AwsConnectionStatus";
+import { issuerHost, policyName, raceOf } from "./AwsConnectionStatus";
 
 // AWS's own managed policies, the presets each role offers.
 const READ_ONLY = "arn:aws:iam::aws:policy/ReadOnlyAccess";
@@ -114,7 +115,7 @@ export default function ConnectAwsForm({
   notes,
   handoff,
   onStart,
-  onNotice,
+  onRace,
   onCancel
 }: {
   owner: CredentialOwner;
@@ -136,7 +137,7 @@ export default function ConnectAwsForm({
   /** Called as the person starts the connection, before the answer. */
   onStart: () => void;
   /** Says what a start that lost to someone else's found. */
-  onNotice: (notice: string) => void;
+  onRace: (race: Race) => void;
   onCancel: () => void;
 }) {
   const id = useId();
@@ -202,9 +203,9 @@ export default function ConnectAwsForm({
         await handoff.copy(link);
       }
     } catch (error) {
-      const notice = raceNotice("start", error);
-      if (notice) {
-        onNotice(notice);
+      const race = raceOf("start", error);
+      if (race) {
+        onRace(race);
       } else {
         set(refusalsOf(error, own, sentLines.current));
       }
@@ -217,7 +218,7 @@ export default function ConnectAwsForm({
   const refusals = (role: Role) => ({ choice: errors[role], lines: errors[`${role}/own`] });
 
   // Field errors are on their fields, and a lost race is the page's notice.
-  const summary = start.isError && raceNotice("start", start.error) === null
+  const summary = start.isError && raceOf("start", start.error) === null
     ? apiErrorMessage(start.error, "Something went wrong while starting the connection.", (pointer) => /^#\/(account_id|plan_policy_arns|apply_policy_arns)(\/|$)/.test(pointer))
     : "";
   const Heading = headingLevel === 3 ? "h3" : "h2";

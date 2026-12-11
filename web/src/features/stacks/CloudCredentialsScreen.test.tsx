@@ -409,7 +409,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("It was cancelled meanwhile, so nothing was confirmed.")).toBeInTheDocument();
   });
 
-  it("says the stack was connected meanwhile when starting finds it so", async () => {
+  it("says who connected the stack meanwhile when starting finds it so", async () => {
     routesWith({ connection: inTurn(notFound(), json(connected)), more: { [`PUT ${CONNECTION}`]: exists() } });
     stubOpen();
     renderCloudCredentials();
@@ -417,7 +417,7 @@ describe("CloudCredentialsScreen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
 
-    expect(await screen.findByText("It was connected meanwhile, so nothing was started.")).toBeInTheDocument();
+    expect(await screen.findByText("Ada connected it meanwhile, so nothing was started.")).toBeInTheDocument();
   });
 
   it("cancels a waiting connection without asking", async () => {
@@ -439,13 +439,45 @@ describe("CloudCredentialsScreen", () => {
     expect(sent(requests, "DELETE").map((request) => request.url)).toEqual([`${CONNECTION}?status=waiting`]);
   });
 
-  it("keeps a connection someone confirmed before Cancel, and says so", async () => {
+  it("keeps a connection someone confirmed before Cancel, and says who", async () => {
     routesWith({ connection: inTurn(json(othersWaiting), json(connected)), more: { [`DELETE ${CONNECTION}`]: exists() } });
     renderCloudCredentials();
 
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
 
-    expect(await screen.findByText("It was confirmed meanwhile, so nothing was removed.")).toBeInTheDocument();
+    expect(await screen.findByText("Ada confirmed it meanwhile, so it's connected and nothing was removed.")).toBeInTheDocument();
+  });
+
+  it("says what a lost race found in a status region that was there before it", async () => {
+    routesWith({ connection: inTurn(json(othersWaiting), json(connected)), more: { [`DELETE ${CONNECTION}`]: exists() } });
+    renderCloudCredentials();
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    const regionsBefore = screen.getAllByRole("status");
+
+    fireEvent.click(cancel);
+
+    const notice = await screen.findByText("Ada confirmed it meanwhile, so it's connected and nothing was removed.");
+    expect(regionsBefore).toContain(notice.closest("[role=status]"));
+  });
+
+  it("holds Cancel while the roles are being confirmed", async () => {
+    routesWith({ connection: json(waiting), more: { [`POST ${CONNECTION}/confirm`]: never } });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "The roles are created" }));
+
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("shows opening AWS again without registering at work, and holds the other writes", async () => {
+    routesWith({ connection: json(waiting), more: { [`PUT ${CONNECTION}`]: never } });
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "It failed in AWS" }));
+    const reopen = screen.getByRole("button", { name: /^Tick “openplan is already registered in this account” and open AWS again/ });
+
+    fireEvent.click(reopen);
+
+    expect([reopen, screen.getByRole("button", { name: "The roles are created" })].map((button) => button.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
   });
 
   it("shows Cancel at work while it cancels", async () => {
@@ -497,6 +529,24 @@ describe("CloudCredentialsScreen", () => {
     renderCloudCredentials();
 
     expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_RUN_ROLE_ARN, which runs use ahead of these roles while it's there.")).toBeInTheDocument();
+  });
+
+  it("says runs don't sign in when the Environment turns AWS sign-in off", async () => {
+    routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "false" })] });
+
+    renderCloudCredentials();
+
+    expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_PROVIDER_AUTH to false, so runs don't sign in with these roles.")).toBeInTheDocument();
+  });
+
+  it("says runs can't sign in when the Environment asks AWS for another audience", async () => {
+    routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" })] });
+
+    renderCloudCredentials();
+
+    expect(
+      await findSentence("Payments's Environment sets OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE, so runs ask AWS for an audience these roles don't trust and can't sign in with them.")
+    ).toBeInTheDocument();
   });
 
   it("lists which connection each template signs in with", async () => {

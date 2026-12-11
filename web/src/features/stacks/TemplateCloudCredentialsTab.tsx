@@ -1,9 +1,10 @@
-import { ArrowRight, Check, Cloud } from "lucide-react";
+import { ArrowRight, Check, Cloud, Hourglass } from "lucide-react";
 import { useId } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useAwsConnectionQuery, useCredentials, useStackQuery } from "../../api/queries";
 import type { AWSConnection } from "../../api/types";
+import { useAuth } from "../../auth/AuthContext";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import EmptyState from "../../shared/EmptyState";
@@ -20,7 +21,7 @@ import AwsConnectionStatus, {
   EnvironmentNote,
   environmentAWS,
   HandSet,
-  InfoNote,
+  RaceNotice,
   useConnectFlow,
   useFocusOnMount,
   viewerDescription
@@ -59,12 +60,12 @@ export default function TemplateCloudCredentialsTab() {
   const flow = useConnectFlow(own.data);
 
   // What a write that lost to someone else's found sits over whichever
-  // view its re-read brings.
+  // view its re-read brings. One column, so the empty region adds no gap.
   return (
-    <>
-      {flow.notice && <InfoNote live>{flow.notice}</InfoNote>}
+    <div className="flex min-w-0 flex-col">
+      <RaceNotice race={flow.race} connection={own.data} />
       {tabView()}
-    </>
+    </div>
   );
 
   function tabView(): ReactNode {
@@ -113,7 +114,8 @@ export default function TemplateCloudCredentialsTab() {
           headingLevel={3}
           focusOnMount={flow.moved}
           onChange={flow.markMoved}
-          onNotice={flow.say}
+          onRace={flow.lostRace}
+          fallback={inherited ? `${stackWhose} roles` : undefined}
         />
       );
     }
@@ -125,7 +127,8 @@ export default function TemplateCloudCredentialsTab() {
           headingLevel={3}
           scope={`Only ${label}.${inherited ? ` The other templates keep signing in with ${stackWhose} connection.` : ""}`}
           account={inherited?.account_id}
-          registered={aws.handSet !== null}
+          // Roles set by hand in either Environment mean openplan is registered.
+          registered={(aws.handSet ?? stackAws.handSet) !== null}
           // The stack's connection registered openplan in its account.
           registeredIn={inherited ? [inherited.account_id] : []}
           issuer={stackTemplate.workload_identity?.issuer ?? ""}
@@ -137,15 +140,17 @@ export default function TemplateCloudCredentialsTab() {
           }
           handoff={flow.handoff}
           onStart={flow.markMoved}
-          onNotice={flow.say}
+          onRace={flow.lostRace}
           onCancel={flow.cancel}
         />
       );
     }
-    if (inherited) {
+    // The stack's connection, connected or on its way: it covers this template.
+    const stackConnection = inherited ?? (stacks.data?.status === "waiting" && !(aws.handSet || stackAws.handSet) ? stacks.data : null);
+    if (stackConnection) {
       return (
-        <Inherited
-          connection={inherited}
+        <StackConnection
+          connection={stackConnection}
           stackId={stackId}
           stackName={stackName}
           label={label}
@@ -181,8 +186,12 @@ export default function TemplateCloudCredentialsTab() {
   }
 }
 
-/** The stack's connection, which this template signs in with until it has its own. */
-function Inherited({
+/**
+ * The stack's connection, which this template signs in with until it has its
+ * own: connected, with its facts, or still waiting for someone to finish in
+ * AWS, which the stack's page is where to finish.
+ */
+function StackConnection({
   connection,
   stackId,
   stackName,
@@ -201,8 +210,11 @@ function Inherited({
   onConnect: () => void;
   focusOnMount: boolean;
 }) {
+  const { me } = useAuth();
   const connectRef = useFocusOnMount<HTMLButtonElement>(focusOnMount);
   const headingId = useId();
+  const waiting = connection.status === "waiting";
+  const starter = connection.started_by === me?.sub ? "you" : connection.started_by_display_name;
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-5">
       {/* The status line keeps one line beside the button; in a narrow
@@ -213,12 +225,18 @@ function Inherited({
             AWS
           </h3>
           <p className="flex flex-wrap items-baseline gap-x-2 text-meta text-muted-foreground">
-            <StatusLabel icon={Check} tone="success">
-              connected
-            </StatusLabel>
+            {waiting ? (
+              <StatusLabel icon={Hourglass} tone="attention" strong>
+                waiting for {starter} to finish in AWS
+              </StatusLabel>
+            ) : (
+              <StatusLabel icon={Check} tone="success">
+                connected
+              </StatusLabel>
+            )}
             <Separator />
             <span>
-              from{" "}
+              {waiting ? "on" : "from"}{" "}
               <Link to={`/stacks/${stackId}/cloud-credentials`} className="text-primary hover:underline">
                 {stackName}'s Cloud credentials page
               </Link>
@@ -231,8 +249,14 @@ function Inherited({
           </button>
         )}
       </div>
-      <ConnectionFacts connection={connection} who={`Every template in ${stackName}`} />
-      {notes}
+      {waiting ? (
+        <p className="text-meta text-muted-foreground">Until the roles are created, runs of {label} don't sign in to AWS.</p>
+      ) : (
+        <>
+          <ConnectionFacts connection={connection} who={`Every template in ${stackName}`} />
+          {notes}
+        </>
+      )}
     </section>
   );
 }

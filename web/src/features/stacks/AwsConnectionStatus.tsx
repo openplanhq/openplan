@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, Hourglass, Info, KeyRound, Unplug } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, Hourglass, Info, KeyRound, LoaderCircle, Unplug } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { Link } from "react-router-dom";
@@ -37,6 +37,9 @@ const PROVIDER_AUTH = "OPENPLAN_AWS_PROVIDER_AUTH";
 const PLAN_ROLE = "OPENPLAN_AWS_PLAN_ROLE_ARN";
 const APPLY_ROLE = "OPENPLAN_AWS_APPLY_ROLE_ARN";
 const RUN_ROLE = "OPENPLAN_AWS_RUN_ROLE_ARN";
+const AUDIENCE = "OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE";
+// The audience a connection's roles trust: Connect AWS always uses AWS's default.
+const DEFAULT_AUDIENCE = "sts.amazonaws.com";
 
 /** What an Environment does to AWS sign-in, read from the entries it lists. */
 export interface EnvironmentAWS {
@@ -46,6 +49,11 @@ export interface EnvironmentAWS {
   roles: string[];
   /** The roles it signs in with by itself, when it turns AWS sign-in on. */
   handSet: { plan?: CredentialMetadata; apply?: CredentialMetadata } | null;
+  /** It sets OPENPLAN_AWS_PROVIDER_AUTH to anything but true (a secret
+      counts, since its value never comes back): runs then don't sign in. */
+  off: CredentialMetadata | null;
+  /** It asks AWS for an audience other than the one the roles trust. */
+  audience: boolean;
 }
 
 // A connection sits beneath its scope's Environment, so the Environment's
@@ -53,7 +61,9 @@ export interface EnvironmentAWS {
 // the connection's roles, the run role (both phases) as much as a phase's
 // own (bdbb6ff). A template's Environment sits above its stack's connection
 // too; the stack's Environment sits beneath a template's connection, so
-// only its keys win there.
+// only its keys win there. The same layers decide whether sign-in is on and
+// which audience a run asks AWS for, so an Environment above a connection
+// can turn it off, or break it with another audience.
 export function environmentAWS(credentials: CredentialMetadata[]): EnvironmentAWS {
   const byName = new Map(credentials.map((credential) => [credential.name, credential]));
   const auth = byName.get(PROVIDER_AUTH);
@@ -64,7 +74,9 @@ export function environmentAWS(credentials: CredentialMetadata[]): EnvironmentAW
   return {
     keys: byName.has(ACCESS_KEY),
     roles: [PLAN_ROLE, APPLY_ROLE, RUN_ROLE].filter((name) => byName.has(name)),
-    handSet: on && (plan || apply) ? { plan, apply } : null
+    handSet: on && (plan || apply) ? { plan, apply } : null,
+    off: auth !== undefined && auth.value !== "true" ? auth : null,
+    audience: byName.has(AUDIENCE) && byName.get(AUDIENCE)?.value !== DEFAULT_AUDIENCE
   };
 }
 
@@ -104,10 +116,10 @@ function linkIssuer(link: string): string {
   return new URLSearchParams(query).get("param_IssuerURL") ?? "";
 }
 
-/** One fact the screen can't show by itself, after an info icon; live for the outcome of something just done. */
-export function InfoNote({ live = false, children }: { live?: boolean; children: ReactNode }) {
+/** One fact the screen can't show by itself, after an info icon. */
+export function InfoNote({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <p role={live ? "status" : undefined} className="flex gap-1.5 text-meta text-muted-foreground">
+    <p className={cn("flex gap-1.5 text-meta text-muted-foreground", className)}>
       <Info aria-hidden="true" strokeWidth={2.25} className="mt-0.5 size-3.5 shrink-0" />
       <span>{children}</span>
     </p>
@@ -162,20 +174,41 @@ export function useHandoff() {
   };
 }
 
+/** What a write that lost to someone else's found. */
+export type Race = "confirmed" | "cancelled" | "connected";
+
 /**
- * What the page says when a write lost to someone else's: a start that
- * found the scope connected, a confirm that found the start cancelled, a
- * Cancel that found it confirmed. The write's own re-read then shows what
- * is there; null for any other failure.
+ * Whether a write lost to someone else's: a start that found the scope
+ * connected, a confirm that found the start cancelled, a Cancel that found
+ * it confirmed. The write's own re-read then shows what is there; null for
+ * any other failure.
  */
-export function raceNotice(write: "start" | "confirm" | "cancel", error: unknown): string | null {
+export function raceOf(write: "start" | "confirm" | "cancel", error: unknown): Race | null {
   if (write === "confirm") {
-    return error instanceof ApiRequestError && error.status === 404 ? "It was cancelled meanwhile, so nothing was confirmed." : null;
+    return error instanceof ApiRequestError && error.status === 404 ? "cancelled" : null;
   }
   if (!isProblem(error, problemTypes.awsConnectionExists)) {
     return null;
   }
-  return write === "cancel" ? "It was confirmed meanwhile, so nothing was removed." : "It was connected meanwhile, so nothing was started.";
+  return write === "cancel" ? "confirmed" : "connected";
+}
+
+/**
+ * Where a lost race is said: mounted, empty, before anything happens, so a
+ * screen reader announces the line when it fills, wherever focus went. It
+ * names who won from the connection the re-read brought, once it has.
+ */
+export function RaceNotice({ race, connection }: { race: Race | null; connection: AWSConnection | null | undefined }) {
+  const winner = connection?.status === "connected" ? connection.connected_by_display_name : null;
+  const words =
+    race === "cancelled"
+      ? "It was cancelled meanwhile, so nothing was confirmed."
+      : race === "confirmed"
+        ? `${winner ?? "Someone"} confirmed it meanwhile, so it's connected and nothing was removed.`
+        : race === "connected"
+          ? `${winner ?? "Someone"} connected it meanwhile, so nothing was started.`
+          : null;
+  return <div role="status">{words && <InfoNote className="pb-5">{words}</InfoNote>}</div>;
 }
 
 export type Handoff = ReturnType<typeof useHandoff>;
@@ -193,20 +226,20 @@ export function useConnectFlow(connection: AWSConnection | null | undefined) {
   // takes focus rather than leave it on a button that went away.
   const [moved, setMoved] = useState(false);
   // What a write that lost to someone else's found; gone at the next change.
-  const [notice, setNotice] = useState("");
+  const [race, setRace] = useState<Race | null>(null);
   if (connection && connecting) {
     setConnecting(false);
   }
   const markMoved = () => {
     setMoved(true);
-    setNotice("");
+    setRace(null);
   };
   return {
     handoff,
     connecting,
     moved,
-    notice,
-    say: setNotice,
+    race,
+    lostRace: setRace,
     markMoved,
     connect: () => {
       markMoved();
@@ -244,7 +277,9 @@ interface StatusProps {
   /** Called as the person changes the connection, before the answer. */
   onChange: () => void;
   /** Says what a write that lost to someone else's found. */
-  onNotice: (notice: string) => void;
+  onRace: (race: Race) => void;
+  /** What runs sign in with once this connection is gone, when not nothing: "Payments's roles". */
+  fallback?: string;
   /** On a template's tab, under the panel's own title. */
   headingLevel?: 2 | 3;
   /** What follows the connected view: which templates sign in with it. */
@@ -255,7 +290,7 @@ export default function AwsConnectionStatus(props: StatusProps) {
   return props.connection.status === "waiting" ? <Waiting {...props} /> : <Connected {...props} />;
 }
 
-function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onChange, onNotice, headingLevel = 2 }: StatusProps) {
+function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onChange, onRace, headingLevel = 2 }: StatusProps) {
   const Heading = headingLevel === 3 ? "h3" : "h2";
   const { me } = useAuth();
   const tenantID = useTenantID();
@@ -270,14 +305,19 @@ function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onC
     { mutation: cancel, write: "cancel" },
     { mutation: start, write: "start" }
   ] as const;
-  const refused = writes.find(({ mutation, write }) => mutation.isError && raceNotice(write, mutation.error) === null)?.mutation.error;
+  const refused = writes.find(({ mutation, write }) => mutation.isError && raceOf(write, mutation.error) === null)?.mutation.error;
+  // One write at a time: while any is at work, the others hold, so a
+  // Cancel can't cross a confirmation on its way.
+  const busy = writes.some(({ mutation }) => mutation.isPending);
   const run = (write: "confirm" | "cancel" | "start", send: () => Promise<unknown>) => {
+    if (busy) return;
     onChange();
     send().catch((error: unknown) => {
-      const notice = raceNotice(write, error);
-      if (notice) onNotice(notice);
+      const race = raceOf(write, error);
+      if (race) onRace(race);
     });
   };
+  const held = busy ? "true" : undefined;
 
   return (
     <section aria-labelledby={`${owner.id}-aws`} className="flex flex-col gap-6">
@@ -310,8 +350,8 @@ function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onC
               <button
                 type="button"
                 className={buttonClass("primary", "lg")}
-                aria-disabled={confirm.isPending ? "true" : undefined}
-                onClick={() => !confirm.isPending && run("confirm", () => confirm.mutateAsync())}
+                aria-disabled={held}
+                onClick={() => run("confirm", () => confirm.mutateAsync())}
               >
                 <BusyIcon busy={confirm.isPending} icon={Check} />
                 The roles are created
@@ -330,8 +370,8 @@ function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onC
               <button
                 type="button"
                 className={cn(buttonClass("subtle", "lg"), "text-foreground")}
-                aria-disabled={cancel.isPending ? "true" : undefined}
-                onClick={() => !cancel.isPending && run("cancel", () => cancel.mutateAsync())}
+                aria-disabled={held}
+                onClick={() => run("cancel", () => cancel.mutateAsync())}
               >
                 <BusyIcon busy={cancel.isPending} />
                 Cancel
@@ -345,8 +385,9 @@ function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onC
             connection={connection}
             issuer={issuerHost(linkIssuer(link))}
             canCopy={handoff.canCopy}
+            held={busy}
+            opening={start.isPending}
             onOpenUnregistered={() =>
-              !start.isPending &&
               run("start", async () => {
                 const started = await start.mutateAsync({
                   account_id: connection.account_id,
@@ -424,11 +465,17 @@ function FailedInAWS({
   connection,
   issuer,
   canCopy,
+  held,
+  opening,
   onOpenUnregistered
 }: {
   connection: AWSConnection;
   issuer: string;
   canCopy: boolean;
+  /** Another write is at work: this one waits. */
+  held: boolean;
+  /** This one is at work. */
+  opening: boolean;
   onOpenUnregistered: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -475,9 +522,18 @@ function FailedInAWS({
             >
               <span className="flex flex-col items-start gap-1.5">
                 <span>openplan is already registered in this account. Nothing was created, but the stack failed and kept its name: delete {stack} in CloudFormation, then:</span>
-                <button type="button" className="inline-flex items-center gap-1.5 text-left font-medium text-primary hover:underline" onClick={onOpenUnregistered}>
+                <button
+                  type="button"
+                  aria-disabled={held ? "true" : undefined}
+                  className="inline-flex items-center gap-1.5 text-left font-medium text-primary hover:underline aria-disabled:opacity-50"
+                  onClick={onOpenUnregistered}
+                >
                   Tick “openplan is already registered in this account” and open AWS again
-                  <ExternalLink aria-hidden="true" className="size-3.5 shrink-0" />
+                  {opening ? (
+                    <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <ExternalLink aria-hidden="true" className="size-3.5 shrink-0" />
+                  )}
                   <span className="sr-only"> (opens in a new tab)</span>
                 </button>
               </span>
@@ -509,7 +565,7 @@ function StackName({ children }: { children: string }) {
   return <span className="font-mono text-foreground">{children}</span>;
 }
 
-function Connected({ owner, connection, name, who, canManage, notes, focusOnMount, onChange, headingLevel = 2, children }: StatusProps) {
+function Connected({ owner, connection, name, who, canManage, notes, focusOnMount, onChange, fallback, headingLevel = 2, children }: StatusProps) {
   const Heading = headingLevel === 3 ? "h3" : "h2";
   const tenantID = useTenantID();
   const { disconnect } = useAwsConnectionWrites(tenantID, owner);
@@ -557,7 +613,7 @@ function Connected({ owner, connection, name, who, canManage, notes, focusOnMoun
               disconnectRef.current?.focus();
             }}
           >
-            Runs stop signing in with these roles. The roles stay in AWS until you delete the stack <StackName>{connection.cloudformation_stack}</StackName> there, and
+            {fallback ? `Runs go back to signing in with ${fallback}.` : "Runs stop signing in with these roles."} The roles stay in AWS until you delete the stack <StackName>{connection.cloudformation_stack}</StackName> there, and
             openplan's identity provider stays even then, since other connections in this account may use it.
           </InlineConfirm>
           {disconnect.isError && <ErrorLine>{apiErrorMessage(disconnect.error, "Something went wrong while disconnecting.")}</ErrorLine>}
@@ -615,14 +671,35 @@ function RoleFact({ name, policies }: { name: string; policies: string[] }) {
  */
 export function EnvironmentNote({ aws, whose, roles }: { aws: EnvironmentAWS; whose: string; roles: boolean }) {
   const names = [...(aws.keys ? [ACCESS_KEY] : []), ...(roles ? aws.roles : [])];
-  if (names.length === 0) {
+  // Beneath the connection, these are overridden by it and say nothing.
+  const off = roles ? aws.off : null;
+  const audience = roles && aws.audience;
+  if (names.length === 0 && !off && !audience) {
     return null;
   }
+  // One block, so its lines sit together rather than a section's gap apart.
   return (
-    <InfoNote>
-      {whose} Environment sets {listed(names.map((name) => <Code key={name}>{name}</Code>))}, which runs use ahead of these roles while{" "}
-      {names.length === 1 ? "it's" : "they're"} there.
-    </InfoNote>
+    <div className="flex flex-col gap-2">
+      {names.length > 0 && (
+        <InfoNote>
+          {whose} Environment sets {listed(names.map((name) => <Code key={name}>{name}</Code>))}, which runs use ahead of these roles while{" "}
+          {names.length === 1 ? "it's" : "they're"} there.
+        </InfoNote>
+      )}
+      {off && (
+        <InfoNote>
+          {whose} Environment sets <Code>{PROVIDER_AUTH}</Code>{" "}
+          {off.sensitive
+            ? "as a secret, so runs sign in with these roles only if it is true."
+            : `to ${off.value === "" ? "an empty value" : off.value}, so runs don't sign in with these roles.`}
+        </InfoNote>
+      )}
+      {audience && (
+        <InfoNote>
+          {whose} Environment sets <Code>{AUDIENCE}</Code>, so runs ask AWS for an audience these roles don't trust and can't sign in with them.
+        </InfoNote>
+      )}
+    </div>
   );
 }
 
@@ -689,7 +766,13 @@ function HandSetRole({ term, entry }: { term: string; entry?: CredentialMetadata
       {entry && (
         <>
           {/* A secret's value never comes back: its name says where it is. */}
-          {entry.value ? <span className="block font-mono">{entry.value}</span> : <span className="block text-muted-foreground">a secret</span>}
+          {entry.value ? (
+            <span className="block font-mono">
+              <Breakable pieces={piecesAfter(entry.value, ":/")} />
+            </span>
+          ) : (
+            <span className="block text-muted-foreground">a secret</span>
+          )}
           <span className="block text-muted-foreground">
             from <Code>{entry.name}</Code>
           </span>

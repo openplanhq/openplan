@@ -15,7 +15,7 @@ import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import StatusLabel from "../../shared/StatusLabel";
 import { cn } from "@/lib/utils";
-import AwsConnectionStatus, { BY_HAND_DOCS, EnvironmentNote, environmentAWS, HandSet, InfoNote, useConnectFlow, useFocusOnMount, viewerDescription } from "./AwsConnectionStatus";
+import AwsConnectionStatus, { BY_HAND_DOCS, EnvironmentNote, environmentAWS, HandSet, RaceNotice, useConnectFlow, useFocusOnMount, viewerDescription } from "./AwsConnectionStatus";
 import ConnectAwsForm from "./ConnectAwsForm";
 import { stackTemplatePath } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
@@ -72,7 +72,7 @@ export default function CloudCredentialsScreen() {
             notes={<EnvironmentNote aws={aws} whose={whose} roles />}
             focusOnMount={flow.moved}
             onChange={flow.markMoved}
-            onNotice={flow.say}
+            onRace={flow.lostRace}
           >
             {connection.status === "connected" && stackView.templates.length > 0 && (
               <TemplateConnections stackId={stackId} templates={stackView.templates} connection={connection} />
@@ -92,7 +92,7 @@ export default function CloudCredentialsScreen() {
             notes={<EnvironmentNote aws={aws} whose={whose} roles />}
             handoff={flow.handoff}
             onStart={flow.markMoved}
-            onNotice={flow.say}
+            onRace={flow.lostRace}
             onCancel={flow.cancel}
           />
         </Card>
@@ -124,10 +124,8 @@ export default function CloudCredentialsScreen() {
           { label: stackName, to: `/stacks/${stackId}` }
         ]}
       />
-      <div className="flex flex-col gap-5">
-        {flow.notice && <InfoNote live>{flow.notice}</InfoNote>}
-        {content}
-      </div>
+      <RaceNotice race={flow.race} connection={connection} />
+      {content}
     </section>
   );
 }
