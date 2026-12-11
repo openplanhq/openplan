@@ -94,17 +94,28 @@ export function useCredentials(tenantID: string, owner: CredentialOwner) {
   };
 }
 
-/** One owner's AWS connection: null when it has none. */
+// How often a waiting connection is read again: someone else may confirm or
+// cancel it, often from the AWS tab, and the page should follow.
+const AWS_CONNECTION_POLL_MS = 5000;
+
+/**
+ * One owner's AWS connection: null when it has none. Read again when the
+ * window gets focus back (coming back from the AWS tab), and every few
+ * seconds while it waits, so someone else's confirmation shows without a
+ * reload.
+ */
 export function useAwsConnectionQuery(tenantID: string, owner: CredentialOwner) {
   return useQuery({
     queryKey: queryKeys.awsConnection(tenantID, owner.scope, owner.id),
     queryFn: () => client.getAWSConnection(tenantID, owner),
-    enabled: owner.id !== ""
+    enabled: owner.id !== "",
+    refetchOnWindowFocus: true,
+    refetchInterval: (query: { state: { data?: AWSConnection | null } }) => (query.state.data?.status === "waiting" ? AWS_CONNECTION_POLL_MS : false)
   });
 }
 
 /**
- * The three writes that change one owner's AWS connection. Each answers
+ * The writes that change one owner's AWS connection. Each answers
  * with the connection as it now is, so the answer replaces it in place; a
  * refused one reads it again, since a refusal (someone connected or
  * cancelled it meanwhile) can mean it moved. Apart from the read, so a view
@@ -113,12 +124,18 @@ export function useAwsConnectionQuery(tenantID: string, owner: CredentialOwner) 
 export function useAwsConnectionWrites(tenantID: string, owner: CredentialOwner) {
   const queryClient = useQueryClient();
   const queryKey = queryKeys.awsConnection(tenantID, owner.scope, owner.id);
-  const answered = (connection: AWSConnection | null) => queryClient.setQueryData(queryKey, connection);
+  // A read still on its way began before this answer, so it is dropped
+  // rather than let it put back what the write just changed.
+  const answered = async (connection: AWSConnection | null) => {
+    await queryClient.cancelQueries({ queryKey });
+    queryClient.setQueryData(queryKey, connection);
+  };
   const onError = () => queryClient.invalidateQueries({ queryKey });
   return {
     start: useMutation({ mutationFn: (body: StartAWSConnectionRequest) => client.startAWSConnection(tenantID, owner, body), onSuccess: answered, onError }),
     confirm: useMutation({ mutationFn: () => client.confirmAWSConnection(tenantID, owner), onSuccess: answered, onError }),
-    disconnect: useMutation({ mutationFn: () => client.disconnectAWS(tenantID, owner), onSuccess: () => answered(null), onError })
+    disconnect: useMutation({ mutationFn: () => client.disconnectAWS(tenantID, owner), onSuccess: () => answered(null), onError }),
+    cancel: useMutation({ mutationFn: () => client.cancelAWSConnection(tenantID, owner), onSuccess: () => answered(null), onError })
   };
 }
 

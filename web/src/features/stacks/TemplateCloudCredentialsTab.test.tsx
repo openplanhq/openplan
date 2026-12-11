@@ -154,6 +154,16 @@ describe("TemplateCloudCredentialsTab", () => {
     expect(sentTo(requests, "PUT", CONNECTION)[0].body).toMatchObject({ account_id: "123456789012", create_identity_provider: false });
   });
 
+  it("cancels its own waiting connection only while it is still waiting", async () => {
+    const requests = routesWith({ connection: json(ownWaiting), more: { [`DELETE ${CONNECTION}`]: noContent() } });
+    renderTab();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await screen.findByText("network isn't connected to AWS");
+    expect(sentTo(requests, "DELETE", `${CONNECTION}?status=waiting`)).toHaveLength(1);
+  });
+
   it("shows its own connection over the stack's", async () => {
     routesWith({ stackConnection: json(stackConnected), connection: json(ownConnected) });
 
@@ -177,7 +187,19 @@ describe("TemplateCloudCredentialsTab", () => {
 
     renderTab();
 
-    expect(await findSentence("Runs use AWS_ACCESS_KEY_ID from network's Environment, which takes precedence over these roles.")).toBeInTheDocument();
+    expect(await findSentence("network's Environment sets AWS_ACCESS_KEY_ID, which runs use ahead of these roles while it's there.")).toBeInTheDocument();
+  });
+
+  it("leaves the stack's run role out of what wins over the template's own connection", async () => {
+    routesWith({
+      connection: json(ownConnected),
+      more: { [`${STACK}/credentials`]: json({ items: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-terraform" })], next_cursor: null }) }
+    });
+    renderTab();
+
+    await screen.findByText("Only network");
+
+    expect(screen.queryByText(/OPENPLAN_AWS_RUN_ROLE_ARN/)).not.toBeInTheDocument();
   });
 
   it("offers a viewer nothing to connect", async () => {

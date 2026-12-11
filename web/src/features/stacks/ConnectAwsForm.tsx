@@ -4,6 +4,7 @@ import type { FormEvent, ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useAwsConnectionWrites } from "../../api/queries";
+import { ApiRequestError } from "../../api/client";
 import { apiErrorMessage } from "../../api/problems";
 import type { CredentialOwner, StartAWSConnectionRequest } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
@@ -15,7 +16,7 @@ import { fieldLabelClass, inputClass, textareaClass } from "../../shared/fieldCl
 import { useFieldErrors } from "../../shared/useFieldErrors";
 import { cn } from "@/lib/utils";
 import type { Handoff } from "./AwsConnectionStatus";
-import { issuerHost, policyName } from "./AwsConnectionStatus";
+import { issuerHost, policyName, raceNotice } from "./AwsConnectionStatus";
 
 // AWS's own managed policies, the presets each role offers.
 const READ_ONLY = "arn:aws:iam::aws:policy/ReadOnlyAccess";
@@ -23,6 +24,57 @@ const POWER_USER = "arn:aws:iam::aws:policy/PowerUserAccess";
 const ADMINISTRATOR = "arn:aws:iam::aws:policy/AdministratorAccess";
 
 type Role = "plan_policy_arns" | "apply_policy_arns";
+const ROLES: Role[] = ["plan_policy_arns", "apply_policy_arns"];
+
+// What a refusal says, in the form's words rather than the API's field
+// names, on the field it is about: the account's box, a role's choice, or
+// the box of its own ARNs (the role's key with "/own").
+const BLANK_ACCOUNT = "Type the 12-digit AWS account ID";
+const BAD_ACCOUNT = "An AWS account ID is 12 digits";
+const UNPICKED: Record<Role, string> = { plan_policy_arns: "Pick what plans can do", apply_policy_arns: "Pick what applies can do" };
+const NO_POLICY = "Add at least one policy ARN";
+const TOO_MANY = "A role takes at most 10 policies, IAM's limit";
+
+function badLines(lines: number[]): string {
+  const named = lines.length === 1 ? `${lines[0]}` : `${lines.slice(0, -1).join(", ")} and ${lines[lines.length - 1]}`;
+  return lines.length === 1
+    ? `Line ${named} isn't an IAM policy ARN, such as ${READ_ONLY}`
+    : `Lines ${named} aren't IAM policy ARNs, such as ${READ_ONLY}`;
+}
+
+/**
+ * The API's field errors as the form says them, keyed by where they go.
+ * own says which roles were sent as typed ARNs; sentLines, the line each
+ * sent ARN came from. A pointer the form doesn't know keeps the API's words.
+ */
+function refusalsOf(error: unknown, own: Record<Role, boolean>, sentLines: Record<Role, number[]>): Record<string, string> {
+  const found: Record<string, string> = {};
+  if (!(error instanceof ApiRequestError)) {
+    return found;
+  }
+  const lines: Record<Role, number[]> = { plan_policy_arns: [], apply_policy_arns: [] };
+  for (const { pointer = "", issue, detail } of error.errors) {
+    if (pointer === "#/account_id") {
+      found.account_id ??= issue === "required" ? BLANK_ACCOUNT : BAD_ACCOUNT;
+    }
+    for (const role of ROLES) {
+      const where = own[role] ? `${role}/own` : role;
+      if (pointer === `#/${role}`) {
+        found[where] ??= issue === "required" ? (own[role] ? NO_POLICY : UNPICKED[role]) : issue === "invalid" ? TOO_MANY : detail;
+      }
+      const index = pointer.startsWith(`#/${role}/`) ? Number(pointer.slice(role.length + 3)) : NaN;
+      if (!Number.isNaN(index)) {
+        lines[role].push(sentLines[role][index]);
+      }
+    }
+  }
+  for (const role of ROLES) {
+    if (lines[role].length > 0) {
+      found[`${role}/own`] ??= badLines(lines[role]);
+    }
+  }
+  return found;
+}
 
 /** One typed ARN, with the line it sits on, so a refusal of it lands on that line. */
 interface TypedPolicy {
@@ -62,6 +114,7 @@ export default function ConnectAwsForm({
   notes,
   handoff,
   onStart,
+  onNotice,
   onCancel
 }: {
   owner: CredentialOwner;
@@ -82,12 +135,14 @@ export default function ConnectAwsForm({
   handoff: Handoff;
   /** Called as the person starts the connection, before the answer. */
   onStart: () => void;
+  /** Says what a start that lost to someone else's found. */
+  onNotice: (notice: string) => void;
   onCancel: () => void;
 }) {
   const id = useId();
   const tenantID = useTenantID();
   const { start } = useAwsConnectionWrites(tenantID, owner);
-  const { errors, show, clear } = useFieldErrors("#/");
+  const { errors, set, clear } = useFieldErrors("#/");
   const [account, setAccount] = useState(knownAccount);
   // The person's tick, once they make one.
   const [ticked, setTicked] = useState<boolean | null>(null);
@@ -107,9 +162,29 @@ export default function ConnectAwsForm({
   const registered = ticked ?? (registeredAtStart || registeredIn.includes(shownAccount));
   const createsProvider = !registered;
 
+  const own: Record<Role, boolean> = { plan_policy_arns: plan === "own", apply_policy_arns: apply === "own" };
+  // A role's errors go when its choice or its own ARNs change; another
+  // field's stay until that field changes.
+  const clearRole = (role: Role) => {
+    clear(role);
+    clear(`${role}/own`);
+  };
+
+  // What the form can tell before sending: nothing typed, nothing picked.
+  const unfinished = () => {
+    const found: Record<string, string> = {};
+    if (account.trim() === "") found.account_id = BLANK_ACCOUNT;
+    if (apply === "") found.apply_policy_arns = UNPICKED.apply_policy_arns;
+    if (plan === "own" && planPolicies.length === 0) found["plan_policy_arns/own"] = NO_POLICY;
+    if (apply === "own" && applyPolicies.length === 0) found["apply_policy_arns/own"] = NO_POLICY;
+    return found;
+  };
+
   const go = async (action: "open" | "copy") => {
     if (pending) return;
-    clear();
+    const missing = unfinished();
+    set(missing);
+    if (Object.keys(missing).length > 0) return;
     sentLines.current = { plan_policy_arns: planPolicies.map((policy) => policy.line), apply_policy_arns: applyPolicies.map((policy) => policy.line) };
     const body: StartAWSConnectionRequest = {
       account_id: account,
@@ -127,21 +202,22 @@ export default function ConnectAwsForm({
         await handoff.copy(link);
       }
     } catch (error) {
-      show(error);
+      const notice = raceNotice("start", error);
+      if (notice) {
+        onNotice(notice);
+      } else {
+        set(refusalsOf(error, own, sentLines.current));
+      }
     } finally {
       setPending(null);
     }
   };
 
-  /** A role's refusals: one for its choice as a whole, and one per refused line of its own ARNs. */
-  const refusals = (role: Role) => {
-    const lines = Object.entries(errors)
-      .filter(([key]) => key.startsWith(`${role}/`))
-      .map(([key, detail]) => `Line ${sentLines.current[role][Number(key.slice(role.length + 1))] ?? "?"}: ${detail}`);
-    return { choice: errors[role], lines: lines.length > 0 ? lines.join("; ") : undefined };
-  };
+  /** A role's refusals: one for its choice as a whole, one for the box of its own ARNs. */
+  const refusals = (role: Role) => ({ choice: errors[role], lines: errors[`${role}/own`] });
 
-  const summary = start.isError
+  // Field errors are on their fields, and a lost race is the page's notice.
+  const summary = start.isError && raceNotice("start", start.error) === null
     ? apiErrorMessage(start.error, "Something went wrong while starting the connection.", (pointer) => /^#\/(account_id|plan_policy_arns|apply_policy_arns)(\/|$)/.test(pointer))
     : "";
   const Heading = headingLevel === 3 ? "h3" : "h2";
@@ -193,21 +269,42 @@ export default function ConnectAwsForm({
         <RoleChoice legend="Plan can" refusal={refusals("plan_policy_arns")} own={plan === "own"} ownValue={planOwn} id={`${id}-plan`}
           onOwnChange={(value) => {
             setPlanOwn(value);
-            clear();
+            clearRole("plan_policy_arns");
           }}
         >
-          <Choice name={`${id}-plan`} checked={plan === "preset"} onChange={() => setPlan("preset")} label="Read everything" policy="ReadOnlyAccess" />
-          <Choice name={`${id}-plan`} checked={plan === "own"} onChange={() => setPlan("own")} label="Use our own policies" />
+          {(["preset", "own"] as const).map((choice) => (
+            <Choice
+              key={choice}
+              name={`${id}-plan`}
+              checked={plan === choice}
+              onChange={() => {
+                setPlan(choice);
+                clearRole("plan_policy_arns");
+              }}
+              label={choice === "preset" ? "Read everything" : "Use our own policies"}
+              policy={choice === "preset" ? "ReadOnlyAccess" : undefined}
+            />
+          ))}
         </RoleChoice>
         <RoleChoice legend="Apply can" refusal={refusals("apply_policy_arns")} own={apply === "own"} ownValue={applyOwn} id={`${id}-apply`}
           onOwnChange={(value) => {
             setApplyOwn(value);
-            clear();
+            clearRole("apply_policy_arns");
           }}
         >
-          <Choice name={`${id}-apply`} checked={apply === "power"} onChange={() => setApply("power")} label="Change everything but IAM" policy="PowerUserAccess" />
-          <Choice name={`${id}-apply`} checked={apply === "admin"} onChange={() => setApply("admin")} label="Change everything" policy="AdministratorAccess" />
-          <Choice name={`${id}-apply`} checked={apply === "own"} onChange={() => setApply("own")} label="Use our own policies" />
+          {APPLY_CHOICES.map(({ choice, label, policy }) => (
+            <Choice
+              key={choice}
+              name={`${id}-apply`}
+              checked={apply === choice}
+              onChange={() => {
+                setApply(choice);
+                clearRole("apply_policy_arns");
+              }}
+              label={label}
+              policy={policy}
+            />
+          ))}
         </RoleChoice>
       </div>
 
@@ -261,6 +358,13 @@ export default function ConnectAwsForm({
     </form>
   );
 }
+
+// What applies may do: AWS's two presets, or the person's own policies.
+const APPLY_CHOICES = [
+  { choice: "power", label: "Change everything but IAM", policy: "PowerUserAccess" },
+  { choice: "admin", label: "Change everything", policy: "AdministratorAccess" },
+  { choice: "own", label: "Use our own policies", policy: undefined }
+] as const;
 
 // A native radio or checkbox in the primary colour, its focus the ring every
 // control has, set on the first line of its label.

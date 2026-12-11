@@ -1,9 +1,10 @@
-import { fireEvent, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { focusManager } from "@tanstack/react-query";
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CredentialMetadata, StackTemplate } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
 import { buildAWSConnection, buildCredential, buildStackTemplate, buildStackView } from "../../test/builders";
-import { invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
+import { inTurn, invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import { renderPage } from "../../test/render";
 import CloudCredentialsScreen from "./CloudCredentialsScreen";
 
@@ -24,9 +25,25 @@ const LINK =
 
 const connected = buildAWSConnection();
 const waiting = buildAWSConnection({ status: "waiting", connected_by: null, connected_by_display_name: null, connected_at: null, quick_create_url: LINK });
+const othersWaiting = { ...waiting, started_by: "user-2", started_by_display_name: "Sam Park" };
 const notFound = () => problem({ type: "about:blank", title: "Not Found", status: 404 }, 404);
+const exists = () => problem({ type: "https://openplan.run/problems/aws-connection-exists", title: "Conflict", status: 409 }, 409);
+const never = () => new Promise<Response>(() => {});
 
-type Answer = Response | (() => Response);
+afterEach(() => {
+  vi.useRealTimers();
+  focusManager.setFocused(undefined);
+});
+
+/** The window losing focus and getting it back, as switching from the AWS tab does. */
+function refocus() {
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+}
+
+type Answer = Response | (() => Response | Promise<Response>);
 
 /** Payments, its connection (none by default), its Environment, and whatever else a test answers, for its owner unless capabilities say otherwise. */
 function routesWith({
@@ -52,6 +69,15 @@ function routesWith({
 
 function renderCloudCredentials() {
   return renderPage(<CloudCredentialsScreen />, { url: "/stacks/stack-1/cloud-credentials", path: "/stacks/:stackId/cloud-credentials" });
+}
+
+/** A route's answers in turn, each given as itself or made when asked; the last repeats. */
+function inTurnAnswers(...answers: Answer[]): () => Response | Promise<Response> {
+  let next = 0;
+  return () => {
+    const answer = answers[Math.min(next++, answers.length - 1)];
+    return typeof answer === "function" ? answer() : answer.clone();
+  };
 }
 
 /** window.open, answering with a tab as a browser that lets it open does. */
@@ -147,15 +173,63 @@ describe("CloudCredentialsScreen", () => {
     });
   });
 
-  it("puts a refused account on its field", async () => {
-    routesWith({ more: { [`PUT ${CONNECTION}`]: invalidFields({ pointer: "#/account_id", detail: "account_id must be 12 digits" }) } });
+  it("says on its field that an account ID is 12 digits when the API refuses one", async () => {
+    routesWith({ more: { [`PUT ${CONNECTION}`]: invalidFields({ pointer: "#/account_id", issue: "invalid_format", detail: "account_id must be 12 digits" }) } });
     stubOpen();
     renderCloudCredentials();
     await fillTheForm();
 
     fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
 
-    expect(await screen.findByRole("textbox", { name: "AWS account ID" })).toHaveAccessibleDescription("account_id must be 12 digits");
+    expect(await screen.findByRole("textbox", { name: "AWS account ID" })).toHaveAccessibleDescription("An AWS account ID is 12 digits");
+  });
+
+  it("asks for the account before sending anything", async () => {
+    const requests = routesWith();
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+    fireEvent.click(screen.getByRole("radio", { name: /^Change everything but IAM/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    expect(screen.getByRole("textbox", { name: "AWS account ID" })).toHaveAccessibleDescription("Type the 12-digit AWS account ID");
+    expect(sent(requests, "PUT")).toHaveLength(0);
+  });
+
+  it("asks what applies can do before sending anything", async () => {
+    const requests = routesWith();
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+    type(screen.getByRole("textbox", { name: "AWS account ID" }), "123456789012");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    expect(screen.getByRole("group", { name: "Apply can" })).toHaveAccessibleDescription("Pick what applies can do");
+    expect(sent(requests, "PUT")).toHaveLength(0);
+  });
+
+  it("clears a choice's error once another preset is picked", async () => {
+    routesWith({ more: { [`PUT ${CONNECTION}`]: invalidFields({ pointer: "#/apply_policy_arns", issue: "invalid", detail: "apply_policy_arns takes at most 10 policies" }) } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+    const apply = await screen.findByRole("group", { name: "Apply can", description: /./ });
+
+    fireEvent.click(within(apply).getByRole("radio", { name: /^Change everything\s*AdministratorAccess$/ }));
+
+    expect(apply).not.toHaveAccessibleDescription();
+  });
+
+  it("keeps the apply choice's error while the account is typed", async () => {
+    routesWith();
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    type(screen.getByRole("textbox", { name: "AWS account ID" }), "123456789012");
+
+    expect(screen.getByText("Pick what applies can do")).toBeInTheDocument();
   });
 
   it("puts a refused policy ARN on its line", async () => {
@@ -169,7 +243,9 @@ describe("CloudCredentialsScreen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
 
-    expect(await within(apply).findByRole("textbox", { name: "Policy ARNs, one per line" })).toHaveAccessibleDescription("Line 2: not an IAM policy ARN");
+    expect(await within(apply).findByRole("textbox", { name: "Policy ARNs, one per line" })).toHaveAccessibleDescription(
+      "Line 2 isn't an IAM policy ARN, such as arn:aws:iam::aws:policy/ReadOnlyAccess"
+    );
   });
 
   it("opens nothing when the form is refused", async () => {
@@ -180,7 +256,7 @@ describe("CloudCredentialsScreen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
 
-    await screen.findByText("account_id must be 12 digits");
+    await screen.findByText("An AWS account ID is 12 digits");
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -242,6 +318,27 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("waiting for Sam Park to finish in AWS")).toBeInTheDocument();
   });
 
+  it("says when the browser blocked the AWS tab", async () => {
+    routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
+    vi.spyOn(window, "open").mockReturnValue(null);
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    expect(await screen.findByText("Your browser blocked the AWS tab. Open AWS opens it from here.")).toBeInTheDocument();
+  });
+
+  it("says when the link couldn't be copied", async () => {
+    routesWith({ connection: json(waiting) });
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: () => Promise.reject(new Error("not allowed")) } });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Copy link" }));
+
+    expect(await screen.findByText("Your browser didn't let openplan copy the link. Copy the address of Open AWS instead.")).toBeInTheDocument();
+  });
+
   it("copies the link of a waiting connection", async () => {
     routesWith({ connection: json(waiting) });
     const writeText = stubClipboard();
@@ -261,16 +358,66 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("openplan-payments-9526eddd-plan")).toBeInTheDocument();
   });
 
-  it("takes the connected connection from the confirmation rather than reading it again", async () => {
-    // A read after it would answer waiting here, as a server that lags would.
-    const requests = routesWith({ connection: json(waiting), more: { [`POST ${CONNECTION}/confirm`]: json(connected) } });
+  it("still shows connected after a re-read that lags the confirmation", async () => {
+    // The second read starts before the confirmation and answers after it.
+    // Fake timers let the test run out every timer the late answer sets off.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answerLate: (answer: Response) => void = () => {};
+    const late = new Promise<Response>((resolve) => (answerLate = resolve));
+    routesWith({ connection: inTurnAnswers(json(waiting), () => late), more: { [`POST ${CONNECTION}/confirm`]: json(connected) } });
     renderCloudCredentials();
+    await screen.findByText("waiting for you to finish in AWS");
+    refocus();
+    fireEvent.click(screen.getByRole("button", { name: "The roles are created" }));
+    await screen.findByText("connected");
+
+    await act(async () => {
+      answerLate(json(waiting));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(screen.getByText("connected")).toBeInTheDocument();
+  });
+
+  it("shows someone else's confirmation without a reload", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    routesWith({ connection: inTurn(json(othersWaiting), json(connected)) });
+    renderCloudCredentials();
+    await screen.findByText("waiting for Sam Park to finish in AWS");
+
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+
+    expect(await screen.findByText("connected")).toBeInTheDocument();
+  });
+
+  it("reads the connection again when the window gets focus back", async () => {
+    routesWith({ connection: inTurn(notFound(), json(othersWaiting)) });
+    renderCloudCredentials();
+    await screen.findByText("Payments isn't connected to AWS");
+
+    refocus();
+
+    expect(await screen.findByText("waiting for Sam Park to finish in AWS")).toBeInTheDocument();
+  });
+
+  it("says the connection was cancelled meanwhile when confirming finds none", async () => {
+    routesWith({ connection: inTurn(json(waiting), notFound()), more: { [`POST ${CONNECTION}/confirm`]: notFound() } });
+    renderCloudCredentials();
+
     fireEvent.click(await screen.findByRole("button", { name: "The roles are created" }));
 
-    await screen.findByText("openplan-payments-9526eddd-plan");
+    expect(await screen.findByText("It was cancelled meanwhile, so nothing was confirmed.")).toBeInTheDocument();
+  });
 
-    await vi.waitFor(() => expect(screen.getByText("connected")).toBeInTheDocument());
-    expect(sent(requests, "GET")).toHaveLength(1);
+  it("says the stack was connected meanwhile when starting finds it so", async () => {
+    routesWith({ connection: inTurn(notFound(), json(connected)), more: { [`PUT ${CONNECTION}`]: exists() } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    expect(await screen.findByText("It was connected meanwhile, so nothing was started.")).toBeInTheDocument();
   });
 
   it("cancels a waiting connection without asking", async () => {
@@ -280,6 +427,34 @@ describe("CloudCredentialsScreen", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
 
     expect(await screen.findByText("Payments isn't connected to AWS")).toBeInTheDocument();
+  });
+
+  it("cancels a waiting connection only while it is still waiting", async () => {
+    const requests = routesWith({ connection: json(othersWaiting), more: { [`DELETE ${CONNECTION}`]: noContent() } });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await screen.findByText("Payments isn't connected to AWS");
+    expect(sent(requests, "DELETE").map((request) => request.url)).toEqual([`${CONNECTION}?status=waiting`]);
+  });
+
+  it("keeps a connection someone confirmed before Cancel, and says so", async () => {
+    routesWith({ connection: inTurn(json(othersWaiting), json(connected)), more: { [`DELETE ${CONNECTION}`]: exists() } });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    expect(await screen.findByText("It was confirmed meanwhile, so nothing was removed.")).toBeInTheDocument();
+  });
+
+  it("shows Cancel at work while it cancels", async () => {
+    routesWith({ connection: json(othersWaiting), more: { [`DELETE ${CONNECTION}`]: never } });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
   });
 
   it("says what to do when it failed in AWS", async () => {
@@ -313,7 +488,15 @@ describe("CloudCredentialsScreen", () => {
 
     renderCloudCredentials();
 
-    expect(await findSentence("Runs use AWS_ACCESS_KEY_ID from Payments's Environment, which takes precedence over these roles.")).toBeInTheDocument();
+    expect(await findSentence("Payments's Environment sets AWS_ACCESS_KEY_ID, which runs use ahead of these roles while it's there.")).toBeInTheDocument();
+  });
+
+  it("tells you a run role set by hand in the Environment wins over the roles", async () => {
+    routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-terraform" })] });
+
+    renderCloudCredentials();
+
+    expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_RUN_ROLE_ARN, which runs use ahead of these roles while it's there.")).toBeInTheDocument();
   });
 
   it("lists which connection each template signs in with", async () => {
@@ -331,6 +514,26 @@ describe("CloudCredentialsScreen", () => {
     renderCloudCredentials();
 
     expect(await screen.findByRole("row", { name: "dns its own connection 444455556666" })).toBeInTheDocument();
+  });
+
+  it("says a template's connection is still loading", async () => {
+    routesWith({ connection: json(connected), templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })], more: { [templateConnection("st-1")]: never } });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network loading" })).toBeInTheDocument();
+  });
+
+  it("says when a template's connection couldn't be read", async () => {
+    routesWith({
+      connection: json(connected),
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network couldn't load" })).toBeInTheDocument();
   });
 
   it("links a template's own connection to the template's tab", async () => {
@@ -355,6 +558,17 @@ describe("CloudCredentialsScreen", () => {
       "Disconnect Payments from AWS?Runs stop signing in with these roles. The roles stay in AWS until you delete the stack openplan-payments-9526eddd there, and openplan's identity provider stays even then, since other connections in this account may use it."
     );
     expect(sent(requests, "DELETE")).toHaveLength(0);
+  });
+
+  it("removes a connected connection outright", async () => {
+    const requests = routesWith({ connection: json(connected), more: { [`DELETE ${CONNECTION}`]: noContent() } });
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect AWS" }));
+
+    await screen.findByText("Payments isn't connected to AWS");
+    expect(sent(requests, "DELETE").map((request) => request.url)).toEqual([CONNECTION]);
   });
 
   it("disconnects once you confirm", async () => {
@@ -383,6 +597,16 @@ describe("CloudCredentialsScreen", () => {
     await screen.findByText("openplan-payments-9526eddd-plan");
 
     expect(requests.map((request) => request.url)).not.toContain(CREDENTIALS);
+  });
+
+  it("tells a viewer who can connect the stack, rather than what to do", async () => {
+    routesWith({ capabilities: {} });
+
+    renderCloudCredentials();
+
+    expect(
+      await screen.findByText("Someone who manages Payments's credentials can connect it, so its plans sign in to AWS with a read role and its applies with a write role.")
+    ).toBeInTheDocument();
   });
 
   it("offers a viewer nothing to connect", async () => {

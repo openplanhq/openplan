@@ -17,13 +17,13 @@ import { cn } from "@/lib/utils";
 import AwsConnectionStatus, {
   BY_HAND_DOCS,
   ConnectionFacts,
+  EnvironmentNote,
   environmentAWS,
-  FormNotes,
   HandSet,
+  InfoNote,
   useConnectFlow,
   useFocusOnMount,
-  WinningEntries,
-  winners
+  viewerDescription
 } from "./AwsConnectionStatus";
 import ConnectAwsForm from "./ConnectAwsForm";
 import { useStackTemplate } from "./stackTemplateContext";
@@ -58,114 +58,127 @@ export default function TemplateCloudCredentialsTab() {
   const boundary = useQueryErrorBoundary(own.error ?? stacks.error);
   const flow = useConnectFlow(own.data);
 
-  if (own.status === "pending" || stacks.status === "pending" || (canManage && (environment.status === "pending" || stackEnvironment.status === "pending"))) {
-    return <LoadingLine>Loading cloud credentials…</LoadingLine>;
-  }
-  if (own.status === "error" || stacks.status === "error") {
-    return (
-      boundary ?? (
-        <LoadError
-          error={own.error ?? stacks.error}
-          onRetry={() => {
-            void own.refetch();
-            void stacks.refetch();
-          }}
-        >
-          Something went wrong while loading this template's cloud credentials.
-        </LoadError>
-      )
-    );
-  }
+  // What a write that lost to someone else's found sits over whichever
+  // view its re-read brings.
+  return (
+    <>
+      {flow.notice && <InfoNote live>{flow.notice}</InfoNote>}
+      {tabView()}
+    </>
+  );
 
-  // An Environment that failed to load says nothing, as on the stack's page.
-  const aws = environmentAWS(environment.data ?? []);
-  const stackAws = environmentAWS(stackEnvironment.data ?? []);
-  const whose = `${label}'s`;
-  const stackWhose = `${stackName}'s`;
-  const inherited = stacks.data?.status === "connected" ? stacks.data : null;
+  function tabView(): ReactNode {
+    if (own.status === "pending" || stacks.status === "pending" || (canManage && (environment.status === "pending" || stackEnvironment.status === "pending"))) {
+      return <LoadingLine>Loading cloud credentials…</LoadingLine>;
+    }
+    if (own.status === "error" || stacks.status === "error") {
+      return (
+        boundary ?? (
+          <LoadError
+            error={own.error ?? stacks.error}
+            onRetry={() => {
+              void own.refetch();
+              void stacks.refetch();
+            }}
+          >
+            Something went wrong while loading this template's cloud credentials.
+          </LoadError>
+        )
+      );
+    }
 
-  if (own.data) {
-    return (
-      <AwsConnectionStatus
-        owner={owner}
-        connection={own.data}
-        name={label}
-        who={`Only ${label}`}
-        canManage={canManage}
-        handoff={flow.handoff}
-        notes={
-          <>
-            <WinningEntries names={winners(aws, { roles: true })} whose={whose} />
-            <WinningEntries names={winners(stackAws, { roles: false })} whose={stackWhose} />
-          </>
-        }
-        headingLevel={3}
-        focusOnMount={flow.moved}
-        onChange={flow.markMoved}
-      />
-    );
+    // An Environment that failed to load says nothing, as on the stack's page.
+    const aws = environmentAWS(environment.data ?? []);
+    const stackAws = environmentAWS(stackEnvironment.data ?? []);
+    const whose = `${label}'s`;
+    const stackWhose = `${stackName}'s`;
+    const inherited = stacks.data?.status === "connected" ? stacks.data : null;
+
+    if (own.data) {
+      return (
+        <AwsConnectionStatus
+          owner={owner}
+          connection={own.data}
+          name={label}
+          who={`Only ${label}`}
+          canManage={canManage}
+          handoff={flow.handoff}
+          notes={
+            <>
+              <EnvironmentNote aws={aws} whose={whose} roles />
+              {/* The stack's role ARNs sit beneath this template's connection; its keys still win. */}
+              <EnvironmentNote aws={stackAws} whose={stackWhose} roles={false} />
+            </>
+          }
+          headingLevel={3}
+          focusOnMount={flow.moved}
+          onChange={flow.markMoved}
+          onNotice={flow.say}
+        />
+      );
+    }
+    if (flow.connecting) {
+      return (
+        <ConnectAwsForm
+          owner={owner}
+          heading={`Connect AWS for ${label}`}
+          headingLevel={3}
+          scope={`Only ${label}.${inherited ? ` The other templates keep signing in with ${stackWhose} connection.` : ""}`}
+          account={inherited?.account_id}
+          registered={aws.handSet !== null}
+          // The stack's connection registered openplan in its account.
+          registeredIn={inherited ? [inherited.account_id] : []}
+          issuer={stackTemplate.workload_identity?.issuer ?? ""}
+          notes={
+            <>
+              <EnvironmentNote aws={aws} whose={whose} roles />
+              <EnvironmentNote aws={stackAws} whose={stackWhose} roles={false} />
+            </>
+          }
+          handoff={flow.handoff}
+          onStart={flow.markMoved}
+          onNotice={flow.say}
+          onCancel={flow.cancel}
+        />
+      );
+    }
+    if (inherited) {
+      return (
+        <Inherited
+          connection={inherited}
+          stackId={stackId}
+          stackName={stackName}
+          label={label}
+          canManage={canManage}
+          notes={
+            <>
+              <EnvironmentNote aws={aws} whose={whose} roles />
+              <EnvironmentNote aws={stackAws} whose={stackWhose} roles />
+            </>
+          }
+          onConnect={flow.connect}
+          focusOnMount={flow.moved}
+        />
+      );
+    }
+    // Roles set by hand in this template's Environment, or else in the stack's.
+    // Only the template's win over a connection started here.
+    if (aws.handSet || stackAws.handSet) {
+      return (
+        <HandSet
+          whose={aws.handSet ? whose : stackWhose}
+          where={`${aws.handSet ? whose : stackWhose} Environment`}
+          environmentPath={aws.handSet ? stackTemplatePath(stackId, stackTemplate.id, "environment") : `/stacks/${stackId}/environment`}
+          roles={aws.handSet ?? stackAws.handSet!}
+          winning={aws.handSet !== null && aws.roles.length > 0}
+          headingLevel={3}
+          onConnect={flow.connect}
+          focusOnMount={flow.moved}
+        />
+      );
+    }
+    return <NotConnected stackId={stackId} stackName={stackName} label={label} canManage={canManage} onConnect={flow.connect} focusOnMount={flow.moved} />;
   }
-  if (flow.connecting) {
-    return (
-      <ConnectAwsForm
-        owner={owner}
-        heading={`Connect AWS for ${label}`}
-        headingLevel={3}
-        scope={`Only ${label}.${inherited ? ` The other templates keep signing in with ${stackWhose} connection.` : ""}`}
-        account={inherited?.account_id}
-        registered={aws.handSet !== null}
-        // The stack's connection registered openplan in its account.
-        registeredIn={inherited ? [inherited.account_id] : []}
-        issuer={stackTemplate.workload_identity?.issuer ?? ""}
-        notes={
-          <>
-            <FormNotes aws={aws} whose={whose} roles />
-            {/* The stack's role ARNs sit beneath this template's connection; its keys still win. */}
-            <FormNotes aws={stackAws} whose={stackWhose} roles={false} />
-          </>
-        }
-        handoff={flow.handoff}
-        onStart={flow.markMoved}
-        onCancel={flow.cancel}
-      />
-    );
-  }
-  if (inherited) {
-    return (
-      <Inherited
-        connection={inherited}
-        stackId={stackId}
-        stackName={stackName}
-        label={label}
-        canManage={canManage}
-        notes={
-          <>
-            <WinningEntries names={winners(aws, { roles: true })} whose={whose} />
-            <WinningEntries names={winners(stackAws, { roles: true })} whose={stackWhose} />
-          </>
-        }
-        onConnect={flow.connect}
-        focusOnMount={flow.moved}
-      />
-    );
-  }
-  // Roles set by hand in this template's Environment, or else in the stack's.
-  // Only the template's win over a connection started here.
-  if (aws.handSet || stackAws.handSet) {
-    return (
-      <HandSet
-        whose={aws.handSet ? whose : stackWhose}
-        where={`${aws.handSet ? whose : stackWhose} Environment`}
-        environmentPath={aws.handSet ? stackTemplatePath(stackId, stackTemplate.id, "environment") : `/stacks/${stackId}/environment`}
-        roles={aws.handSet ?? stackAws.handSet!}
-        winning={aws.handSet !== null && aws.roles.length > 0}
-        headingLevel={3}
-        onConnect={flow.connect}
-        focusOnMount={flow.moved}
-      />
-    );
-  }
-  return <NotConnected stackId={stackId} stackName={stackName} label={label} canManage={canManage} onConnect={flow.connect} focusOnMount={flow.moved} />;
 }
 
 /** The stack's connection, which this template signs in with until it has its own. */
@@ -246,7 +259,9 @@ function NotConnected({
       icon={Cloud}
       titleAs="h3"
       title={`${label} isn't connected to AWS`}
-      description="Plans then sign in to AWS with a read role and applies with a write role, each for the length of the run. openplan keeps no AWS key."
+      description={
+        canManage ? "Plans then sign in to AWS with a read role and applies with a write role, each for the length of the run. openplan keeps no AWS key." : viewerDescription(stackName)
+      }
       action={
         canManage && (
           <div className="flex flex-col items-center gap-4">

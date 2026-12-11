@@ -4,7 +4,9 @@ import type { ReactNode, RefObject } from "react";
 import { Link } from "react-router-dom";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { useAwsConnectionWrites } from "../../api/queries";
-import { apiErrorMessage } from "../../api/problems";
+import { ApiRequestError } from "../../api/client";
+import { apiErrorMessage, isProblem } from "../../api/problems";
+import { problemTypes } from "../../api/types";
 import type { AWSConnection, CredentialMetadata, CredentialOwner } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import { useTenantID } from "../../auth/useTenantID";
@@ -28,7 +30,7 @@ import { cn } from "@/lib/utils";
 
 // Where setting AWS up by hand is written down, on the default branch, so
 // the link holds before and after a release.
-export const BY_HAND_DOCS = "https://github.com/openplanhq/openplan/blob/HEAD/docs/workload-identity.md";
+export const BY_HAND_DOCS = "https://github.com/openplanhq/openplan/blob/HEAD/docs/workload-identity.md#set-up-aws-by-hand";
 
 const ACCESS_KEY = "AWS_ACCESS_KEY_ID";
 const PROVIDER_AUTH = "OPENPLAN_AWS_PROVIDER_AUTH";
@@ -40,16 +42,18 @@ const RUN_ROLE = "OPENPLAN_AWS_RUN_ROLE_ARN";
 export interface EnvironmentAWS {
   /** Static keys: they win over any role. */
   keys: boolean;
-  /** The phase role ARNs it sets, which win over a connection's for that phase. */
+  /** The role ARNs it sets, which win over the roles of a connection beneath it. */
   roles: string[];
   /** The roles it signs in with by itself, when it turns AWS sign-in on. */
   handSet: { plan?: CredentialMetadata; apply?: CredentialMetadata } | null;
 }
 
 // A connection sits beneath its scope's Environment, so the Environment's
-// entries win: static keys over any role, and a phase's role ARN over the
-// connection's. OPENPLAN_AWS_RUN_ROLE_ARN doesn't win: a run reads its
-// phase's own ARN first, and a connection sets both.
+// entries win: static keys over any role, and a role ARN set by hand over
+// the connection's roles, the run role (both phases) as much as a phase's
+// own (bdbb6ff). A template's Environment sits above its stack's connection
+// too; the stack's Environment sits beneath a template's connection, so
+// only its keys win there.
 export function environmentAWS(credentials: CredentialMetadata[]): EnvironmentAWS {
   const byName = new Map(credentials.map((credential) => [credential.name, credential]));
   const auth = byName.get(PROVIDER_AUTH);
@@ -59,9 +63,14 @@ export function environmentAWS(credentials: CredentialMetadata[]): EnvironmentAW
   const apply = byName.get(APPLY_ROLE) ?? byName.get(RUN_ROLE);
   return {
     keys: byName.has(ACCESS_KEY),
-    roles: [PLAN_ROLE, APPLY_ROLE].filter((name) => byName.has(name)),
+    roles: [PLAN_ROLE, APPLY_ROLE, RUN_ROLE].filter((name) => byName.has(name)),
     handSet: on && (plan || apply) ? { plan, apply } : null
   };
+}
+
+/** What an empty place says to someone who can't connect it: who can, not what to do. */
+export function viewerDescription(stackName: string): string {
+  return `Someone who manages ${stackName}'s credentials can connect it, so its plans sign in to AWS with a read role and its applies with a write role.`;
 }
 
 /** A policy as IAM lists it: the end of its ARN, "ReadOnlyAccess". */
@@ -95,10 +104,10 @@ function linkIssuer(link: string): string {
   return new URLSearchParams(query).get("param_IssuerURL") ?? "";
 }
 
-/** One fact the screen can't show by itself, after an info icon. */
-export function InfoNote({ children }: { children: ReactNode }) {
+/** One fact the screen can't show by itself, after an info icon; live for the outcome of something just done. */
+export function InfoNote({ live = false, children }: { live?: boolean; children: ReactNode }) {
   return (
-    <p className="flex gap-1.5 text-meta text-muted-foreground">
+    <p role={live ? "status" : undefined} className="flex gap-1.5 text-meta text-muted-foreground">
       <Info aria-hidden="true" strokeWidth={2.25} className="mt-0.5 size-3.5 shrink-0" />
       <span>{children}</span>
     </p>
@@ -116,27 +125,57 @@ const COPIED_MS = 1500;
  */
 export function useHandoff() {
   const [opened, setOpened] = useState(false);
+  const [blocked, setBlocked] = useState(false);
   const [copies, setCopies] = useState(0);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const markOpened = () => {
+    setOpened(true);
+    setBlocked(false);
+  };
   return {
     opened,
+    /** The browser kept the new tab from opening. */
+    blocked,
     copies,
+    copyFailed,
     canCopy: Boolean(navigator.clipboard),
     /** Opens the link in a new tab; a browser that blocks it leaves the label at "Open AWS". */
     open(link: string) {
       const tab = window.open(link, "_blank");
-      if (tab) {
-        // AWS's page gets no handle back on openplan's.
-        tab.opener = null;
-        setOpened(true);
+      if (!tab) {
+        setBlocked(true);
+        return;
       }
+      // AWS's page gets no handle back on openplan's.
+      tab.opener = null;
+      markOpened();
     },
-    markOpened: () => setOpened(true),
+    markOpened,
     copy: (link: string) =>
       navigator.clipboard.writeText(link).then(
-        () => setCopies((count) => count + 1),
-        () => undefined
+        () => {
+          setCopies((count) => count + 1);
+          setCopyFailed(false);
+        },
+        () => setCopyFailed(true)
       )
   };
+}
+
+/**
+ * What the page says when a write lost to someone else's: a start that
+ * found the scope connected, a confirm that found the start cancelled, a
+ * Cancel that found it confirmed. The write's own re-read then shows what
+ * is there; null for any other failure.
+ */
+export function raceNotice(write: "start" | "confirm" | "cancel", error: unknown): string | null {
+  if (write === "confirm") {
+    return error instanceof ApiRequestError && error.status === 404 ? "It was cancelled meanwhile, so nothing was confirmed." : null;
+  }
+  if (!isProblem(error, problemTypes.awsConnectionExists)) {
+    return null;
+  }
+  return write === "cancel" ? "It was confirmed meanwhile, so nothing was removed." : "It was connected meanwhile, so nothing was started.";
 }
 
 export type Handoff = ReturnType<typeof useHandoff>;
@@ -153,16 +192,24 @@ export function useConnectFlow(connection: AWSConnection | null | undefined) {
   // Set once the person changes something here, so the view that follows
   // takes focus rather than leave it on a button that went away.
   const [moved, setMoved] = useState(false);
+  // What a write that lost to someone else's found; gone at the next change.
+  const [notice, setNotice] = useState("");
   if (connection && connecting) {
     setConnecting(false);
   }
+  const markMoved = () => {
+    setMoved(true);
+    setNotice("");
+  };
   return {
     handoff,
     connecting,
     moved,
-    markMoved: () => setMoved(true),
+    notice,
+    say: setNotice,
+    markMoved,
     connect: () => {
-      setMoved(true);
+      markMoved();
       setConnecting(true);
     },
     cancel: () => setConnecting(false)
@@ -196,6 +243,8 @@ interface StatusProps {
   focusOnMount: boolean;
   /** Called as the person changes the connection, before the answer. */
   onChange: () => void;
+  /** Says what a write that lost to someone else's found. */
+  onNotice: (notice: string) => void;
   /** On a template's tab, under the panel's own title. */
   headingLevel?: 2 | 3;
   /** What follows the connected view: which templates sign in with it. */
@@ -206,15 +255,29 @@ export default function AwsConnectionStatus(props: StatusProps) {
   return props.connection.status === "waiting" ? <Waiting {...props} /> : <Connected {...props} />;
 }
 
-function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onChange, headingLevel = 2 }: StatusProps) {
+function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onChange, onNotice, headingLevel = 2 }: StatusProps) {
   const Heading = headingLevel === 3 ? "h3" : "h2";
   const { me } = useAuth();
   const tenantID = useTenantID();
-  const { start, confirm, disconnect } = useAwsConnectionWrites(tenantID, owner);
+  const { start, confirm, cancel } = useAwsConnectionWrites(tenantID, owner);
   const headingRef = useFocusOnMount<HTMLHeadingElement>(focusOnMount);
   const mine = connection.started_by === me?.sub;
   const link = connection.quick_create_url ?? "";
-  const refused = [confirm, disconnect, start].find((mutation) => mutation.isError)?.error;
+  // A write that lost to someone else's is said in the page's notice, over
+  // what its re-read shows; any other refusal is said here.
+  const writes = [
+    { mutation: confirm, write: "confirm" },
+    { mutation: cancel, write: "cancel" },
+    { mutation: start, write: "start" }
+  ] as const;
+  const refused = writes.find(({ mutation, write }) => mutation.isError && raceNotice(write, mutation.error) === null)?.mutation.error;
+  const run = (write: "confirm" | "cancel" | "start", send: () => Promise<unknown>) => {
+    onChange();
+    send().catch((error: unknown) => {
+      const notice = raceNotice(write, error);
+      if (notice) onNotice(notice);
+    });
+  };
 
   return (
     <section aria-labelledby={`${owner.id}-aws`} className="flex flex-col gap-6">
@@ -248,11 +311,7 @@ function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onC
                 type="button"
                 className={buttonClass("primary", "lg")}
                 aria-disabled={confirm.isPending ? "true" : undefined}
-                onClick={() => {
-                  if (confirm.isPending) return;
-                  onChange();
-                  confirm.mutate();
-                }}
+                onClick={() => !confirm.isPending && run("confirm", () => confirm.mutateAsync())}
               >
                 <BusyIcon busy={confirm.isPending} icon={Check} />
                 The roles are created
@@ -267,35 +326,37 @@ function Waiting({ owner, connection, who, canManage, handoff, focusOnMount, onC
               {link && <CopyLinkButton link={link} handoff={handoff} />}
               {/* Someone else's waiting connection too: the owner decided
                   it asks nothing (2026-12-11). */}
+              {/* Cancels only while it waits: one confirmed meanwhile stays. */}
               <button
                 type="button"
                 className={cn(buttonClass("subtle", "lg"), "text-foreground")}
-                onClick={() => {
-                  if (disconnect.isPending) return;
-                  onChange();
-                  disconnect.mutate();
-                }}
+                aria-disabled={cancel.isPending ? "true" : undefined}
+                onClick={() => !cancel.isPending && run("cancel", () => cancel.mutateAsync())}
               >
+                <BusyIcon busy={cancel.isPending} />
                 Cancel
               </button>
             </div>
             {refused !== undefined && <ErrorLine>{apiErrorMessage(refused, "Something went wrong. Try again.")}</ErrorLine>}
+            {handoff.blocked && <InfoNote>Your browser blocked the AWS tab. Open AWS opens it from here.</InfoNote>}
+            {handoff.copyFailed && <ErrorLine>Your browser didn't let openplan copy the link. Copy the address of Open AWS instead.</ErrorLine>}
           </div>
           <FailedInAWS
             connection={connection}
             issuer={issuerHost(linkIssuer(link))}
             canCopy={handoff.canCopy}
-            onOpenUnregistered={() => {
-              if (start.isPending) return;
-              start
-                .mutateAsync({
+            onOpenUnregistered={() =>
+              !start.isPending &&
+              run("start", async () => {
+                const started = await start.mutateAsync({
                   account_id: connection.account_id,
                   plan_policy_arns: connection.plan_policy_arns,
                   apply_policy_arns: connection.apply_policy_arns,
                   create_identity_provider: false
-                })
-                .then((started) => started.quick_create_url && handoff.open(started.quick_create_url), () => undefined);
-            }}
+                });
+                if (started.quick_create_url) handoff.open(started.quick_create_url);
+              })
+            }
           />
         </>
       )}
@@ -546,41 +607,22 @@ function RoleFact({ name, policies }: { name: string; policies: string[] }) {
   );
 }
 
-/** The names in an Environment that win over a connection's roles: its keys, and, from a layer above the connection, its phase role ARNs. */
-export function winners(aws: EnvironmentAWS, { roles }: { roles: boolean }): string[] {
-  return [...(aws.keys ? [ACCESS_KEY] : []), ...(roles ? aws.roles : [])];
-}
-
-/** What in one Environment wins over connected roles: information only (the owner's call). */
-export function WinningEntries({ names, whose }: { names: string[]; whose: string }) {
+/**
+ * What in one Environment wins over the roles of a connection beneath it,
+ * before connecting and after, in one wording: its keys always, and its role
+ * ARNs when it sits above the connection (roles). Information only (the
+ * owner's call).
+ */
+export function EnvironmentNote({ aws, whose, roles }: { aws: EnvironmentAWS; whose: string; roles: boolean }) {
+  const names = [...(aws.keys ? [ACCESS_KEY] : []), ...(roles ? aws.roles : [])];
   if (names.length === 0) {
     return null;
   }
   return (
     <InfoNote>
-      Runs use {listed(names.map((name) => <Code key={name}>{name}</Code>))} from {whose} Environment, which {names.length === 1 ? "takes" : "take"} precedence
-      over these roles.
+      {whose} Environment sets {listed(names.map((name) => <Code key={name}>{name}</Code>))}, which runs use ahead of these roles while{" "}
+      {names.length === 1 ? "it's" : "they're"} there.
     </InfoNote>
-  );
-}
-
-/** What in one Environment will win over the roles about to be created, said before connecting. */
-export function FormNotes({ aws, whose, roles }: { aws: EnvironmentAWS; whose: string; roles: boolean }) {
-  const overrides = roles ? aws.roles : [];
-  return (
-    <>
-      {aws.keys && (
-        <InfoNote>
-          {whose} Environment has <Code>{ACCESS_KEY}</Code>. While it's there, runs keep using those keys ahead of the roles.
-        </InfoNote>
-      )}
-      {overrides.length > 0 && (
-        <InfoNote>
-          {whose} Environment sets {listed(overrides.map((name) => <Code key={name}>{name}</Code>))}. While {overrides.length === 1 ? "it's" : "they're"} there,
-          runs keep using {overrides.length === 1 ? "that role" : "those roles"} ahead of these.
-        </InfoNote>
-      )}
-    </>
   );
 }
 

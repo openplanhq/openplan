@@ -78,9 +78,9 @@ export function problem(body: Record<string, unknown>, status: number): Response
 }
 
 /** The API's refusal of a request's fields, each pointer with its reason. */
-export function invalidFields(...errors: { pointer: string; detail: string }[]): Response {
+export function invalidFields(...errors: { pointer: string; detail: string; issue?: string }[]): Response {
   return problem(
-    { type: "https://openplan.run/problems/validation", title: "Invalid request", status: 400, errors: errors.map((error) => ({ ...error, issue: "invalid" })) },
+    { type: "https://openplan.run/problems/validation", title: "Invalid request", status: 400, errors: errors.map((error) => ({ issue: "invalid", ...error })) },
     400
   );
 }

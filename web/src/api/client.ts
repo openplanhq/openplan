@@ -269,6 +269,12 @@ export function disconnectAWS(tenantID: string, owner: CredentialOwner): Promise
   return requestNoContent(awsConnectionPath(tenantID, owner), { method: "DELETE" });
 }
 
+/** Cancels a start: removes the connection only while it is waiting, and
+    refuses (aws-connection-exists) once someone has confirmed it. */
+export function cancelAWSConnection(tenantID: string, owner: CredentialOwner): Promise<void> {
+  return requestNoContent(`${awsConnectionPath(tenantID, owner)}?status=waiting`, { method: "DELETE" });
+}
+
 export function addTemplateToStack(tenantID: string, stackID: string, body: AddTemplateToStackRequest): Promise<StackTemplate> {
   return requestJSON(tenantPath(tenantID, "stacks", stackID, "templates"), {
     method: "POST",

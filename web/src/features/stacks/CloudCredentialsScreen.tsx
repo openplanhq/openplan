@@ -1,4 +1,4 @@
-import { Cloud } from "lucide-react";
+import { Cloud, LoaderCircle, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { TableCell, TableRow } from "@/components/ui/table";
@@ -13,8 +13,9 @@ import LoadError from "../../shared/LoadError";
 import LoadingLine from "../../shared/LoadingLine";
 import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
+import StatusLabel from "../../shared/StatusLabel";
 import { cn } from "@/lib/utils";
-import AwsConnectionStatus, { BY_HAND_DOCS, environmentAWS, FormNotes, HandSet, useConnectFlow, useFocusOnMount, WinningEntries, winners } from "./AwsConnectionStatus";
+import AwsConnectionStatus, { BY_HAND_DOCS, EnvironmentNote, environmentAWS, HandSet, InfoNote, useConnectFlow, useFocusOnMount, viewerDescription } from "./AwsConnectionStatus";
 import ConnectAwsForm from "./ConnectAwsForm";
 import { stackTemplatePath } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
@@ -68,9 +69,10 @@ export default function CloudCredentialsScreen() {
             who={`Every template in ${stackName}`}
             canManage={canManage}
             handoff={flow.handoff}
-            notes={<WinningEntries names={winners(aws, { roles: true })} whose={whose} />}
+            notes={<EnvironmentNote aws={aws} whose={whose} roles />}
             focusOnMount={flow.moved}
             onChange={flow.markMoved}
+            onNotice={flow.say}
           >
             {connection.status === "connected" && stackView.templates.length > 0 && (
               <TemplateConnections stackId={stackId} templates={stackView.templates} connection={connection} />
@@ -87,9 +89,10 @@ export default function CloudCredentialsScreen() {
             scope={`For every template in ${stackName}, and any added later.`}
             registered={aws.handSet !== null}
             issuer={stackView.templates.find((stackTemplate) => stackTemplate.workload_identity)?.workload_identity?.issuer ?? ""}
-            notes={<FormNotes aws={aws} whose={whose} roles />}
+            notes={<EnvironmentNote aws={aws} whose={whose} roles />}
             handoff={flow.handoff}
             onStart={flow.markMoved}
+            onNotice={flow.say}
             onCancel={flow.cancel}
           />
         </Card>
@@ -121,7 +124,10 @@ export default function CloudCredentialsScreen() {
           { label: stackName, to: `/stacks/${stackId}` }
         ]}
       />
-      {content}
+      <div className="flex flex-col gap-5">
+        {flow.notice && <InfoNote live>{flow.notice}</InfoNote>}
+        {content}
+      </div>
     </section>
   );
 }
@@ -139,7 +145,7 @@ function NotConnected({ stackName, canManage, onConnect, focusOnMount }: { stack
       icon={Cloud}
       titleAs="h2"
       title={`${stackName} isn't connected to AWS`}
-      description={`Plans in ${stackName} then sign in to AWS with a read role and applies with a write role, each for the length of the run. openplan keeps no AWS key.`}
+      description={canManage ? connectingDoes(stackName) : viewerDescription(stackName)}
       action={
         canManage && (
           <div className="flex flex-col items-center gap-4">
@@ -181,7 +187,7 @@ function TemplateConnectionRow({ stackId, stackTemplate, connection }: { stackId
   const tenantID = useTenantID();
   const own = useAwsConnectionQuery(tenantID, { scope: "stack-templates", id: stackTemplate.id });
   // A template's own connection wins once connected; waiting, it signs in
-  // nothing, so the stack's still does. Until it is read, nothing is said.
+  // nothing, so the stack's still does.
   const signsInWith = own.status !== "success" ? null : own.data?.status === "connected" ? own.data : connection;
   const label = stackTemplateLabel(stackTemplate);
   return (
@@ -192,6 +198,16 @@ function TemplateConnectionRow({ stackId, stackTemplate, connection }: { stackId
         </Link>
       </TableCell>
       <TableCell className={metaCellClass}>
+        {own.status === "pending" && (
+          <StatusLabel icon={LoaderCircle} tone="settled">
+            loading
+          </StatusLabel>
+        )}
+        {own.status === "error" && (
+          <StatusLabel icon={TriangleAlert} tone="failed">
+            couldn't load
+          </StatusLabel>
+        )}
         {signsInWith === connection && "this connection"}
         {signsInWith && signsInWith !== connection && (
           <Link to={stackTemplatePath(stackId, stackTemplate.id, "cloud-credentials")} className="text-primary hover:underline">
@@ -202,4 +218,9 @@ function TemplateConnectionRow({ stackId, stackTemplate, connection }: { stackId
       <TableCell className={cn(metaCellClass, "font-mono text-muted-foreground")}>{signsInWith?.account_id}</TableCell>
     </TableRow>
   );
+}
+
+/** What connecting a stack does, for someone who can. */
+function connectingDoes(stackName: string): string {
+  return `Plans in ${stackName} then sign in to AWS with a read role and applies with a write role, each for the length of the run. openplan keeps no AWS key.`;
 }
