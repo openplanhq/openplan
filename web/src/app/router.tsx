@@ -18,6 +18,7 @@ import TemplateEnvironmentTab from "../features/stacks/TemplateEnvironmentTab";
 import TemplateSettingsTab from "../features/stacks/TemplateSettingsTab";
 import ChangeRevisionScreen from "../features/stacks/ChangeRevisionScreen";
 import EnvironmentScreen from "../features/stacks/EnvironmentScreen";
+import CloudCredentialsScreen from "../features/stacks/CloudCredentialsScreen";
 import RegisterTemplatePanel from "../features/templates/RegisterTemplatePanel";
 import RevisionsTab from "../features/templates/RevisionsTab";
 import RegistryTemplatePanel from "../features/templates/TemplatePanel";
@@ -127,14 +128,17 @@ const routeConfig: RouteObject[] = [
                   }
                 ]
               },
-              // Environment and Access are on openplan UI: each its own header
-              // and trail, on the canvas.
+              // Environment, Cloud credentials and Access are on openplan UI:
+              // each its own header and trail, on the canvas. Cloud
+              // credentials is everyone's who can view the stack: a viewer
+              // reads it, and only its writes need more.
               {
                 path: "environment",
                 element: <RequireCapability capability="can_manage_access" mode="route" />,
                 handle: canvas,
                 children: [{ index: true, element: <EnvironmentScreen /> }]
               },
+              { path: "cloud-credentials", element: <CloudCredentialsScreen />, handle: canvas },
               {
                 path: "access",
                 element: <RequireCapability capability="can_manage_access" mode="route" />,

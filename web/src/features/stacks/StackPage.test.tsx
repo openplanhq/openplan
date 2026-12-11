@@ -117,6 +117,14 @@ describe("StackPage", () => {
     expect(screen.queryByRole("link", { name: "Environment" })).not.toBeInTheDocument();
   });
 
+  it("links to the stack's Cloud credentials for anyone who can view it", async () => {
+    routesWith(stackRead([network]));
+
+    renderStackPage();
+
+    expect(await screen.findByRole("link", { name: "Cloud credentials" })).toHaveAttribute("href", "/stacks/stack-1/cloud-credentials");
+  });
+
   it("lists the stack's templates in the order the API gives them", async () => {
     routesWith(stackRead([network, dns]));
     renderStackPage();

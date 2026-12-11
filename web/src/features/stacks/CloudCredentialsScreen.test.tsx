@@ -1,0 +1,384 @@
+import { fireEvent, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { CredentialMetadata, StackTemplate } from "../../api/types";
+import type { StackCapabilities } from "../../auth/types";
+import { buildAWSConnection, buildCredential, buildStackTemplate, buildStackView } from "../../test/builders";
+import { invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
+import { renderPage } from "../../test/render";
+import CloudCredentialsScreen from "./CloudCredentialsScreen";
+
+// A stack's Cloud credentials page, and through it the Connect AWS form
+// (ConnectAwsForm) and the waiting and connected views (AwsConnectionStatus).
+
+const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
+const CONNECTION = `${STACK}/aws-connection`;
+const CREDENTIALS = `${STACK}/credentials`;
+const templateConnection = (id: string) => `/v1/tenants/tenant-1/stack-templates/${id}/aws-connection`;
+
+const READ_ONLY = "arn:aws:iam::aws:policy/ReadOnlyAccess";
+const POWER_USER = "arn:aws:iam::aws:policy/PowerUserAccess";
+// AWS's quick-create page as the API builds it, cut to the two values the
+// page reads: the stack's name and openplan's issuer.
+const LINK =
+  "https://console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/quickcreate?stackName=openplan-payments-9526eddd&param_IssuerURL=https%3A%2F%2Fopenplan.example.com%2Foidc";
+
+const connected = buildAWSConnection();
+const waiting = buildAWSConnection({ status: "waiting", connected_by: null, connected_by_display_name: null, connected_at: null, quick_create_url: LINK });
+const notFound = () => problem({ type: "about:blank", title: "Not Found", status: 404 }, 404);
+
+type Answer = Response | (() => Response);
+
+/** Payments, its connection (none by default), its Environment, and whatever else a test answers, for its owner unless capabilities say otherwise. */
+function routesWith({
+  connection = notFound(),
+  credentials = [],
+  capabilities = { can_manage_access: true },
+  templates = [],
+  more = {}
+}: {
+  connection?: Answer;
+  credentials?: CredentialMetadata[];
+  capabilities?: Partial<StackCapabilities>;
+  templates?: StackTemplate[];
+  more?: Record<string, Answer>;
+} = {}) {
+  return stubRoutes({
+    [STACK]: json(buildStackView(capabilities, templates)),
+    [CONNECTION]: connection,
+    [CREDENTIALS]: json({ items: credentials, next_cursor: null }),
+    ...more
+  });
+}
+
+function renderCloudCredentials() {
+  return renderPage(<CloudCredentialsScreen />, { url: "/stacks/stack-1/cloud-credentials", path: "/stacks/:stackId/cloud-credentials" });
+}
+
+/** window.open, answering with a tab as a browser that lets it open does. */
+function stubOpen() {
+  return vi.spyOn(window, "open").mockReturnValue({ opener: window } as unknown as Window);
+}
+
+function stubClipboard() {
+  const writeText = vi.fn(() => Promise.resolve());
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  return writeText;
+}
+
+function type(box: HTMLElement, value: string) {
+  fireEvent.change(box, { target: { value } });
+}
+
+/** A paragraph whose whole text, mono names included, is sentence. */
+function findSentence(sentence: string) {
+  return screen.findByText((_, element) => element?.tagName === "P" && element.textContent === sentence);
+}
+
+/** Opens the form from the empty page and fills in an account and what applies may do. */
+async function fillTheForm() {
+  fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+  type(screen.getByRole("textbox", { name: "AWS account ID" }), "1234-5678-9012");
+  fireEvent.click(screen.getByRole("radio", { name: /^Change everything but IAM/ }));
+}
+
+/** What the page sent the stack's connection, by method. */
+function sent(requests: { method: string; url: string; body: unknown }[], method: string) {
+  return requests.filter((request) => request.method === method && request.url.startsWith(CONNECTION));
+}
+
+describe("CloudCredentialsScreen", () => {
+  it("offers Connect AWS on a stack that isn't connected", async () => {
+    routesWith();
+
+    renderCloudCredentials();
+
+    expect(await screen.findByText("Payments isn't connected to AWS")).toBeInTheDocument();
+  });
+
+  it("connects a stack in the form and shows Open AWS while waiting", async () => {
+    routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    expect(await screen.findByRole("link", { name: /^Open AWS again/ })).toHaveAttribute("href", LINK);
+  });
+
+  it("opens AWS's page for the connection in a new tab", async () => {
+    routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
+    const open = stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    await screen.findByText("waiting for you to finish in AWS");
+    expect(open).toHaveBeenCalledWith(LINK, "_blank");
+  });
+
+  it("sends the account as typed and the picked policies, and leaves the identity provider to openplan", async () => {
+    const requests = routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    await screen.findByText("waiting for you to finish in AWS");
+    expect(sent(requests, "PUT")[0].body).toEqual({ account_id: "1234-5678-9012", plan_policy_arns: [READ_ONLY], apply_policy_arns: [POWER_USER] });
+  });
+
+  it("sends your own policy ARNs, one per line, blank lines and spaces left out", async () => {
+    const requests = routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+    const apply = screen.getByRole("group", { name: "Apply can" });
+    fireEvent.click(within(apply).getByRole("radio", { name: "Use our own policies" }));
+
+    type(within(apply).getByRole("textbox", { name: "Policy ARNs, one per line" }), "arn:aws:iam::123456789012:policy/deploy\n\n  arn:aws:iam::aws:policy/AmazonS3FullAccess  \n");
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    await screen.findByText("waiting for you to finish in AWS");
+    expect(sent(requests, "PUT")[0].body).toMatchObject({
+      apply_policy_arns: ["arn:aws:iam::123456789012:policy/deploy", "arn:aws:iam::aws:policy/AmazonS3FullAccess"]
+    });
+  });
+
+  it("puts a refused account on its field", async () => {
+    routesWith({ more: { [`PUT ${CONNECTION}`]: invalidFields({ pointer: "#/account_id", detail: "account_id must be 12 digits" }) } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    expect(await screen.findByRole("textbox", { name: "AWS account ID" })).toHaveAccessibleDescription("account_id must be 12 digits");
+  });
+
+  it("puts a refused policy ARN on its line", async () => {
+    routesWith({ more: { [`PUT ${CONNECTION}`]: invalidFields({ pointer: "#/apply_policy_arns/1", detail: "not an IAM policy ARN" }) } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+    const apply = screen.getByRole("group", { name: "Apply can" });
+    fireEvent.click(within(apply).getByRole("radio", { name: "Use our own policies" }));
+    type(within(apply).getByRole("textbox", { name: "Policy ARNs, one per line" }), `${POWER_USER}\nPowerUser`);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    expect(await within(apply).findByRole("textbox", { name: "Policy ARNs, one per line" })).toHaveAccessibleDescription("Line 2: not an IAM policy ARN");
+  });
+
+  it("opens nothing when the form is refused", async () => {
+    routesWith({ more: { [`PUT ${CONNECTION}`]: invalidFields({ pointer: "#/account_id", detail: "account_id must be 12 digits" }) } });
+    const open = stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    await screen.findByText("account_id must be 12 digits");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("copies the link from the form for someone who has the IAM rights", async () => {
+    routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
+    const writeText = stubClipboard();
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+
+    await screen.findByText("waiting for you to finish in AWS");
+    expect(writeText).toHaveBeenCalledWith(LINK);
+  });
+
+  it("goes back to the empty page when the form is cancelled", async () => {
+    routesWith();
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(screen.getByText("Payments isn't connected to AWS")).toBeInTheDocument();
+  });
+
+  it("says the stack signs in with roles set by hand", async () => {
+    routesWith({
+      credentials: [
+        buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "true" }),
+        buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-read" }),
+        buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-deploy" })
+      ]
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByText("signs in with roles set by hand in the Environment")).toBeInTheDocument();
+  });
+
+  it("starts “already registered” ticked over roles set by hand", async () => {
+    routesWith({
+      credentials: [
+        buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "true" }),
+        buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-terraform" })
+      ]
+    });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+
+    expect(screen.getByRole("checkbox", { name: "openplan is already registered in this account" })).toBeChecked();
+  });
+
+  it("says who is finishing in AWS to someone else", async () => {
+    routesWith({ connection: json({ ...waiting, started_by: "user-2", started_by_display_name: "Sam Park" }) });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByText("waiting for Sam Park to finish in AWS")).toBeInTheDocument();
+  });
+
+  it("copies the link of a waiting connection", async () => {
+    routesWith({ connection: json(waiting) });
+    const writeText = stubClipboard();
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Copy link" }));
+
+    expect(writeText).toHaveBeenCalledWith(LINK);
+  });
+
+  it("shows the roles once the roles are created", async () => {
+    routesWith({ connection: json(waiting), more: { [`POST ${CONNECTION}/confirm`]: json(connected) } });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "The roles are created" }));
+
+    expect(await screen.findByText("openplan-payments-9526eddd-plan")).toBeInTheDocument();
+  });
+
+  it("takes the connected connection from the confirmation rather than reading it again", async () => {
+    // A read after it would answer waiting here, as a server that lags would.
+    const requests = routesWith({ connection: json(waiting), more: { [`POST ${CONNECTION}/confirm`]: json(connected) } });
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "The roles are created" }));
+
+    await screen.findByText("openplan-payments-9526eddd-plan");
+
+    await vi.waitFor(() => expect(screen.getByText("connected")).toBeInTheDocument());
+    expect(sent(requests, "GET")).toHaveLength(1);
+  });
+
+  it("cancels a waiting connection without asking", async () => {
+    routesWith({ connection: json({ ...waiting, started_by: "user-2", started_by_display_name: "Sam Park" }), more: { [`DELETE ${CONNECTION}`]: noContent() } });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    expect(await screen.findByText("Payments isn't connected to AWS")).toBeInTheDocument();
+  });
+
+  it("says what to do when it failed in AWS", async () => {
+    routesWith({ connection: json(waiting) });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "It failed in AWS" }));
+
+    expect(screen.getByText(/^AWS is signed in to another account\./)).toBeInTheDocument();
+  });
+
+  it("opens AWS again without registering openplan when AWS says it is already registered", async () => {
+    const requests = routesWith({ connection: json(waiting), more: { [`PUT ${CONNECTION}`]: json({ ...waiting, create_identity_provider: false }) } });
+    stubOpen();
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "It failed in AWS" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Tick “openplan is already registered in this account” and open AWS again/ }));
+
+    await vi.waitFor(() => expect(sent(requests, "PUT")).toHaveLength(1));
+    expect(sent(requests, "PUT")[0].body).toEqual({
+      account_id: "123456789012",
+      plan_policy_arns: [READ_ONLY],
+      apply_policy_arns: [POWER_USER],
+      create_identity_provider: false
+    });
+  });
+
+  it("tells you keys in the Environment win over the roles", async () => {
+    routesWith({ connection: json(connected), credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })] });
+
+    renderCloudCredentials();
+
+    expect(await findSentence("Runs use AWS_ACCESS_KEY_ID from Payments's Environment, which takes precedence over these roles.")).toBeInTheDocument();
+  });
+
+  it("lists which connection each template signs in with", async () => {
+    const network = buildStackTemplate({ id: "st-1", workspace_name: "network" });
+    const dns = buildStackTemplate({ id: "st-2", workspace_name: "dns" });
+    routesWith({
+      connection: json(connected),
+      templates: [network, dns],
+      more: {
+        [templateConnection("st-1")]: notFound(),
+        [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" }))
+      }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "dns its own connection 444455556666" })).toBeInTheDocument();
+  });
+
+  it("asks before disconnecting and says what stays in AWS", async () => {
+    const requests = routesWith({ connection: json(connected) });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    expect(screen.getByRole("group", { name: "Confirm" })).toHaveTextContent(
+      "Disconnect Payments from AWS?Runs stop signing in with these roles. The roles stay in AWS until you delete the stack openplan-payments-9526eddd there, and openplan's identity provider stays even then, since other connections in this account may use it."
+    );
+    expect(sent(requests, "DELETE")).toHaveLength(0);
+  });
+
+  it("disconnects once you confirm", async () => {
+    routesWith({ connection: json(connected), more: { [`DELETE ${CONNECTION}`]: noContent() } });
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect AWS" }));
+
+    expect(await screen.findByText("Payments isn't connected to AWS")).toBeInTheDocument();
+  });
+
+  it("shows a viewer the connection without the buttons", async () => {
+    routesWith({ connection: json(connected), capabilities: {} });
+    renderCloudCredentials();
+
+    await screen.findByText("openplan-payments-9526eddd-plan");
+
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("doesn't read the Environment for a viewer, who can't", async () => {
+    const requests = routesWith({ connection: json(connected), capabilities: {} });
+    renderCloudCredentials();
+
+    await screen.findByText("openplan-payments-9526eddd-plan");
+
+    expect(requests.map((request) => request.url)).not.toContain(CREDENTIALS);
+  });
+
+  it("offers a viewer nothing to connect", async () => {
+    routesWith({ capabilities: {} });
+    renderCloudCredentials();
+
+    await screen.findByText("Payments isn't connected to AWS");
+
+    expect(screen.queryByRole("button", { name: "Connect AWS" })).not.toBeInTheDocument();
+  });
+});
