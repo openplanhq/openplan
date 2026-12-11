@@ -145,6 +145,12 @@ tags:
     description: |
       Cloud credentials and other environment variables, injected only while
       Terraform runs. Sensitive values, the default, are write-only.
+  - name: Cloud credentials
+    description: |
+      Connect AWS: a stack's, or one template's, sign-in to AWS through a plan
+      and an apply role that a CloudFormation stack in the person's own
+      account creates. Runs then plan and apply under those roles, beneath
+      anything set by hand in the Environment.
   - name: Runs
     description: Starting, watching, approving and discarding Terraform operations.
   - name: Access
@@ -850,6 +856,117 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
         "503": { $ref: "#/components/responses/CredentialEncryptionUnavailable" }
 
+  /v1/tenants/{tenant_id}/stacks/{stack_id}/aws-connection:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/StackID"
+    get:
+      tags: [Cloud credentials]
+      summary: Read the stack's AWS connection
+      description: |
+        The connection, waiting or connected. Anyone who can view the stack
+        can read it: account ids and role names are no secret.
+      operationId: getStackAWSConnection
+      responses:
+        "200":
+          description: The connection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AWSConnection" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    put:
+      tags: [Cloud credentials]
+      summary: Start the stack's AWS connection
+      description: |
+        Starts a waiting connection, or replaces the waiting one. The answer
+        carries `quick_create_url`, which opens AWS's quick-create page with
+        every value filled in; whoever holds the IAM rights creates the stack
+        there, then the connection is confirmed. openplan never calls AWS.
+        A connected connection is never edited: disconnect it first.
+      operationId: startStackAWSConnection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StartAWSConnectionRequest" }
+      responses:
+        "200":
+          description: The waiting connection, with its link.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AWSConnection" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The scope's connection is connected (`aws-connection-exists`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/CredentialEncryptionUnavailable" }
+    delete:
+      tags: [Cloud credentials]
+      summary: Disconnect the stack's AWS connection
+      description: |
+        Removes the connection, waiting or connected: runs stop signing in
+        with its roles. What it made in AWS stays there until its
+        CloudFormation stack is deleted.
+      operationId: disconnectStackAWS
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { type: string, enum: [waiting] }
+          description: |
+            `waiting` cancels a start instead: the connection is deleted only
+            while it is waiting. If someone confirmed it meanwhile, it is left
+            alone and the answer is `aws-connection-exists` (409). A page
+            showing "waiting" sends this with Cancel.
+      responses:
+        "204":
+          description: Disconnected, or the start cancelled.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: With `status=waiting`, the connection is connected (`aws-connection-exists`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /v1/tenants/{tenant_id}/stacks/{stack_id}/aws-connection/confirm:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/StackID"
+    post:
+      tags: [Cloud credentials]
+      summary: Confirm the stack's AWS connection
+      description: |
+        Records that the roles were created in AWS, by the caller, now. From
+        then on runs in the scope sign in with them, beneath anything set by
+        hand in the Environment. openplan can't check it. Confirming again
+        keeps the first confirmation.
+      operationId: confirmStackAWSConnection
+      responses:
+        "200":
+          description: The connected connection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AWSConnection" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
   /v1/tenants/{tenant_id}/stacks/{stack_id}/grants:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -1238,6 +1355,117 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/InternalError" }
         "503": { $ref: "#/components/responses/CredentialEncryptionUnavailable" }
+
+  /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/aws-connection:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/StackTemplateID"
+    get:
+      tags: [Cloud credentials]
+      summary: Read the template's own AWS connection
+      description: |
+        The connection, waiting or connected. Anyone who can view the stack
+        can read it: account ids and role names are no secret.
+      operationId: getStackTemplateAWSConnection
+      responses:
+        "200":
+          description: The connection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AWSConnection" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    put:
+      tags: [Cloud credentials]
+      summary: Start the template's own AWS connection
+      description: |
+        Starts a waiting connection, or replaces the waiting one. The answer
+        carries `quick_create_url`, which opens AWS's quick-create page with
+        every value filled in; whoever holds the IAM rights creates the stack
+        there, then the connection is confirmed. openplan never calls AWS.
+        A connected connection is never edited: disconnect it first.
+      operationId: startStackTemplateAWSConnection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StartAWSConnectionRequest" }
+      responses:
+        "200":
+          description: The waiting connection, with its link.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AWSConnection" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The scope's connection is connected (`aws-connection-exists`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/CredentialEncryptionUnavailable" }
+    delete:
+      tags: [Cloud credentials]
+      summary: Disconnect the template's own AWS connection
+      description: |
+        Removes the connection, waiting or connected: runs stop signing in
+        with its roles. What it made in AWS stays there until its
+        CloudFormation stack is deleted.
+      operationId: disconnectStackTemplateAWS
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { type: string, enum: [waiting] }
+          description: |
+            `waiting` cancels a start instead: the connection is deleted only
+            while it is waiting. If someone confirmed it meanwhile, it is left
+            alone and the answer is `aws-connection-exists` (409). A page
+            showing "waiting" sends this with Cancel.
+      responses:
+        "204":
+          description: Disconnected, or the start cancelled.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: With `status=waiting`, the connection is connected (`aws-connection-exists`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/aws-connection/confirm:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/StackTemplateID"
+    post:
+      tags: [Cloud credentials]
+      summary: Confirm the template's own AWS connection
+      description: |
+        Records that the roles were created in AWS, by the caller, now. From
+        then on runs in the scope sign in with them, beneath anything set by
+        hand in the Environment. openplan can't check it. Confirming again
+        keeps the first confirmation.
+      operationId: confirmStackTemplateAWSConnection
+      responses:
+        "200":
+          description: The connected connection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AWSConnection" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
 
   /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs:
     parameters:
@@ -2298,6 +2526,7 @@ components:
             - https://openplan.run/problems/duplicate-stack-template-key
             - https://openplan.run/problems/duplicate-credential-name
             - https://openplan.run/problems/last-owner
+            - https://openplan.run/problems/aws-connection-exists
             - https://openplan.run/problems/log-live
             - https://openplan.run/problems/log-lost
             - https://openplan.run/problems/credential-encryption-unavailable
@@ -2932,6 +3161,73 @@ components:
     StackTemplateLifecycle:
       type: string
       enum: [active, destroying, destroyed, failed, orphaned]
+
+    StartAWSConnectionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        account_id:
+          type: string
+          description: The AWS account, 12 digits; dashes and spaces are ignored.
+          example: "1234-5678-9012"
+        plan_policy_arns:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: { type: string, example: "arn:aws:iam::aws:policy/ReadOnlyAccess" }
+          description: The managed policies the plan role gets.
+        apply_policy_arns:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: { type: string, example: "arn:aws:iam::aws:policy/AdministratorAccess" }
+          description: The managed policies the apply role gets.
+        create_identity_provider:
+          type: boolean
+          description: |
+            Whether the CloudFormation stack registers openplan's identity
+            provider in the account. Leave it out and openplan decides: not
+            when a connection in that account was ever confirmed, since AWS
+            allows one per issuer and keeps it when a connection's stack is
+            deleted.
+      required: [account_id, plan_policy_arns, apply_policy_arns]
+
+    AWSConnection:
+      type: object
+      properties:
+        scope: { $ref: "#/components/schemas/CredentialScope" }
+        status:
+          type: string
+          enum: [waiting, connected]
+          description: |
+            `waiting` until someone confirms the roles exist in AWS; only a
+            `connected` connection signs runs in.
+        account_id: { type: string }
+        cloudformation_stack:
+          type: string
+          description: The CloudFormation stack that creates the roles; fixed when the connection starts.
+        plan_role_name: { type: string }
+        apply_role_name: { type: string }
+        plan_role_arn: { type: string }
+        apply_role_arn: { type: string }
+        plan_policy_arns: { type: array, items: { type: string } }
+        apply_policy_arns: { type: array, items: { type: string } }
+        create_identity_provider: { type: boolean }
+        started_by: { type: string }
+        started_by_display_name: { type: string }
+        started_at: { type: string, format: date-time }
+        connected_by: { type: [string, "null"] }
+        connected_by_display_name: { type: [string, "null"] }
+        connected_at: { type: [string, "null"], format: date-time }
+        quick_create_url:
+          type: string
+          description: |
+            While `waiting`: AWS's quick-create page for the connection's
+            CloudFormation stack, with every value filled in and openplan's
+            template pinned by version.
+      required: [scope, status, account_id, cloudformation_stack, plan_role_name, apply_role_name,
+        plan_role_arn, apply_role_arn, plan_policy_arns, apply_policy_arns, create_identity_provider,
+        started_by, started_by_display_name, started_at, connected_by, connected_by_display_name, connected_at]
 
     CreateCredentialRequest:
       type: object

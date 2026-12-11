@@ -32,6 +32,7 @@ describe("templateTabOf", () => {
   it.each([
     ["/stacks/s/templates/t/variables", "variables"],
     ["/stacks/s/templates/t/environment", "environment"],
+    ["/stacks/s/templates/t/cloud-credentials", "cloud-credentials"],
     ["/stacks/s/templates/t/settings", "settings"],
     ["/stacks/s/templates/t/runs", "runs"]
   ])("puts %s on its own tab", (path, tab) => {

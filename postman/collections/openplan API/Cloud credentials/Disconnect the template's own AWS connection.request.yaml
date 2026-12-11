@@ -1,0 +1,12 @@
+$kind: http-request
+description: |-
+  Removes the connection, waiting or connected: runs stop signing in
+  with its roles. What it made in AWS stays there until its
+  CloudFormation stack is deleted.
+method: DELETE
+url: '{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 204', () => pm.response.to.have.status(204));
+    language: text/javascript
+order: 7000

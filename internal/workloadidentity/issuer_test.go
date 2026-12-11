@@ -100,6 +100,18 @@ func TestSubjectFitsGoogleCloudsLimitWithRealIDs(t *testing.T) {
 	assert.Len(t, subject, 112)
 }
 
+func TestASubjectPatternWithoutAnInstallMatchesEveryInstall(t *testing.T) {
+	pattern := workloadidentity.SubjectPattern("stack_aa", "", domain.RunPhasePlan)
+
+	assert.Equal(t, "stack:stack_aa:install:*:phase:plan", pattern)
+}
+
+func TestASubjectPatternWithAnInstallIsThatInstallsSubject(t *testing.T) {
+	pattern := workloadidentity.SubjectPattern("stack_aa", "stack_template_bb", domain.RunPhaseApply)
+
+	assert.Equal(t, "stack:stack_aa:install:stack_template_bb:phase:apply", pattern)
+}
+
 func TestMintedTokenVerifiesAgainstThePublishedKeys(t *testing.T) {
 	issuer := newIssuer(t)
 

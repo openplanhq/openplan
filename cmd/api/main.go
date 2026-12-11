@@ -58,6 +58,7 @@ type appRepositories interface {
 	app.StackOverviewRepository
 	app.StackTemplateRepository
 	app.StackTemplateInstaller
+	app.AWSConnectionRepository
 	app.TemplateRunRepository
 	app.TemplateRevisionMetadataRepository
 	app.TemplateRevisionRepository
@@ -424,6 +425,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 		StackTemplates:           store,
 		Credentials:              optionalPort[app.CredentialRepository](store),
 		CredentialCipher:         optionalPort[app.CredentialCipher](store),
+		AWSConnections:           store,
 		StackTemplateInstaller:   store,
 		TemplateRuns:             store,
 		TemplateRevisionMetadata: store,

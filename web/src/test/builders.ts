@@ -1,6 +1,6 @@
 import { ApiRequestError } from "../api/client";
 import type { Me, StackCapabilities } from "../auth/types";
-import type { ApiProblem, AttentionItem, CredentialMetadata, PlanResourceChange, ProblemFieldError, StackTemplate, StackView, Template, TemplateRevision, TemplateRun, TemplateRunLog, TemplateVariable } from "../api/types";
+import type { ApiProblem, AttentionItem, AWSConnection, CredentialMetadata, PlanResourceChange, ProblemFieldError, StackTemplate, StackView, Template, TemplateRevision, TemplateRun, TemplateRunLog, TemplateVariable } from "../api/types";
 
 // Builders for API shapes. Each fills every field with a neutral value, so a
 // test names only the fields its claim depends on.
@@ -197,5 +197,30 @@ export function buildStackView(capabilities: Partial<StackCapabilities> = {}, te
       effective_capabilities: { can_view: true, can_operate: false, can_approve: false, can_manage_access: false, ...capabilities }
     },
     templates
+  };
+}
+
+/** Payments connected to AWS by Ada, its roles named as openplan names them;
+    a waiting one has no confirmation and carries its quick-create link. */
+export function buildAWSConnection(overrides: Partial<AWSConnection> = {}): AWSConnection {
+  return {
+    scope: "stack",
+    status: "connected",
+    account_id: "123456789012",
+    cloudformation_stack: "openplan-payments-9526eddd",
+    plan_role_name: "openplan-payments-9526eddd-plan",
+    apply_role_name: "openplan-payments-9526eddd-apply",
+    plan_role_arn: "arn:aws:iam::123456789012:role/openplan-payments-9526eddd-plan",
+    apply_role_arn: "arn:aws:iam::123456789012:role/openplan-payments-9526eddd-apply",
+    plan_policy_arns: ["arn:aws:iam::aws:policy/ReadOnlyAccess"],
+    apply_policy_arns: ["arn:aws:iam::aws:policy/PowerUserAccess"],
+    create_identity_provider: true,
+    started_by: "user-1",
+    started_by_display_name: "Ada",
+    started_at: "2026-03-14T05:21:00Z",
+    connected_by: "user-1",
+    connected_by_display_name: "Ada",
+    connected_at: "2026-03-14T05:25:00Z",
+    ...overrides
   };
 }

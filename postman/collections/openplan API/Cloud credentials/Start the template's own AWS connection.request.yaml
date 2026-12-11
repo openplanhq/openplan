@@ -1,0 +1,14 @@
+$kind: http-request
+description: |-
+  Starts a waiting connection, or replaces the waiting one. The answer
+  carries `quick_create_url`, which opens AWS's quick-create page with
+  every value filled in; whoever holds the IAM rights creates the stack
+  there, then the connection is confirmed. openplan never calls AWS.
+  A connected connection is never edited: disconnect it first.
+method: PUT
+url: '{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 6000

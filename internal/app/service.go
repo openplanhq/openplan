@@ -50,6 +50,9 @@ var (
 	ErrCredentialNameInvalid           = errors.New("credential name is invalid")
 	ErrDuplicateCredentialName         = errors.New("duplicate credential name")
 	ErrCredentialEncryptionUnavailable = errors.New("credential encryption is unavailable")
+	// ErrAWSConnectionExists refuses starting a connection where one is
+	// connected: a connection is never edited, so disconnect it first.
+	ErrAWSConnectionExists = errors.New("aws connection already connected")
 	// ErrTemplateInUse refuses deleting a template while a stack has an
 	// install of it that isn't destroyed.
 	ErrTemplateInUse = errors.New("template is installed in a stack")
@@ -139,6 +142,17 @@ type CredentialRepository interface {
 	ListCredentials(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) ([]domain.Credential, error)
 	DeleteCredential(ctx context.Context, tenantID domain.TenantID, id domain.CredentialID) error
 	ListCredentialsForStackTemplate(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) ([]domain.Credential, error)
+}
+
+// AWSConnectionRepository persists AWS connections, one per stack and one per
+// install connected on its own. A scope is a CredentialScope and its owner's id.
+type AWSConnectionRepository interface {
+	PutWaitingAWSConnection(ctx context.Context, connection domain.AWSConnection) (domain.AWSConnection, error)
+	ConfirmAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string, by domain.UserID, at time.Time) (domain.AWSConnection, error)
+	DeleteAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) error
+	DeleteWaitingAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) error
+	GetAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) (domain.AWSConnection, error)
+	AWSAccountHasIdentityProvider(ctx context.Context, tenantID domain.TenantID, accountID string) (bool, error)
 }
 
 // CredentialCipher protects credential values before persistence, and opens
@@ -324,6 +338,7 @@ type Service struct {
 	StackOverview            StackOverviewRepository
 	StackTemplates           StackTemplateRepository
 	Credentials              CredentialRepository
+	AWSConnections           AWSConnectionRepository
 	CredentialCipher         CredentialCipher
 	TemplateRuns             TemplateRunRepository
 	TemplateRevisionMetadata TemplateRevisionMetadataRepository
@@ -337,6 +352,7 @@ type Service struct {
 	StackIDs                 StackIDGenerator
 	StackTemplateIDs         StackTemplateIDGenerator
 	CredentialIDs            CredentialIDGenerator
+	AWSConnectionIDs         AWSConnectionIDGenerator
 	RunIDs                   TemplateRunIDGenerator
 	SyncIDs                  TemplateSyncIDGenerator
 	TemplateIDs              TemplateIDGenerator
@@ -377,6 +393,9 @@ func NewService(service Service) *Service {
 	}
 	if service.CredentialIDs == nil {
 		service.CredentialIDs = randomIDs{}
+	}
+	if service.AWSConnectionIDs == nil {
+		service.AWSConnectionIDs = randomIDs{}
 	}
 
 	return &service
@@ -2459,7 +2478,7 @@ func (service *Service) ListTemplateRuns(ctx context.Context, command ListTempla
 		return Page[domain.TemplateRun]{}, err
 	}
 
-	if err := service.authorizeStackTemplate(ctx, command.TenantID, command.StackTemplateID, authorization.RelationCanView); err != nil {
+	if _, err := service.authorizeStackTemplate(ctx, command.TenantID, command.StackTemplateID, authorization.RelationCanView); err != nil {
 		return Page[domain.TemplateRun]{}, fmt.Errorf("list template runs: %w", err)
 	}
 
@@ -2497,7 +2516,7 @@ func (service *Service) GetTemplateRunByNumber(ctx context.Context, command GetT
 		// Run numbers start at 1, so this one names no run.
 		return domain.TemplateRun{}, ErrNotFound
 	}
-	if err := service.authorizeStackTemplate(ctx, command.TenantID, command.StackTemplateID, authorization.RelationCanView); err != nil {
+	if _, err := service.authorizeStackTemplate(ctx, command.TenantID, command.StackTemplateID, authorization.RelationCanView); err != nil {
 		return domain.TemplateRun{}, fmt.Errorf("get template run by number: %w", err)
 	}
 	run, err := service.TemplateRuns.GetTemplateRunByNumber(ctx, command.TenantID, command.StackTemplateID, command.RunNumber)
@@ -3138,4 +3157,8 @@ func (randomIDs) NewStackTemplateID() domain.StackTemplateID {
 
 func (randomIDs) NewCredentialID() domain.CredentialID {
 	return domain.RandomID[domain.CredentialID]("credential")
+}
+
+func (randomIDs) NewAWSConnectionID() domain.AWSConnectionID {
+	return domain.RandomID[domain.AWSConnectionID]("aws_connection")
 }

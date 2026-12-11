@@ -25,17 +25,6 @@ const (
 	AWSTokenFileVariable = "AWS_WEB_IDENTITY_TOKEN_FILE" //nolint:gosec // a variable name, not a credential
 )
 
-// awsCredentialsBeforeWebIdentity are what the AWS SDKs' default credential
-// chain reads before the web identity token file. Left in an Environment that
-// turns workload identity on, any of them would win silently, and plan would
-// run with whatever that key may do instead of its read-only role.
-// AWS_ACCESS_KEY, AWS_SECRET_KEY and AWS_DEFAULT_PROFILE are the SDK's older
-// spellings, which it still reads.
-var awsCredentialsBeforeWebIdentity = []string{
-	"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
-	"AWS_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_DEFAULT_PROFILE",
-}
-
 // AWSRole is the role a run's phase assumes, and the audience its token is
 // addressed to.
 type AWSRole struct {
@@ -47,7 +36,9 @@ type AWSRole struct {
 // identity is on and, if so, which role phase assumes: its own role when
 // set, else the run role. A phase with no role is an error rather than off,
 // because the person asked for it and a run without credentials would fail
-// later, deep in the provider, saying nothing about why.
+// later, deep in the provider, saying nothing about why. A static AWS key in
+// the same Environment doesn't stop it: the AWS SDK reads keys before the
+// token, so the key wins and the run has the key's rights (owner, 2026-12-08).
 func AWSRoleFor(environment map[string]string, phase domain.RunPhase) (AWSRole, bool, error) {
 	switch auth := environment[AWSProviderAuthVariable]; auth {
 	case "", "false":
@@ -55,11 +46,6 @@ func AWSRoleFor(environment map[string]string, phase domain.RunPhase) (AWSRole, 
 	case "true":
 	default:
 		return AWSRole{}, false, fmt.Errorf("%s is %q; set it to true or false", AWSProviderAuthVariable, auth)
-	}
-	for _, name := range awsCredentialsBeforeWebIdentity {
-		if environment[name] != "" {
-			return AWSRole{}, false, fmt.Errorf("%s is true but %s is also set, and the AWS SDK would use it instead of the role: remove it from this install's Environment and its stack's", AWSProviderAuthVariable, name)
-		}
 	}
 	phaseVariable := AWSPlanRoleVariable
 	if phase == domain.RunPhaseApply {
@@ -77,4 +63,22 @@ func AWSRoleFor(environment map[string]string, phase domain.RunPhase) (AWSRole, 
 		audience = DefaultAWSAudience
 	}
 	return AWSRole{ARN: arn, Audience: audience}, true, nil
+}
+
+// ConnectionEnvironment is what a connected AWS connection puts in its
+// scope's runs: workload identity on, with its two roles and the audience
+// they trust (Connect AWS always trusts the default). The run path reads
+// them as it reads the same variables set by hand, so a connection is the
+// manual setup, filled in. A waiting connection puts nothing: nobody has
+// said its roles exist.
+func ConnectionEnvironment(connection domain.AWSConnection) map[string]string {
+	if connection.Status != domain.AWSConnectionConnected {
+		return nil
+	}
+	return map[string]string{
+		AWSProviderAuthVariable: "true",
+		AWSPlanRoleVariable:     connection.PlanRoleARN(),
+		AWSApplyRoleVariable:    connection.ApplyRoleARN(),
+		AWSAudienceVariable:     DefaultAWSAudience,
+	}
 }

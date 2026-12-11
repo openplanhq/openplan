@@ -203,8 +203,10 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("GET", "/template-revisions/{template_revision_id}/variables", server.handleGetTemplateRevisionVariables)
 
 	// Stack routes.
-	stackCredentials := credentialRoutes{server: server, scope: domain.CredentialScopeStack}
-	stackTemplateCredentials := credentialRoutes{server: server, scope: domain.CredentialScopeStackTemplate}
+	stackScope := scopedRoutes{server: server, scope: domain.CredentialScopeStack}
+	stackTemplateScope := scopedRoutes{server: server, scope: domain.CredentialScopeStackTemplate}
+	stackCredentials, stackTemplateCredentials := credentialRoutes{stackScope}, credentialRoutes{stackTemplateScope}
+	stackAWS, stackTemplateAWS := awsConnectionRoutes{stackScope}, awsConnectionRoutes{stackTemplateScope}
 	// Creates a logical infrastructure stack.
 	server.handleTenantRoute("POST", "/stacks", server.handleCreateStack)
 	// Lists tenant-owned stacks.
@@ -217,6 +219,12 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/credentials", stackCredentials.create)
 	server.handleTenantRoute("GET", "/stacks/{stack_id}/credentials", stackCredentials.list)
 	server.handleTenantRoute("DELETE", "/stacks/{stack_id}/credentials/{credential_id}", stackCredentials.delete)
+	// Connect AWS: a stack's sign-in to AWS through roles made in the
+	// person's account (#846), and a template's own, which beats it.
+	server.handleTenantRoute("GET", "/stacks/{stack_id}/aws-connection", stackAWS.get)
+	server.handleTenantRoute("PUT", "/stacks/{stack_id}/aws-connection", stackAWS.start)
+	server.handleTenantRoute("POST", "/stacks/{stack_id}/aws-connection/confirm", stackAWS.confirm)
+	server.handleTenantRoute("DELETE", "/stacks/{stack_id}/aws-connection", stackAWS.disconnect)
 	// Installs a registered template into a stack.
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/templates", server.handleAddTemplateToStack)
 	// Replaces the whole desired config for an installed stack template.
@@ -230,6 +238,10 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("POST", "/stack-templates/{stack_template_id}/credentials", stackTemplateCredentials.create)
 	server.handleTenantRoute("GET", "/stack-templates/{stack_template_id}/credentials", stackTemplateCredentials.list)
 	server.handleTenantRoute("DELETE", "/stack-templates/{stack_template_id}/credentials/{credential_id}", stackTemplateCredentials.delete)
+	server.handleTenantRoute("GET", "/stack-templates/{stack_template_id}/aws-connection", stackTemplateAWS.get)
+	server.handleTenantRoute("PUT", "/stack-templates/{stack_template_id}/aws-connection", stackTemplateAWS.start)
+	server.handleTenantRoute("POST", "/stack-templates/{stack_template_id}/aws-connection/confirm", stackTemplateAWS.confirm)
+	server.handleTenantRoute("DELETE", "/stack-templates/{stack_template_id}/aws-connection", stackTemplateAWS.disconnect)
 	// Lists runs for an installed stack template, most recent first, a page at a time.
 	server.handleTenantRoute("GET", "/stack-templates/{stack_template_id}/runs", server.handleListTemplateRuns)
 	// Reads one run by its number within the stack template, which is how a
@@ -732,20 +744,26 @@ func (server *Server) handleGetStack(response http.ResponseWriter, request *http
 // credentialRoutes serves one scope's credentials: a stack's, or a stack
 // template's. The two scopes differ only in which path parameter names the
 // owner, so one set of handlers serves both.
-type credentialRoutes struct {
+// scopedRoutes serves a resource that lives at both of a stack's scopes: the
+// stack's own, under /stacks/{stack_id}, and one template's, under
+// /stack-templates/{stack_template_id}. Credentials and AWS connections do.
+type scopedRoutes struct {
 	server *Server
 	scope  domain.CredentialScope
 }
 
-// ownerParam is the path parameter naming the credential's owner: stack_id or
+// credentialRoutes serves a stack's or a template's Environment entries.
+type credentialRoutes struct{ scopedRoutes }
+
+// ownerParam is the path parameter naming the owner: stack_id or
 // stack_template_id.
-func (routes credentialRoutes) ownerParam() string {
+func (routes scopedRoutes) ownerParam() string {
 	return string(routes.scope) + "_id"
 }
 
 // owner reads the owning stack or stack template's id from the path; the
 // other stays empty, which is how the service tells the scopes apart.
-func (routes credentialRoutes) owner(request *http.Request) (domain.StackID, domain.StackTemplateID) {
+func (routes scopedRoutes) owner(request *http.Request) (domain.StackID, domain.StackTemplateID) {
 	id := request.PathValue(routes.ownerParam())
 	if routes.scope == domain.CredentialScopeStack {
 		return domain.StackID(id), ""

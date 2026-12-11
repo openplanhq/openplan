@@ -70,6 +70,7 @@ export const problemTypes = {
   duplicateCredentialName: `${problemBase}duplicate-credential-name`,
   lastOwner: `${problemBase}last-owner`,
   credentialEncryptionUnavailable: `${problemBase}credential-encryption-unavailable`,
+  awsConnectionExists: `${problemBase}aws-connection-exists`,
   queueUnavailable: `${problemBase}queue-unavailable`
 } as const;
 
@@ -260,6 +261,42 @@ export interface CredentialMetadata {
 export interface CredentialOwner {
   scope: "stacks" | "stack-templates";
   id: string;
+}
+
+/**
+ * A stack's or one template's AWS connection: the two roles a CloudFormation
+ * stack creates in the person's account, and whether anyone has said it did.
+ * Only a connected one signs runs in. Its names are fixed when it starts.
+ */
+export interface AWSConnection {
+  scope: CredentialMetadata["scope"];
+  status: "waiting" | "connected";
+  account_id: string;
+  cloudformation_stack: string;
+  plan_role_name: string;
+  apply_role_name: string;
+  plan_role_arn: string;
+  apply_role_arn: string;
+  plan_policy_arns: string[];
+  apply_policy_arns: string[];
+  create_identity_provider: boolean;
+  started_by: string;
+  started_by_display_name: string;
+  started_at: string;
+  connected_by: string | null;
+  connected_by_display_name: string | null;
+  connected_at: string | null;
+  /** While waiting: AWS's quick-create page with every value filled in. */
+  quick_create_url?: string;
+}
+
+/** Starts a connection. Leave create_identity_provider out and the server
+    decides from what it knows about the account. */
+export interface StartAWSConnectionRequest {
+  account_id: string;
+  plan_policy_arns: string[];
+  apply_policy_arns: string[];
+  create_identity_provider?: boolean;
 }
 
 /** One new credential. The server treats a missing `sensitive` as true. */

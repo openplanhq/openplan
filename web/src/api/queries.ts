@@ -3,7 +3,7 @@ import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import * as client from "./client";
 import { queryKeys } from "./queryKeys";
 import { isMovingRun, isSyncSettled, isTerminalRunStatus } from "./polling";
-import type { CredentialOwner, CredentialRequest, ListPage, PlanChangesState, StackTemplate, Template, TemplateRun, TemplateRunStatus } from "./types";
+import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackTemplate, Template, TemplateRun, TemplateRunStatus } from "./types";
 
 // What getNextPageParam gives back: the next page's cursor, or undefined on
 // the last page, which is how TanStack Query knows there is no next page.
@@ -91,6 +91,51 @@ export function useCredentials(tenantID: string, owner: CredentialOwner) {
     list: useQuery({ queryKey, queryFn: () => client.listCredentials(tenantID, owner), enabled: owner.id !== "" }),
     create: useMutation({ mutationFn: (body: CredentialRequest) => client.createCredential(tenantID, owner, body), onSuccess }),
     remove: useMutation({ mutationFn: (credentialID: string) => client.deleteCredential(tenantID, owner, credentialID), onSuccess })
+  };
+}
+
+// How often a waiting connection is read again: someone else may confirm or
+// cancel it, often from the AWS tab, and the page should follow.
+const AWS_CONNECTION_POLL_MS = 5000;
+
+/**
+ * One owner's AWS connection: null when it has none. Read again when the
+ * window gets focus back (coming back from the AWS tab), and every few
+ * seconds while it waits, so someone else's confirmation shows without a
+ * reload.
+ */
+export function useAwsConnectionQuery(tenantID: string, owner: CredentialOwner) {
+  return useQuery({
+    queryKey: queryKeys.awsConnection(tenantID, owner.scope, owner.id),
+    queryFn: () => client.getAWSConnection(tenantID, owner),
+    enabled: owner.id !== "",
+    refetchOnWindowFocus: true,
+    refetchInterval: (query: { state: { data?: AWSConnection | null } }) => (query.state.data?.status === "waiting" ? AWS_CONNECTION_POLL_MS : false)
+  });
+}
+
+/**
+ * The writes that change one owner's AWS connection. Each answers
+ * with the connection as it now is, so the answer replaces it in place; a
+ * refused one reads it again, since a refusal (someone connected or
+ * cancelled it meanwhile) can mean it moved. Apart from the read, so a view
+ * that only writes doesn't read the connection again as it mounts.
+ */
+export function useAwsConnectionWrites(tenantID: string, owner: CredentialOwner) {
+  const queryClient = useQueryClient();
+  const queryKey = queryKeys.awsConnection(tenantID, owner.scope, owner.id);
+  // A read still on its way began before this answer, so it is dropped
+  // rather than let it put back what the write just changed.
+  const answered = async (connection: AWSConnection | null) => {
+    await queryClient.cancelQueries({ queryKey });
+    queryClient.setQueryData(queryKey, connection);
+  };
+  const onError = () => queryClient.invalidateQueries({ queryKey });
+  return {
+    start: useMutation({ mutationFn: (body: StartAWSConnectionRequest) => client.startAWSConnection(tenantID, owner, body), onSuccess: answered, onError }),
+    confirm: useMutation({ mutationFn: () => client.confirmAWSConnection(tenantID, owner), onSuccess: answered, onError }),
+    disconnect: useMutation({ mutationFn: () => client.disconnectAWS(tenantID, owner), onSuccess: () => answered(null), onError }),
+    cancel: useMutation({ mutationFn: () => client.cancelAWSConnection(tenantID, owner), onSuccess: () => answered(null), onError })
   };
 }
 

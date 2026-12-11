@@ -2,6 +2,7 @@ import { useId } from "react";
 import type { ReactNode } from "react";
 import type { WorkloadIdentity } from "../../api/types";
 import { Breakable, piecesAfter } from "../../shared/breakAfter";
+import Code from "../../shared/Code";
 import CopyButton from "../../shared/CopyButton";
 import { Detail, DetailList } from "../../shared/DetailList";
 
@@ -48,11 +49,6 @@ export default function WorkloadIdentitySection({ identity }: { identity: Worklo
       </DetailList>
     </section>
   );
-}
-
-/** A variable named inside a sentence. */
-function Code({ children }: { children: string }) {
-  return <span className="font-mono text-code-foreground">{children}</span>;
 }
 
 /**

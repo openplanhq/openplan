@@ -1,7 +1,7 @@
 # s3
 
 The S3 bucket that holds Connect AWS's CloudFormation template, one locked copy
-per openplan release, for the prefilled one-click link in #843. AWS's
+per version of the template, for Connect AWS's prefilled link (#846). AWS's
 prefilled links load a template only from Amazon S3, so this bucket is what
 makes the link work. openplan never fetches from it: the person's AWS console
 does, from whichever account they connect.
@@ -68,21 +68,29 @@ The `templates_url` output is where published templates are read from.
 
 ## Publishing a template
 
-A release publishes its template once, under its own version:
+The template is `internal/connectaws/connect-aws.yaml`, versioned on its own:
+a new version is published only when the file changes, not with every openplan
+release. Publish it as a publisher role, once:
 
 ```bash
 aws s3api put-object \
   --bucket <bucket_name> \
-  --key templates/<openplan version>/connect-aws.yaml \
-  --body connect-aws.yaml \
+  --key templates/connect-aws/v<n>.yaml \
+  --body internal/connectaws/connect-aws.yaml \
   --content-type application/yaml \
   --if-none-match '*'
 ```
 
-If the key is already taken, S3 answers `412 Precondition Failed`. A release
-that publishes the wrong file fixes it with a new version, never by replacing
-the old one. The response's `VersionId` is what openplan's link pins, with
-`?versionId=`.
+If the key is already taken, S3 answers `412 Precondition Failed`. A wrong
+file is fixed with the next version, never by replacing the old one. Put the
+response's `VersionId` and the file's SHA-256 into `internal/connectaws`
+(`TemplateVersion`, `TemplateObjectURL`, `TemplateVersionID`,
+`TemplateSHA256`): openplan's link pins that version, and a test fails while
+the embedded file differs from the published one.
+
+Before publishing, create a stack from the file in a test account with
+`aws cloudformation create-stack --template-body file://…`. A published
+version can never be withdrawn.
 
 ## Destroying it
 
