@@ -21,14 +21,13 @@ import (
 // published as the next version and these four move together;
 // TestThePublishedTemplateIsTheEmbeddedOne says when.
 //
-// TemplateVersionID (the VersionId S3 answers the publication with, which the
-// link pins) and TemplateSHA256 (the published file's) are filled when v1 is
-// published.
+// TemplateVersionID is the VersionId S3 answered v1's publication with
+// (2026-12-11), which the link pins; TemplateSHA256 is the published file's.
 const (
 	TemplateVersion   = 1
 	TemplateObjectURL = "https://openplan-oidc-aws-policies.s3.us-east-1.amazonaws.com/templates/connect-aws/v1.yaml"
-	TemplateVersionID = ""
-	TemplateSHA256    = ""
+	TemplateVersionID = "Tln.liX7noDziky72iyMehkW3cmPV6HM"
+	TemplateSHA256    = "e1a705c31939898c018e1b30bd97f13d5a5928a47ae77eceade4d82ddf4ab408"
 )
 
 //go:embed connect-aws.yaml
