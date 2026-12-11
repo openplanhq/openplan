@@ -90,22 +90,20 @@ func TestTheAudienceVariableOverridesIt(t *testing.T) {
 	assert.Equal(t, "aws.workload.identity", role.Audience)
 }
 
-func TestAWSAuthRefusesAnAWSCredentialTheSDKWouldUseInstead(t *testing.T) {
-	// The SDK's own fallbacks count: AWS_ACCESS_KEY and AWS_SECRET_KEY for the
-	// key, AWS_DEFAULT_PROFILE for the profile.
-	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_DEFAULT_PROFILE"} {
-		t.Run(name, func(t *testing.T) {
-			environment := map[string]string{
-				"OPENPLAN_AWS_PROVIDER_AUTH": "true",
-				"OPENPLAN_AWS_RUN_ROLE_ARN":  runRole,
-				name:                         "left over",
-			}
-
-			_, _, err := workloadidentity.AWSRoleFor(environment, domain.RunPhasePlan)
-
-			assert.EqualError(t, err, "OPENPLAN_AWS_PROVIDER_AUTH is true but "+name+" is also set, and the AWS SDK would use it instead of the role: remove it from this install's Environment and its stack's")
-		})
+// The owner's call (2026-12-08): a key beside the role is the person's choice,
+// so the run goes ahead and the AWS SDK, which reads keys first, uses the key.
+func TestAStaticKeyBesideTheRoleDoesNotRefuseTheRun(t *testing.T) {
+	environment := map[string]string{
+		"OPENPLAN_AWS_PROVIDER_AUTH": "true",
+		"OPENPLAN_AWS_PLAN_ROLE_ARN": planRole,
+		"AWS_ACCESS_KEY_ID":          "AKIAEXAMPLE",
 	}
+
+	role, on, err := workloadidentity.AWSRoleFor(environment, domain.RunPhasePlan)
+
+	require.NoError(t, err)
+	assert.True(t, on)
+	assert.Equal(t, workloadidentity.AWSRole{ARN: "arn:aws:iam::123456789012:role/plan", Audience: "sts.amazonaws.com"}, role)
 }
 
 func TestAWSAuthWithNoApplyRoleNamesTheApplyVariable(t *testing.T) {
