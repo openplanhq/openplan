@@ -67,12 +67,12 @@ func roleARN(account, role string) string {
 }
 
 var (
-	awsAccountID = regexp.MustCompile(`^[0-9]{12}$`)
+	awsAccountID = regexp.MustCompile(`^\d{12}$`)
 	// A customer-managed policy names its account; an AWS-managed one says
 	// "aws". Paths are allowed, as IAM allows them. Commas, which IAM also
 	// allows, are not: the template takes the policies as a CloudFormation
 	// list, which splits on them.
-	awsPolicyARN = regexp.MustCompile(`^arn:aws:iam::(aws|[0-9]{12}):policy/[\w+=.@/-]+$`)
+	awsPolicyARN = regexp.MustCompile(`^arn:aws:iam::(aws|\d{12}):policy/[\w+=.@/-]+$`)
 
 	errAWSAccountID = errors.New("an AWS account ID is 12 digits")
 	errAWSPolicyARN = errors.New("not an IAM policy ARN, such as arn:aws:iam::aws:policy/ReadOnlyAccess")
