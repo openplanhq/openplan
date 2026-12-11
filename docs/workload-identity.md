@@ -231,12 +231,11 @@ They follow HCP Terraform's `TFC_AWS_*` variables. A phase role wins over the
 run role wherever each is set, so a plan role on the stack beats a run role on
 one installed template.
 
-**Remove any static AWS credential** from the installed template and its
-stack: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, their
-older spellings `AWS_ACCESS_KEY` and `AWS_SECRET_KEY`, and `AWS_PROFILE` or
-`AWS_DEFAULT_PROFILE`. The AWS SDK reads them before the token file, so plan
-would quietly run with the key's rights instead of its role; openplan refuses
-the run instead, naming the variable.
+**A static AWS key wins over the role.** The AWS SDK reads
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` before the token file, so when
+the installed template's Environment or its stack's holds a key, the run has
+the key's rights, not the role's, and plan is no longer read-only. Remove the
+key to sign in with the role.
 
 ## Check it with a template that only asks AWS who it is
 
@@ -314,6 +313,5 @@ on the run page. The run's error panel shows only the first error.
 | `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role ARN is wrong, or the trust policy's `aud` or `sub` doesn't match the token: compare it with the Environment tab, and check the phase. |
 | `OPENPLAN_AWS_PROVIDER_AUTH is true but no role is set for the plan phase` (or `apply`) | Set the phase's role, or `OPENPLAN_AWS_RUN_ROLE_ARN`. |
 | `OPENPLAN_AWS_PROVIDER_AUTH is "…"; set it to true or false` | The variable holds something else. |
-| `… but AWS_ACCESS_KEY_ID is also set` | Remove the static credential from the installed template's Environment and its stack's. |
 | `… this seal is from before them: start the run again` | The run was in flight while openplan was upgraded; start it again. |
 | The api won't start: `decrypt workload identity key (has CREDENTIAL_ENCRYPTION_KEY changed since it was stored?)` | Restore the credential key the signing key was stored with. |
