@@ -52,6 +52,10 @@ func Names(stackName string, scopeID domain.ID) (cloudFormationStack, planRole, 
 	slug := strings.Trim(notSlug.ReplaceAllString(strings.ToLower(stackName), "-"), "-")
 	// A cut just after a dash would double the one before the hash.
 	slug = strings.TrimSuffix(slug[:min(len(slug), slugLimit)], "-")
+	// A name of only symbols, or of another script, leaves no slug.
+	if slug == "" {
+		slug = "stack"
+	}
 	sum := sha256.Sum256([]byte(scopeID))
 	cloudFormationStack = "openplan-" + slug + "-" + hex.EncodeToString(sum[:4])
 	return cloudFormationStack, cloudFormationStack + "-plan", cloudFormationStack + "-apply"

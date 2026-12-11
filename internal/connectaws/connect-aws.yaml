@@ -4,28 +4,66 @@
 #
 # Intrinsics are long-form only (Fn::Sub:, never !Sub), so a plain YAML
 # decoder reads this file; connectaws_test.go does.
+#
+# Every parameter the trust policy's JSON is built from has an AllowedPattern
+# that admits no quote or brace: the link that fills them in can be built by
+# anyone, and an unchecked value could close the JSON string and add a
+# statement trusting another account.
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   openplan's plan and apply roles for one stack or template, trusted through
   openplan's OIDC issuer. Opened from openplan's Connect AWS link, which fills
   in every parameter.
 
+Metadata:
+  # How AWS's quick-create page groups and labels the values openplan filled
+  # in, which the person with IAM rights reads before creating the stack.
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: "Where this is created"
+        Parameters: [ExpectedAccountId]
+      - Label:
+          default: "Who may sign in (openplan fills these in)"
+        Parameters: [IssuerURL, Audience, PlanSubject, ApplySubject, CreateIdentityProvider]
+      - Label:
+          default: "What the roles may do"
+        Parameters: [PlanRoleName, PlanPolicyArns, ApplyRoleName, ApplyPolicyArns, PermissionsBoundaryArn]
+    ParameterLabels:
+      ExpectedAccountId: {default: "AWS account to create this in"}
+      IssuerURL: {default: "openplan's OIDC issuer"}
+      Audience: {default: "Token audience"}
+      PlanSubject: {default: "Runs the plan role trusts"}
+      ApplySubject: {default: "Runs the apply role trusts"}
+      CreateIdentityProvider: {default: "Register openplan as an identity provider in this account"}
+      PlanRoleName: {default: "Plan role name"}
+      PlanPolicyArns: {default: "What plans may do (managed policy ARNs)"}
+      ApplyRoleName: {default: "Apply role name"}
+      ApplyPolicyArns: {default: "What applies may do (managed policy ARNs)"}
+      PermissionsBoundaryArn: {default: "Permissions boundary, if your organisation requires one"}
+
 Parameters:
   IssuerURL:
     Type: String
     Description: openplan's OIDC issuer, exactly as its tokens name it.
-    AllowedPattern: "^https://.+$"
-    ConstraintDescription: must be an https URL, as AWS requires of an OIDC issuer.
+    AllowedPattern: "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*$"
+    ConstraintDescription: must be an https URL without a trailing slash, query or quote, as openplan's tokens name it.
   Audience:
     Type: String
     Default: sts.amazonaws.com
     Description: The audience openplan's tokens are addressed to.
+    AllowedPattern: "^[A-Za-z0-9._:/-]+$"
+    ConstraintDescription: "must be letters, digits and the characters . _ : / - only."
   PlanSubject:
     Type: String
-    Description: The token subject the plan role trusts.
+    Description: The token subject the plan role trusts. "*" in place of the install trusts every install in the stack.
+    AllowedPattern: "^stack:[A-Za-z0-9_-]+:install:([A-Za-z0-9_-]+|[*]):phase:plan$"
+    ConstraintDescription: must be stack:<stack>:install:<install or *>:phase:plan.
   ApplySubject:
     Type: String
-    Description: The token subject the apply role trusts.
+    Description: The token subject the apply role trusts. "*" in place of the install trusts every install in the stack.
+    AllowedPattern: "^stack:[A-Za-z0-9_-]+:install:([A-Za-z0-9_-]+|[*]):phase:apply$"
+    ConstraintDescription: must be stack:<stack>:install:<install or *>:phase:apply.
   CreateIdentityProvider:
     Type: String
     AllowedValues: ["true", "false"]
@@ -50,6 +88,14 @@ Parameters:
     AllowedPattern: "^[0-9]{12}$"
     Description: The AWS account openplan's form names.
     ConstraintDescription: must be 12 digits.
+  PermissionsBoundaryArn:
+    Type: String
+    Default: ""
+    Description: >-
+      A managed policy to set as both roles' permissions boundary, when your
+      organisation requires one on every role. openplan leaves it empty.
+    AllowedPattern: "^(arn:aws[a-z-]*:iam::(aws|[0-9]{12}):policy/[A-Za-z0-9+=.@/_-]+)?$"
+    ConstraintDescription: must be empty or a managed policy's ARN.
 
 Rules:
   # The person may be signed in to another account than the one they named in
@@ -69,14 +115,21 @@ Conditions:
     Fn::Equals:
       - Ref: CreateIdentityProvider
       - "true"
+  HasPermissionsBoundary:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: PermissionsBoundaryArn
+          - ""
 
 Resources:
   # One provider per issuer per account serves every connection in it, so
-  # deleting or replacing this stack must not take it from the others.
+  # deleting or replacing this stack must not take it from the others. A
+  # stack whose create fails and rolls back does take it: otherwise the retry
+  # would find it already there.
   IdentityProvider:
     Type: AWS::IAM::OIDCProvider
     Condition: CreatesIdentityProvider
-    DeletionPolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
     UpdateReplacePolicy: Retain
     Properties:
       Url:
@@ -93,6 +146,11 @@ Resources:
     Properties:
       RoleName:
         Ref: PlanRoleName
+      PermissionsBoundary:
+        Fn::If:
+          - HasPermissionsBoundary
+          - Ref: PermissionsBoundaryArn
+          - Ref: AWS::NoValue
       ManagedPolicyArns:
         Ref: PlanPolicyArns
       AssumeRolePolicyDocument:
@@ -109,7 +167,7 @@ Resources:
                 - CreatesIdentityProvider
                 - Ref: IdentityProvider
                 - Fn::Sub:
-                    - arn:aws:iam::${AWS::AccountId}:oidc-provider/${IssuerHost}
+                    - arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${IssuerHost}
                     - IssuerHost:
                         Fn::Select:
                           - 1
@@ -122,6 +180,11 @@ Resources:
     Properties:
       RoleName:
         Ref: ApplyRoleName
+      PermissionsBoundary:
+        Fn::If:
+          - HasPermissionsBoundary
+          - Ref: PermissionsBoundaryArn
+          - Ref: AWS::NoValue
       ManagedPolicyArns:
         Ref: ApplyPolicyArns
       AssumeRolePolicyDocument:
@@ -138,7 +201,7 @@ Resources:
                 - CreatesIdentityProvider
                 - Ref: IdentityProvider
                 - Fn::Sub:
-                    - arn:aws:iam::${AWS::AccountId}:oidc-provider/${IssuerHost}
+                    - arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${IssuerHost}
                     - IssuerHost:
                         Fn::Select:
                           - 1
