@@ -9,6 +9,7 @@ import (
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 
 	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/adapter"
 	"github.com/openfga/openfga/pkg/storage/postgres"
 	"github.com/openfga/openfga/pkg/storage/sqlcommon"
 )
@@ -17,11 +18,12 @@ import (
 // made under a context carrying a pgx.Tx runs on that transaction.
 //
 // Everything else -- stores, assertions, the changelog, the reads Check uses --
-// is upstream's, inherited by embedding. Three methods are overridden:
+// is upstream's, inherited by embedding. Four methods are overridden:
 //
 //	Write                  → must be atomic with a domain change
 //	ReadAuthorizationModel → OpenFGA reads the model to validate every Write
 //	ReadPage               → ListGrants reads inside the role-change transaction
+//	Querier                → keeps OpenFGA's reads on the three methods above
 //
 // The two reads are there because a transaction already holds a connection. A
 // read that went to the pool would need a second, and with every connection
@@ -92,6 +94,16 @@ func (store *Datastore) ReadPage(ctx context.Context, storeID string, filter sto
 		return store.Datastore.ReadPage(ctx, storeID, filter, options)
 	}
 	return readPageOnTx(ctx, tx, storeID, filter, options)
+}
+
+// Querier offers OpenFGA no typed-query backend, so its reads go through the
+// methods above, which follow the caller's transaction.
+//
+// Upstream's Postgres returns nil today (v1.23.0), but a querier takes no
+// context, so it could never see a pgx.Tx: one inherited from a later release
+// would read from the pool and bring back the deadlock described on Datastore.
+func (store *Datastore) Querier(openfgav1.ConsistencyPreference) adapter.Querier {
+	return nil
 }
 
 // Close releases the datastore without closing the pool.
