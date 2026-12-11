@@ -234,6 +234,9 @@ func TestStoredSpelling_AuditOperation(t *testing.T) {
 		domain.AuditOperationApproveRun:                  "approve_run",
 		domain.AuditOperationDiscardRun:                  "discard_run",
 		domain.AuditOperationEndRun:                      "end_run",
+		domain.AuditOperationStartAWSConnection:          "start_aws_connection",
+		domain.AuditOperationConfirmAWSConnection:        "confirm_aws_connection",
+		domain.AuditOperationDisconnectAWS:               "disconnect_aws",
 	}
 	for value, stored := range cases {
 		assert.Equal(t, stored, string(value))

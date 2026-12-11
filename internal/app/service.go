@@ -351,6 +351,7 @@ type Service struct {
 	StackIDs                 StackIDGenerator
 	StackTemplateIDs         StackTemplateIDGenerator
 	CredentialIDs            CredentialIDGenerator
+	AWSConnectionIDs         AWSConnectionIDGenerator
 	RunIDs                   TemplateRunIDGenerator
 	SyncIDs                  TemplateSyncIDGenerator
 	TemplateIDs              TemplateIDGenerator
@@ -391,6 +392,9 @@ func NewService(service Service) *Service {
 	}
 	if service.CredentialIDs == nil {
 		service.CredentialIDs = randomIDs{}
+	}
+	if service.AWSConnectionIDs == nil {
+		service.AWSConnectionIDs = randomIDs{}
 	}
 
 	return &service
@@ -3152,4 +3156,8 @@ func (randomIDs) NewStackTemplateID() domain.StackTemplateID {
 
 func (randomIDs) NewCredentialID() domain.CredentialID {
 	return domain.RandomID[domain.CredentialID]("credential")
+}
+
+func (randomIDs) NewAWSConnectionID() domain.AWSConnectionID {
+	return domain.RandomID[domain.AWSConnectionID]("aws_connection")
 }
