@@ -945,6 +945,278 @@
       ]
     },
     {
+      "name": "Cloud credentials",
+      "description": "Connect AWS: a stack's, or one template's, sign-in to AWS through a plan\nand an apply role that a CloudFormation stack in the person's own\naccount creates. Runs then plan and apply under those roles, beneath\nanything set by hand in the Environment.\n",
+      "item": [
+        {
+          "name": "Read the stack's AWS connection",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/aws-connection",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stacks",
+                "{{stack_id}}",
+                "aws-connection"
+              ]
+            },
+            "description": "The connection, waiting or connected. Anyone who can view the stack\ncan read it: account ids and role names are no secret."
+          }
+        },
+        {
+          "name": "Start the stack's AWS connection",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/aws-connection",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stacks",
+                "{{stack_id}}",
+                "aws-connection"
+              ]
+            },
+            "description": "Starts a waiting connection, or replaces the waiting one. The answer\ncarries `quick_create_url`, which opens AWS's quick-create page with\nevery value filled in; whoever holds the IAM rights creates the stack\nthere, then the connection is confirmed. openplan never calls AWS.\nA connected connection is never edited: disconnect it first."
+          }
+        },
+        {
+          "name": "Disconnect the stack's AWS connection",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204', () =\u003e pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/aws-connection",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stacks",
+                "{{stack_id}}",
+                "aws-connection"
+              ]
+            },
+            "description": "Removes the connection, waiting or connected: runs stop signing in\nwith its roles. What it made in AWS stays there until its\nCloudFormation stack is deleted."
+          }
+        },
+        {
+          "name": "Confirm the stack's AWS connection",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/aws-connection/confirm",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stacks",
+                "{{stack_id}}",
+                "aws-connection",
+                "confirm"
+              ]
+            },
+            "description": "Records that the roles were created in AWS, by the caller, now. From\nthen on runs in the scope sign in with them, beneath anything set by\nhand in the Environment. openplan can't check it. Confirming again\nkeeps the first confirmation."
+          }
+        },
+        {
+          "name": "Read the template's own AWS connection",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stack-templates",
+                "{{stack_template_id}}",
+                "aws-connection"
+              ]
+            },
+            "description": "The connection, waiting or connected. Anyone who can view the stack\ncan read it: account ids and role names are no secret."
+          }
+        },
+        {
+          "name": "Start the template's own AWS connection",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stack-templates",
+                "{{stack_template_id}}",
+                "aws-connection"
+              ]
+            },
+            "description": "Starts a waiting connection, or replaces the waiting one. The answer\ncarries `quick_create_url`, which opens AWS's quick-create page with\nevery value filled in; whoever holds the IAM rights creates the stack\nthere, then the connection is confirmed. openplan never calls AWS.\nA connected connection is never edited: disconnect it first."
+          }
+        },
+        {
+          "name": "Disconnect the template's own AWS connection",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204', () =\u003e pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stack-templates",
+                "{{stack_template_id}}",
+                "aws-connection"
+              ]
+            },
+            "description": "Removes the connection, waiting or connected: runs stop signing in\nwith its roles. What it made in AWS stays there until its\nCloudFormation stack is deleted."
+          }
+        },
+        {
+          "name": "Confirm the template's own AWS connection",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection/confirm",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stack-templates",
+                "{{stack_template_id}}",
+                "aws-connection",
+                "confirm"
+              ]
+            },
+            "description": "Records that the roles were created in AWS, by the caller, now. From\nthen on runs in the scope sign in with them, beneath anything set by\nhand in the Environment. openplan can't check it. Confirming again\nkeeps the first confirmation."
+          }
+        }
+      ]
+    },
+    {
       "name": "Runs",
       "description": "Starting, watching, approving and discarding Terraform operations.",
       "item": [
