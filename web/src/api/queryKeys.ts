@@ -13,6 +13,7 @@ export const queryKeys = {
   templateRevisions: (tenantID: string, templateID: string) => ["templateRevisions", tenantID, templateID] as const,
   stack: (tenantID: string, stackID: string) => ["stack", tenantID, stackID] as const,
   credentials: (tenantID: string, scope: CredentialOwner["scope"], id: string) => ["credentials", tenantID, scope, id] as const,
+  awsConnection: (tenantID: string, scope: CredentialOwner["scope"], id: string) => ["aws-connection", tenantID, scope, id] as const,
   templateRevisionVariables: (tenantID: string, templateRevisionID: string) =>
     ["templateRevisionVariables", tenantID, templateRevisionID] as const,
   templateRun: (tenantID: string, runID: string) => ["templateRun", tenantID, runID] as const,

@@ -4,6 +4,7 @@ import type { Me } from "../auth/types";
 import type {
   ApiProblem,
   AttentionItem,
+  AWSConnection,
   CredentialMetadata,
   CredentialOwner,
   CredentialRequest,
@@ -16,6 +17,7 @@ import type {
   StackListItem,
   StackTemplate,
   StackView,
+  StartAWSConnectionRequest,
   Template,
   TemplateRevision,
   TemplateRun,
@@ -234,6 +236,43 @@ export function createCredential(tenantID: string, owner: CredentialOwner, body:
 
 export function deleteCredential(tenantID: string, owner: CredentialOwner, credentialID: string): Promise<void> {
   return requestNoContent(credentialsPath(tenantID, owner, credentialID), { method: "DELETE" });
+}
+
+function awsConnectionPath(tenantID: string, owner: CredentialOwner, ...segments: string[]): string {
+  return tenantPath(tenantID, owner.scope, owner.id, "aws-connection", ...segments);
+}
+
+/** An owner's AWS connection, or null when it has none (the API's 404). */
+export async function getAWSConnection(tenantID: string, owner: CredentialOwner): Promise<AWSConnection | null> {
+  try {
+    return await requestJSON<AWSConnection>(awsConnectionPath(tenantID, owner));
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** Starts a waiting connection, or replaces the waiting one; the answer carries its quick-create link. */
+export function startAWSConnection(tenantID: string, owner: CredentialOwner, body: StartAWSConnectionRequest): Promise<AWSConnection> {
+  return requestJSON(awsConnectionPath(tenantID, owner), { method: "PUT", body: JSON.stringify(body) });
+}
+
+/** Records that the roles were created in AWS: from then on runs sign in with them. */
+export function confirmAWSConnection(tenantID: string, owner: CredentialOwner): Promise<AWSConnection> {
+  return requestJSON(awsConnectionPath(tenantID, owner, "confirm"), { method: "POST" });
+}
+
+/** Removes the connection, waiting or connected; what it made in AWS stays there. */
+export function disconnectAWS(tenantID: string, owner: CredentialOwner): Promise<void> {
+  return requestNoContent(awsConnectionPath(tenantID, owner), { method: "DELETE" });
+}
+
+/** Cancels a start: removes the connection only while it is waiting, and
+    refuses (aws-connection-exists) once someone has confirmed it. */
+export function cancelAWSConnection(tenantID: string, owner: CredentialOwner): Promise<void> {
+  return requestNoContent(`${awsConnectionPath(tenantID, owner)}?status=waiting`, { method: "DELETE" });
 }
 
 export function addTemplateToStack(tenantID: string, stackID: string, body: AddTemplateToStackRequest): Promise<StackTemplate> {

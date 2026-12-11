@@ -54,8 +54,11 @@ export default function StackPreview({
 
   return (
     <div className="flex min-w-0 flex-col">
-      <div className="flex flex-col gap-4 border-b border-divider px-7 py-6 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 flex-col gap-2">
+      {/* The name keeps at least 240px beside the stack's buttons; with less
+          (a 1024px window), the buttons go under it instead of squeezing it
+          to a letter a line. */}
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-divider px-7 py-6">
+        <div className="flex min-w-0 flex-1 basis-60 flex-col gap-2">
           <h2 className="font-heading text-title wrap-anywhere">{stack.name}</h2>
           <StackMeta stack={stack} />
         </div>

@@ -919,9 +919,25 @@ paths:
         with its roles. What it made in AWS stays there until its
         CloudFormation stack is deleted.
       operationId: disconnectStackAWS
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { type: string, enum: [waiting] }
+          description: |
+            `waiting` cancels a start instead: the connection is deleted only
+            while it is waiting. If someone confirmed it meanwhile, it is left
+            alone and the answer is `aws-connection-exists` (409). A page
+            showing "waiting" sends this with Cancel.
       responses:
         "204":
-          description: Disconnected.
+          description: Disconnected, or the start cancelled.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: With `status=waiting`, the connection is connected (`aws-connection-exists`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1403,9 +1419,25 @@ paths:
         with its roles. What it made in AWS stays there until its
         CloudFormation stack is deleted.
       operationId: disconnectStackTemplateAWS
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { type: string, enum: [waiting] }
+          description: |
+            `waiting` cancels a start instead: the connection is deleted only
+            while it is waiting. If someone confirmed it meanwhile, it is left
+            alone and the answer is `aws-connection-exists` (409). A page
+            showing "waiting" sends this with Cancel.
       responses:
         "204":
-          description: Disconnected.
+          description: Disconnected, or the start cancelled.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: With `status=waiting`, the connection is connected (`aws-connection-exists`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }

@@ -280,3 +280,38 @@ func TestStartAWSConnection_AMissingAccountIsRequired(t *testing.T) {
 	require.Len(t, app.FieldErrors(err), 1)
 	assert.Equal(t, app.IssueRequired, app.FieldErrors(err)[0].Issue)
 }
+
+func TestCancelAWSConnection_DropsAWaitingOne(t *testing.T) {
+	w := connectWorld(t)
+	_, err := w.Service.StartAWSConnection(apptest.As(owner), startStack("123456789012"))
+	require.NoError(t, err)
+
+	require.NoError(t, w.Service.CancelAWSConnection(apptest.As(owner), stackScope))
+
+	assert.Empty(t, w.Store.AWSConnections)
+}
+
+func TestCancelAWSConnection_LeavesAConnectedOneAlone(t *testing.T) {
+	w := connectWorld(t)
+	_, err := w.Service.StartAWSConnection(apptest.As(owner), startStack("123456789012"))
+	require.NoError(t, err)
+	_, err = w.Service.ConfirmAWSConnection(apptest.As(owner), stackScope)
+	require.NoError(t, err)
+
+	err = w.Service.CancelAWSConnection(apptest.As(owner), stackScope)
+
+	assert.ErrorIs(t, err, app.ErrAWSConnectionExists)
+	assert.Len(t, w.Store.AWSConnections, 1)
+}
+
+func TestCancelAWSConnection_AViewerIsForbidden(t *testing.T) {
+	w := connectWorld(t)
+	w.GrantStack(stackViewer, authorization.RelationViewer)
+	_, err := w.Service.StartAWSConnection(apptest.As(owner), startStack("123456789012"))
+	require.NoError(t, err)
+
+	err = w.Service.CancelAWSConnection(apptest.As(stackViewer), stackScope)
+
+	assert.ErrorIs(t, err, app.ErrForbidden)
+	assert.Len(t, w.Store.AWSConnections, 1)
+}

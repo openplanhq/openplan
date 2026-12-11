@@ -2,7 +2,7 @@ import { matchPath } from "react-router-dom";
 import type { StackTemplate } from "../../api/types";
 
 /** The tabs of a template's panel, each its own route below the template. */
-export type TemplateTab = "runs" | "variables" | "environment" | "settings";
+export type TemplateTab = "runs" | "variables" | "environment" | "cloud-credentials" | "settings";
 
 /**
  * The template the stack's page opens on when the URL names none: the first
@@ -29,6 +29,8 @@ export function templateTabOf(pathname: string): TemplateTab {
       return "variables";
     case "environment":
       return "environment";
+    case "cloud-credentials":
+      return "cloud-credentials";
     case "settings":
     case "change-revision":
       return "settings";
