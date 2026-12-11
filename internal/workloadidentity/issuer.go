@@ -75,6 +75,17 @@ func Subject(stack domain.StackID, install domain.StackTemplateID, phase domain.
 	return "stack:" + string(stack) + ":install:" + string(install) + ":phase:" + string(phase)
 }
 
+// SubjectPattern is what a trust policy's StringLike on sub names: the one
+// install's Subject, or, without an install, every install of the stack, so a
+// stack's roles also serve templates added after it was connected. Ids hold
+// no colon, so the * cannot reach past the stack it belongs to.
+func SubjectPattern(stack domain.StackID, install domain.StackTemplateID, phase domain.RunPhase) string {
+	if install == "" {
+		install = "*"
+	}
+	return Subject(stack, install, phase)
+}
+
 // NewIssuer returns the issuer at issuerURL, signing with the last of
 // signingKeysPEM. The URL is compared byte for byte with a token's iss by
 // every cloud, so a trailing slash, which would make the two differ, is

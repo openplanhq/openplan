@@ -1,0 +1,159 @@
+# openplan's Connect AWS template. AWS loads it from the project's bucket,
+# pinned by version, never from openplan. Published versions are never
+# replaced: a change here is published as the next version (examples/s3).
+#
+# Intrinsics are long-form only (Fn::Sub:, never !Sub), so a plain YAML
+# decoder reads this file; connectaws_test.go does.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  openplan's plan and apply roles for one stack or template, trusted through
+  openplan's OIDC issuer. Opened from openplan's Connect AWS link, which fills
+  in every parameter.
+
+Parameters:
+  IssuerURL:
+    Type: String
+    Description: openplan's OIDC issuer, exactly as its tokens name it.
+    AllowedPattern: "^https://.+$"
+    ConstraintDescription: must be an https URL, as AWS requires of an OIDC issuer.
+  Audience:
+    Type: String
+    Default: sts.amazonaws.com
+    Description: The audience openplan's tokens are addressed to.
+  PlanSubject:
+    Type: String
+    Description: The token subject the plan role trusts.
+  ApplySubject:
+    Type: String
+    Description: The token subject the apply role trusts.
+  CreateIdentityProvider:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+    Description: >-
+      false when this account already has openplan's identity provider, from
+      another connection or a setup by hand. AWS allows one per issuer.
+  PlanRoleName:
+    Type: String
+    Description: The role plans run as.
+  ApplyRoleName:
+    Type: String
+    Description: The role applies run as.
+  PlanPolicyArns:
+    Type: CommaDelimitedList
+    Description: The managed policies the plan role gets.
+  ApplyPolicyArns:
+    Type: CommaDelimitedList
+    Description: The managed policies the apply role gets.
+  ExpectedAccountId:
+    Type: String
+    AllowedPattern: "^[0-9]{12}$"
+    Description: The AWS account openplan's form names.
+    ConstraintDescription: must be 12 digits.
+
+Rules:
+  # The person may be signed in to another account than the one they named in
+  # openplan; this refuses before anything is created there.
+  RightAccount:
+    Assertions:
+      - Assert:
+          Fn::Equals:
+            - Ref: ExpectedAccountId
+            - Ref: AWS::AccountId
+        AssertDescription: >-
+          Create this stack in the AWS account openplan's form names, shown as
+          ExpectedAccountId under Parameters.
+
+Conditions:
+  CreatesIdentityProvider:
+    Fn::Equals:
+      - Ref: CreateIdentityProvider
+      - "true"
+
+Resources:
+  # One provider per issuer per account serves every connection in it, so
+  # deleting or replacing this stack must not take it from the others.
+  IdentityProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreatesIdentityProvider
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Url:
+        Ref: IssuerURL
+      ClientIdList:
+        - Ref: Audience
+
+  # The trust policy is a Fn::Sub of a JSON string because its condition keys
+  # hold the issuer host, and a YAML key can't be computed. Provider is the
+  # same ARN either way; taking it from IdentityProvider when this stack makes
+  # one orders the role after the provider its policy names.
+  PlanRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Ref: PlanRoleName
+      ManagedPolicyArns:
+        Ref: PlanPolicyArns
+      AssumeRolePolicyDocument:
+        Fn::Sub:
+          - '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRoleWithWebIdentity","Principal":{"Federated":"${Provider}"},"Condition":{"StringEquals":{"${IssuerHost}:aud":"${Audience}"},"StringLike":{"${IssuerHost}:sub":"${PlanSubject}"}}}]}'
+          - IssuerHost:
+              Fn::Select:
+                - 1
+                - Fn::Split:
+                    - https://
+                    - Ref: IssuerURL
+            Provider:
+              Fn::If:
+                - CreatesIdentityProvider
+                - Ref: IdentityProvider
+                - Fn::Sub:
+                    - arn:aws:iam::${AWS::AccountId}:oidc-provider/${IssuerHost}
+                    - IssuerHost:
+                        Fn::Select:
+                          - 1
+                          - Fn::Split:
+                              - https://
+                              - Ref: IssuerURL
+
+  ApplyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Ref: ApplyRoleName
+      ManagedPolicyArns:
+        Ref: ApplyPolicyArns
+      AssumeRolePolicyDocument:
+        Fn::Sub:
+          - '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRoleWithWebIdentity","Principal":{"Federated":"${Provider}"},"Condition":{"StringEquals":{"${IssuerHost}:aud":"${Audience}"},"StringLike":{"${IssuerHost}:sub":"${ApplySubject}"}}}]}'
+          - IssuerHost:
+              Fn::Select:
+                - 1
+                - Fn::Split:
+                    - https://
+                    - Ref: IssuerURL
+            Provider:
+              Fn::If:
+                - CreatesIdentityProvider
+                - Ref: IdentityProvider
+                - Fn::Sub:
+                    - arn:aws:iam::${AWS::AccountId}:oidc-provider/${IssuerHost}
+                    - IssuerHost:
+                        Fn::Select:
+                          - 1
+                          - Fn::Split:
+                              - https://
+                              - Ref: IssuerURL
+
+Outputs:
+  PlanRoleArn:
+    Value:
+      Fn::GetAtt:
+        - PlanRole
+        - Arn
+  ApplyRoleArn:
+    Value:
+      Fn::GetAtt:
+        - ApplyRole
+        - Arn
