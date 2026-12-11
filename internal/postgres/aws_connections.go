@@ -107,6 +107,35 @@ func (store *Store) DeleteAWSConnection(ctx context.Context, tenantID domain.Ten
 	return nil
 }
 
+// DeleteWaitingAWSConnection cancels the scope's start: it deletes the
+// connection only while it is waiting. A page that still shows it waiting
+// after someone confirmed it must not take the roles from the scope's runs,
+// so a connected one is left alone and refused with ErrAWSConnectionExists.
+func (store *Store) DeleteWaitingAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) error {
+	column, err := scopeColumn(scope)
+	if err != nil {
+		return err
+	}
+	var deleted, connected bool
+	err = store.pool.QueryRow(ctx, fmt.Sprintf(`
+		with gone as (
+			delete from aws_connections where tenant_id = $1 and %[1]s = $2 and status = 'waiting' returning 1
+		)
+		select exists (select 1 from gone),
+			exists (select 1 from aws_connections where tenant_id = $1 and %[1]s = $2 and status = 'connected')
+	`, column), tenantID, ownerID).Scan(&deleted, &connected)
+	switch {
+	case err != nil:
+		return fmt.Errorf("cancel aws connection: %w", err)
+	case deleted:
+		return nil
+	case connected:
+		return app.ErrAWSConnectionExists
+	default:
+		return app.ErrNotFound
+	}
+}
+
 // GetAWSConnection reads the scope's connection, waiting or connected.
 func (store *Store) GetAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) (domain.AWSConnection, error) {
 	column, err := scopeColumn(scope)

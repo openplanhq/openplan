@@ -344,3 +344,40 @@ func TestAnotherTenantsRunSeesNoConnection(t *testing.T) {
 	assert.Nil(t, stack)
 	assert.Nil(t, template)
 }
+
+// Cancelling drops a start nobody confirmed, and nothing else: a page that
+// still shows "waiting" after someone confirmed must not delete what runs
+// now sign in with.
+func TestCancellingAWaitingConnectionRemovesIt(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
+	require.NoError(t, err)
+
+	require.NoError(t, f.store.DeleteWaitingAWSConnection(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1"))
+
+	assert.Equal(t, 0, f.connections())
+}
+
+func TestCancellingAConnectedConnectionIsRefusedAndKeepsIt(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
+	require.NoError(t, err)
+	_, err = f.store.ConfirmAWSConnection(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1", "user-1", connectedAt)
+	require.NoError(t, err)
+
+	err = f.store.DeleteWaitingAWSConnection(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1")
+
+	assert.ErrorIs(t, err, app.ErrAWSConnectionExists)
+	assert.Equal(t, 1, f.connections())
+}
+
+func TestCancellingWithNothingThereIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := installable(t)
+
+	err := f.store.DeleteWaitingAWSConnection(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1")
+
+	assert.ErrorIs(t, err, app.ErrNotFound)
+}

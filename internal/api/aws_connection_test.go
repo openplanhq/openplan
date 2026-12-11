@@ -172,3 +172,35 @@ func TestDeleteAWSConnection_AnOwnerDisconnects(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, response.Code)
 	assert.Equal(t, http.StatusNotFound, h.call("olive", http.MethodGet, stackAWSConnection, "").Code)
 }
+
+// DELETE ?status=waiting cancels a start: it never deletes a connection
+// someone confirmed while the page still showed it waiting.
+func TestDeleteAWSConnection_WaitingOnlyLeavesAConnectedOneAlone(t *testing.T) {
+	h := connectHarness(t)
+	require.Equal(t, http.StatusOK, h.call("olive", http.MethodPut, stackAWSConnection, startBody).Code)
+	require.Equal(t, http.StatusOK, h.call("olive", http.MethodPost, stackAWSConnection+"/confirm", "").Code)
+
+	response := h.call("olive", http.MethodDelete, stackAWSConnection+"?status=waiting", "")
+
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.Equal(t, http.StatusOK, h.call("olive", http.MethodGet, stackAWSConnection, "").Code)
+}
+
+func TestDeleteAWSConnection_WaitingOnlyCancelsAWaitingOne(t *testing.T) {
+	h := connectHarness(t)
+	require.Equal(t, http.StatusOK, h.call("olive", http.MethodPut, stackAWSConnection, startBody).Code)
+
+	response := h.call("olive", http.MethodDelete, stackAWSConnection+"?status=waiting", "")
+
+	assert.Equal(t, http.StatusNoContent, response.Code)
+}
+
+func TestDeleteAWSConnection_AnUnknownStatusIsABadQuery(t *testing.T) {
+	h := connectHarness(t)
+	require.Equal(t, http.StatusOK, h.call("olive", http.MethodPut, stackAWSConnection, startBody).Code)
+
+	response := h.call("olive", http.MethodDelete, stackAWSConnection+"?status=connected", "")
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.Len(t, h.world.Store.AWSConnections, 1)
+}
