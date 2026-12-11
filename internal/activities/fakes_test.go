@@ -32,7 +32,10 @@ type controlStore struct {
 	// to apptest's cipher.
 	activities.CredentialDecryptor
 	credentials []domain.Credential
-	planKeys    map[string][]byte
+	// stackConnection and templateConnection are what the store's run read
+	// returns; the real store returns connected ones only.
+	stackConnection, templateConnection *domain.AWSConnection
+	planKeys                            map[string][]byte
 	// finishedPlans holds every plan FinishTemplatePlan recorded, with the
 	// changes it was handed.
 	finishedPlans []finishedPlan
@@ -78,6 +81,10 @@ func (s *controlStore) RecordTemplateRunLog(_ context.Context, log domain.Templa
 
 func (s *controlStore) ListCredentialsForStackTemplate(context.Context, domain.TenantID, domain.StackTemplateID) ([]domain.Credential, error) {
 	return s.credentials, nil
+}
+
+func (s *controlStore) ConnectedAWSConnectionsForStackTemplate(context.Context, domain.TenantID, domain.StackTemplateID) (stack, template *domain.AWSConnection, err error) {
+	return s.stackConnection, s.templateConnection, nil
 }
 
 func (s *controlStore) CreatePlanKey(_ context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]byte, error) {
