@@ -16,6 +16,11 @@ openplan never calls AWS itself: the token is written to a file in the run's
 sandbox, and the AWS SDK inside the provider (and the S3 state backend) does
 the exchange, as it does for EKS pods with IAM roles for service accounts.
 
+The quickest way to set it up is
+[Connect AWS from openplan](#connect-aws-from-openplan): a few clicks, with
+CloudFormation creating the roles in your account.
+[Set up AWS by hand](#set-up-aws-by-hand) does the same with the AWS CLI.
+
 ## Before you start
 
 **The issuer must be reachable from the internet.** AWS fetches openplan's
@@ -96,7 +101,58 @@ openplan without one serves no `/oidc` documents and shows no Workload
 identity section. If the credential key changes after the signing key was
 stored, the api refuses to start and says so.
 
-## Set up AWS
+## Connect AWS from openplan
+
+openplan opens a CloudFormation stack in your AWS account with every value
+filled in; you create it there, with your own rights. Nothing to paste, no
+JSON, and openplan still never calls AWS.
+
+1. Open the stack, then **Cloud credentials** (beside Environment and
+   Access), and **Connect AWS**. To connect one template on its own, say one
+   that needs more rights, use that template's **Cloud credentials** tab
+   instead: a template's connection beats its stack's.
+2. Enter the AWS account ID and pick what plans and applies may do: a preset,
+   or your own managed policy ARNs. Tick **openplan is already registered in
+   this account** when openplan's identity provider is already there, from a
+   setup by hand; when another connection in the account made it, openplan
+   knows and leaves it out by itself.
+3. **Open AWS to create the roles.** AWS's quick-create page opens in
+   whichever account you're signed in to: check the account menu shows the
+   one you entered, tick the box under Capabilities, and **Create stack**. No
+   IAM rights there? **Copy link** and send it to someone who has them.
+4. When the stack reaches `CREATE_COMPLETE`, come back and click **The roles
+   are created**.
+
+From then on every template in the stack plans under the plan role and
+applies under the apply role, templates added later included.
+
+**What AWS creates.** openplan's CloudFormation template, published once per
+version and never changed (the link pins the version), makes:
+
+- a plan role and an apply role, `openplan-<stack>-<hash>-plan` and
+  `-apply`, each trusting only openplan's issuer, for its own phase and for
+  this stack's runs (or the one template's);
+- openplan's identity provider, unless it's already in the account. Deleting
+  a connection's CloudFormation stack keeps it, since other connections in
+  the account may use it.
+
+The CloudFormation stack refuses to create anything in an account other than
+the one you entered.
+
+**What you set by hand wins.** A static key (`AWS_ACCESS_KEY_ID`) in either
+Environment always wins: the run has the key's rights, not the roles'. An
+`OPENPLAN_AWS_*` variable set by hand wins over the connection at its own
+level and below: the template's Environment over both connections, the
+stack's over the stack's connection only. The Cloud credentials page says
+when a key or a role set by hand wins.
+
+**Disconnecting** stops runs signing in with the roles. The roles stay in AWS
+until you delete the connection's CloudFormation stack (`openplan-…`) there.
+
+## Set up AWS by hand
+
+Without Connect AWS, or for what it doesn't cover, these steps do the same in
+the IAM console.
 
 ### 1. Register openplan as an OIDC provider
 
@@ -216,8 +272,9 @@ role that can write.
 
 ## Turn it on in openplan
 
-In the installed template's **Environment → Variables** (or the stack's, to
-cover every installed template in it):
+A connection made with Connect AWS sets these for you. By hand, set them in
+the installed template's **Environment → Variables** (or the stack's, to cover
+every installed template in it):
 
 | Variable | Value |
 |---|---|
@@ -227,9 +284,9 @@ cover every installed template in it):
 | `OPENPLAN_AWS_RUN_ROLE_ARN` | optional: one role for any phase without its own |
 | `OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE` | optional: an audience other than `sts.amazonaws.com` |
 
-They follow HCP Terraform's `TFC_AWS_*` variables. A phase role wins over the
-run role wherever each is set, so a plan role on the stack beats a run role on
-one installed template.
+They follow HCP Terraform's `TFC_AWS_*` variables. Set by hand, a phase role
+wins over the run role wherever each is set, so a plan role on the stack beats
+a run role on one installed template.
 
 **A static AWS key wins over the role.** The AWS SDK reads
 `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` before the token file, so when
@@ -307,10 +364,14 @@ errors like any secret; the role ARN and the session name are not.
 
 The AWS provider leads a failed sign-in with `Error: No valid credential
 sources found`; AWS's own reason is the `Error:` after it, in the command's log
-on the run page. The run's error panel shows only the first error.
+on the run page. The run's error panel shows only the first error. Connect
+AWS's own failures are in the CloudFormation stack's Events tab.
 
 | What you see | What to check |
 |---|---|
+| Connect AWS: the stack ends `ROLLBACK_COMPLETE` with `Parameter validation failed: assertion error: Create this stack in the AWS account openplan's form names…` | You were signed in to another account. Nothing was created: delete the failed stack in CloudFormation, sign in to the account you entered, and open AWS again. |
+| Connect AWS: `Resource of type 'AWS::IAM::OIDCProvider' with identifier '…' already exists.` | openplan is already registered in that account. Nothing was created: delete the failed stack in CloudFormation, then on the Cloud credentials page open **It failed in AWS** and use its button that ticks **openplan is already registered in this account** and opens AWS again. |
+| Connect AWS: `Stack [openplan-…] already exists` | A failed stack keeps its name until it's deleted: delete it in CloudFormation, then open AWS again. |
 | `OpenIdIdpCommunicationError: Could not connect to <issuer>`, registering the provider | AWS can't fetch the issuer's documents, or they name another host in `issuer` or `jwks_uri`: open `<issuer>/.well-known/openid-configuration` from outside your network. |
 | `No OpenIDConnect provider found in your account for <issuer>` | The provider's URL must equal the issuer exactly: scheme, host, path, no trailing slash. |
 | `Couldn't retrieve verification key from your identity provider` | AWS can't fetch `<issuer>/.well-known/…`, or took more than 5 seconds: the issuer isn't public, or the bucket objects aren't readable. |
