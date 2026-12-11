@@ -237,6 +237,11 @@ the installed template's Environment or its stack's holds a key, the run has
 the key's rights, not the role's, and plan is no longer read-only. Remove the
 key to sign in with the role.
 
+That includes a key set only for the state backend, such as an R2 or MinIO
+token: the provider signs in with it and AWS rejects it. Pass a backend's key
+with `-backend-config` in `TF_CLI_ARGS_init` instead, so `AWS_*` stays the
+provider's.
+
 ## Check it with a template that only asks AWS who it is
 
 Before relying on the roles' permissions, prove the chain with a template that
@@ -311,6 +316,7 @@ on the run page. The run's error panel shows only the first error.
 | `Couldn't retrieve verification key from your identity provider` | AWS can't fetch `<issuer>/.well-known/…`, or took more than 5 seconds: the issuer isn't public, or the bucket objects aren't readable. |
 | `Incorrect token audience` | The audience isn't in the provider's `--client-id-list`. |
 | `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role ARN is wrong, or the trust policy's `aud` or `sub` doesn't match the token: compare it with the Environment tab, and check the phase. |
+| `InvalidClientTokenId`, or the check above prints an IAM user instead of `assumed-role/…` | A static key in the installed template's Environment or its stack's wins over the role, a state backend's key included: remove it, or pass the backend's with `-backend-config`. |
 | `OPENPLAN_AWS_PROVIDER_AUTH is true but no role is set for the plan phase` (or `apply`) | Set the phase's role, or `OPENPLAN_AWS_RUN_ROLE_ARN`. |
 | `OPENPLAN_AWS_PROVIDER_AUTH is "…"; set it to true or false` | The variable holds something else. |
 | `… this seal is from before them: start the run again` | The run was in flight while openplan was upgraded; start it again. |
