@@ -291,6 +291,9 @@ func registerControl(worker temporalWorker, store controlStore, gitHubTokens act
 	worker.RegisterActivityWithOptions(control.BeginApply, activity.RegisterOptions{
 		Name: domain.BeginApplyActivityName,
 	})
+	worker.RegisterActivityWithOptions(control.RecordAutoApprovedPlan, activity.RegisterOptions{
+		Name: domain.RecordAutoApprovedPlanActivityName,
+	})
 
 	sync := activities.NewTemplateSyncActivities(store, activities.WithTemplateSyncTokenSource(gitHubTokens))
 	worker.RegisterActivityWithOptions(sync.RecordTemplateSyncStatus, activity.RegisterOptions{

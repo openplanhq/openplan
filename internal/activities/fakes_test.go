@@ -42,13 +42,22 @@ type controlStore struct {
 	// finishedPlans holds every plan FinishTemplatePlan recorded, with the
 	// changes it was handed.
 	finishedPlans []finishedPlan
-	// finishErr, when set, fails FinishTemplatePlan, as a lost database does.
+	// finishErr, when set, fails FinishTemplatePlan and
+	// RecordAutoApprovedPlan, as a lost database does.
 	finishErr error
-	logs      []domain.TemplateRunLog
+	// autoApprovedPlans holds every plan RecordAutoApprovedPlan recorded,
+	// with the changes it was handed.
+	autoApprovedPlans []recordedAutoApprovedPlan
+	logs              []domain.TemplateRunLog
 }
 
 type finishedPlan struct {
 	input   domain.FinishPlanActivityInput
+	changes *domain.PlanChanges
+}
+
+type recordedAutoApprovedPlan struct {
+	input   domain.RecordAutoApprovedPlanActivityInput
 	changes *domain.PlanChanges
 }
 
@@ -119,6 +128,14 @@ func (s *controlStore) FinishTemplatePlan(_ context.Context, input domain.Finish
 	}
 	s.finishedPlans = append(s.finishedPlans, finishedPlan{input: input, changes: changes})
 	return domain.PlanOutcomeWaiting, nil
+}
+
+func (s *controlStore) RecordAutoApprovedPlan(_ context.Context, input domain.RecordAutoApprovedPlanActivityInput, changes *domain.PlanChanges) error {
+	if s.finishErr != nil {
+		return s.finishErr
+	}
+	s.autoApprovedPlans = append(s.autoApprovedPlans, recordedAutoApprovedPlan{input: input, changes: changes})
+	return nil
 }
 
 func (*controlStore) BeginTemplateApply(context.Context, domain.TenantID, domain.TemplateRunID, bool, string) (bool, error) {

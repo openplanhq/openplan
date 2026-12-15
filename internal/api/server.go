@@ -1227,8 +1227,8 @@ type changeStackTemplateRevisionRequest struct {
 
 type startTemplateRunRequest struct {
 	Operation string `json:"operation"`
-	// AutoApprove applies straight away, with no saved plan and no approval.
-	// Only an apply run takes it, and it needs approve access on the stack as
+	// AutoApprove applies straight away, with no approval: the apply phase
+	// plans, then applies that plan. Only an apply run takes it, and it needs approve access on the stack as
 	// well as operate access.
 	AutoApprove bool `json:"auto_approve"`
 }

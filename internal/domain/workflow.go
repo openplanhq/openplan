@@ -24,7 +24,7 @@ const (
 	ExecutionTaskQueue = "execution"
 
 	// TemplatePlanWorkflowName plans a run. TemplateApplyWorkflowName applies a
-	// plan someone approved, or applies an auto-approved run with no plan.
+	// plan someone approved, or plans and applies an auto-approved run.
 	TemplatePlanWorkflowName  = "TemplatePlanWorkflow"
 	TemplateApplyWorkflowName = "TemplateApplyWorkflow"
 	TemplateSyncWorkflowName  = "TemplateSyncWorkflow"
@@ -52,6 +52,7 @@ const (
 	DownloadPlanActivityName             = "DownloadPlan"
 	FinishPlanActivityName               = "FinishPlan"
 	BeginApplyActivityName               = "BeginApply"
+	RecordAutoApprovedPlanActivityName   = "RecordAutoApprovedPlan"
 )
 
 const (
@@ -104,8 +105,9 @@ type TemplateRunWorkflowInput struct {
 	RepoName          string
 	RootPath          string
 	ConfigJSON        json.RawMessage
-	// AutoApprove makes an apply run apply straight away, with no saved plan
-	// and no approval. Only an apply run takes it.
+	// AutoApprove makes an apply run apply straight away, with no approval:
+	// its apply phase plans, then applies that plan in the same workspace.
+	// Only an apply run takes it.
 	AutoApprove bool
 	// TerraformTimeout bounds each Terraform command this run issues. It is
 	// stamped by the dispatcher from deployment configuration so the value a
@@ -384,6 +386,15 @@ type FinishPlanActivityInput struct {
 	Operation       OperationType
 	HasChanges      bool
 	Summary         PlanSummary
+}
+
+// RecordAutoApprovedPlanActivityInput records what an auto-approved apply
+// run's plan changes, before the apply phase applies it. Only a plan with
+// changes is recorded, so there is no HasChanges.
+type RecordAutoApprovedPlanActivityInput struct {
+	TenantID TenantID
+	RunID    TemplateRunID
+	Summary  PlanSummary
 }
 
 // BeginApplyActivityInput claims a run for its apply phase: an approved run,

@@ -83,10 +83,42 @@ describe("changesNote", () => {
     expect(changesNote(buildRun({ plan_changes: { state: "complete", total: 1 } }))).toBeNull();
   });
 
-  it("points an auto-approved apply to its log, since it saves no plan", () => {
-    const run = buildRun({ operation: "apply", auto_approve: true, status: "completed" });
+  it("is null for an auto-approved apply with a list to show", () => {
+    expect(changesNote(buildRun({ operation: "apply", auto_approve: true, status: "completed", plan_changes: { state: "complete", total: 1 } }))).toBeNull();
+  });
 
-    expect(changesNote(run)).toBe("An auto-approved apply saves no plan to list; its log says what it changed.");
+  it("says an auto-approved apply's list comes if its plan has changes, while it runs", () => {
+    // Planning, or applying a plan with nothing to change: both have no list.
+    const run = buildRun({ operation: "apply", auto_approve: true, status: "running" });
+
+    expect(changesNote(run)).toBe("Changes appear here if this run's plan has any.");
+  });
+
+  it("points a failed auto-approved apply with no list to its log", () => {
+    const run = buildRun({ operation: "apply", auto_approve: true, status: "failed" });
+
+    expect(changesNote(run)).toBe("This run failed before it listed any changes; its log says what happened.");
+  });
+
+  it("points a canceled auto-approved apply with no list to its log", () => {
+    // Canceled part-way, it may have changed resources it never counted.
+    const run = buildRun({ operation: "apply", auto_approve: true, status: "canceled", plan_summary: { add: 0, change: 0, destroy: 0 } });
+
+    expect(changesNote(run)).toBe("This run was canceled before it listed any changes; its log says what happened.");
+  });
+
+  it("says an auto-approved apply with no list and no counts changed nothing", () => {
+    const run = buildRun({ operation: "apply", auto_approve: true, status: "completed", plan_summary: { add: 0, change: 0, destroy: 0 } });
+
+    expect(changesNote(run)).toBe("This apply changed nothing.");
+  });
+
+  it("points an auto-approved apply from before the list to its log", () => {
+    // It counted a create, yet recorded no list: only a run that planned and
+    // applied in one command does.
+    const run = buildRun({ operation: "apply", auto_approve: true, status: "completed", plan_summary: { add: 1, change: 0, destroy: 0 } });
+
+    expect(changesNote(run)).toBe("This run applied before openplan listed an auto-approved apply's changes; its log says what it changed.");
   });
 
   it("says a failed plan changes nothing", () => {

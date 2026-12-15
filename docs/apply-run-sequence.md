@@ -5,7 +5,8 @@ executors and Postgres, from the Apply click until the run reads `completed`.
 An apply run plans first and saves the plan; approving it applies exactly that
 saved plan, in a second workflow that usually lands on a different executor.
 A destroy run goes the same way with a plan to destroy. A plan run stops after
-the plan, and an auto-approved apply run skips it (both below). Why the
+the plan, and an auto-approved apply run plans inside its apply phase instead
+(both below). Why the
 processes are split this way is in [the architecture](architecture.md).
 
 ## Who connects to whom
@@ -123,9 +124,20 @@ An auto-approved apply run (`{operation: apply, auto_approve: true}`) has no
 plan phase. `StartTemplateRun` records the approval's audit event and queues
 `TemplateApplyWorkflow` directly. `BeginApply` claims the run from `queued`,
 the apply phase records its setup steps the way a plan phase would, skips
-`DownloadPlan`, and runs `tofu apply -auto-approve` with the run's variables.
-The counts come from the apply's "Apply complete!" line and are recorded with
-the `applied` event. A destroy is never auto-approved.
+`DownloadPlan`, and runs `RunTerraform(plan)` with the run's variables, which
+saves `tfplan` in its own workspace and uploads the plan's resource changes
+with its log. If the plan has changes, `RecordAutoApprovedPlan` records them
+and the plan's counts, as `FinishPlan` would, so the run's Changes view lists
+them while the apply runs and after it, whether it succeeds or fails. Then
+`RunTerraform(apply)` applies that `tfplan`, even one with nothing to change,
+as `tofu apply -auto-approve` would. Nothing is saved to the artifact store,
+and nothing waits. The apply's own counts come from its "Apply complete!" line
+and are recorded with the `applied` event. A destroy is never auto-approved.
+
+An auto-approved run already in flight when its install upgrades to this
+finishes the way it began, with `tofu apply -auto-approve` in one command (the
+workflow branches on the `auto-approved-plan` version marker), and has no list
+of its changes.
 
 A plan with no changes stops at `FinishPlan`, which records the run's snapshot
 as live, and the run completes. That includes a plan run.

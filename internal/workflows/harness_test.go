@@ -51,6 +51,7 @@ var healthyActivities = map[string]any{
 	domain.BeginApplyActivityName: func(context.Context, domain.BeginApplyActivityInput) (domain.BeginApplyActivityOutput, error) {
 		return domain.BeginApplyActivityOutput{Claimed: true}, nil
 	},
+	domain.RecordAutoApprovedPlanActivityName: func(context.Context, domain.RecordAutoApprovedPlanActivityInput) error { return nil },
 	domain.SyncTemplateActivityName: func(context.Context, domain.TemplateSyncActivityInput) (domain.TemplateSyncActivityOutput, error) {
 		return domain.TemplateSyncActivityOutput{Status: domain.TemplateSyncStateCompleted, Recorded: true}, nil
 	},

@@ -163,6 +163,92 @@ func TestFinishPlanFailsWithoutRecordingWhenTheChangesStoreIsUnreachable(t *test
 	assert.Empty(t, db.finishedPlans)
 }
 
+// RecordAutoApprovedPlan: an auto-approved apply's plan, recorded between
+// the plan and the apply of it, has its changes read as FinishPlan reads a
+// plan's.
+
+var autoApprovedPlan = domain.RecordAutoApprovedPlanActivityInput{TenantID: tenant, RunID: run, Summary: domain.PlanSummary{Add: 1, Destroy: 1}}
+
+func TestRecordAutoApprovedPlanRecordsItsCountsAndUploadedChangesInReadingOrder(t *testing.T) {
+	db := newControlStore()
+	// Uploaded create first; reading order puts removals before creates.
+	changes := uploadedChanges(t, `{"changes":[
+		{"address":"aws_s3_bucket.logs","action":"create"},
+		{"address":"aws_iam_role.old","action":"destroy"}
+	],"total":2}`)
+	control := activities.NewControlActivities(db, nil, nil).WithPlanChanges(changes)
+
+	err := control.RecordAutoApprovedPlan(context.Background(), autoApprovedPlan)
+
+	require.NoError(t, err)
+	require.Len(t, db.autoApprovedPlans, 1)
+	assert.Equal(t, autoApprovedPlan, db.autoApprovedPlans[0].input)
+	assert.Equal(t, &domain.PlanChanges{Total: 2, Changes: []domain.PlanResourceChange{
+		{Address: "aws_iam_role.old", Action: domain.PlanChangeDestroy},
+		{Address: "aws_s3_bucket.logs", Action: domain.PlanChangeCreate},
+	}}, db.autoApprovedPlans[0].changes)
+}
+
+func TestRecordAutoApprovedPlanDeletesTheUploadOnceItsChangesAreRecorded(t *testing.T) {
+	changes := uploadedChanges(t, `{"changes":[{"address":"aws_s3_bucket.logs","action":"create"}],"total":1}`)
+	control := activities.NewControlActivities(newControlStore(), nil, nil).WithPlanChanges(changes)
+
+	err := control.RecordAutoApprovedPlan(context.Background(), autoApprovedPlan)
+
+	require.NoError(t, err)
+	_, err = changes.GetPlanChanges(context.Background(), tenant, run)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestRecordAutoApprovedPlanRecordsMissingChangesAsUnavailable(t *testing.T) {
+	db := newControlStore()
+	empty := artifacts.NewPlanChangesStore(artifacts.NewFilesystemStore(filepath.Join(t.TempDir(), "artifacts")))
+	control := activities.NewControlActivities(db, nil, nil).WithPlanChanges(empty)
+
+	err := control.RecordAutoApprovedPlan(context.Background(), autoApprovedPlan)
+
+	require.NoError(t, err)
+	require.Len(t, db.autoApprovedPlans, 1)
+	assert.Nil(t, db.autoApprovedPlans[0].changes)
+}
+
+func TestRecordAutoApprovedPlanRecordsChangesItCannotTrustAsUnavailable(t *testing.T) {
+	db := newControlStore()
+	control := activities.NewControlActivities(db, nil, nil).WithPlanChanges(uploadedChanges(t, `not json`))
+
+	err := control.RecordAutoApprovedPlan(context.Background(), autoApprovedPlan)
+
+	require.NoError(t, err)
+	require.Len(t, db.autoApprovedPlans, 1)
+	assert.Nil(t, db.autoApprovedPlans[0].changes)
+}
+
+// As FinishPlan's: deleted before a record that then failed, the retry would
+// find no upload and record the changes as unavailable for good.
+func TestRecordAutoApprovedPlanKeepsTheUploadWhenRecordingFails(t *testing.T) {
+	db := newControlStore()
+	db.finishErr = errors.New("connection reset by peer")
+	changes := uploadedChanges(t, `{"changes":[{"address":"aws_s3_bucket.logs","action":"create"}],"total":1}`)
+	control := activities.NewControlActivities(db, nil, nil).WithPlanChanges(changes)
+
+	err := control.RecordAutoApprovedPlan(context.Background(), autoApprovedPlan)
+
+	require.ErrorContains(t, err, "connection reset by peer")
+	body, err := changes.GetPlanChanges(context.Background(), tenant, run)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"changes":[{"address":"aws_s3_bucket.logs","action":"create"}],"total":1}`, string(body))
+}
+
+func TestRecordAutoApprovedPlanFailsWithoutRecordingWhenTheChangesStoreIsUnreachable(t *testing.T) {
+	db := newControlStore()
+	control := activities.NewControlActivities(db, nil, nil).WithPlanChanges(unreachableChanges{})
+
+	err := control.RecordAutoApprovedPlan(context.Background(), autoApprovedPlan)
+
+	require.ErrorContains(t, err, "connection refused")
+	assert.Empty(t, db.autoApprovedPlans)
+}
+
 // SealRunCredentials: the environment a run gets, resolved from the stack's
 // credentials and its template's overrides, as the executor opens it.
 

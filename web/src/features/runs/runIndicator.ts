@@ -18,8 +18,8 @@ type RunFields = Pick<TemplateRun, "operation" | "status" | "plan_summary" | "au
 // nothing else ends canceled, since a run ended by hand ends failed.
 //
 // A plan run only ever plans, so it reads as planning until it ends. An
-// auto-approved apply run never plans on its own, so it reads as applying
-// throughout. Any other run has plan counts only once a plan with changes has
+// auto-approved apply run plans and applies in one phase, with nothing to
+// wait for between, so it reads as applying throughout. Any other run has plan counts only once a plan with changes has
 // finished, so one that has them and is still working is applying; failedPhase
 // says which half a failed one failed.
 function runHeadline(run: RunFields): string {
@@ -55,8 +55,9 @@ function runHeadline(run: RunFields): string {
 }
 
 /** What failed in a failed run: its plan, or its apply. A plan run only
-    plans. Any other run plans first unless auto-approved, so one that failed
-    with no plan failed planning and changed nothing. The attention list
+    plans. Any other run plans first, so one that failed with no plan failed
+    planning and changed nothing, unless auto-approved: that one plans in its
+    apply, and reads as an apply throughout. The attention list
     counts failures by this too, so it and the run's headline agree. */
 export function failedPhase(run: Pick<RunFields, "operation" | "plan_summary" | "auto_approve">): "plan" | "apply" {
   if (run.operation === "plan") {

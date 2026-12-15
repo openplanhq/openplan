@@ -48,8 +48,8 @@ export function isApplied(run: TemplateRun): boolean {
  * The view a run opens on: its changes when there is a list to read, and its
  * logs otherwise. While a command runs, planning or applying, its log is
  * what moves, so a run in flight opens on it even when its plan has a list.
- * After a failure, for an auto-approved apply and when the list is
- * unavailable, the log is the only record of what changes; for a plan with
+ * After a failure, for an auto-approved apply with no list and when the list
+ * is unavailable, the log is the only record of what changes; for a plan with
  * nothing to change, the log says so as plainly as the Changes view would.
  */
 export function defaultRunView(run: TemplateRun): RunView {
@@ -72,7 +72,7 @@ export function changesNote(run: TemplateRun): string | null {
     return null;
   }
   if (run.auto_approve) {
-    return "An auto-approved apply saves no plan to list; its log says what it changed.";
+    return autoApprovedNote(run);
   }
   if (run.status === "failed") {
     return "The plan failed, so this run changes nothing.";
@@ -81,6 +81,33 @@ export function changesNote(run: TemplateRun): string | null {
     return "Changes appear here when the plan finishes.";
   }
   return "This plan changes nothing.";
+}
+
+/**
+ * Why an auto-approved apply has no list. It plans before it applies, and a
+ * plan with changes is listed like any other, so with no list it is still
+ * planning, is applying a plan with nothing to change, stopped before its
+ * plan was listed, or had nothing to change. In flight, the first two look
+ * alike, so the note holds for both. A run auto-approved before openplan
+ * listed these planned and applied in one command, so only its log says what
+ * it changed: its counts tell it apart. A canceled run's counts may never
+ * have been recorded, so only its log says what it changed.
+ */
+function autoApprovedNote(run: TemplateRun): string {
+  if (!isTerminalRunStatus(run.status)) {
+    return "Changes appear here if this run's plan has any.";
+  }
+  if (run.status === "failed") {
+    return "This run failed before it listed any changes; its log says what happened.";
+  }
+  if (run.status === "canceled") {
+    return "This run was canceled before it listed any changes; its log says what happened.";
+  }
+  const summary = run.plan_summary;
+  if (summary && summary.add + summary.change + summary.destroy > 0) {
+    return "This run applied before openplan listed an auto-approved apply's changes; its log says what it changed.";
+  }
+  return "This apply changed nothing.";
 }
 
 // tofu's reasons, said the way a reviewer would. A reason this doesn't know
