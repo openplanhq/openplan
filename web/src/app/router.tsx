@@ -89,8 +89,9 @@ const routeConfig: RouteObject[] = [
             path: "stacks/:stackId",
             element: <RequireCapability capability="can_view" mode="route" />,
             children: [
-              // The stack's one page: its templates, and the selected one's
-              // panel, which every route below draws into.
+              // The stack's one page: its templates in the rail, and beside
+              // them the panel every route below draws into, a template's or
+              // one of the stack's own sections.
               {
                 element: <StackPage />,
                 handle: canvas,
@@ -127,25 +128,23 @@ const routeConfig: RouteObject[] = [
                         children: [{ index: true, element: <ChangeRevisionScreen /> }]
                       }
                     ]
+                  },
+                  // The stack's own sections, in the same panel, so the rail
+                  // and the stack's header stay where they were. Cloud
+                  // credentials is everyone's who can view the stack: a
+                  // viewer reads it, and only its writes need more.
+                  {
+                    path: "environment",
+                    element: <RequireCapability capability="can_manage_access" mode="route" />,
+                    children: [{ index: true, element: <EnvironmentScreen /> }]
+                  },
+                  { path: "cloud-credentials", element: <CloudCredentialsScreen /> },
+                  {
+                    path: "access",
+                    element: <RequireCapability capability="can_manage_access" mode="route" />,
+                    children: [{ index: true, element: <StackAccessScreen /> }]
                   }
                 ]
-              },
-              // Environment, Cloud credentials and Access are on openplan UI:
-              // each its own header and trail, on the canvas. Cloud
-              // credentials is everyone's who can view the stack: a viewer
-              // reads it, and only its writes need more.
-              {
-                path: "environment",
-                element: <RequireCapability capability="can_manage_access" mode="route" />,
-                handle: canvas,
-                children: [{ index: true, element: <EnvironmentScreen /> }]
-              },
-              { path: "cloud-credentials", element: <CloudCredentialsScreen />, handle: canvas },
-              {
-                path: "access",
-                element: <RequireCapability capability="can_manage_access" mode="route" />,
-                handle: canvas,
-                children: [{ index: true, element: <StackAccessScreen /> }]
               }
             ]
           },

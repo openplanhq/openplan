@@ -83,20 +83,22 @@ function posts(requests: { method: string }[]) {
 }
 
 describe("EnvironmentScreen", () => {
-  it("titles the page Environment", async () => {
+  // The stack's page draws it in its panel, under the stack's own h1.
+  it("titles its panel Environment", async () => {
     routesWith(page([]));
 
     renderEnvironment();
 
-    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Environment");
+    expect(await screen.findByRole("heading", { level: 2 })).toHaveTextContent("Environment");
   });
 
-  it("leads back to the stack, by name, in its trail", async () => {
+  // A template's panel has an Environment tab too: this one says it is the stack's.
+  it("says every template in the stack runs with it", async () => {
     routesWith(page([]));
 
     renderEnvironment();
 
-    expect(await screen.findByRole("link", { name: "Payments" })).toHaveAttribute("href", "/stacks/stack-1");
+    expect(await screen.findByText("Every template in Payments runs with these. A template's own Environment overrides any of the same name.")).toBeInTheDocument();
   });
 
   it("says it is loading the environment until the list arrives", () => {

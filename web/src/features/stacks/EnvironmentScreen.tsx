@@ -2,16 +2,15 @@ import type { ReactNode } from "react";
 import { useParams } from "react-router-dom";
 import { useCredentials, useStackQuery } from "../../api/queries";
 import { useTenantID } from "../../auth/useTenantID";
-import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import EnvironmentTabs from "./EnvironmentTabs";
 import LoadError from "../../shared/LoadError";
 import LoadingLine from "../../shared/LoadingLine";
+import StackSectionPanel from "./StackSectionPanel";
 
-// A stack's Environment page, on openplan UI: its header and trail on the
-// canvas, and the Secrets and Variables tabs in one card, centred at the
-// width the stack's Access page uses, since the two sit side by side in the
-// stack's header (the owner's pick on issue 524).
+// /stacks/:stackId/environment: the stack's Secrets and Variables tabs, in
+// the panel beside its templates, where a template's own Environment tab is
+// drawn too.
 export default function EnvironmentScreen() {
   const tenantID = useTenantID();
   const { stackId = "" } = useParams<{ stackId: string }>();
@@ -23,12 +22,10 @@ export default function EnvironmentScreen() {
   // keeps the list it had.
   const failed = list.status === "error" && list.data === undefined;
 
-  if (failed && boundary !== null) {
-    return <>{boundary}</>;
-  }
-
   let content: ReactNode;
-  if (list.status === "pending") {
+  if (failed && boundary !== null) {
+    content = boundary;
+  } else if (list.status === "pending") {
     content = (
       <LoadingLine>Loading environment…</LoadingLine>
     );
@@ -61,17 +58,8 @@ export default function EnvironmentScreen() {
   }
 
   return (
-    <section className="mx-auto max-w-260">
-      <PageHeader
-        title="Environment"
-        trail={[
-          { label: "Stacks", to: "/stacks" },
-          { label: stackName, to: `/stacks/${stackId}` }
-        ]}
-      />
-      <div className="rounded-panel border bg-card px-7 pt-6 pb-7">
-        {content}
-      </div>
-    </section>
+    <StackSectionPanel title="Environment" scope={`Every template in ${stackName} runs with these. A template's own Environment overrides any of the same name.`}>
+      {content}
+    </StackSectionPanel>
   );
 }
