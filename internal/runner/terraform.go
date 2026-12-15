@@ -83,9 +83,10 @@ type Result struct {
 // A plan saves itself to PlanFileName. Apply and destroy both apply that saved
 // plan and nothing else: what was approved is exactly what runs, the variables
 // come from inside the plan, and tofu refuses the file outright if the state
-// has moved since it was written. An auto-approved apply has no saved plan, so
-// it plans and applies in one command, with the run's variables. Every apply
-// reports what it did, counted from its closing line.
+// has moved since it was written. An auto-approved apply plans, then applies
+// that plan the same way; only a run that started before it did so plans and
+// applies in one command, TerraformCommandApplyAutoApprove, with the run's
+// variables. Every apply reports what it did, counted from its closing line.
 func (runner *LocalTerraformRunner) Run(ctx context.Context, input TerraformCommand) (Result, error) {
 	if strings.TrimSpace(input.WorkspacePath) == "" {
 		return Result{}, fmt.Errorf("workspace path is required")

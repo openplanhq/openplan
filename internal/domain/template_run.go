@@ -299,8 +299,10 @@ type TemplateRun struct {
 	// away, without waiting for anyone to approve its plan.
 	AutoApprove bool `json:"auto_approve"`
 	// PlanSummary is what the plan would change, from the run's plan
-	// execution, or, for an auto-approved apply, which has no plan, what the
-	// apply changed. Nil until known, and for a plan with no changes.
+	// execution, or, for an auto-approved apply, which has no plan execution,
+	// its apply execution's: what its plan would change while it applies,
+	// then what the apply changed. Nil until known, and for a plan with no
+	// changes.
 	PlanSummary *PlanSummary `json:"plan_summary"`
 	// PlanChangesState says what the run's list of resource changes is:
 	// complete, cut short, or unavailable although the plan had changes.

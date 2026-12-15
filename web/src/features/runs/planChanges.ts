@@ -86,16 +86,22 @@ export function changesNote(run: TemplateRun): string | null {
 /**
  * Why an auto-approved apply has no list. It plans before it applies, and a
  * plan with changes is listed like any other, so with no list it is still
- * planning, failed before its plan was listed, or had nothing to change. A
- * run auto-approved before openplan listed these planned and applied in one
- * command, so only its log says what it changed: its counts tell it apart.
+ * planning, is applying a plan with nothing to change, stopped before its
+ * plan was listed, or had nothing to change. In flight, the first two look
+ * alike, so the note holds for both. A run auto-approved before openplan
+ * listed these planned and applied in one command, so only its log says what
+ * it changed: its counts tell it apart. A canceled run's counts may never
+ * have been recorded, so only its log says what it changed.
  */
 function autoApprovedNote(run: TemplateRun): string {
   if (!isTerminalRunStatus(run.status)) {
-    return "Changes appear here when the plan finishes.";
+    return "Changes appear here if this run's plan has any.";
   }
   if (run.status === "failed") {
     return "This run failed before it listed any changes; its log says what happened.";
+  }
+  if (run.status === "canceled") {
+    return "This run was canceled before it listed any changes; its log says what happened.";
   }
   const summary = run.plan_summary;
   if (summary && summary.add + summary.change + summary.destroy > 0) {

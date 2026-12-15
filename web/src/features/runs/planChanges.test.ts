@@ -87,16 +87,24 @@ describe("changesNote", () => {
     expect(changesNote(buildRun({ operation: "apply", auto_approve: true, status: "completed", plan_changes: { state: "complete", total: 1 } }))).toBeNull();
   });
 
-  it("says an auto-approved apply's list comes when its plan finishes, while it runs", () => {
+  it("says an auto-approved apply's list comes if its plan has changes, while it runs", () => {
+    // Planning, or applying a plan with nothing to change: both have no list.
     const run = buildRun({ operation: "apply", auto_approve: true, status: "running" });
 
-    expect(changesNote(run)).toBe("Changes appear here when the plan finishes.");
+    expect(changesNote(run)).toBe("Changes appear here if this run's plan has any.");
   });
 
   it("points a failed auto-approved apply with no list to its log", () => {
     const run = buildRun({ operation: "apply", auto_approve: true, status: "failed" });
 
     expect(changesNote(run)).toBe("This run failed before it listed any changes; its log says what happened.");
+  });
+
+  it("points a canceled auto-approved apply with no list to its log", () => {
+    // Canceled part-way, it may have changed resources it never counted.
+    const run = buildRun({ operation: "apply", auto_approve: true, status: "canceled", plan_summary: { add: 0, change: 0, destroy: 0 } });
+
+    expect(changesNote(run)).toBe("This run was canceled before it listed any changes; its log says what happened.");
   });
 
   it("says an auto-approved apply with no list and no counts changed nothing", () => {
