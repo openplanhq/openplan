@@ -49,11 +49,16 @@ resource "aws_db_instance" "this" {
   publicly_accessible    = false
   multi_az               = false
 
-  backup_retention_period = 7
-  # An example should come down with `terraform destroy`. A real install
-  # flips both of these.
-  skip_final_snapshot = true
-  deletion_protection = false
+  # Point-in-time recovery over this window.
+  backup_retention_period = var.db_backup_retention_days
+  copy_tags_to_snapshot   = true
+
+  # This database holds every stack, run and grant, and the credentials the
+  # credential key encrypts. Deleting it takes allow_destroy, and leaves a
+  # final snapshot unless that is set too.
+  deletion_protection       = !var.allow_destroy
+  skip_final_snapshot       = var.allow_destroy
+  final_snapshot_identifier = "${local.name}-final"
 
   # A minor version bump during the maintenance window, not mid-apply.
   auto_minor_version_upgrade = true

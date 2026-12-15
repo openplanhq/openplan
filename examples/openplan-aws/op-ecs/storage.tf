@@ -7,8 +7,9 @@
 
 resource "aws_s3_bucket" "artifacts" {
   bucket_prefix = "${local.name}-artifacts-"
-  # Lets `terraform destroy` remove an example's bucket with logs in it.
-  force_destroy = true
+  # Every run's logs and saved plans: a destroy empties the bucket only when
+  # allow_destroy says the data may go.
+  force_destroy = var.allow_destroy
 }
 
 resource "aws_s3_bucket_public_access_block" "artifacts" {

@@ -50,6 +50,8 @@ locals {
     zone_id            = data.aws_route53_zone.this.zone_id
   }
 
-  name   = local.network.name
-  domain = local.network.domain_name
+  name = local.network.name
+  # Where openplan is served: the browser, Dex's issuer and GitHub's callback
+  # all use this one name.
+  host = var.subdomain == "" ? local.network.domain_name : "${var.subdomain}.${local.network.domain_name}"
 }

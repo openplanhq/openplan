@@ -11,7 +11,7 @@ variable "name" {
 }
 
 variable "domain_name" {
-  description = "The hosted zone to create. openplan is served at its apex, e.g. openplan.example.com."
+  description = "The hosted zone to create: a domain whose name servers you then point at Route 53 (example.com), or a subdomain you delegate to it (aws.example.com). op-ecs serves openplan at openplan.<domain_name> by default."
   type        = string
 }
 

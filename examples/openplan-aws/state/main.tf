@@ -68,12 +68,14 @@ resource "aws_s3_bucket_policy" "state" {
 
 # The backend settings all three modules share, so none needs the bucket's
 # generated name typed in: `terraform init -backend-config=../backend.hcl`.
-# Each module sets its own key, and the region, in its backend block.
+# Each module sets its own key in its backend block. Run from openplan, the
+# stack's TF_CLI_ARGS_init passes the same two settings instead.
 resource "local_file" "backend_config" {
   filename        = "${path.module}/../backend.hcl"
   file_permission = "0644"
   content         = <<-EOT
     bucket       = "${aws_s3_bucket.state.bucket}"
+    region       = "${var.region}"
     encrypt      = true
     use_lockfile = true
   EOT

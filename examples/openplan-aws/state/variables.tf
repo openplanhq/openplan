@@ -1,5 +1,5 @@
 variable "region" {
-  description = "Region of the state bucket. Must match the region in every module's backend block. Need not match where openplan runs."
+  description = "Region of the state bucket. backend.hcl carries it to every module. Need not match where openplan runs."
   type        = string
   default     = "eu-central-1"
 }

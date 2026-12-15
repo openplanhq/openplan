@@ -24,13 +24,6 @@ resource "random_password" "oidc_client_secret" {
   special = false
 }
 
-# The password of the static Dex user. Dex stores only its bcrypt hash; read
-# the password once with `terraform output -raw admin_password`.
-resource "random_password" "admin" {
-  length  = 24
-  special = false
-}
-
 # 32-byte keys, hex-encoded, the form the api expects. Losing the credential
 # key makes every stored Terraform credential unreadable, so this resource
 # must never be replaced on a live install.
@@ -62,11 +55,18 @@ locals {
     session-key          = random_id.session_key.hex
     s3-access-key-id     = aws_iam_access_key.artifacts.id
     s3-secret-access-key = aws_iam_access_key.artifacts.secret
+    github-client-secret = var.github_client_secret
+  }
+
+  # Keyed on the App ID, which isn't sensitive: a condition on the key itself
+  # would mark the whole map sensitive, and for_each refuses that.
+  github_app_secrets = var.github_app_id == "" ? {} : {
+    github-app-private-key = base64decode(var.github_app_private_key_base64)
   }
 }
 
 resource "aws_ssm_parameter" "secret" {
-  for_each = local.secrets
+  for_each = merge(local.secrets, local.github_app_secrets)
 
   name  = "/${local.name}/${each.key}"
   type  = "SecureString"

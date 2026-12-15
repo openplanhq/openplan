@@ -1,15 +1,17 @@
 # One hostname, three backends, split by path:
 #
-#   /dex/*            -> dex   (the issuer is https://<domain>/dex)
-#   /v1/*, /healthz   -> api
-#   everything else   -> web   (the built SPA)
+#   /dex/*                     -> dex  (the issuer is https://<host>/dex)
+#   /v1/*, /healthz, /oidc/*   -> api
+#   everything else            -> web  (the built SPA)
 #
 # Routing /v1 here rather than through web's nginx matters: that nginx proxies
 # to api:8081 through Docker's embedded resolver, which exists only under
-# docker compose.
+# docker compose. /oidc/* is the workload identity issuer's discovery
+# document and keys, which AWS fetches to check a run's token, in releases
+# that have it.
 
 resource "aws_acm_certificate" "this" {
-  domain_name       = local.domain
+  domain_name       = local.host
   validation_method = "DNS"
 
   lifecycle {
@@ -175,14 +177,14 @@ resource "aws_lb_listener_rule" "api" {
 
   condition {
     path_pattern {
-      values = ["/v1/*", "/healthz"]
+      values = ["/v1/*", "/healthz", "/oidc/*"]
     }
   }
 }
 
 resource "aws_route53_record" "app" {
   zone_id = local.network.zone_id
-  name    = local.domain
+  name    = local.host
   type    = "A"
 
   alias {

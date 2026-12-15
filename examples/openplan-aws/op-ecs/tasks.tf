@@ -24,19 +24,31 @@ locals {
     postgres = "postgres:16-alpine"
   }
 
-  admin_email = coalesce(var.admin_email, "admin@${local.domain}")
-
   dex_config = templatefile("${path.module}/templates/dex.yaml.tftpl", {
-    domain      = local.domain
-    db_host     = local.db_host
-    admin_email = local.admin_email
-    admin_hash  = base64encode(random_password.admin.bcrypt_hash)
+    host             = local.host
+    db_host          = local.db_host
+    github_client_id = var.github_client_id
+    github_orgs      = var.github_orgs
   })
 
-  # The sub Dex issues for the static user in dex.yaml.tftpl: a protobuf of its
-  # userID and the connector ID "local", base64url. Fixed because both inputs
-  # are; it matches docker-compose.release.yaml's for the same reason.
-  root_subject = "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs"
+  # The sub Dex issues the root user: its IDTokenSubject protobuf, base64url
+  # without padding. Field 1 is the user ID, which the GitHub connector sets
+  # to the numeric GitHub ID; field 2 is the connector ID, "github" in
+  # dex.yaml.tftpl. Each is a tag byte (0x0a, 0x12), a length byte, then the
+  # string; both are shorter than 128, so one byte holds each length.
+  # jsondecode of "\u00NN" is how HCL spells the byte NN.
+  root_subject = replace(replace(replace(base64encode(join("", [
+    "\n", jsondecode(format("\"\\u%04x\"", length(var.root_github_user_id))), var.root_github_user_id,
+    "\u0012", jsondecode(format("\"\\u%04x\"", length("github"))), "github",
+  ])), "+", "-"), "/", "_"), "=", "")
+
+  # The GitHub App that clones private template repositories, if there is one.
+  github_app_env = var.github_app_id == "" ? [] : [
+    { name = "GITHUB_APP_ID", value = var.github_app_id },
+  ]
+  github_app_secret_env = var.github_app_id == "" ? [] : [
+    { name = "GITHUB_APP_PRIVATE_KEY", valueFrom = aws_ssm_parameter.secret["github-app-private-key"].arn },
+  ]
 
   # Shared by the api and the executor.
   artifact_env = [
@@ -282,6 +294,7 @@ resource "aws_ecs_task_definition" "control" {
       secrets = [
         { name = "DEX_DB_PASSWORD", valueFrom = aws_ssm_parameter.secret["db-dex-password"].arn },
         { name = "OIDC_CLIENT_SECRET", valueFrom = aws_ssm_parameter.secret["oidc-client-secret"].arn },
+        { name = "GITHUB_CLIENT_SECRET", valueFrom = aws_ssm_parameter.secret["github-client-secret"].arn },
       ]
       healthCheck = {
         command  = ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5558/healthz/ready"]
@@ -307,21 +320,20 @@ resource "aws_ecs_task_definition" "control" {
         { containerName = "valkey", condition = "HEALTHY" },
       ])
       restartPolicy = { enabled = true, restartAttemptPeriod = 60 }
-      environment = concat(local.artifact_env, [
+      # The settings the Helm chart passes, by the same names.
+      environment = concat(local.artifact_env, local.github_app_env, [
         { name = "HTTP_ADDRESS", value = ":8081" },
         { name = "TEMPORAL_ADDRESS", value = "127.0.0.1:7233" },
         # Refuses the published development keys and plain-http URLs.
         { name = "OPENPLAN_ENVIRONMENT", value = "production" },
-        # Baked into the web image at build time, so it must match.
-        { name = "OPENPLAN_TENANT_ID", value = "tenant_123" },
-        { name = "OIDC_ISSUER_URL", value = "https://${local.domain}/dex" },
+        { name = "OIDC_ISSUER_URL", value = "https://${local.host}/dex" },
         { name = "OIDC_CLIENT_ID", value = "openplan-api" },
-        { name = "OPENPLAN_PUBLIC_URL", value = "https://${local.domain}" },
-        { name = "OPENPLAN_TERRAFORM_TIMEOUT", value = "45m" },
+        { name = "OPENPLAN_PUBLIC_URL", value = "https://${local.host}" },
+        { name = "OPENPLAN_TERRAFORM_TIMEOUT", value = var.terraform_timeout },
         { name = "OPENPLAN_ROOT_SUBJECT", value = local.root_subject },
       ])
-      secrets = concat(local.artifact_secrets, [
-        { name = "DATABASE_URL", valueFrom = aws_ssm_parameter.secret["database-url"].arn },
+      secrets = concat(local.artifact_secrets, local.github_app_secret_env, [
+        { name = "POSTGRES_URL", valueFrom = aws_ssm_parameter.secret["database-url"].arn },
         { name = "VALKEY_URL", valueFrom = aws_ssm_parameter.secret["valkey-api-url"].arn },
         { name = "CREDENTIAL_ENCRYPTION_KEY", valueFrom = aws_ssm_parameter.secret["credential-key"].arn },
         { name = "SESSION_ENCRYPTION_KEY", valueFrom = aws_ssm_parameter.secret["session-key"].arn },
@@ -345,6 +357,17 @@ resource "aws_ecs_task_definition" "executor" {
   network_mode             = "awsvpc"
   execution_role_arn       = aws_iam_role.execution.arn
 
+  # Scoped to the task: Docker makes it when the task starts and removes it
+  # when the task stops, so a replaced executor starts with no runs.
+  volume {
+    name = "runs"
+
+    docker_volume_configuration {
+      scope  = "task"
+      driver = "local"
+    }
+  }
+
   container_definitions = jsonencode([{
     name  = "executor"
     image = local.images.executor
@@ -356,9 +379,9 @@ resource "aws_ecs_task_definition" "executor" {
     environment = concat(local.artifact_env, [
       { name = "TEMPORAL_ADDRESS", value = "${local.control_dns}:7233" },
       { name = "EXECUTOR_RUN_ROOT", value = "/var/lib/openplan/runs" },
-      { name = "EXECUTOR_SANDBOX_STATE", value = "/var/lib/openplan/sandboxes" },
+      { name = "EXECUTOR_SANDBOX_ROOT", value = "/var/lib/openplan/sandboxes" },
       { name = "EXECUTOR_MAX_SESSIONS", value = tostring(var.executor_max_sessions) },
-      { name = "EXECUTOR_SANDBOX_MEMORY", value = tostring(var.executor_sandbox_memory) },
+      { name = "EXECUTOR_SANDBOX_MEMORY_MIB", value = tostring(var.executor_sandbox_memory) },
     ])
     secrets = concat(local.artifact_secrets, [
       { name = "VALKEY_URL", valueFrom = aws_ssm_parameter.secret["valkey-exec-url"].arn },
@@ -374,14 +397,20 @@ resource "aws_ecs_task_definition" "executor" {
         drop = ["ALL"]
         add  = ["SYS_ADMIN", "SETUID", "SETGID", "SETFCAP", "CHOWN", "NET_ADMIN", "NET_RAW"]
       }
-      # Ephemeral, so a restarted executor starts with no runs and no
-      # sandboxes. exec because providers are programs in the run's
-      # workspace. Sizes in MiB, and tmpfs pages count against memory above.
+      # Ephemeral, so a restarted executor starts with no sandboxes. Size in
+      # MiB, and tmpfs pages count against memory above, so only the small
+      # sandbox state lives here; the runs' workspaces are on disk (below).
       tmpfs = [
-        { containerPath = "/var/lib/openplan/runs", size = 4096, mountOptions = ["exec"] },
         { containerPath = "/var/lib/openplan/sandboxes", size = 64 },
       ]
     }
+    # The checked-out templates and providers of the runs in flight: on the
+    # instance's disk, as the chart's emptyDir is, rather than a tmpfs that
+    # would spend the sandboxes' memory. A Docker volume is mounted exec, and
+    # providers are programs in the run's workspace.
+    mountPoints = [
+      { sourceVolume = "runs", containerPath = "/var/lib/openplan/runs" },
+    ]
     # AL2023 has no AppArmor, so compose's apparmor=unconfined has no
     # counterpart. Its cgroup: private is Docker's default on cgroup v2,
     # which AL2023 is.

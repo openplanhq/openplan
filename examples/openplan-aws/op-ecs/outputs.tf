@@ -1,15 +1,15 @@
 output "url" {
-  value = "https://${local.domain}"
+  value = "https://${local.host}"
 }
 
-output "admin_email" {
-  value = local.admin_email
+output "github_callback_url" {
+  description = "The Authorization callback URL of the GitHub OAuth App."
+  value       = "https://${local.host}/dex/callback"
 }
 
-output "admin_password" {
-  description = "Password of the static Dex user. Read with: terraform output -raw admin_password"
-  value       = random_password.admin.result
-  sensitive   = true
+output "root_subject" {
+  description = "The OIDC sub openplan's root grant is seeded for: the root_github_user_id user, signed in through GitHub."
+  value       = local.root_subject
 }
 
 output "cluster_name" {

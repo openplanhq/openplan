@@ -31,6 +31,6 @@ output "domain_name" {
 }
 
 output "name_servers" {
-  description = "Set these as the domain's NS records at its registrar (or parent zone) before applying op-ecs."
+  description = "Set these as the domain's name servers at its registrar (GoDaddy: Domain, DNS, Nameservers, Change), or as NS records for a subdomain in its parent zone, before applying op-ecs."
   value       = aws_route53_zone.this.name_servers
 }

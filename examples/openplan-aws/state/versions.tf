@@ -9,8 +9,7 @@ terraform {
   # After that it's like the other two modules:
   # terraform init -backend-config=../backend.hcl
   backend "s3" {
-    key    = "state/terraform.tfstate"
-    region = "eu-central-1"
+    key = "state/terraform.tfstate"
   }
 
   required_providers {
