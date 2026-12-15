@@ -1606,10 +1606,11 @@ paths:
         and a plan with changes waits in `waiting_approval`, where approving it
         applies exactly that saved plan (see the approval endpoint).
 
-        `auto_approve` is allowed on `apply` only. The run then applies
-        straight away, with no saved plan and nothing to approve, and records
-        the counts the apply reports. It takes approve permission on the stack
-        as well as operate permission.
+        `auto_approve` is allowed on `apply` only. The run then plans and
+        applies that plan straight away, with nothing to approve: it records
+        what the plan changes, as any plan with changes does, then the counts
+        the apply reports. It takes approve permission on the stack as well as
+        operate permission.
 
         One installed template runs one operation at a time, and a plan waiting for
         approval counts. Starting a second while one is in flight returns `409
@@ -3476,9 +3477,9 @@ components:
         auto_approve:
           type: boolean
           description: |
-            Apply straight away, with no saved plan and no approval. Allowed
-            on `apply` only. Needs approve permission on the stack as well as
-            operate permission.
+            Plan and apply straight away, with no approval. Allowed on `apply`
+            only. Needs approve permission on the stack as well as operate
+            permission.
       required: [operation]
 
     OperationType:
@@ -3486,8 +3487,8 @@ components:
       enum: [plan, apply, destroy]
       description: |
         `plan` only plans. `apply` saves a plan to approve, or with
-        `auto_approve` applies without one. `destroy` saves a plan to destroy
-        everything, to approve.
+        `auto_approve` plans and applies it with no approval. `destroy` saves
+        a plan to destroy everything, to approve.
 
     DiscardRunRequest:
       type: object
@@ -3567,16 +3568,17 @@ components:
             identifier every other endpoint takes.
         auto_approve:
           type: boolean
-          description: An `apply` run that applied straight away, with no saved plan.
+          description: An `apply` run that planned and applied straight away, with no approval.
         plan_summary:
           type: [object, "null"]
           description: |
             What the plan would change, counted the way tofu's own summary
             line counts: a replacement is one add and one destroy. From the
             run's plan execution; null until a plan with changes has
-            finished. For an auto-approved `apply`, which has no plan, what
-            the apply changed, read from its "Apply complete!" line, and
-            null until it finishes.
+            finished. An auto-approved `apply` plans in its apply execution:
+            what its plan would change, once a plan with changes has finished,
+            then, once the apply finishes, what the apply changed, read from
+            its "Apply complete!" line.
           properties:
             add: { type: integer, minimum: 0 }
             change: { type: integer, minimum: 0 }
@@ -3799,8 +3801,10 @@ components:
       type: string
       description: |
         The Terraform command that wrote a log. `plan_destroy` is a destroy
-        run's plan; `destroy` applies its saved plan; `apply_auto_approve` is
-        an auto-approved apply's one step.
+        run's plan; `destroy` applies its saved plan. An auto-approved apply
+        runs `plan`, then `apply` on that plan, in its apply phase; one
+        auto-approved before that ran `apply_auto_approve`, one step that
+        planned and applied.
       enum: [init, select_workspace, plan, plan_destroy, apply, destroy, apply_auto_approve]
 
     AssignStackRoleRequest:

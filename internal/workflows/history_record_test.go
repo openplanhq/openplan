@@ -90,6 +90,8 @@ func historyRunScenarios() []runScenario {
 		{name: "plan-rejected", workflow: plan, input: input("plan-rejected", domain.OperationApply, true), wantErr: true},
 		{name: "apply-approved", workflow: apply, input: input("apply-approved", domain.OperationApply, false), hasChanges: true},
 		{name: "apply-auto-approved", workflow: apply, input: input("apply-auto-approved", domain.OperationApply, true), hasChanges: true},
+		{name: "apply-auto-approved-no-changes", workflow: apply, input: input("apply-auto-approved-no-changes", domain.OperationApply, true)},
+		{name: "apply-auto-approved-plan-failed", workflow: apply, input: input("apply-auto-approved-plan-failed", domain.OperationApply, true), failCommand: domain.TerraformCommandPlan, wantErr: true},
 		{name: "apply-destroy", workflow: apply, input: input("apply-destroy", domain.OperationDestroy, false), hasChanges: true},
 		{name: "apply-claim-lost", workflow: apply, input: input("apply-claim-lost", domain.OperationApply, false), claimLost: true},
 		{name: "apply-terraform-failed", workflow: apply, input: input("apply-terraform-failed", domain.OperationApply, false), failCommand: domain.TerraformCommandApply, wantErr: true},
@@ -237,6 +239,7 @@ func startHistoryWorkers(t *testing.T, temporalClient client.Client, stubs *hist
 		domain.SealPlanKeyActivityName:              stubs.sealPlanKey,
 		domain.FinishPlanActivityName:               stubs.finishPlan,
 		domain.BeginApplyActivityName:               stubs.beginApply,
+		domain.RecordAutoApprovedPlanActivityName:   stubs.noop,
 		domain.SyncTemplateActivityName:             stubs.syncTemplate,
 	} {
 		control.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name})

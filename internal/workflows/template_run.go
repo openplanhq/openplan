@@ -114,8 +114,9 @@ func TemplatePlanWorkflow(ctx workflow.Context, input domain.TemplateRunWorkflow
 // moved on since, so an approval can never apply something other than what
 // was reviewed.
 //
-// An auto-approved apply run starts here with no plan at all, and applies the
-// way `tofu apply -auto-approve` does.
+// An auto-approved apply run starts here, with no plan saved and nothing to
+// approve. Its apply phase plans in its own workspace, records what the plan
+// changes, and applies exactly that plan, as an approved apply would have.
 //
 // Its status is lifecycle's.
 func TemplateApplyWorkflow(ctx workflow.Context, input domain.TemplateRunWorkflowInput) error {
@@ -288,12 +289,13 @@ func commandError(err error) string {
 // carries rejects a run the plan workflow does not plan, before any session
 // or workspace exists: returning the error lets lifecycle record the single
 // Failed status, with the reason attached as the run's error summary. It plans
-// every operation's run, but never an auto-approved one, which has no plan.
+// every operation's run, but never an auto-approved one, which its apply
+// workflow plans.
 func (w *planWorkflow) carries() error {
 	switch w.input.Operation {
 	case domain.OperationPlan, domain.OperationApply, domain.OperationDestroy:
 		if w.input.AutoApprove {
-			return fmt.Errorf("the plan workflow does not plan an auto-approved %s run: it has no plan", w.input.Operation)
+			return fmt.Errorf("the plan workflow does not plan an auto-approved %s run: its apply workflow does", w.input.Operation)
 		}
 		return nil
 	}
@@ -340,11 +342,11 @@ func (w *planWorkflow) plan(s *session) (domain.RunTerraformActivityOutput, erro
 }
 
 // apply is the apply workflow's work: it applies an approved run's saved
-// plan, or, for an auto-approved apply run, applies without one. It records
-// what the command does to the stack template around it: a destroy marks the
-// template destroying before it starts and destroyed once it succeeds, and an
-// apply records what it applied as live. Either way the event carries what the
-// command did, which is the apply execution's counts.
+// plan, or, for an auto-approved apply run, the plan it makes first. It
+// records what the command does to the stack template around it: a destroy
+// marks the template destroying before it starts and destroyed once it
+// succeeds, and an apply records what it applied as live. Either way the event
+// carries what the command did, which is the apply execution's counts.
 func (w *applyWorkflow) apply(s *session) error {
 	if err := s.ready(!w.input.AutoApprove); err != nil {
 		return err
@@ -354,7 +356,10 @@ func (w *applyWorkflow) apply(s *session) error {
 	command := domain.TerraformCommandApply
 	switch {
 	case w.input.AutoApprove:
-		command = domain.TerraformCommandApplyAutoApprove
+		var err error
+		if command, err = w.planAutoApproved(s); err != nil {
+			return err
+		}
 	case destroy:
 		command = domain.TerraformCommandDestroy
 	}
@@ -372,6 +377,39 @@ func (w *applyWorkflow) apply(s *session) error {
 		return w.event(domain.TemplateRunDestroyed, &output.Summary)
 	}
 	return w.event(domain.TemplateRunApplied, &output.Summary)
+}
+
+// autoApprovedPlanVersion marks the apply workflow from when an auto-approved
+// run plans before it applies. A run that started before the marker applies
+// the way it began, planning and applying in one command,
+// TerraformCommandApplyAutoApprove, which leaves no list of its changes.
+const autoApprovedPlanVersion = "auto-approved-plan"
+
+// planAutoApproved plans an auto-approved run in the apply's own workspace,
+// records what the plan changes, and returns the command that applies it.
+// The plan stays at the path an approved run's saved plan is put back to, so
+// TerraformCommandApply applies exactly what was listed, the way an approved
+// apply applies what was reviewed, and tofu refuses it if the state moved in
+// between. A plan with nothing to change records nothing and is still
+// applied, as `tofu apply -auto-approve` applies one.
+func (w *applyWorkflow) planAutoApproved(s *session) (domain.TerraformCommandType, error) {
+	if workflow.GetVersion(w.ctx, autoApprovedPlanVersion, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return domain.TerraformCommandApplyAutoApprove, nil
+	}
+	planned, err := s.terraform(domain.TerraformCommandPlan)
+	if err != nil {
+		return "", err
+	}
+	if planned.HasChanges {
+		if err := execute(w.ctx, domain.RecordAutoApprovedPlanActivityName, domain.RecordAutoApprovedPlanActivityInput{
+			TenantID: w.input.TenantID,
+			RunID:    w.input.RunID,
+			Summary:  planned.Summary,
+		}, nil); err != nil {
+			return "", err
+		}
+	}
+	return domain.TerraformCommandApply, nil
 }
 
 // workspace is one phase's working directory on its executor, and the key the

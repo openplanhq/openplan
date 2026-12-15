@@ -11,9 +11,9 @@ import (
 // OperationType identifies what a run is for, as the Terraform CLI would name
 // it. A plan run only plans: it shows what would change and ends. An apply run
 // saves a plan of the desired state and applies it once someone approves it,
-// or, started with auto-approve, applies without a saved plan at all. A
-// destroy run saves a plan to destroy everything and applies it once
-// approved; it has no auto-approve.
+// or, started with auto-approve, plans and applies straight away, with nothing
+// to approve. A destroy run saves a plan to destroy everything and applies it
+// once approved; it has no auto-approve.
 type OperationType string
 
 const (
@@ -38,10 +38,12 @@ const (
 	// destroying and destroyed events around it.
 	TerraformCommandApply   TerraformCommandType = "apply"
 	TerraformCommandDestroy TerraformCommandType = "destroy"
-	// TerraformCommandApplyAutoApprove is an auto-approved apply run's only
-	// Terraform step besides setup: it plans and applies in one go, with no
+	// TerraformCommandApplyAutoApprove plans and applies in one go, with no
 	// saved plan, so it is the one apply that takes the run's variables. It
 	// is the same step and records the same log as TerraformCommandApply.
+	// Only an auto-approved run that started before such runs planned first
+	// runs it: one now runs TerraformCommandPlan, then TerraformCommandApply
+	// on that plan, so its changes are listed as an approved run's are.
 	TerraformCommandApplyAutoApprove TerraformCommandType = "apply_auto_approve"
 )
 
@@ -294,7 +296,7 @@ type TemplateRun struct {
 	// people see and what URLs carry; ID stays the identity everywhere else.
 	RunNumber int `json:"run_number"`
 	// AutoApprove means the trigger actor asked an apply run to apply straight
-	// away, with no saved plan and without waiting for anyone to approve it.
+	// away, without waiting for anyone to approve its plan.
 	AutoApprove bool `json:"auto_approve"`
 	// PlanSummary is what the plan would change, from the run's plan
 	// execution, or, for an auto-approved apply, which has no plan, what the
