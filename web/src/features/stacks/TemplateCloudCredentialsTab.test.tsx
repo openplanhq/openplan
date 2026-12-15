@@ -37,7 +37,7 @@ const handSet = [
 
 type Answer = Response | (() => Response);
 
-/** Payments with network (st-1) installed, the stack's connection and the template's (none by default), for its owner unless capabilities say otherwise. */
+/** Payments with network (st-1) installed, the stack's connection and the template's (none by default), no account openplan is registered in, for its owner unless capabilities say otherwise. */
 function routesWith({
   stackConnection = notFound(),
   connection = notFound(),
@@ -59,6 +59,7 @@ function routesWith({
     [CONNECTION]: connection,
     [CREDENTIALS]: json({ items: credentials, next_cursor: null }),
     [`${STACK}/credentials`]: json({ items: [], next_cursor: null }),
+    [`${CONNECTION}/identity-provider`]: json({ account_id: "123456789012", registered: false }),
     ...more
   });
 }

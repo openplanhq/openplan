@@ -173,6 +173,38 @@ func (service *Service) GetAWSConnection(ctx context.Context, scope AWSConnectio
 	return service.awsConnectionView(ctx, connection, stackID)
 }
 
+// AWSIdentityProviderRegistered says whether openplan knows accountID holds
+// its identity provider, so a Connect AWS form can show what a start there
+// would create before it starts. It returns the account as AWS writes it.
+// Only who may start a connection in the scope may ask: a start's link
+// already says as much, as create_identity_provider.
+func (service *Service) AWSIdentityProviderRegistered(ctx context.Context, scope AWSConnectionScope, accountID string) (string, bool, error) {
+	switch scope.Scope {
+	case domain.CredentialScopeStack:
+		if _, err := service.authorizeTenantStack(ctx, scope.TenantID, scope.StackID, authorization.RelationCanManageCredentials); err != nil {
+			return "", false, err
+		}
+	case domain.CredentialScopeStackTemplate:
+		if _, err := service.authorizeStackTemplate(ctx, scope.TenantID, scope.StackTemplateID, authorization.RelationCanManageCredentials); err != nil {
+			return "", false, err
+		}
+	default:
+		return "", false, fmt.Errorf("%w: connection scope is invalid", ErrInvalidCommand)
+	}
+	account, err := domain.NormalizeAWSAccountID(accountID)
+	switch {
+	case strings.TrimSpace(accountID) == "":
+		return "", false, parameterError(ErrInvalidQuery, IssueRequired, "account_id is required", "account_id")
+	case err != nil:
+		return "", false, parameterError(ErrInvalidQuery, IssueInvalidFormat, "account_id must be 12 digits", "account_id")
+	}
+	registered, err := service.AWSConnections.AWSAccountHasIdentityProvider(ctx, scope.TenantID, account)
+	if err != nil {
+		return "", false, err
+	}
+	return account, registered, nil
+}
+
 // guardAWSConnectionWrite lets through whoever manages the scope's stack's
 // credentials, and returns the stack whose name the AWS names carry. A
 // template scope is authorized on its stack, as its credentials are.

@@ -5,6 +5,7 @@ import type {
   ApiProblem,
   AttentionItem,
   AWSConnection,
+  AWSIdentityProvider,
   CredentialMetadata,
   CredentialOwner,
   CredentialRequest,
@@ -252,6 +253,11 @@ export async function getAWSConnection(tenantID: string, owner: CredentialOwner)
     }
     throw error;
   }
+}
+
+/** Whether a start in account would register openplan's identity provider, as far as openplan knows. */
+export function getAWSIdentityProvider(tenantID: string, owner: CredentialOwner, account: string): Promise<AWSIdentityProvider> {
+  return requestJSON(`${awsConnectionPath(tenantID, owner, "identity-provider")}?${new URLSearchParams({ account_id: account })}`);
 }
 
 /** Starts a waiting connection, or replaces the waiting one; the answer carries its quick-create link. */

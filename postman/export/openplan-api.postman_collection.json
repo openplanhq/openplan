@@ -1082,6 +1082,47 @@
           }
         },
         {
+          "name": "Say whether starting the stack's AWS connection registers openplan",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/aws-connection/identity-provider?account_id={{account_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stacks",
+                "{{stack_id}}",
+                "aws-connection",
+                "identity-provider"
+              ],
+              "query": [
+                {
+                  "key": "account_id",
+                  "value": "{{account_id}}",
+                  "description": "The AWS account, 12 digits; dashes and spaces are ignored."
+                }
+              ]
+            },
+            "description": "Whether openplan knows the account holds its identity provider, as\nit does once a connection there was confirmed. A start there that\nleaves out `create_identity_provider` then doesn't register it, so\nthe Connect AWS form asks this to show what AWS will create before\nit starts. Only who may start the stack's connection may ask."
+          }
+        },
+        {
           "name": "Read the template's own AWS connection",
           "event": [
             {
@@ -1212,6 +1253,47 @@
               ]
             },
             "description": "Records that the roles were created in AWS, by the caller, now. From\nthen on runs in the scope sign in with them, beneath anything set by\nhand in the Environment. openplan can't check it. Confirming again\nkeeps the first confirmation."
+          }
+        },
+        {
+          "name": "Say whether starting the template's own AWS connection registers openplan",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection/identity-provider?account_id={{account_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stack-templates",
+                "{{stack_template_id}}",
+                "aws-connection",
+                "identity-provider"
+              ],
+              "query": [
+                {
+                  "key": "account_id",
+                  "value": "{{account_id}}",
+                  "description": "The AWS account, 12 digits; dashes and spaces are ignored."
+                }
+              ]
+            },
+            "description": "Whether openplan knows the account holds its identity provider, as\nit does once a connection there was confirmed. A start there that\nleaves out `create_identity_provider` then doesn't register it, so\nthe Connect AWS form asks this to show what AWS will create before\nit starts. Only who may start the template's own connection may ask."
           }
         }
       ]

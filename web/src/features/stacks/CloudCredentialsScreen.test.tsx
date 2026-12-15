@@ -1,7 +1,7 @@
 import { focusManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CredentialMetadata, StackTemplate } from "../../api/types";
+import type { CredentialMetadata, StackTemplate, WorkloadIdentity } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
 import { buildAWSConnection, buildCredential, buildStackTemplate, buildStackView } from "../../test/builders";
 import { inTurn, invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
@@ -14,7 +14,15 @@ import CloudCredentialsScreen from "./CloudCredentialsScreen";
 const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
 const CONNECTION = `${STACK}/aws-connection`;
 const CREDENTIALS = `${STACK}/credentials`;
+const IDENTITY_PROVIDER = `${CONNECTION}/identity-provider`;
 const templateConnection = (id: string) => `/v1/tenants/tenant-1/stack-templates/${id}/aws-connection`;
+const templateCredentials = (id: string) => `/v1/tenants/tenant-1/stack-templates/${id}/credentials`;
+// What the api says the stack's roles trust when it has an issuer.
+const workloadIdentity: WorkloadIdentity = {
+  issuer: "https://openplan.example.com/oidc",
+  plan_subject: "stack:stack-1:install:*:phase:plan",
+  apply_subject: "stack:stack-1:install:*:phase:apply"
+};
 
 const READ_ONLY = "arn:aws:iam::aws:policy/ReadOnlyAccess";
 const POWER_USER = "arn:aws:iam::aws:policy/PowerUserAccess";
@@ -45,24 +53,32 @@ function refocus() {
 
 type Answer = Response | (() => Response | Promise<Response>);
 
-/** Payments, its connection (none by default), its Environment, and whatever else a test answers, for its owner unless capabilities say otherwise. */
+/**
+ * Payments, its connection (none by default), its Environment and each
+ * template's (empty), no account openplan is registered in, and whatever
+ * else a test answers, for its owner unless capabilities say otherwise.
+ */
 function routesWith({
   connection = notFound(),
   credentials = [],
   capabilities = { can_manage_access: true },
   templates = [],
+  identity,
   more = {}
 }: {
   connection?: Answer;
   credentials?: CredentialMetadata[];
   capabilities?: Partial<StackCapabilities>;
   templates?: StackTemplate[];
+  identity?: WorkloadIdentity;
   more?: Record<string, Answer>;
 } = {}) {
   return stubRoutes({
-    [STACK]: json(buildStackView(capabilities, templates)),
+    [STACK]: json({ ...buildStackView(capabilities, templates), workload_identity: identity }),
     [CONNECTION]: connection,
     [CREDENTIALS]: json({ items: credentials, next_cursor: null }),
+    [IDENTITY_PROVIDER]: json({ account_id: "123456789012", registered: false }),
+    ...Object.fromEntries(templates.map((stackTemplate) => [templateCredentials(stackTemplate.id), json({ items: [], next_cursor: null })])),
     ...more
   });
 }
@@ -308,6 +324,45 @@ describe("CloudCredentialsScreen", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
 
     expect(screen.getByRole("checkbox", { name: "openplan is already registered in this account" })).toBeChecked();
+  });
+
+  it("ticks “already registered” for an account where openplan is registered", async () => {
+    routesWith({ more: { [IDENTITY_PROVIDER]: json({ account_id: "123456789012", registered: true }) } });
+    renderCloudCredentials();
+
+    await fillTheForm();
+
+    expect(await screen.findByRole("checkbox", { name: "openplan is already registered in this account", checked: true })).toBeInTheDocument();
+  });
+
+  it("leaves the identity provider out of what AWS will create in an account where openplan is registered", async () => {
+    routesWith({ more: { [IDENTITY_PROVIDER]: json({ account_id: "123456789012", registered: true }) } });
+    renderCloudCredentials();
+    await fillTheForm();
+
+    await screen.findByRole("checkbox", { name: "openplan is already registered in this account", checked: true });
+
+    expect(screen.queryByText("Identity provider")).not.toBeInTheDocument();
+  });
+
+  it("asks openplan about the account as AWS writes it, without its dashes", async () => {
+    const requests = routesWith();
+    renderCloudCredentials();
+
+    await fillTheForm();
+
+    await vi.waitFor(() => expect(requests.map((request) => request.url)).toContain(`${IDENTITY_PROVIDER}?account_id=123456789012`));
+  });
+
+  it("names the issuer AWS fetches openplan's keys from on a stack with no templates", async () => {
+    routesWith({ identity: workloadIdentity });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+
+    expect(
+      await findSentence("AWS fetches openplan's signing keys from https://openplan.example.com/oidc, so that address must be reachable from the internet.")
+    ).toBeInTheDocument();
   });
 
   it("says who is finishing in AWS to someone else", async () => {
@@ -596,6 +651,63 @@ describe("CloudCredentialsScreen", () => {
     renderCloudCredentials();
 
     expect(await screen.findByRole("link", { name: "its own connection" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-2/cloud-credentials");
+  });
+
+  it("says a template signs in with the Environment's key when the stack's Environment sets one", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network the Environment's key" })).toBeInTheDocument();
+  });
+
+  it("says a key in a template's own Environment wins over its own connection", async () => {
+    routesWith({
+      connection: json(connected),
+      templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
+      more: {
+        [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" })),
+        [templateCredentials("st-2")]: json({ items: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })], next_cursor: null })
+      }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "dns its Environment's key" })).toBeInTheDocument();
+  });
+
+  it("links a template's key to the template's Environment", async () => {
+    routesWith({
+      connection: json(connected),
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: {
+        [templateConnection("st-1")]: notFound(),
+        [templateCredentials("st-1")]: json({ items: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })], next_cursor: null })
+      }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("link", { name: "its Environment's key" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/environment");
+  });
+
+  it("doesn't read a template's Environment for a viewer, who can't", async () => {
+    const requests = routesWith({
+      connection: json(connected),
+      capabilities: {},
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+    renderCloudCredentials();
+
+    await screen.findByRole("row", { name: "network this connection 123456789012" });
+
+    expect(requests.map((request) => request.url)).not.toContain(templateCredentials("st-1"));
   });
 
   it("asks before disconnecting and says what stays in AWS", async () => {

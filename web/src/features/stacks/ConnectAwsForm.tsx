@@ -3,7 +3,7 @@ import { useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { useAwsConnectionWrites } from "../../api/queries";
+import { useAwsConnectionWrites, useAwsIdentityProviderQuery } from "../../api/queries";
 import { ApiRequestError } from "../../api/client";
 import { apiErrorMessage } from "../../api/problems";
 import type { CredentialOwner, StartAWSConnectionRequest } from "../../api/types";
@@ -99,9 +99,10 @@ function typedPolicies(text: string): TypedPolicy[] {
  * way the waiting view replaces the form.
  *
  * Whether AWS registers openplan's identity provider is left to the server,
- * which knows of connections in the account the page doesn't, unless the
- * person ticks or unticks the box, or the page ticks it: over roles set by
- * hand, or for an account where the page knows of a confirmed connection.
+ * unless the person ticks or unticks the box, or the page ticks it: over
+ * roles set by hand, or for an account where a connection was confirmed,
+ * which the page asks the server about once the account is 12 digits, so
+ * "AWS will create" says what the link will.
  */
 export default function ConnectAwsForm({
   owner,
@@ -160,7 +161,10 @@ export default function ConnectAwsForm({
   const applyPolicies: TypedPolicy[] =
     apply === "own" ? typedPolicies(applyOwn) : apply === "" ? [] : [{ arn: apply === "power" ? POWER_USER : ADMINISTRATOR, line: 0 }];
   const shownAccount = account.replace(/[\s-]/g, "");
-  const registered = ticked ?? (registeredAtStart || registeredIn.includes(shownAccount));
+  // Until it answers, or if it fails, the box stays as it was and the
+  // server decides as the connection starts.
+  const serverKnows = useAwsIdentityProviderQuery(tenantID, owner, shownAccount).data?.registered === true;
+  const registered = ticked ?? (registeredAtStart || registeredIn.includes(shownAccount) || serverKnows);
   const createsProvider = !registered;
 
   const own: Record<Role, boolean> = { plan_policy_arns: plan === "own", apply_policy_arns: apply === "own" };

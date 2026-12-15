@@ -1,0 +1,18 @@
+$kind: http-request
+description: |-
+  Whether openplan knows the account holds its identity provider, as
+  it does once a connection there was confirmed. A start there that
+  leaves out `create_identity_provider` then doesn't register it, so
+  the Connect AWS form asks this to show what AWS will create before
+  it starts. Only who may start the stack's connection may ask.
+method: GET
+url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/aws-connection/identity-provider?account_id={{account_id}}'
+queryParams:
+  - key: account_id
+    value: '{{account_id}}'
+    description: The AWS account, 12 digits; dashes and spaces are ignored.
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 5000

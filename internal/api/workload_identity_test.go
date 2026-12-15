@@ -160,6 +160,39 @@ func TestNoWorkloadIdentityWithoutAnIssuer(t *testing.T) {
 	assert.NotContains(t, onlyStackTemplate(t, response), "workload_identity")
 }
 
+// A stack with no templates yet still names its issuer: it's server
+// configuration, and the Connect AWS form shows it. The subjects are the
+// patterns the stack's own roles trust, every install of stack-1.
+func TestAStackNamesTheWorkloadIdentityItsRolesTrust(t *testing.T) {
+	h := newHarness(t, api.WithWorkloadIdentity(workloadIssuer(t)))
+	h.world.GivenStack()
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks/stack-1", "")
+
+	require.Equal(t, http.StatusOK, response.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.Equal(t, map[string]any{
+		"issuer":        "https://openplan.example.com/oidc",
+		"plan_subject":  "stack:stack-1:install:*:phase:plan",
+		"apply_subject": "stack:stack-1:install:*:phase:apply",
+	}, body["workload_identity"])
+}
+
+func TestAStackNamesNoWorkloadIdentityWithoutAnIssuer(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenStack()
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks/stack-1", "")
+
+	require.Equal(t, http.StatusOK, response.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.NotContains(t, body, "workload_identity")
+}
+
 // onlyStackTemplate is the one template a stack response lists, field by field.
 func onlyStackTemplate(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
 	t.Helper()

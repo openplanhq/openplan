@@ -225,6 +225,9 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("PUT", "/stacks/{stack_id}/aws-connection", stackAWS.start)
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/aws-connection/confirm", stackAWS.confirm)
 	server.handleTenantRoute("DELETE", "/stacks/{stack_id}/aws-connection", stackAWS.disconnect)
+	// Whether a start in an account would register openplan's identity
+	// provider there, for the form to show before it starts one.
+	server.handleTenantRoute("GET", "/stacks/{stack_id}/aws-connection/identity-provider", stackAWS.identityProvider)
 	// Installs a registered template into a stack.
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/templates", server.handleAddTemplateToStack)
 	// Replaces the whole desired config for an installed stack template.
@@ -242,6 +245,7 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("PUT", "/stack-templates/{stack_template_id}/aws-connection", stackTemplateAWS.start)
 	server.handleTenantRoute("POST", "/stack-templates/{stack_template_id}/aws-connection/confirm", stackTemplateAWS.confirm)
 	server.handleTenantRoute("DELETE", "/stack-templates/{stack_template_id}/aws-connection", stackTemplateAWS.disconnect)
+	server.handleTenantRoute("GET", "/stack-templates/{stack_template_id}/aws-connection/identity-provider", stackTemplateAWS.identityProvider)
 	// Lists runs for an installed stack template, most recent first, a page at a time.
 	server.handleTenantRoute("GET", "/stack-templates/{stack_template_id}/runs", server.handleListTemplateRuns)
 	// Reads one run by its number within the stack template, which is how a
@@ -1238,6 +1242,10 @@ type runReasonRequest struct {
 type stackViewResponse struct {
 	Stack     stackResponse           `json:"stack"`
 	Templates []stackTemplateResponse `json:"templates"`
+	// WorkloadIdentity is what the stack's own roles trust: every install's
+	// runs, including templates not added yet. Omitted when the server has
+	// no issuer, as on each template.
+	WorkloadIdentity *workloadIdentityResponse `json:"workload_identity,omitempty"`
 }
 
 type stackResponse struct {
@@ -1381,8 +1389,23 @@ func newStackViewResponse(view app.StackView, identity *workloadidentity.Issuer)
 		templates = append(templates, newStackTemplateResponse(stackTemplate, identity))
 	}
 	return stackViewResponse{
-		Stack:     newStackResponse(view.Stack, view.Capabilities),
-		Templates: templates,
+		Stack:            newStackResponse(view.Stack, view.Capabilities),
+		Templates:        templates,
+		WorkloadIdentity: newStackWorkloadIdentityResponse(identity, view.Stack.ID),
+	}
+}
+
+// newStackWorkloadIdentityResponse is what a trust policy names to trust
+// every install of stack: the subjects are patterns, as Connect AWS's stack
+// roles match them with StringLike.
+func newStackWorkloadIdentityResponse(identity *workloadidentity.Issuer, stack domain.StackID) *workloadIdentityResponse {
+	if identity == nil {
+		return nil
+	}
+	return &workloadIdentityResponse{
+		Issuer:       identity.URL(),
+		PlanSubject:  workloadidentity.SubjectPattern(stack, "", domain.RunPhasePlan),
+		ApplySubject: workloadidentity.SubjectPattern(stack, "", domain.RunPhaseApply),
 	}
 }
 
