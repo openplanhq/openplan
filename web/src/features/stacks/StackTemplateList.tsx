@@ -44,7 +44,8 @@ export default function StackTemplateList({
   const [filter, setFilter] = useState("");
   const tab = templateTabOf(useLocation().pathname);
   const query = filter.trim().toLowerCase();
-  const visible = query === "" ? templates : templates.filter((stackTemplate) => stackTemplateLabel(stackTemplate).toLowerCase().includes(query));
+  const labelled = templates.map((stackTemplate) => ({ stackTemplate, label: stackTemplateLabel(stackTemplate, templates) }));
+  const visible = query === "" ? labelled : labelled.filter(({ label }) => label.toLowerCase().includes(query));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -72,10 +73,11 @@ export default function StackTemplateList({
           </p>
         ) : (
           <ul className="flex flex-col gap-0.5" aria-label="Templates">
-            {visible.map((stackTemplate) => (
+            {visible.map(({ stackTemplate, label }) => (
               <li key={stackTemplate.id}>
                 <StackTemplateRow
                   stackTemplate={stackTemplate}
+                  label={label}
                   to={stackTemplatePath(stackId, stackTemplate.id, tab)}
                   selected={!adding && stackTemplate.id === selectedId}
                   attention={attention.get(stackTemplate.id)}
@@ -103,16 +105,18 @@ export default function StackTemplateList({
 // only when something on it needs a person.
 function StackTemplateRow({
   stackTemplate,
+  label,
   to,
   selected,
   attention
 }: {
   stackTemplate: StackTemplate;
+  /** Its label, tagged where another of the stack's installs shares it. */
+  label: string;
   to: string;
   selected: boolean;
   attention: AttentionItem | undefined;
 }) {
-  const label = stackTemplateLabel(stackTemplate);
   const activity = templateActivity(stackTemplate, attention);
   const runFailed = attention?.kind === "run_failed" ? failedOperation(attention) : null;
 

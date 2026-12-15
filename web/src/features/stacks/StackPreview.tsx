@@ -49,7 +49,7 @@ export default function StackPreview({
   const base = `/stacks/${stack.id}`;
   const rows = templates.map((stackTemplate) => {
     const item = attention.get(stackTemplate.id);
-    return { stackTemplate, item, runPath: item ? attentionRunPath(item) : null };
+    return { stackTemplate, label: stackTemplateLabel(stackTemplate, templates), item, runPath: item ? attentionRunPath(item) : null };
   });
 
   return (
@@ -94,7 +94,7 @@ export default function StackPreview({
           <NoTemplatesState stackId={stack.id} heading="h4" />
         ) : (
           <DataTable columns={[undefined, STATUS_WIDTH, TIME_WIDTH]} className="min-w-preview-table">
-            {rows.map(({ stackTemplate, item, runPath }) => {
+            {rows.map(({ stackTemplate, label, item, runPath }) => {
               const event = stackTemplateEvent(stackTemplate, item);
               return (
                 <TableRow key={stackTemplate.id} className="group h-13 border-divider hover:bg-transparent">
@@ -102,9 +102,9 @@ export default function StackPreview({
                     <Link
                       to={`${base}/templates/${stackTemplate.id}`}
                       className="block truncate font-mono text-meta text-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2"
-                      title={stackTemplateLabel(stackTemplate)}
+                      title={label}
                     >
-                      {stackTemplateLabel(stackTemplate)}
+                      {label}
                     </Link>
                     <TemplateSource stackTemplate={stackTemplate} />
                   </TableCell>

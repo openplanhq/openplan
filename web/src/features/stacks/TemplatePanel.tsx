@@ -57,7 +57,7 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
       <div className="flex min-w-0 flex-col">
         <div className={cn("flex flex-col gap-5 border-b border-divider px-7 pt-6", destroyed && "pb-6")}>
           <div className="flex min-w-0 flex-col gap-2">
-            <h2 className="font-heading text-title wrap-anywhere">{stackTemplateLabel(stackTemplate)}</h2>
+            <h2 className="font-heading text-title wrap-anywhere">{stackTemplateLabel(stackTemplate, templates)}</h2>
             <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
               {destroyed ? (
                 <StatusLabel icon={Check} tone="settled">

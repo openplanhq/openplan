@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sort"
@@ -52,6 +53,10 @@ type AttentionItem struct {
 	// At is when the item began to need a person: when the plan finished, or
 	// when the destroy, plan or apply stopped. Zero when that is not known.
 	At time.Time
+	// SharesName says another install in the stack goes by the same name, as
+	// two installs of one template do, so a reader tells this one apart by
+	// its key, as the stack's own pages do (issue #859).
+	SharesName bool
 }
 
 // ListAttentionCommand asks for everything that needs a person across the
@@ -111,9 +116,22 @@ func (service *Service) ListAttention(ctx context.Context, command ListAttention
 			runs = append(runs, items[i].Run)
 		}
 	}
-	if err := service.labelStackTemplates(ctx, command.TenantID, views...); err != nil {
+	// The other installs in the items' stacks are labelled in the same
+	// lookup, to tell which names are shared.
+	itemStacks := map[domain.StackID]bool{}
+	for i := range items {
+		itemStacks[items[i].StackTemplate.StackID] = true
+	}
+	installs := []StackTemplateView{}
+	for _, stackTemplate := range templates {
+		if itemStacks[stackTemplate.StackID] {
+			installs = append(installs, StackTemplateView{StackTemplate: stackTemplate})
+		}
+	}
+	if err := service.labelStackTemplates(ctx, command.TenantID, append(views, pointers(installs)...)...); err != nil {
 		return nil, fmt.Errorf("list attention: %w", err)
 	}
+	markSharedNames(items, installs)
 	if len(runs) > 0 {
 		if err := service.labelTriggerActors(ctx, runs...); err != nil {
 			return nil, fmt.Errorf("list attention: %w", err)
@@ -131,6 +149,27 @@ func (service *Service) ListAttention(ctx context.Context, command ListAttention
 		return items[i].StackTemplate.ID < items[j].StackTemplate.ID
 	})
 	return items, nil
+}
+
+// markSharedNames sets SharesName on each item whose install goes by the same
+// name as another of installs, its stack's. The name is the one the web app
+// labels an install by: its revision's, or its workspace's when the revision
+// has none.
+func markSharedNames(items []AttentionItem, installs []StackTemplateView) {
+	type stackName struct {
+		stackID domain.StackID
+		name    string
+	}
+	name := func(view StackTemplateView) stackName {
+		return stackName{view.StackID, cmp.Or(view.DisplayName, view.WorkspaceName)}
+	}
+	counts := map[stackName]int{}
+	for _, install := range installs {
+		counts[name(install)]++
+	}
+	for i := range items {
+		items[i].SharesName = counts[name(items[i].StackTemplate)] > 1
+	}
 }
 
 // waitingItems turns the tenant's waiting-approval runs into attention items,

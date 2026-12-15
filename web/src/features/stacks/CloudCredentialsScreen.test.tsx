@@ -621,6 +621,24 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "dns its own connection its own connection 444455556666" })).toBeInTheDocument();
   });
 
+  // Two installs of one template share its catalogue name, whoami; their keys tell them apart.
+  it("tags two installs that share a name with their keys", async () => {
+    const euWest = buildStackTemplate({ id: "st-1", key: "eu-west", display_name: "whoami" });
+    const usEast = buildStackTemplate({ id: "st-2", key: "us-east", display_name: "whoami" });
+    routesWith({
+      connection: json(connected),
+      templates: [euWest, usEast],
+      more: {
+        [templateConnection("st-1")]: notFound(),
+        [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" }))
+      }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "whoami · us-east its own connection its own connection 444455556666" })).toBeInTheDocument();
+  });
+
   it("names the columns Plans and Applies", async () => {
     routesWith({ connection: json(connected), templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })], more: { [templateConnection("st-1")]: notFound() } });
 

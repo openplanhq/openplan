@@ -1291,11 +1291,15 @@ type attentionStackResponse struct {
 }
 
 type attentionStackTemplateResponse struct {
-	ID string `json:"id"`
+	ID  string `json:"id"`
+	Key string `json:"key"`
 	// WorkspaceName names the template when DisplayName is empty, as it does
 	// on the stack's own pages.
 	WorkspaceName string `json:"workspace_name"`
 	DisplayName   string `json:"display_name"`
+	// SharesName says another install in the stack goes by the same name, so
+	// the label adds a tag from Key, as the stack's own pages do.
+	SharesName bool `json:"shares_name"`
 }
 
 func newAttentionItemResponse(item app.AttentionItem) attentionItemResponse {
@@ -1308,8 +1312,10 @@ func newAttentionItemResponse(item app.AttentionItem) attentionItemResponse {
 		},
 		StackTemplate: attentionStackTemplateResponse{
 			ID:            string(item.StackTemplate.ID),
+			Key:           item.StackTemplate.Key,
 			WorkspaceName: item.StackTemplate.WorkspaceName,
 			DisplayName:   item.StackTemplate.DisplayName,
+			SharesName:    item.SharesName,
 		},
 	}
 	if item.Run != nil {

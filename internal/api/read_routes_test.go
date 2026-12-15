@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/authorization"
@@ -398,6 +399,31 @@ func TestListAttention_StrangerGetsAnEmptyList(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, response.Body.String())
+}
+
+// st-1 and st-1b install one template, whose revision is named network, on
+// one stack, so each item names its install's key and says the name is shared.
+func TestListAttention_ViewerGetsEachTemplatesKeyAndWhetherItsNameIsShared(t *testing.T) {
+	h := readHarness(t)
+	stackTemplate := h.world.Store.StackTemplates[apptest.StackTemplateID]
+	stackTemplate.Key = "eu-west"
+	h.world.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
+	h.world.Store.StackTemplates["st-1b"] = domain.StackTemplate{
+		ID: "st-1b", TenantID: apptest.Tenant, StackID: apptest.StackID, TemplateID: apptest.TemplateID, Key: "us-east",
+		DesiredTemplateRevisionID: apptest.RevisionID, WorkspaceName: "payments_st1b", Lifecycle: domain.StackTemplateActive,
+	}
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, tenantRoot+"/attention", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	var item struct {
+		StackTemplate json.RawMessage `json:"stack_template"`
+	}
+	page := decodePage(t, response.Body.Bytes())
+	require.Len(t, page.Items, 1)
+	require.NoError(t, json.Unmarshal(page.Items[0], &item))
+	assert.JSONEq(t, `{"id":"st-1","key":"eu-west","workspace_name":"payments_st1","display_name":"network","shares_name":true}`, string(item.StackTemplate))
 }
 
 // The log's object-store key stays on the server; "Plan: 1 to add.\n" is

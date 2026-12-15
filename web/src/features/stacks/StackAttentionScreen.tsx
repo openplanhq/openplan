@@ -10,7 +10,7 @@ import PageHeader from "../../shared/PageHeader";
 import PlanDiff from "../../shared/PlanDiff";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import { attentionRunPath, failedOperation } from "./attention";
-import { stackTemplateLabel } from "./stackWorkflow";
+import { taggedStackTemplateLabel } from "./stackWorkflow";
 import { buttonClass } from "../../shared/buttonClass";
 import EmptyState from "../../shared/EmptyState";
 import LoadError from "../../shared/LoadError";
@@ -151,7 +151,7 @@ function AttentionRow({ item }: { item: AttentionItem }) {
   const waiting = item.kind === "waiting_approval";
   const runPath = attentionRunPath(item);
   const templatePath = `/stacks/${item.stack.id}/templates/${item.stack_template.id}`;
-  const templateName = stackTemplateLabel(item.stack_template);
+  const templateName = taggedStackTemplateLabel(item.stack_template, item.stack_template.shares_name);
 
   return (
     <li className="flex items-center gap-5 px-5 py-4">
