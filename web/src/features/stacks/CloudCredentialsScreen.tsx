@@ -1,9 +1,9 @@
 import { Cloud, LoaderCircle, TriangleAlert } from "lucide-react";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { useAwsConnectionQuery, useCredentials, useStackQuery } from "../../api/queries";
-import type { AWSConnection, StackTemplate } from "../../api/types";
+import type { AWSConnection, CredentialMetadata, StackTemplate } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import DataTable, { metaCellClass } from "../../shared/DataTable";
@@ -15,7 +15,18 @@ import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import StatusLabel from "../../shared/StatusLabel";
 import { cn } from "@/lib/utils";
-import AwsConnectionStatus, { BY_HAND_DOCS, EnvironmentNote, environmentAWS, HandSet, RaceNotice, useConnectFlow, useFocusOnMount, viewerDescription } from "./AwsConnectionStatus";
+import AwsConnectionStatus, {
+  BY_HAND_DOCS,
+  EnvironmentNote,
+  environmentAWS,
+  HandSet,
+  type PhaseSignIn,
+  RaceNotice,
+  templateSignIn,
+  useConnectFlow,
+  useFocusOnMount,
+  viewerDescription
+} from "./AwsConnectionStatus";
 import ConnectAwsForm from "./ConnectAwsForm";
 import { stackTemplatePath } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
@@ -75,7 +86,7 @@ export default function CloudCredentialsScreen() {
             onRace={flow.lostRace}
           >
             {connection.status === "connected" && stackView.templates.length > 0 && (
-              <TemplateConnections stackId={stackId} templates={stackView.templates} connection={connection} canManage={canManage} stackKeys={aws.keys} />
+              <TemplateConnections stackId={stackId} templates={stackView.templates} connection={connection} canManage={canManage} stackEnvironment={environment.data ?? []} />
             )}
           </AwsConnectionStatus>
         </Card>
@@ -160,39 +171,47 @@ function NotConnected({ stackName, canManage, onConnect, focusOnMount }: { stack
   );
 }
 
-// "its Environment's key", the widest words, plus the cell's padding; an
+// "the Environment's role", the widest words, plus the cell's padding; an
 // account is 12 mono digits. The template's name takes what is left.
 const SIGNS_IN_WIDTH = "w-40";
 const ACCOUNT_WIDTH = "w-32";
 
 /**
- * What each template in the stack signs in with: this connection, its own,
- * or a key in an Environment, which wins over any role. Only who manages the
- * stack's credentials can read the Environments, so a viewer's rows name
- * connections alone.
+ * What each template in the stack signs in with, plans and applies apart,
+ * since an Environment can set one phase's role and not the other's: this
+ * connection, its own, a role or key in an Environment, or nothing. Only who
+ * manages the stack's credentials can read the Environments, so a viewer's
+ * rows name connections alone.
  */
 function TemplateConnections({
   stackId,
   templates,
   connection,
   canManage,
-  stackKeys
+  stackEnvironment
 }: {
   stackId: string;
   templates: StackTemplate[];
   connection: AWSConnection;
   canManage: boolean;
-  /** The stack's Environment sets AWS_ACCESS_KEY_ID. */
-  stackKeys: boolean;
+  /** The stack's Environment, as the page read it. */
+  stackEnvironment: CredentialMetadata[];
 }) {
   return (
     <section aria-labelledby="aws-templates" className="flex flex-col gap-3">
       <h3 id="aws-templates" className="text-section-title">
         Templates
       </h3>
-      <DataTable columns={[undefined, SIGNS_IN_WIDTH, ACCOUNT_WIDTH]} headings={["Template", "Signs in with", "Account"]} cellClass={metaCellClass}>
+      <DataTable columns={[undefined, SIGNS_IN_WIDTH, SIGNS_IN_WIDTH, ACCOUNT_WIDTH]} headings={["Template", "Plans", "Applies", "Account"]} cellClass={metaCellClass}>
         {templates.map((stackTemplate) => (
-          <TemplateConnectionRow key={stackTemplate.id} stackId={stackId} stackTemplate={stackTemplate} connection={connection} canManage={canManage} stackKeys={stackKeys} />
+          <TemplateConnectionRow
+            key={stackTemplate.id}
+            stackId={stackId}
+            stackTemplate={stackTemplate}
+            connection={connection}
+            canManage={canManage}
+            stackEnvironment={stackEnvironment}
+          />
         ))}
       </DataTable>
     </section>
@@ -204,25 +223,26 @@ function TemplateConnectionRow({
   stackTemplate,
   connection,
   canManage,
-  stackKeys
+  stackEnvironment
 }: {
   stackId: string;
   stackTemplate: StackTemplate;
   connection: AWSConnection;
   canManage: boolean;
-  stackKeys: boolean;
+  stackEnvironment: CredentialMetadata[];
 }) {
   const tenantID = useTenantID();
   const own = useAwsConnectionQuery(tenantID, { scope: "stack-templates", id: stackTemplate.id });
   const environment = useCredentials(tenantID, { scope: "stack-templates", id: canManage ? stackTemplate.id : "" }).list;
   const loading = own.status === "pending" || (canManage && environment.status === "pending");
-  // A key wins over any role, from either Environment; the template's sits
-  // above the stack's, so its key is the one runs use. An Environment that
-  // failed to load says nothing, as on the page.
-  const key = loading ? null : environmentAWS(environment.data ?? []).keys ? "own" : stackKeys ? "stack" : null;
-  // Otherwise a template's own connection wins once connected; waiting, it
-  // signs in nothing, so the stack's still does.
-  const signsInWith = loading || key || own.status !== "success" ? null : own.data?.status === "connected" ? own.data : connection;
+  // An Environment that failed to load says nothing, as on the page.
+  const layers = { stackConnection: connection, stackEnvironment, templateConnection: own.data ?? null, templateEnvironment: environment.data ?? [] };
+  const signIn = loading ? null : templateSignIn(layers);
+  // Without its own connection the template's rows can't be told, unless a
+  // key wins over every role anyway.
+  const unread = !loading && own.status === "error" && signIn?.plan.by !== "key";
+  const phases = signIn && !unread ? [signIn.plan, signIn.apply] : [];
+  const accounts = [...new Set(phases.flatMap((phase) => (phase.by === "role" && phase.account ? [phase.account] : [])))];
   const label = stackTemplateLabel(stackTemplate);
   return (
     <TableRow className="h-12 border-divider hover:bg-transparent">
@@ -231,36 +251,68 @@ function TemplateConnectionRow({
           {label}
         </Link>
       </TableCell>
-      <TableCell className={metaCellClass}>
-        {loading && (
+      {loading && (
+        <TableCell colSpan={2} className={metaCellClass}>
           <StatusLabel icon={LoaderCircle} tone="settled">
             loading
           </StatusLabel>
-        )}
-        {key === "own" && (
-          <Link to={stackTemplatePath(stackId, stackTemplate.id, "environment")} className="text-primary hover:underline">
-            its Environment's key
-          </Link>
-        )}
-        {key === "stack" && (
-          <Link to={`/stacks/${stackId}/environment`} className="text-primary hover:underline">
-            the Environment's key
-          </Link>
-        )}
-        {!loading && !key && own.status === "error" && (
+        </TableCell>
+      )}
+      {unread && (
+        <TableCell colSpan={2} className={metaCellClass}>
           <StatusLabel icon={TriangleAlert} tone="failed">
             couldn't load
           </StatusLabel>
-        )}
-        {signsInWith === connection && "this connection"}
-        {signsInWith && signsInWith !== connection && (
-          <Link to={stackTemplatePath(stackId, stackTemplate.id, "cloud-credentials")} className="text-primary hover:underline">
-            its own connection
-          </Link>
-        )}
+        </TableCell>
+      )}
+      {phases.map((phase, index) => (
+        <TableCell key={index} className={metaCellClass}>
+          <PhaseCell stackId={stackId} stackTemplateId={stackTemplate.id} phase={phase} />
+        </TableCell>
+      ))}
+      {/* Plans and applies in two accounts take a line each. */}
+      <TableCell className={cn(metaCellClass, "font-mono text-muted-foreground")}>
+        {accounts.map((account, index) => (
+          <Fragment key={account}>
+            {index > 0 && " "}
+            <span className="block">{account}</span>
+          </Fragment>
+        ))}
       </TableCell>
-      <TableCell className={cn(metaCellClass, "font-mono text-muted-foreground")}>{signsInWith?.account_id}</TableCell>
     </TableRow>
+  );
+}
+
+/** One phase's sign-in, linked to where it is set when that's elsewhere. */
+function PhaseCell({ stackId, stackTemplateId, phase }: { stackId: string; stackTemplateId: string; phase: PhaseSignIn }) {
+  if (phase.by === "nothing") {
+    return <span className="text-muted-foreground">doesn't sign in</span>;
+  }
+  if (phase.by === "error") {
+    return (
+      <StatusLabel icon={TriangleAlert} tone="attention">
+        can't sign in
+      </StatusLabel>
+    );
+  }
+  if (phase.by === "role" && phase.set === "connection") {
+    return phase.from === "stack" ? (
+      "this connection"
+    ) : (
+      <Link to={stackTemplatePath(stackId, stackTemplateId, "cloud-credentials")} className="text-primary hover:underline">
+        its own connection
+      </Link>
+    );
+  }
+  const what = phase.by === "key" ? "key" : "role";
+  return phase.from === "template" ? (
+    <Link to={stackTemplatePath(stackId, stackTemplateId, "environment")} className="text-primary hover:underline">
+      its Environment's {what}
+    </Link>
+  ) : (
+    <Link to={`/stacks/${stackId}/environment`} className="text-primary hover:underline">
+      the Environment's {what}
+    </Link>
   );
 }
 
