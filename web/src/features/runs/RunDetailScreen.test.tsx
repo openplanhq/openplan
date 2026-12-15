@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { problemTypes } from "../../api/types";
+import type { TemplateRunExecution } from "../../api/types";
 import { buildPlanChange, buildRun, buildRunLog } from "../../test/builders";
 import { inTurn, json, problem } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
@@ -29,6 +30,11 @@ const waitingApply = buildRun({
 const waitingDestroy = buildRun({ operation: "destroy", status: "waiting_approval", plan_summary: { add: 0, change: 0, destroy: 3 } });
 const runningApply = buildRun({ operation: "apply", status: "running", step: "applying" });
 const runningPlan = buildRun({ operation: "plan", status: "running", step: "planning" });
+
+// The run's plan, started by name at 05:21, and the apply that followed it at
+// 06:00, started by name (approving the plan, when a plan came first).
+const planBy = (name: string): TemplateRunExecution => ({ phase: "plan", actor: "user-1", actor_display_name: name, started_at: "2026-03-14T05:21:00Z" });
+const applyBy = (name: string): TemplateRunExecution => ({ phase: "apply", actor: "user-2", actor_display_name: name, started_at: "2026-03-14T06:00:00Z" });
 
 function button(name: string) {
   return screen.findByRole("button", { name });
@@ -163,6 +169,43 @@ describe("RunDetailScreen: the run", () => {
     renderRunPage();
 
     expect(await fact("Started by")).toHaveTextContent("Grace");
+  });
+
+  it("names who approved the run's plan, and when", async () => {
+    serveRun(buildRun({ operation: "apply", status: "running", step: "applying", executions: [planBy("Ada"), applyBy("Grace")] }));
+
+    renderRunPage();
+
+    // applyBy's 2026-03-14T06:00Z, in UTC.
+    expect(await fact("Approved by")).toHaveTextContent("Grace · 14 Mar, 06:00");
+  });
+
+  it("shows when the plan was approved, exactly, on hover", async () => {
+    serveRun(buildRun({ operation: "apply", status: "running", step: "applying", executions: [planBy("Ada"), applyBy("Grace")] }));
+    renderRunPage();
+
+    await userEvent.hover(within((await fact("Approved by")) as HTMLElement).getByText("14 Mar, 06:00"));
+
+    // 14 March 2026 was a Saturday.
+    expect(await screen.findByText("Approved Saturday, 14 March 2026")).toBeInTheDocument();
+  });
+
+  it("names no approver while the plan waits for approval", async () => {
+    serveRun(buildRun({ ...waitingApply, executions: [planBy("Ada")] }));
+
+    renderRunPage();
+
+    await fact("Started by");
+    expect(screen.queryByRole("definition", { name: "Approved by" })).not.toBeInTheDocument();
+  });
+
+  it("names no approver for an auto-approved apply, which no one approved", async () => {
+    serveRun(buildRun({ operation: "apply", auto_approve: true, executions: [applyBy("Grace")] }));
+
+    renderRunPage();
+
+    await fact("Started by");
+    expect(screen.queryByRole("definition", { name: "Approved by" })).not.toBeInTheDocument();
   });
 
   it("names the ref and short commit the run ran", async () => {
