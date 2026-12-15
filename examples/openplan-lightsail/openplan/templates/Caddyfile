@@ -1,0 +1,29 @@
+# HTTPS for openplan's one name, with a Let's Encrypt certificate Caddy gets
+# and renews on its own. Three backends, split by path:
+#
+#   /dex/*                           -> dex  (the issuer is https://<host>/dex)
+#   /v1/*, /healthz, /oidc/*         -> api
+#   everything else                  -> web  (the built UI)
+#
+# /oidc/* is the workload identity issuer's discovery document and keys,
+# which AWS fetches to check a run's token, in releases that have it.
+
+{$OPENPLAN_HOST} {
+	@dex path /dex /dex/*
+	handle @dex {
+		reverse_proxy dex:5556
+	}
+
+	@api path /v1 /v1/* /healthz /oidc/*
+	handle @api {
+		# A followed run's live output is one long response: pass each line
+		# on as it comes.
+		reverse_proxy api:8081 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy web:5173
+	}
+}

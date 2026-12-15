@@ -1,0 +1,61 @@
+# Dex for openplan on one server. Rendered by Terraform and copied beside
+# compose.yaml. $VARS are expanded by Dex from its environment (the secrets in
+# .env); Dex expands them in storage and connector settings.
+
+# The browser and the api both use this exact string, through Caddy. The
+# api compares it to the discovery document's issuer byte for byte.
+issuer: https://${host}/dex
+
+storage:
+  type: postgres
+  config:
+    host: postgres
+    port: 5432
+    database: dex
+    user: dex
+    password: $DEX_DB_PASSWORD
+    # Postgres is on the server's private network only.
+    ssl:
+      mode: disable
+
+web:
+  http: 0.0.0.0:5556
+
+# The health check compose.yaml runs. Not published.
+telemetry:
+  http: 0.0.0.0:5558
+
+oauth2:
+  responseTypes: ["code"]
+  skipApprovalScreen: true
+
+staticClients:
+  - id: openplan-api
+    name: openplan
+    secretEnv: OIDC_CLIENT_SECRET
+    redirectURIs:
+      - https://${host}/v1/auth/callback
+
+# GitHub is the only way in: no local passwords.
+enablePasswordDB: false
+
+connectors:
+  - type: github
+    # Part of every sub Dex issues, and so of OPENPLAN_ROOT_SUBJECT and of
+    # every grant: renaming it strands them all.
+    id: github
+    name: GitHub
+    config:
+      clientID: ${github_client_id}
+      clientSecret: $GITHUB_CLIENT_SECRET
+      redirectURI: https://${host}/dex/callback
+      # The sub carries GitHub's numeric user ID rather than the login: a
+      # login can be renamed and then claimed by someone else, the ID can't.
+      useLoginAsID: false
+%{ if length(github_orgs) > 0 ~}
+      # Only members of these organizations get through.
+      orgs:
+%{ for org in github_orgs ~}
+        - name: ${org}
+%{ endfor ~}
+%{ endif ~}

@@ -1,0 +1,265 @@
+# openplan on one small server: docker-compose.release.yaml's stack in
+# production mode, behind Caddy for HTTPS, signing in with GitHub through Dex.
+#
+# Terraform copies this file to /opt/openplan on the server beside .env, which
+# holds every setting below written as ${...}: the host, the version and the
+# generated secrets. A setting missing from .env stops `docker compose up`
+# rather than starting something half-configured.
+#
+# Two networks. backend holds everything but the executor; runs holds the
+# executor and the two services it talks to, Temporal and Valkey. The
+# executor runs untrusted Terraform, so it can't reach Postgres, Dex or the
+# api directly, only through Caddy's public address like anyone else.
+name: openplan
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      OPENPLAN_HOST: ${OPENPLAN_HOST:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The certificate and its ACME account: kept, so a restart doesn't ask
+      # Let's Encrypt again and run into its rate limits.
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      backend:
+        aliases:
+          # The api fetches Dex's discovery document from the issuer URL,
+          # https://<host>/dex, while it starts. On this network the host's
+          # name is Caddy itself, so that request doesn't depend on the server
+          # reaching its own public address.
+          - ${OPENPLAN_HOST:?}
+    restart: unless-stopped
+
+  # One Postgres for the lot: openplan's database, Dex's, and Temporal's two.
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Creates each component's role and database if missing, and sets every
+  # role's password from .env, on each `up`.
+  postgres-init:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGDATABASE: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      OPENPLAN_DB_PASSWORD: ${OPENPLAN_DB_PASSWORD:?}
+      DEX_DB_PASSWORD: ${DEX_DB_PASSWORD:?}
+      TEMPORAL_DB_PASSWORD: ${TEMPORAL_DB_PASSWORD:?}
+    volumes:
+      - ./init-databases.sh:/init-databases.sh:ro
+    entrypoint: ["/bin/sh", "/init-databases.sh"]
+    networks: [backend]
+    restart: "no"
+
+  dex:
+    image: ghcr.io/dexidp/dex:v2.45.1
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+    environment:
+      DEX_DB_PASSWORD: ${DEX_DB_PASSWORD:?}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:?}
+    volumes:
+      - ./dex.yaml:/etc/dex/config.yaml:ro
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5558/healthz/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  temporal:
+    image: temporalio/auto-setup:1.28.1
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:?}
+      # postgres-init made both databases; the temporal role can't.
+      SKIP_DB_CREATE: "true"
+      # On two networks the container has two addresses, so the frontend
+      # listens on all of them, and Temporal's own services, all in this one
+      # process, find each other on loopback.
+      BIND_ON_IP: 0.0.0.0
+      TEMPORAL_BROADCAST_ADDRESS: 127.0.0.1
+      TEMPORAL_ADDRESS: 127.0.0.1:7233
+    networks: [backend, runs]
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  # Carries a running command's output from the executor to the api, as in
+  # docker-compose.release.yaml: each process signs in as its own user, the
+  # executor's may only append, and the default user is off.
+  valkey:
+    image: valkey/valkey:8.1.10-alpine
+    command:
+      - valkey-server
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - noeviction
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --user
+      - default
+      - "off"
+      - --user
+      - api
+      - "on"
+      - ">${VALKEY_API_PASSWORD:?}"
+      - "~runlog:*"
+      - +ping
+      - +xread
+      - +xrange
+      - +xrevrange
+      - +xadd
+      - +expire
+      - --user
+      - executor
+      - "on"
+      - ">${VALKEY_EXECUTOR_PASSWORD:?}"
+      - "~runlog:*"
+      - +ping
+      - +xadd
+      - +expire
+    networks: [backend, runs]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "--user", "api", "--pass", "${VALKEY_API_PASSWORD:?}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    image: ghcr.io/openplanhq/openplan-api:${OPENPLAN_VERSION:?}
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+      temporal:
+        condition: service_healthy
+      dex:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    # The settings the Helm chart passes, by the same names.
+    environment:
+      HTTP_ADDRESS: ":8081"
+      POSTGRES_URL: postgres://openplan:${OPENPLAN_DB_PASSWORD:?}@postgres:5432/openplan?sslmode=disable
+      VALKEY_URL: redis://api:${VALKEY_API_PASSWORD:?}@valkey:6379/0
+      TEMPORAL_ADDRESS: temporal:7233
+      # Refuses the published development keys and plain-http URLs.
+      OPENPLAN_ENVIRONMENT: production
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?}
+      SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:?}
+      OIDC_ISSUER_URL: https://${OPENPLAN_HOST:?}/dex
+      OIDC_CLIENT_ID: openplan-api
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?}
+      OPENPLAN_PUBLIC_URL: https://${OPENPLAN_HOST:?}
+      OPENPLAN_ROOT_SUBJECT: ${OPENPLAN_ROOT_SUBJECT:?}
+      OPENPLAN_TERRAFORM_TIMEOUT: ${OPENPLAN_TERRAFORM_TIMEOUT:?}
+      # One server, so the api and the executor share a volume instead of S3.
+      ARTIFACT_STORE_KIND: filesystem
+      ARTIFACT_STORE_FILESYSTEM_ROOT: /var/lib/openplan/artifacts
+    volumes:
+      - artifacts:/var/lib/openplan/artifacts
+    networks: [backend]
+    # The api exits at startup while Dex's issuer isn't reachable over HTTPS,
+    # as it isn't until Caddy has its certificate: it comes back on its own.
+    restart: unless-stopped
+
+  # The data plane, as in docker-compose.release.yaml, but one replica
+  # running one run at a time, sized for a 2 GB server.
+  executor:
+    image: ghcr.io/openplanhq/openplan-executor:${OPENPLAN_VERSION:?}
+    depends_on:
+      temporal:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      VALKEY_URL: redis://executor:${VALKEY_EXECUTOR_PASSWORD:?}@valkey:6379/0
+      ARTIFACT_STORE_KIND: filesystem
+      ARTIFACT_STORE_FILESYSTEM_ROOT: /var/lib/openplan/artifacts
+      EXECUTOR_RUN_ROOT: /var/lib/openplan/runs
+      EXECUTOR_SANDBOX_ROOT: /var/lib/openplan/sandboxes
+      EXECUTOR_MAX_SESSIONS: "1"
+      EXECUTOR_SANDBOX_MEMORY_MIB: ${EXECUTOR_SANDBOX_MEMORY_MIB:?}
+    # Each activity runs in a gVisor sandbox of its own, started from here
+    # with runsc: root with these seven capabilities, and Docker's seccomp and
+    # AppArmor profiles off. The sandboxed process runs unprivileged.
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, SETUID, SETGID, SETFCAP, CHOWN, NET_ADMIN, NET_RAW]
+    security_opt:
+      - "no-new-privileges:true"
+      - "seccomp=unconfined"
+      - "apparmor=unconfined"
+    sysctls:
+      net.ipv4.ip_forward: 1
+    # The sandboxes' cgroups live under this container's own.
+    cgroup: private
+    tmpfs:
+      - /var/lib/openplan/sandboxes:size=64m
+    volumes:
+      - artifacts:/var/lib/openplan/artifacts
+      # On disk, not the release file's tmpfs: a run's providers would
+      # otherwise sit in the 2 GB of memory the sandbox needs. A Docker
+      # volume is mounted exec, which providers, being programs, need. Each
+      # run removes its own workspace; only a run cut off by a crash leaves
+      # one behind.
+      - executor-runs:/var/lib/openplan/runs
+    networks: [runs]
+    restart: unless-stopped
+
+  web:
+    image: ghcr.io/openplanhq/openplan-web:${OPENPLAN_VERSION:?}
+    networks: [backend]
+    restart: unless-stopped
+
+networks:
+  backend:
+  runs:
+
+volumes:
+  postgres-data:
+  artifacts:
+  executor-runs:
+  caddy-data:
+  caddy-config:
