@@ -55,7 +55,8 @@ export default function AccessList({
   assign,
   revoke,
   onOwnAccessChanged,
-  lead
+  lead,
+  className
 }: {
   /** The ladder, highest first. */
   roles: readonly RoleDefinition[];
@@ -75,6 +76,8 @@ export default function AccessList({
   /** A row above the grants that isn't one, such as the platform's root.
       With it the list is never empty, so the empty state never shows. */
   lead?: ReactNode;
+  /** The frame's own classes: a page's card by default, an inset frame in a panel. */
+  className?: string;
 }) {
   const lowest = roles[roles.length - 1].value;
   const roleFieldId = useId();
@@ -236,7 +239,7 @@ export default function AccessList({
   const heldRole = (sub: string) => (gone.has(sub) ? undefined : server.get(sub)?.role);
 
   return (
-    <section aria-label={copy.listLabel} className="rounded-panel border bg-card">
+    <section aria-label={copy.listLabel} className={cn("rounded-panel border bg-card", className)}>
       {/* Add a person: who, their role, and Grant access. */}
       <div className="flex flex-col gap-3 border-b border-divider px-5 py-4">
         <div className="flex items-start gap-2">

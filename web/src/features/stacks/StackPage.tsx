@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Outlet, useMatch, useParams } from "react-router-dom";
+import { Outlet, useLocation, useMatch, useParams } from "react-router-dom";
 import { useAttentionQuery, useStackQuery } from "../../api/queries";
 import { useTenantID } from "../../auth/useTenantID";
 import PageHeader from "../../shared/PageHeader";
@@ -9,13 +9,17 @@ import { attentionByStackTemplate } from "./attention";
 import StackMeta from "./StackMeta";
 import type { IndexOutletContext } from "../../shared/indexOutlet";
 import StackTemplateList from "./StackTemplateList";
-import { defaultStackTemplate } from "./templateSelection";
+import { defaultStackTemplate, stackSectionOf } from "./templateSelection";
 
 // /stacks/:stackId: the stack's one page. Its templates in the rail, under
 // the way back to the stacks; beside them the stack's header over the
 // selected template's panel, which is the route below rendered into
 // <Outlet />. With no template in the URL, the index draws the default one
 // (see defaultStackTemplate) without changing the URL.
+//
+// The stack's own sections (Environment, Cloud credentials, Access) draw into
+// the same panel, so the rail and the header stay put and the person keeps
+// their place: the header marks the section, and no template is selected.
 //
 // The default is picked once, when the stack's own path opens, and kept while
 // the person stays on it: a plan approved underneath must not swap the panel
@@ -29,12 +33,14 @@ export default function StackPage() {
   const stackView = useStackQuery(tenantID, stackId).data;
   const attention = attentionByStackTemplate((useAttentionQuery(tenantID).data ?? []).filter((item) => item.stack.id === stackId));
   const templateMatch = useMatch("/stacks/:stackId/templates/:stackTemplateId/*");
+  const section = stackSectionOf(useLocation().pathname);
   const onPanel = templateMatch !== null;
+  const onIndex = !onPanel && section === null;
   const templates = stackView?.templates ?? [];
 
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const pinnedStays = pinnedId !== null && templates.some((stackTemplate) => stackTemplate.id === pinnedId);
-  const indexTemplateId = onPanel ? null : pinnedStays ? pinnedId : defaultStackTemplate(templates)?.id ?? null;
+  const indexTemplateId = onIndex ? (pinnedStays ? pinnedId : defaultStackTemplate(templates)?.id ?? null) : null;
   if (indexTemplateId !== pinnedId) {
     setPinnedId(indexTemplateId);
   }
@@ -52,7 +58,7 @@ export default function StackPage() {
     <SplitView
       list={<StackTemplateList stackId={stackId} templates={templates} selectedId={selectedId} adding={adding} attention={attention} />}
       header={
-        <PageHeader title={stack.name} action={<StackSectionLinks stackId={stackId} />}>
+        <PageHeader title={stack.name} action={<StackSectionLinks stackId={stackId} current={section} />}>
           <StackMeta stack={stack} />
         </PageHeader>
       }

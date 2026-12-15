@@ -41,7 +41,8 @@ function routesWith(stack: Answer, attention: AttentionItem[] = []) {
 }
 
 // The stack's page as the router mounts it: its index draws the default
-// template's panel; the routes below a template stand in for its tabs.
+// template's panel; the routes below a template stand in for its tabs, and
+// the stack's own sections for theirs.
 function renderStackPage(url = "/stacks/stack-1") {
   return renderPage(
     <Routes>
@@ -49,6 +50,9 @@ function renderStackPage(url = "/stacks/stack-1") {
         <Route index element={<StackIndexPanel />} />
         <Route path="templates/new" element={<p>the add template form</p>} />
         <Route path="templates/:stackTemplateId/*" element={<p>a template's tab</p>} />
+        <Route path="environment" element={<p>the stack's Environment</p>} />
+        <Route path="cloud-credentials" element={<p>the stack's Cloud credentials</p>} />
+        <Route path="access" element={<p>the stack's Access</p>} />
       </Route>
     </Routes>,
     { url }
@@ -262,6 +266,63 @@ describe("StackPage", () => {
     await templateList();
 
     expect(templateRow("dns")).toHaveAttribute("href", "/stacks/stack-1/templates/st-2/variables");
+  });
+
+  it("draws one of the stack's own sections in the panel beside its templates", async () => {
+    routesWith(stackRead([network, dns], { can_manage_access: true }));
+    renderStackPage("/stacks/stack-1/environment");
+
+    await templateList();
+
+    expect(screen.getByText("the stack's Environment")).toBeInTheDocument();
+  });
+
+  it("keeps the stack's templates in the rail on one of its own sections", async () => {
+    routesWith(stackRead([network, dns]));
+    renderStackPage("/stacks/stack-1/cloud-credentials");
+
+    const list = await templateList();
+
+    expect(within(list).getAllByRole("link").map((link) => link.textContent)).toEqual([expect.stringMatching(/^network/), expect.stringMatching(/^dns/)]);
+  });
+
+  it("marks no template on one of the stack's own sections", async () => {
+    routesWith(stackRead([network, dns], { can_manage_access: true }));
+    renderStackPage("/stacks/stack-1/access");
+
+    const list = await templateList();
+
+    expect(within(list).queryByRole("link", { current: true })).not.toBeInTheDocument();
+  });
+
+  it("marks the section it is on in the stack's header", async () => {
+    routesWith(stackRead([network], { can_manage_access: true }));
+
+    renderStackPage("/stacks/stack-1/environment");
+
+    expect(await screen.findByRole("link", { name: "Environment", current: "page" })).toHaveAttribute("href", "/stacks/stack-1/environment");
+  });
+
+  it("marks no section in the stack's header on a template", async () => {
+    routesWith(stackRead([network], { can_manage_access: true }));
+    renderStackPage("/stacks/stack-1/templates/st-1/runs");
+
+    await templateList();
+
+    expect(screen.getByRole("link", { name: "Environment" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Cloud credentials" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Access" })).not.toHaveAttribute("aria-current");
+  });
+
+  // The stack's Cloud credentials and a template's share a name; a row leads
+  // to the template's own page, not to the tab named like the section.
+  it("links each template to its Runs from one of the stack's own sections", async () => {
+    routesWith(stackRead([network, dns]));
+    renderStackPage("/stacks/stack-1/cloud-credentials");
+
+    await templateList();
+
+    expect(templateRow("dns")).toHaveAttribute("href", "/stacks/stack-1/templates/st-2/runs");
   });
 
   it("marks New template, and no template, while one is being added", async () => {

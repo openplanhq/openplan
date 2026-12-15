@@ -134,6 +134,15 @@ function sent(requests: { method: string; url: string; body: unknown }[], method
 }
 
 describe("CloudCredentialsScreen", () => {
+  // The stack's page draws it in its panel, under the stack's own h1.
+  it("titles its panel Cloud credentials", async () => {
+    routesWith();
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("heading", { level: 2 })).toHaveTextContent("Cloud credentials");
+  });
+
   it("offers Connect AWS on a stack that isn't connected", async () => {
     routesWith();
 
@@ -293,7 +302,7 @@ describe("CloudCredentialsScreen", () => {
     expect(writeText).toHaveBeenCalledWith(LINK);
   });
 
-  it("goes back to the empty page when the form is cancelled", async () => {
+  it("goes back to not connected when the form is cancelled", async () => {
     routesWith();
     renderCloudCredentials();
     fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));

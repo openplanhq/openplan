@@ -391,7 +391,7 @@ interface StatusProps {
   onRace: (race: Race) => void;
   /** What runs sign in with once this connection is gone, when not nothing: "Payments's roles". */
   fallback?: string;
-  /** On a template's tab, under the panel's own title. */
+  /** 3 under a panel's own title: a template's tab, or the stack's Cloud credentials. */
   headingLevel?: 2 | 3;
   /** What follows the connected view: which templates sign in with it. */
   children?: ReactNode;
