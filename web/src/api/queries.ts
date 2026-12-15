@@ -115,6 +115,37 @@ export function useAwsConnectionQuery(tenantID: string, owner: CredentialOwner) 
 }
 
 /**
+ * Every template's credentials in one stack, for its Cloud credentials page:
+ * one request rather than one a template (#854). Only who manages the
+ * stack's credentials may read them, so an empty stackID, for anyone else,
+ * reads nothing. A template's own page writes them under its own key; this
+ * list is read again as the stack's page mounts, as every query is.
+ */
+export function useStackTemplateCredentialsQuery(tenantID: string, stackID: string) {
+  return useQuery({
+    queryKey: queryKeys.stackTemplateCredentials(tenantID, stackID),
+    queryFn: () => client.listStackTemplateCredentials(tenantID, stackID),
+    enabled: stackID !== ""
+  });
+}
+
+/**
+ * Every template's own AWS connection in one stack, for its Cloud
+ * credentials page: one request rather than one a template (#854). Read
+ * again when the window gets focus back, as one connection is, but never
+ * polled: a template's own connection is started and waited on from its own
+ * page, which polls it there.
+ */
+export function useStackTemplateAwsConnectionsQuery(tenantID: string, stackID: string) {
+  return useQuery({
+    queryKey: queryKeys.stackTemplateAwsConnections(tenantID, stackID),
+    queryFn: () => client.listStackTemplateAWSConnections(tenantID, stackID),
+    enabled: stackID !== "",
+    refetchOnWindowFocus: true
+  });
+}
+
+/**
  * Whether openplan knows account holds its identity provider, asked by a
  * Connect AWS form in owner: read once the account is 12 digits.
  */

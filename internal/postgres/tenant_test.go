@@ -28,7 +28,8 @@ const (
 
 // tenantARows arranges one of each of tenant A's main rows: a stack with a
 // credential, a template with a revision, and st-web installed in the stack
-// with a run waiting for approval as its pending plan.
+// with a credential and a waiting AWS connection of its own and a run waiting
+// for approval as its pending plan.
 func tenantARows(t *testing.T) fixture {
 	t.Helper()
 	f := newFixture(t)
@@ -42,6 +43,14 @@ func tenantARows(t *testing.T) fixture {
 			resolved_commit_sha, root_path, name, status)
 		values ($1, $2, $3, 'acme', 'infra', 'main', 'abc123', 'web', 'web', 'active')`, desiredRevision, tenantA, tenantTemplate)
 	f.stackTemplate(tenantA, webTemplate)
+	f.exec(`insert into scoped_credentials (id, tenant_id, stack_template_id, name, ciphertext, created_at)
+		values ('cred-2', $1, $2, 'TF_VAR_size', 'sealed', now())`, tenantA, webTemplate)
+	f.exec(`insert into aws_connections (id, tenant_id, stack_template_id, account_id, cloudformation_stack,
+			plan_role_name, apply_role_name, plan_policy_arns, apply_policy_arns, create_identity_provider,
+			status, started_by, started_at)
+		values ('conn-1', $1, $2, '111111111111', 'openplan-web-1a2b3c4d', 'openplan-web-1a2b3c4d-plan',
+			'openplan-web-1a2b3c4d-apply', '{arn:aws:iam::aws:policy/ReadOnlyAccess}',
+			'{arn:aws:iam::aws:policy/AdministratorAccess}', true, 'waiting', 'user-1', now())`, tenantA, webTemplate)
 	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
 		status: domain.TemplateRunWaitingApproval, revision: desiredRevision, config: desiredConfig, number: 1})
 	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded)
@@ -122,6 +131,14 @@ func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 		{"stack credentials", func(ctx context.Context, store *postgres.Store) (int, error) {
 			credentials, err := store.ListCredentials(ctx, tenantB, domain.CredentialScopeStack, string(tenantStack))
 			return len(credentials), err
+		}},
+		{"template credentials", func(ctx context.Context, store *postgres.Store) (int, error) {
+			credentials, err := store.ListStackTemplateCredentials(ctx, tenantB, tenantStack)
+			return len(credentials), err
+		}},
+		{"template aws connections", func(ctx context.Context, store *postgres.Store) (int, error) {
+			connections, err := store.ListStackTemplateAWSConnections(ctx, tenantB, tenantStack)
+			return len(connections), err
 		}},
 		{"runtime credentials", func(ctx context.Context, store *postgres.Store) (int, error) {
 			credentials, err := store.ListCredentialsForStackTemplate(ctx, tenantB, webTemplate)

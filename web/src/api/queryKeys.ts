@@ -14,6 +14,10 @@ export const queryKeys = {
   stack: (tenantID: string, stackID: string) => ["stack", tenantID, stackID] as const,
   credentials: (tenantID: string, scope: CredentialOwner["scope"], id: string) => ["credentials", tenantID, scope, id] as const,
   awsConnection: (tenantID: string, scope: CredentialOwner["scope"], id: string) => ["aws-connection", tenantID, scope, id] as const,
+  // Every template's credentials, or own AWS connections, in one stack, as
+  // its Cloud credentials page reads them.
+  stackTemplateCredentials: (tenantID: string, stackID: string) => ["template-credentials", tenantID, stackID] as const,
+  stackTemplateAwsConnections: (tenantID: string, stackID: string) => ["template-aws-connections", tenantID, stackID] as const,
   // The answer is the tenant's, whichever form asked.
   awsIdentityProvider: (tenantID: string, account: string) => ["aws-identity-provider", tenantID, account] as const,
   templateRevisionVariables: (tenantID: string, templateRevisionID: string) =>

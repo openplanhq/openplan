@@ -382,6 +382,29 @@ func (s *Store) ListCredentialsForStackTemplate(context.Context, domain.TenantID
 	return nil, ErrUnused
 }
 
+// ListStackTemplateCredentials orders as the Postgres store does: by install,
+// then oldest first.
+func (s *Store) ListStackTemplateCredentials(_ context.Context, tenantID domain.TenantID, stackID domain.StackID) ([]domain.Credential, error) {
+	found := []domain.Credential{}
+	for _, credential := range s.Credentials {
+		if credential.TenantID == tenantID && s.listedInstall(tenantID, stackID, credential.StackTemplateID) {
+			found = append(found, credential)
+		}
+	}
+	slices.SortStableFunc(found, func(a, b domain.Credential) int {
+		return cmp.Or(cmp.Compare(a.StackTemplateID, b.StackTemplateID), a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return found, nil
+}
+
+// listedInstall says whether id is an install of the stack that its page
+// still shows: one that is not destroyed.
+func (s *Store) listedInstall(tenantID domain.TenantID, stackID domain.StackID, id domain.StackTemplateID) bool {
+	stackTemplate, ok := s.StackTemplates[id]
+	return id != "" && ok && stackTemplate.TenantID == tenantID && stackTemplate.StackID == stackID &&
+		stackTemplate.Lifecycle != domain.StackTemplateDestroyed
+}
+
 // AWS connections, with the Postgres store's semantics: one per scope, a
 // start replaces a waiting one and is refused beside a connected one, and
 // confirming again keeps the first confirmation.
@@ -477,6 +500,17 @@ func (s *Store) GetAWSConnection(_ context.Context, tenantID domain.TenantID, sc
 		return domain.AWSConnection{}, app.ErrNotFound
 	}
 	return s.AWSConnections[i], nil
+}
+
+func (s *Store) ListStackTemplateAWSConnections(_ context.Context, tenantID domain.TenantID, stackID domain.StackID) ([]domain.AWSConnection, error) {
+	found := []domain.AWSConnection{}
+	for _, connection := range s.AWSConnections {
+		if connection.TenantID == tenantID && s.listedInstall(tenantID, stackID, connection.StackTemplateID) {
+			found = append(found, connection)
+		}
+	}
+	slices.SortFunc(found, func(a, b domain.AWSConnection) int { return cmp.Compare(a.StackTemplateID, b.StackTemplateID) })
+	return found, nil
 }
 
 func (s *Store) AWSAccountHasIdentityProvider(_ context.Context, tenantID domain.TenantID, accountID string) (bool, error) {

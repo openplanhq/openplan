@@ -829,6 +829,39 @@
           }
         },
         {
+          "name": "List the credentials of the stack's installed templates",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/template-credentials",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stacks",
+                "{{stack_id}}",
+                "template-credentials"
+              ]
+            },
+            "description": "Every installed template's credentials in one list, each with its\n`stack_template_id`: the metadata, and the value of each one that is\nnot sensitive. By template, and oldest first within one. The stack's\nown credentials are not in it, and a destroyed template's are left\nout. Only who may manage the stack's credentials may read it, as for\none template's list. Sensitive values are never returned."
+          }
+        },
+        {
           "name": "Add a template-scoped credential",
           "event": [
             {
@@ -1120,6 +1153,39 @@
               ]
             },
             "description": "Whether openplan knows the account holds its identity provider, as\nit does once a connection there was confirmed. A start there that\nleaves out `create_identity_provider` then doesn't register it, so\nthe Connect AWS form asks this to show what AWS will create before\nit starts. Only who may start the stack's connection may ask."
+          }
+        },
+        {
+          "name": "List the AWS connections of the stack's installed templates",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/template-aws-connections",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stacks",
+                "{{stack_id}}",
+                "template-aws-connections"
+              ]
+            },
+            "description": "Every installed template's own connection, waiting or connected, in\none list, so a page showing them all asks once rather than once a\ntemplate. Each item is what the template's own read answers, with\n`stack_template_id` saying whose it is; a template with none is not\nlisted. The stack's own connection is not in it, and a destroyed\ntemplate's is left out. Anyone who can view the stack can read it."
           }
         },
         {

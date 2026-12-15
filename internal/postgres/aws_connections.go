@@ -191,6 +191,21 @@ func (store *Store) ConnectedAWSConnectionsForStackTemplate(ctx context.Context,
 	return stack, template, nil
 }
 
+// ListStackTemplateAWSConnections returns the connections, waiting or
+// connected, of the stack's installs that each connect on their own, one per
+// install at most, by install. A destroyed install's connection is left out,
+// as the stack's page no longer shows the install.
+func (store *Store) ListStackTemplateAWSConnections(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) ([]domain.AWSConnection, error) {
+	return queryRows(ctx, store.pool, "list a stack's template aws connections", scanAWSConnection, fmt.Sprintf(`
+		select %s
+		from aws_connections
+		where tenant_id = $1 and stack_template_id in (
+			select id from stack_templates where tenant_id = $1 and stack_id = $2 and lifecycle != $3
+		)
+		order by stack_template_id
+	`, awsConnectionColumns), tenantID, stackID, domain.StackTemplateDestroyed)
+}
+
 func scanAWSConnection(row pgx.Row) (domain.AWSConnection, error) {
 	var connection domain.AWSConnection
 	var stackID, stackTemplateID, connectedBy *string

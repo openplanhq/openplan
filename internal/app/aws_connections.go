@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -173,6 +174,22 @@ func (service *Service) GetAWSConnection(ctx context.Context, scope AWSConnectio
 	return service.awsConnectionView(ctx, connection, stackID)
 }
 
+// ListStackTemplateAWSConnections reads the connections of the stack's
+// installs that connect on their own, waiting or connected, for anyone who
+// can see the stack, as GetAWSConnection reads one install's: a stack's page
+// shows them all at once, so it asks once rather than once an install (#854).
+// An install with none is missing from the list.
+func (service *Service) ListStackTemplateAWSConnections(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) ([]AWSConnectionView, error) {
+	if _, err := service.authorizeTenantStack(ctx, tenantID, stackID, authorization.RelationCanView); err != nil {
+		return nil, err
+	}
+	connections, err := service.AWSConnections.ListStackTemplateAWSConnections(ctx, tenantID, stackID)
+	if err != nil {
+		return nil, err
+	}
+	return service.awsConnectionViews(ctx, connections, stackID)
+}
+
 // AWSIdentityProviderRegistered says whether openplan knows accountID holds
 // its identity provider, so a Connect AWS form can show what a start there
 // would create before it starts. It returns the account as AWS writes it.
@@ -263,17 +280,38 @@ func validatePolicyARNs(field string, arns []string) []error {
 // awsConnectionView names who started and confirmed the connection, in one
 // lookup.
 func (service *Service) awsConnectionView(ctx context.Context, connection domain.AWSConnection, stackID domain.StackID) (AWSConnectionView, error) {
-	subs := []string{string(connection.StartedBy)}
-	if connection.ConnectedBy != "" {
-		subs = append(subs, string(connection.ConnectedBy))
-	}
-	profiles, err := service.Users.UsersBySubs(ctx, subs)
+	views, err := service.awsConnectionViews(ctx, []domain.AWSConnection{connection}, stackID)
 	if err != nil {
-		return AWSConnectionView{}, fmt.Errorf("look up who connected aws: %w", err)
+		return AWSConnectionView{}, err
 	}
-	view := AWSConnectionView{Connection: connection, StackID: stackID, StartedByName: profiles[string(connection.StartedBy)].nameOr(string(connection.StartedBy))}
-	if connection.ConnectedBy != "" {
-		view.ConnectedByName = profiles[string(connection.ConnectedBy)].nameOr(string(connection.ConnectedBy))
+	return views[0], nil
+}
+
+// awsConnectionViews names who started and confirmed each of a stack's
+// connections, in one lookup for them all.
+func (service *Service) awsConnectionViews(ctx context.Context, connections []domain.AWSConnection, stackID domain.StackID) ([]AWSConnectionView, error) {
+	views := make([]AWSConnectionView, 0, len(connections))
+	if len(connections) == 0 {
+		return views, nil
 	}
-	return view, nil
+	var subs []string
+	for _, connection := range connections {
+		subs = append(subs, string(connection.StartedBy))
+		if connection.ConnectedBy != "" {
+			subs = append(subs, string(connection.ConnectedBy))
+		}
+	}
+	slices.Sort(subs)
+	profiles, err := service.Users.UsersBySubs(ctx, slices.Compact(subs))
+	if err != nil {
+		return nil, fmt.Errorf("look up who connected aws: %w", err)
+	}
+	for _, connection := range connections {
+		view := AWSConnectionView{Connection: connection, StackID: stackID, StartedByName: profiles[string(connection.StartedBy)].nameOr(string(connection.StartedBy))}
+		if connection.ConnectedBy != "" {
+			view.ConnectedByName = profiles[string(connection.ConnectedBy)].nameOr(string(connection.ConnectedBy))
+		}
+		views = append(views, view)
+	}
+	return views, nil
 }

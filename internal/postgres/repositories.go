@@ -134,6 +134,21 @@ func (store *Store) ListCredentialsForStackTemplate(ctx context.Context, tenantI
 	`, tenantID, stackTemplateID)
 }
 
+// ListStackTemplateCredentials returns the encrypted credentials of every
+// install in the stack, by install and, within one, in the order they were
+// added, as ListCredentials orders one install's. A destroyed install's are
+// left out, as the stack's page no longer shows the install.
+func (store *Store) ListStackTemplateCredentials(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) ([]domain.Credential, error) {
+	return queryRows(ctx, store.pool, "list a stack's template credentials", scanCredential, `
+		select id, tenant_id, stack_id, stack_template_id, name, ciphertext, sensitive, created_at
+		from scoped_credentials
+		where tenant_id = $1 and stack_template_id in (
+			select id from stack_templates where tenant_id = $1 and stack_id = $2 and lifecycle != $3
+		)
+		order by stack_template_id, created_at, id
+	`, tenantID, stackID, domain.StackTemplateDestroyed)
+}
+
 // scanCredential converts nullable scope-owner columns into a credential.
 func scanCredential(row pgx.Row) (domain.Credential, error) {
 	var credential domain.Credential

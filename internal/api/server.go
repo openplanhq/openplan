@@ -228,6 +228,10 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	// Whether a start in an account would register openplan's identity
 	// provider there, for the form to show before it starts one.
 	server.handleTenantRoute("GET", "/stacks/{stack_id}/aws-connection/identity-provider", stackAWS.identityProvider)
+	// Every install's own connection, and every install's Environment, in
+	// one list each for the stack's Cloud credentials page (#854).
+	server.handleTenantRoute("GET", "/stacks/{stack_id}/template-aws-connections", server.handleListStackTemplateAWSConnections)
+	server.handleTenantRoute("GET", "/stacks/{stack_id}/template-credentials", server.handleListStackTemplateCredentials)
 	// Installs a registered template into a stack.
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/templates", server.handleAddTemplateToStack)
 	// Replaces the whole desired config for an installed stack template.
@@ -818,6 +822,19 @@ func (routes credentialRoutes) list(response http.ResponseWriter, request *http.
 		return
 	}
 	routes.debugf(request, "list succeeded", " count=%d", len(credentials))
+	writeJSON(response, http.StatusOK, newListResponse(credentials, ""))
+}
+
+// handleListStackTemplateCredentials answers a stack's Cloud credentials
+// page with every install's Environment in one list, each credential
+// carrying its install's id (#854). It is one page, as one install's is.
+func (server *Server) handleListStackTemplateCredentials(response http.ResponseWriter, request *http.Request) {
+	credentials, err := server.service.ListStackTemplateCredentials(request.Context(),
+		domain.TenantID(request.PathValue("tenant_id")), domain.StackID(request.PathValue("stack_id")))
+	if err != nil {
+		writeAppError(response, err)
+		return
+	}
 	writeJSON(response, http.StatusOK, newListResponse(credentials, ""))
 }
 
