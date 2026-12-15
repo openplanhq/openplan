@@ -4,8 +4,6 @@ The cheapest production deployment of openplan on AWS, for one person or a
 small team: a single Lightsail server runs all of openplan under Docker
 Compose, with Caddy in front for HTTPS and a certificate from Let's Encrypt.
 People sign in with GitHub. It runs one Terraform run at a time.
-[`../openplan-aws`](../openplan-aws) is the larger layout (ECS, RDS, a load
-balancer) at about $100 a month.
 
 ```
      Route 53: openplan.example.com ─► static IP     GitHub (sign-in, via Dex)
@@ -52,7 +50,8 @@ Per month, roughly; the same in every region Lightsail offers:
 
 The static IP is free while it's attached to the server.
 
-What the price gives up, compared with `../openplan-aws`:
+What the price gives up, compared with a load balancer, ECS or EKS, and
+RDS (about $100 a month at the smallest sizes):
 
 - **One run at a time.** The executor takes one run, and others queue. Each
   run's Terraform gets `executor_sandbox_memory` MiB (1280 by default; the
@@ -66,9 +65,8 @@ What the price gives up, compared with `../openplan-aws`:
 ## Before you start
 
 - **A bucket for Terraform state**, in any region: an existing one, or a new
-  one with versioning on and public access blocked (the S3 console's
-  defaults, plus versioning), or one made with
-  [`../openplan-aws/state`](../openplan-aws/state). Keep it versioned: its old
+  one from the S3 console, with its defaults (public access blocked,
+  encrypted) and Bucket Versioning turned on. Keep it versioned: its old
   versions are the backup of the encryption keys in the state.
 - **An AWS access key** that can manage Lightsail and Route 53 and read and
   write the state bucket. An IAM user with `AdministratorAccess` in an

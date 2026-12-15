@@ -5,8 +5,8 @@
 # missing, and each role's password is set every time, which keeps it equal
 # to .env's.
 #
-# The same script as examples/openplan-aws's, whose RDS master user
-# isn't a superuser; the GRANT below is for that case and harmless here.
+# The GRANT lets an admin that isn't a superuser, such as RDS's master
+# user, create databases these roles own; for postgres it changes nothing.
 #
 # Passwords arrive in the environment and are passed in as psql variables,
 # quoted by format(%L), so none is ever spliced into SQL by the shell.
