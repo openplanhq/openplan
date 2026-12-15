@@ -280,6 +280,8 @@ export interface AWSIdentityProvider {
  */
 export interface AWSConnection {
   scope: CredentialMetadata["scope"];
+  /** A template's own connection: the template it is. */
+  stack_template_id?: string;
   status: "waiting" | "connected";
   account_id: string;
   cloudformation_stack: string;

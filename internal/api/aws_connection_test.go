@@ -242,3 +242,77 @@ func TestGetIdentityProvider_AViewerIsForbidden(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, response.Code)
 }
+
+// startTemplateConnection has olive start st-1's own connection in
+// 111111111111, as the service does for the form.
+func startTemplateConnection(t *testing.T, h *harness) app.AWSConnectionScope {
+	t.Helper()
+	scope := app.AWSConnectionScope{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: apptest.StackTemplateID}
+	_, err := h.world.Service.StartAWSConnection(apptest.As("olive"), app.StartAWSConnectionCommand{AWSConnectionScope: scope,
+		AccountID: "111111111111", PlanPolicyARNs: []string{"arn:aws:iam::aws:policy/ReadOnlyAccess"}, ApplyPolicyARNs: []string{"arn:aws:iam::aws:policy/AdministratorAccess"}})
+	require.NoError(t, err)
+	return scope
+}
+
+// templateConnectHarness is the fixture stack with st-1 installed, olive its
+// owner, and an issuer.
+func templateConnectHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t, api.WithWorkloadIdentity(workloadIssuer(t)))
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("olive", authorization.RelationOwner)
+	h.world.SignedIn("olive", "Olive Park")
+	return h
+}
+
+const templateAWSConnections = tenantRoot + "/stacks/stack-1/template-aws-connections"
+
+// Each item is what st-1's own read answers, so the page can show it in
+// st-1's row; it says whose it is.
+func TestGetTemplateAWSConnections_AViewerGetsEachInstallsAsItsOwnReadAnswersIt(t *testing.T) {
+	h := templateConnectHarness(t)
+	h.world.GrantStack("vic", authorization.RelationViewer)
+	startTemplateConnection(t, h)
+	own := decoded(t, h.call("vic", http.MethodGet, templateAWSConnection, "").Body)
+
+	response := h.call("vic", http.MethodGet, templateAWSConnections, "")
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var list struct {
+		Items      []map[string]any `json:"items"`
+		NextCursor *string          `json:"next_cursor"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &list))
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, own, list.Items[0])
+	assert.Equal(t, "st-1", list.Items[0]["stack_template_id"])
+	assert.Nil(t, list.NextCursor, "a stack's installs fit one page")
+}
+
+// A waiting connection's link trusts only its install, as the one the form
+// got when it started.
+func TestGetTemplateAWSConnections_AWaitingOnesLinkTrustsOnlyItsInstall(t *testing.T) {
+	h := templateConnectHarness(t)
+	startTemplateConnection(t, h)
+
+	response := h.call("olive", http.MethodGet, templateAWSConnections, "")
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var list struct {
+		Items []struct {
+			QuickCreateURL string `json:"quick_create_url"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &list))
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, "stack:stack-1:install:st-1:phase:plan", linkParams(t, list.Items[0].QuickCreateURL).Get("param_PlanSubject"))
+}
+
+func TestGetTemplateAWSConnections_NoneIsAnEmptyList(t *testing.T) {
+	h := templateConnectHarness(t)
+
+	response := h.call("olive", http.MethodGet, templateAWSConnections, "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, response.Body.String())
+}

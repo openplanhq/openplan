@@ -239,6 +239,16 @@ export function deleteCredential(tenantID: string, owner: CredentialOwner, crede
   return requestNoContent(credentialsPath(tenantID, owner, credentialID), { method: "DELETE" });
 }
 
+/** Every template's credentials in one stack, by template; values as listCredentials gives them. */
+export function listStackTemplateCredentials(tenantID: string, stackID: string): Promise<CredentialMetadata[]> {
+  return listItems(tenantPath(tenantID, "stacks", stackID, "template-credentials"));
+}
+
+/** Every template's own AWS connection in one stack, by template; a template with none isn't listed. */
+export function listStackTemplateAWSConnections(tenantID: string, stackID: string): Promise<AWSConnection[]> {
+  return listItems(tenantPath(tenantID, "stacks", stackID, "template-aws-connections"));
+}
+
 function awsConnectionPath(tenantID: string, owner: CredentialOwner, ...segments: string[]): string {
   return tenantPath(tenantID, owner.scope, owner.id, "aws-connection", ...segments);
 }

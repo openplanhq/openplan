@@ -15,8 +15,12 @@ const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
 const CONNECTION = `${STACK}/aws-connection`;
 const CREDENTIALS = `${STACK}/credentials`;
 const IDENTITY_PROVIDER = `${CONNECTION}/identity-provider`;
-const templateConnection = (id: string) => `/v1/tenants/tenant-1/stack-templates/${id}/aws-connection`;
-const templateCredentials = (id: string) => `/v1/tenants/tenant-1/stack-templates/${id}/credentials`;
+// Every template's own connection, and every template's Environment, in one
+// list each for the stack.
+const TEMPLATE_CONNECTIONS = `${STACK}/template-aws-connections`;
+const TEMPLATE_CREDENTIALS = `${STACK}/template-credentials`;
+/** A one-page list's answer. */
+const list = (items: unknown[]) => json({ items, next_cursor: null });
 // What the api says the stack's roles trust when it has an issuer.
 const workloadIdentity: WorkloadIdentity = {
   issuer: "https://openplan.example.com/oidc",
@@ -54,8 +58,8 @@ function refocus() {
 type Answer = Response | (() => Response | Promise<Response>);
 
 /**
- * Payments, its connection (none by default), its Environment and each
- * template's (empty), no account openplan is registered in, and whatever
+ * Payments, its connection (none by default), its Environment, its templates'
+ * own connections and Environments (none), no account openplan is registered in, and whatever
  * else a test answers, for its owner unless capabilities say otherwise.
  */
 function routesWith({
@@ -78,7 +82,8 @@ function routesWith({
     [CONNECTION]: connection,
     [CREDENTIALS]: json({ items: credentials, next_cursor: null }),
     [IDENTITY_PROVIDER]: json({ account_id: "123456789012", registered: false }),
-    ...Object.fromEntries(templates.map((stackTemplate) => [templateCredentials(stackTemplate.id), json({ items: [], next_cursor: null })])),
+    [TEMPLATE_CONNECTIONS]: list([]),
+    [TEMPLATE_CREDENTIALS]: list([]),
     ...more
   });
 }
@@ -611,14 +616,92 @@ describe("CloudCredentialsScreen", () => {
       connection: json(connected),
       templates: [network, dns],
       more: {
-        [templateConnection("st-1")]: notFound(),
-        [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" }))
+        [TEMPLATE_CONNECTIONS]: list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })])
       }
     });
 
     renderCloudCredentials();
 
     expect(await screen.findByRole("row", { name: "dns its own connection its own connection 444455556666" })).toBeInTheDocument();
+  });
+
+  it("gives a template no own connection when the stack's list holds only another's", async () => {
+    const network = buildStackTemplate({ id: "st-1", workspace_name: "network" });
+    const dns = buildStackTemplate({ id: "st-2", workspace_name: "dns" });
+    routesWith({
+      connection: json(connected),
+      templates: [network, dns],
+      more: { [TEMPLATE_CONNECTIONS]: list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })]) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network this connection this connection 123456789012" })).toBeInTheDocument();
+  });
+
+  it("gives a template none of another's Environment from the stack's list", async () => {
+    const network = buildStackTemplate({ id: "st-1", workspace_name: "network" });
+    const dns = buildStackTemplate({ id: "st-2", workspace_name: "dns" });
+    routesWith({
+      connection: json(connected),
+      templates: [network, dns],
+      more: { [TEMPLATE_CREDENTIALS]: list([buildCredential("AWS_ACCESS_KEY_ID", { stack_template_id: "st-2", scope: "stack_template", sensitive: true, value: undefined })]) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network this connection this connection 123456789012" })).toBeInTheDocument();
+  });
+
+  // Issue #854: a request a row made 60 for a stack of 30 templates.
+  it("reads every template's connection and Environment in one request each", async () => {
+    const requests = routesWith({
+      connection: json(connected),
+      templates: [
+        buildStackTemplate({ id: "st-1", workspace_name: "network" }),
+        buildStackTemplate({ id: "st-2", workspace_name: "dns" }),
+        buildStackTemplate({ id: "st-3", workspace_name: "queues" })
+      ]
+    });
+    renderCloudCredentials();
+
+    await screen.findByRole("row", { name: "queues this connection this connection 123456789012" });
+
+    expect(requests.map((request) => request.url).filter((url) => url.startsWith(`${STACK}/template-`) || url.includes("/stack-templates/"))).toEqual([
+      TEMPLATE_CONNECTIONS,
+      TEMPLATE_CREDENTIALS
+    ]);
+  });
+
+  it("shows a template's own connection made meanwhile when the window gets focus back", async () => {
+    routesWith({
+      connection: json(connected),
+      templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
+      more: { [TEMPLATE_CONNECTIONS]: inTurn(list([]), list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })])) }
+    });
+    renderCloudCredentials();
+    await screen.findByRole("row", { name: "dns this connection this connection 123456789012" });
+
+    refocus();
+
+    expect(await screen.findByRole("row", { name: "dns its own connection its own connection 444455556666" })).toBeInTheDocument();
+  });
+
+  // A template's own connection waits on its own page, which polls it there.
+  it("doesn't poll the templates' connections while one of them waits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const requests = routesWith({
+      connection: json(connected),
+      templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
+      more: { [TEMPLATE_CONNECTIONS]: list([{ ...waiting, scope: "stack_template", stack_template_id: "st-2" }]) }
+    });
+    renderCloudCredentials();
+    await screen.findByRole("row", { name: "dns this connection this connection 123456789012" });
+
+    // Two of the stack's own waiting poll, 5 s each.
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+
+    expect(requests.filter((request) => request.url === TEMPLATE_CONNECTIONS)).toHaveLength(1);
   });
 
   // Two installs of one template share its catalogue name, whoami; their keys tell them apart.
@@ -629,8 +712,7 @@ describe("CloudCredentialsScreen", () => {
       connection: json(connected),
       templates: [euWest, usEast],
       more: {
-        [templateConnection("st-1")]: notFound(),
-        [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" }))
+        [TEMPLATE_CONNECTIONS]: list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })])
       }
     });
 
@@ -640,7 +722,7 @@ describe("CloudCredentialsScreen", () => {
   });
 
   it("names the columns Plans and Applies", async () => {
-    routesWith({ connection: json(connected), templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })], more: { [templateConnection("st-1")]: notFound() } });
+    routesWith({ connection: json(connected), templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })] });
 
     renderCloudCredentials();
 
@@ -648,7 +730,7 @@ describe("CloudCredentialsScreen", () => {
   });
 
   it("says a template's connection is still loading", async () => {
-    routesWith({ connection: json(connected), templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })], more: { [templateConnection("st-1")]: never } });
+    routesWith({ connection: json(connected), templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })], more: { [TEMPLATE_CONNECTIONS]: never } });
 
     renderCloudCredentials();
 
@@ -659,7 +741,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500) }
+      more: { [TEMPLATE_CONNECTIONS]: problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500) }
     });
 
     renderCloudCredentials();
@@ -671,7 +753,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
-      more: { [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" })) }
+      more: { [TEMPLATE_CONNECTIONS]: list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })]) }
     });
 
     renderCloudCredentials();
@@ -687,8 +769,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -701,8 +782,8 @@ describe("CloudCredentialsScreen", () => {
       connection: json(connected),
       templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
       more: {
-        [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" })),
-        [templateCredentials("st-2")]: json({ items: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })], next_cursor: null })
+        [TEMPLATE_CONNECTIONS]: list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })]),
+        [TEMPLATE_CREDENTIALS]: list([buildCredential("AWS_ACCESS_KEY_ID", { stack_template_id: "st-2", scope: "stack_template", sensitive: true, value: undefined })])
       }
     });
 
@@ -716,8 +797,7 @@ describe("CloudCredentialsScreen", () => {
       connection: json(connected),
       templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
       more: {
-        [templateConnection("st-1")]: notFound(),
-        [templateCredentials("st-1")]: json({ items: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })], next_cursor: null })
+        [TEMPLATE_CREDENTIALS]: list([buildCredential("AWS_ACCESS_KEY_ID", { stack_template_id: "st-1", scope: "stack_template", sensitive: true, value: undefined })])
       }
     });
 
@@ -733,8 +813,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-read-only" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -746,8 +825,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-read-only" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -759,8 +837,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-terraform" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -772,8 +849,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-deploy" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -786,8 +862,8 @@ describe("CloudCredentialsScreen", () => {
       connection: json(connected),
       templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
       more: {
-        [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" })),
-        [templateCredentials("st-2")]: json({ items: [buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { scope: "stack_template", value: "arn:aws:iam::444455556666:role/dns-deploy" })], next_cursor: null })
+        [TEMPLATE_CONNECTIONS]: list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })]),
+        [TEMPLATE_CREDENTIALS]: list([buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { stack_template_id: "st-2", scope: "stack_template", value: "arn:aws:iam::444455556666:role/dns-deploy" })])
       }
     });
 
@@ -801,8 +877,7 @@ describe("CloudCredentialsScreen", () => {
       connection: json(connected),
       templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
       more: {
-        [templateConnection("st-1")]: notFound(),
-        [templateCredentials("st-1")]: json({ items: [buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { scope: "stack_template", value: "arn:aws:iam::123456789012:role/network-read" })], next_cursor: null })
+        [TEMPLATE_CREDENTIALS]: list([buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { stack_template_id: "st-1", scope: "stack_template", value: "arn:aws:iam::123456789012:role/network-read" })])
       }
     });
 
@@ -816,8 +891,7 @@ describe("CloudCredentialsScreen", () => {
       connection: json(connected),
       templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
       more: {
-        [templateConnection("st-1")]: notFound(),
-        [templateCredentials("st-1")]: json({ items: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { scope: "stack_template", value: "arn:aws:iam::123456789012:role/network-terraform" })], next_cursor: null })
+        [TEMPLATE_CREDENTIALS]: list([buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { stack_template_id: "st-1", scope: "stack_template", value: "arn:aws:iam::123456789012:role/network-terraform" })])
       }
     });
 
@@ -830,8 +904,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "false" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -843,8 +916,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "yes" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -856,8 +928,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined }), buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "yes" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -869,8 +940,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined }), buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -890,8 +960,7 @@ describe("CloudCredentialsScreen", () => {
     routesWith({
       connection: json(connected),
       credentials: [buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -906,8 +975,7 @@ describe("CloudCredentialsScreen", () => {
         buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" }),
         buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-terraform" })
       ],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
 
     renderCloudCredentials();
@@ -920,7 +988,7 @@ describe("CloudCredentialsScreen", () => {
       connection: json(connected),
       credentials: [buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" })],
       templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
-      more: { [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" })) }
+      more: { [TEMPLATE_CONNECTIONS]: list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })]) }
     });
 
     renderCloudCredentials();
@@ -932,14 +1000,13 @@ describe("CloudCredentialsScreen", () => {
     const requests = routesWith({
       connection: json(connected),
       capabilities: {},
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [templateConnection("st-1")]: notFound() }
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
     });
     renderCloudCredentials();
 
     await screen.findByRole("row", { name: "network this connection this connection 123456789012" });
 
-    expect(requests.map((request) => request.url)).not.toContain(templateCredentials("st-1"));
+    expect(requests.map((request) => request.url)).not.toContain(TEMPLATE_CREDENTIALS);
   });
 
   it("asks before disconnecting and says what stays in AWS", async () => {

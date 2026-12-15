@@ -142,6 +142,9 @@ type CredentialRepository interface {
 	ListCredentials(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) ([]domain.Credential, error)
 	DeleteCredential(ctx context.Context, tenantID domain.TenantID, id domain.CredentialID) error
 	ListCredentialsForStackTemplate(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) ([]domain.Credential, error)
+	// ListStackTemplateCredentials returns the credentials of every install
+	// in the stack that is not destroyed, by install, oldest first within one.
+	ListStackTemplateCredentials(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) ([]domain.Credential, error)
 }
 
 // AWSConnectionRepository persists AWS connections, one per stack and one per
@@ -153,6 +156,9 @@ type AWSConnectionRepository interface {
 	DeleteWaitingAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) error
 	GetAWSConnection(ctx context.Context, tenantID domain.TenantID, scope domain.CredentialScope, ownerID string) (domain.AWSConnection, error)
 	AWSAccountHasIdentityProvider(ctx context.Context, tenantID domain.TenantID, accountID string) (bool, error)
+	// ListStackTemplateAWSConnections returns the connections, waiting or
+	// connected, of the stack's installs that are not destroyed, by install.
+	ListStackTemplateAWSConnections(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) ([]domain.AWSConnection, error)
 }
 
 // CredentialCipher protects credential values before persistence, and opens
@@ -1174,6 +1180,42 @@ func (service *Service) CreateCredential(ctx context.Context, command CreateCred
 	return credentialMetadata(credential, command.Value), nil
 }
 
+// ListStackTemplateCredentials returns the credential metadata of every
+// install in the stack, with the value of each one that is not sensitive, to
+// whoever manages the stack's credentials, as ListCredentials returns one
+// install's: a stack's page reads them all at once, so it asks once rather
+// than once an install (#854). Each carries its install's id.
+func (service *Service) ListStackTemplateCredentials(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) ([]CredentialMetadata, error) {
+	if _, err := requirePrincipal(ctx); err != nil {
+		return nil, err
+	}
+	if service.Credentials == nil {
+		return nil, ErrCredentialEncryptionUnavailable
+	}
+	if _, err := service.authorizeTenantStack(ctx, tenantID, stackID, authorization.RelationCanManageCredentials); err != nil {
+		return nil, err
+	}
+	credentials, err := service.Credentials.ListStackTemplateCredentials(ctx, tenantID, stackID)
+	if err != nil {
+		return nil, err
+	}
+	return service.credentialsMetadata(credentials)
+}
+
+// credentialsMetadata is each credential's metadata, with the value of each
+// one that is not sensitive.
+func (service *Service) credentialsMetadata(credentials []domain.Credential) ([]CredentialMetadata, error) {
+	metadata := make([]CredentialMetadata, 0, len(credentials))
+	for _, credential := range credentials {
+		value, err := service.openCredentialValue(credential)
+		if err != nil {
+			return nil, err
+		}
+		metadata = append(metadata, credentialMetadata(credential, value))
+	}
+	return metadata, nil
+}
+
 // ListCredentials returns a scope's credential metadata, with the value of
 // each one that is not sensitive.
 func (service *Service) ListCredentials(ctx context.Context, command ListCredentialsCommand) ([]CredentialMetadata, error) {
@@ -1203,15 +1245,7 @@ func (service *Service) ListCredentials(ctx context.Context, command ListCredent
 	if err != nil {
 		return nil, err
 	}
-	metadata := make([]CredentialMetadata, 0, len(credentials))
-	for _, credential := range credentials {
-		value, err := service.openCredentialValue(credential)
-		if err != nil {
-			return nil, err
-		}
-		metadata = append(metadata, credentialMetadata(credential, value))
-	}
-	return metadata, nil
+	return service.credentialsMetadata(credentials)
 }
 
 // DeleteCredential deletes a scoped credential. Rotation is delete-and-recreate.

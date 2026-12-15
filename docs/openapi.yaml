@@ -111,9 +111,10 @@ info:
     meanwhile neither repeats nor shifts what follows. There is no total and
     no page number.
 
-    The small lists (a run's logs, a stack's grants and credentials, a
-    revision's variables, and attention) are always one page: they take no
-    `limit` or `cursor`, and `next_cursor` is always `null`.
+    The small lists (a run's logs, a stack's grants and credentials, its
+    installs' credentials and AWS connections, a revision's variables, and
+    attention) are always one page: they take no `limit` or `cursor`, and
+    `next_cursor` is always `null`.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -999,6 +1000,59 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/InternalError" }
+
+  /v1/tenants/{tenant_id}/stacks/{stack_id}/template-aws-connections:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/StackID"
+    get:
+      tags: [Cloud credentials]
+      summary: List the AWS connections of the stack's installed templates
+      description: |
+        Every installed template's own connection, waiting or connected, in
+        one list, so a page showing them all asks once rather than once a
+        template. Each item is what the template's own read answers, with
+        `stack_template_id` saying whose it is; a template with none is not
+        listed. The stack's own connection is not in it, and a destroyed
+        template's is left out. Anyone who can view the stack can read it.
+      operationId: listStackTemplateAWSConnections
+      responses:
+        "200":
+          description: The installed templates' connections, by template.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AWSConnectionList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /v1/tenants/{tenant_id}/stacks/{stack_id}/template-credentials:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/StackID"
+    get:
+      tags: [Credentials]
+      summary: List the credentials of the stack's installed templates
+      description: |
+        Every installed template's credentials in one list, each with its
+        `stack_template_id`: the metadata, and the value of each one that is
+        not sensitive. By template, and oldest first within one. The stack's
+        own credentials are not in it, and a destroyed template's are left
+        out. Only who may manage the stack's credentials may read it, as for
+        one template's list. Sensitive values are never returned.
+      operationId: listStackTemplateCredentialsOfStack
+      responses:
+        "200":
+          description: The installed templates' credentials.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CredentialList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/CredentialEncryptionUnavailable" }
 
   /v1/tenants/{tenant_id}/stacks/{stack_id}/grants:
     parameters:
@@ -2446,6 +2500,15 @@ components:
           items: { $ref: "#/components/schemas/AttentionItem" }
         next_cursor: { $ref: "#/components/schemas/NextCursor" }
       required: [items, next_cursor]
+    AWSConnectionList:
+      type: object
+      description: One page of AWS connections; always one page.
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AWSConnection" }
+        next_cursor: { $ref: "#/components/schemas/NextCursor" }
+      required: [items, next_cursor]
     CredentialList:
       type: object
       description: One page of credentials; always one page.
@@ -3310,6 +3373,9 @@ components:
       type: object
       properties:
         scope: { $ref: "#/components/schemas/CredentialScope" }
+        stack_template_id:
+          type: string
+          description: Present when `scope` is `stack_template`, the installed template the connection is its own.
         status:
           type: string
           enum: [waiting, connected]

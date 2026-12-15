@@ -24,7 +24,10 @@ type startAWSConnectionRequest struct {
 }
 
 type awsConnectionResponse struct {
-	Scope                  domain.CredentialScope     `json:"scope"`
+	Scope domain.CredentialScope `json:"scope"`
+	// StackTemplateID is the install a template's connection is its own, and
+	// absent from a stack's: a stack's list of them says which is whose.
+	StackTemplateID        domain.StackTemplateID     `json:"stack_template_id,omitempty"`
 	Status                 domain.AWSConnectionStatus `json:"status"`
 	AccountID              string                     `json:"account_id"`
 	CloudFormationStack    string                     `json:"cloudformation_stack"`
@@ -91,6 +94,24 @@ func (routes awsConnectionRoutes) confirm(response http.ResponseWriter, request 
 
 // identityProvider answers a Connect AWS form that has an account typed in:
 // whether a start there would register openplan's identity provider.
+// handleListStackTemplateAWSConnections answers a stack's Cloud credentials
+// page with every install's own connection in one list, so the page asks
+// once rather than once an install (#854). Each is the answer the install's
+// own read gives, carrying its install's id. It is one page: a stack has
+// only so many installs.
+func (server *Server) handleListStackTemplateAWSConnections(response http.ResponseWriter, request *http.Request) {
+	views, err := server.service.ListStackTemplateAWSConnections(request.Context(),
+		domain.TenantID(request.PathValue("tenant_id")), domain.StackID(request.PathValue("stack_id")))
+	if err != nil {
+		writeAppError(response, err)
+		return
+	}
+	items := mapItems(views, func(view app.AWSConnectionView) awsConnectionResponse {
+		return newAWSConnectionResponse(server.identity, domain.CredentialScopeStackTemplate, view)
+	})
+	writeJSON(response, http.StatusOK, newListResponse(items, ""))
+}
+
 func (routes awsConnectionRoutes) identityProvider(response http.ResponseWriter, request *http.Request) {
 	account, registered, err := routes.server.service.AWSIdentityProviderRegistered(request.Context(), routes.connectionScope(request), request.URL.Query().Get("account_id"))
 	if err != nil {
@@ -132,7 +153,8 @@ func (routes awsConnectionRoutes) answer(response http.ResponseWriter, view app.
 func newAWSConnectionResponse(identity *workloadidentity.Issuer, scope domain.CredentialScope, view app.AWSConnectionView) awsConnectionResponse {
 	connection := view.Connection
 	answer := awsConnectionResponse{
-		Scope: scope, Status: connection.Status, AccountID: connection.AccountID, CloudFormationStack: connection.CloudFormationStack,
+		Scope: scope, StackTemplateID: connection.StackTemplateID,
+		Status: connection.Status, AccountID: connection.AccountID, CloudFormationStack: connection.CloudFormationStack,
 		PlanRoleName: connection.PlanRoleName, ApplyRoleName: connection.ApplyRoleName,
 		PlanRoleARN: connection.PlanRoleARN(), ApplyRoleARN: connection.ApplyRoleARN(),
 		PlanPolicyARNs: connection.PlanPolicyARNs, ApplyPolicyARNs: connection.ApplyPolicyARNs,

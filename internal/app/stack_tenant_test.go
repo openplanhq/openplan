@@ -39,6 +39,14 @@ var stackOperations = []struct {
 		_, err := s.ListCredentials(ctx, app.ListCredentialsCommand{TenantID: apptest.Tenant, Scope: domain.CredentialScopeStack, StackID: "stack-3"})
 		return err
 	}},
+	{"list the stack's template credentials", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
+		_, err := s.ListStackTemplateCredentials(ctx, apptest.Tenant, stack)
+		return err
+	}},
+	{"list the stack's template aws connections", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
+		_, err := s.ListStackTemplateAWSConnections(ctx, apptest.Tenant, stack)
+		return err
+	}},
 	{"assign a stack role", func(ctx context.Context, s *app.Service, stack domain.StackID) error {
 		_, err := s.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: stack, UserSub: "pat", Role: "owner"})
 		return err

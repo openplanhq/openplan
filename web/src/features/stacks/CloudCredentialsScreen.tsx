@@ -2,7 +2,7 @@ import { Cloud, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { TableCell, TableRow } from "@/components/ui/table";
-import { useAwsConnectionQuery, useCredentials, useStackQuery } from "../../api/queries";
+import { useAwsConnectionQuery, useCredentials, useStackQuery, useStackTemplateAwsConnectionsQuery, useStackTemplateCredentialsQuery } from "../../api/queries";
 import type { AWSConnection, CredentialMetadata, StackTemplate } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
@@ -176,12 +176,17 @@ function NotConnected({ stackName, canManage, onConnect, focusOnMount }: { stack
 const SIGNS_IN_WIDTH = "w-40";
 const ACCOUNT_WIDTH = "w-32";
 
+/** How a row's own connection or Environment stands: read, or not yet, or failed. */
+type ListStatus = "pending" | "error" | "success";
+
 /**
  * What each template in the stack signs in with, plans and applies apart,
  * since an Environment can set one phase's role and not the other's: this
  * connection, its own, a role or key in an Environment, or nothing. Only who
  * manages the stack's credentials can read the Environments, so a viewer's
- * rows name connections alone.
+ * rows name connections alone. Every template's own connection, and every
+ * Environment, come in one list each for the stack (#854), not one request a
+ * row.
  */
 function TemplateConnections({
   stackId,
@@ -197,6 +202,11 @@ function TemplateConnections({
   /** The stack's Environment, as the page read it. */
   stackEnvironment: CredentialMetadata[];
 }) {
+  const tenantID = useTenantID();
+  const owns = useStackTemplateAwsConnectionsQuery(tenantID, stackId);
+  const environments = useStackTemplateCredentialsQuery(tenantID, canManage ? stackId : "");
+  // A viewer can't read the Environments, so there are none to wait for.
+  const environmentStatus: ListStatus = canManage ? environments.status : "success";
   return (
     <section aria-labelledby="aws-templates" className="flex flex-col gap-3">
       <h3 id="aws-templates" className="text-section-title">
@@ -210,8 +220,12 @@ function TemplateConnections({
             stackTemplate={stackTemplate}
             label={stackTemplateLabel(stackTemplate, templates)}
             connection={connection}
-            canManage={canManage}
             stackEnvironment={stackEnvironment}
+            own={{ status: owns.status, connection: owns.data?.find((own) => own.stack_template_id === stackTemplate.id) ?? null }}
+            environment={{
+              status: environmentStatus,
+              credentials: (environments.data ?? []).filter((credential) => credential.stack_template_id === stackTemplate.id)
+            }}
           />
         ))}
       </DataTable>
@@ -224,23 +238,24 @@ function TemplateConnectionRow({
   stackTemplate,
   label,
   connection,
-  canManage,
-  stackEnvironment
+  stackEnvironment,
+  own,
+  environment
 }: {
   stackId: string;
   stackTemplate: StackTemplate;
   /** Its label, tagged where another of the stack's installs shares it. */
   label: string;
   connection: AWSConnection;
-  canManage: boolean;
   stackEnvironment: CredentialMetadata[];
+  /** Its own connection, from the stack's list: null when it has none. */
+  own: { status: ListStatus; connection: AWSConnection | null };
+  /** Its Environment, from the stack's list. */
+  environment: { status: ListStatus; credentials: CredentialMetadata[] };
 }) {
-  const tenantID = useTenantID();
-  const own = useAwsConnectionQuery(tenantID, { scope: "stack-templates", id: stackTemplate.id });
-  const environment = useCredentials(tenantID, { scope: "stack-templates", id: canManage ? stackTemplate.id : "" }).list;
-  const loading = own.status === "pending" || (canManage && environment.status === "pending");
+  const loading = own.status === "pending" || environment.status === "pending";
   // An Environment that failed to load says nothing, as on the page.
-  const layers = { stackConnection: connection, stackEnvironment, templateConnection: own.data ?? null, templateEnvironment: environment.data ?? [] };
+  const layers = { stackConnection: connection, stackEnvironment, templateConnection: own.connection, templateEnvironment: environment.credentials };
   const signIn = loading ? null : templateSignIn(layers);
   // Without its own connection the template's rows can't be told, unless a
   // key wins over every role anyway.

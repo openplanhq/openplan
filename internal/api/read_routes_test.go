@@ -49,6 +49,8 @@ var stackReadRoutes = []struct{ path, missing string }{
 	{"/stacks/stack-1", "/stacks/stack-missing"},
 	{"/stacks/stack-1/credentials", "/stacks/stack-missing/credentials"},
 	{"/stack-templates/st-1/credentials", "/stack-templates/st-missing/credentials"},
+	{"/stacks/stack-1/template-credentials", "/stacks/stack-missing/template-credentials"},
+	{"/stacks/stack-1/template-aws-connections", "/stacks/stack-missing/template-aws-connections"},
 	{"/stacks/stack-1/grants", "/stacks/stack-missing/grants"},
 	{"/users/search?q=pat&stack_id=stack-1", "/users/search?q=pat&stack_id=stack-missing"},
 	{"/stack-templates/st-1/runs", "/stack-templates/st-missing/runs"},
@@ -276,6 +278,30 @@ func TestListStackTemplateCredentials_ApproverIsForbidden(t *testing.T) {
 	h.world.GrantStack("ann", authorization.RelationApprover)
 
 	response := h.call("ann", http.MethodGet, tenantRoot+"/stack-templates/st-1/credentials", "")
+
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	assert.JSONEq(t, forbiddenBody, response.Body.String())
+}
+
+// A stack's list of every install's Environment is the per-install list's
+// answer, each carrying its install: the fixture's st-1 has one sensitive
+// credential, TOKEN, and the stack's own AWS_REGION is not listed.
+func TestGetTemplateCredentials_OwnerGetsEveryInstallsWithoutSensitiveValues(t *testing.T) {
+	h := readHarness(t)
+	h.world.GrantStack("olive", authorization.RelationOwner)
+
+	response := h.call("olive", http.MethodGet, tenantRoot+"/stacks/stack-1/template-credentials", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"items":[{"id":"cred-template","name":"TOKEN","scope":"stack_template","stack_template_id":"st-1","sensitive":true,`+
+		`"created_at":"2026-11-29T12:00:00Z"}],"next_cursor":null}`, response.Body.String())
+}
+
+func TestGetTemplateCredentials_ApproverIsForbidden(t *testing.T) {
+	h := readHarness(t)
+	h.world.GrantStack("ann", authorization.RelationApprover)
+
+	response := h.call("ann", http.MethodGet, tenantRoot+"/stacks/stack-1/template-credentials", "")
 
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.JSONEq(t, forbiddenBody, response.Body.String())

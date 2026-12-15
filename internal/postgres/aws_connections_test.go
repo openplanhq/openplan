@@ -381,3 +381,83 @@ func TestCancellingWithNothingThereIsNotFound(t *testing.T) {
 
 	assert.ErrorIs(t, err, app.ErrNotFound)
 }
+
+// installInAnotherStack installs id in stack-2, a second stack of tenant A,
+// for what a list of stack-1's must leave out.
+func (f fixture) installInAnotherStack(id domain.StackTemplateID) {
+	f.t.Helper()
+	f.stackTemplate(tenantA, id)
+	f.exec(`insert into stacks (id, tenant_id, name, slug, created_by, created_at)
+		values ('stack-2', $1, 'api', 'api', 'user-1', now())`, tenantA)
+	f.exec(`update stack_templates set stack_id = 'stack-2' where id = $1`, id)
+}
+
+// accountsByInstall is each listed connection's install and account, in the
+// list's order.
+func accountsByInstall(connections []domain.AWSConnection) [][2]string {
+	pairs := make([][2]string, 0, len(connections))
+	for _, connection := range connections {
+		pairs = append(pairs, [2]string{string(connection.StackTemplateID), connection.AccountID})
+	}
+	return pairs
+}
+
+func TestAStacksTemplateConnectionsAreEachInstallsOwnByInstall(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, "st-web")
+	f.stackTemplate(tenantA, "st-api")
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), templateConnection("conn-1", "st-web", "111111111111"))
+	require.NoError(t, err)
+	_, err = f.store.PutWaitingAWSConnection(t.Context(), templateConnection("conn-2", "st-api", "222222222222"))
+	require.NoError(t, err)
+	_, err = f.store.ConfirmAWSConnection(t.Context(), tenantA, domain.CredentialScopeStackTemplate, "st-api", "user-1", connectedAt)
+	require.NoError(t, err)
+
+	connections, err := f.store.ListStackTemplateAWSConnections(t.Context(), tenantA, "stack-1")
+
+	require.NoError(t, err)
+	// st-api sorts before st-web; st-api's is connected and st-web's waiting,
+	// and both are listed.
+	assert.Equal(t, [][2]string{{"st-api", "222222222222"}, {"st-web", "111111111111"}}, accountsByInstall(connections))
+}
+
+func TestAStacksTemplateConnectionsLeaveOutTheStacksOwn(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, "st-web")
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), stackConnection("conn-1", "111111111111"))
+	require.NoError(t, err)
+
+	connections, err := f.store.ListStackTemplateAWSConnections(t.Context(), tenantA, "stack-1")
+
+	require.NoError(t, err)
+	assert.Empty(t, connections)
+}
+
+func TestAStacksTemplateConnectionsLeaveOutADestroyedInstalls(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, "st-web")
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), templateConnection("conn-1", "st-web", "111111111111"))
+	require.NoError(t, err)
+	f.exec(`update stack_templates set lifecycle = 'destroyed', template_id = null where id = 'st-web'`)
+
+	connections, err := f.store.ListStackTemplateAWSConnections(t.Context(), tenantA, "stack-1")
+
+	require.NoError(t, err)
+	assert.Empty(t, connections)
+}
+
+func TestAStacksTemplateConnectionsLeaveOutAnotherStacksInstalls(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installInAnotherStack("st-api")
+	_, err := f.store.PutWaitingAWSConnection(t.Context(), templateConnection("conn-1", "st-api", "111111111111"))
+	require.NoError(t, err)
+
+	connections, err := f.store.ListStackTemplateAWSConnections(t.Context(), tenantA, "stack-1")
+
+	require.NoError(t, err)
+	assert.Empty(t, connections)
+}
