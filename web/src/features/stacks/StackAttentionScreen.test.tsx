@@ -24,13 +24,13 @@ const waitingPlan = buildAttention("waiting_approval", {
 
 // A failed apply: an apply run that had a plan to apply.
 const failedApply = buildAttention("run_failed", {
-  stack_template: { id: "st-2", workspace_name: "dns", display_name: "" },
+  stack_template: { id: "st-2", key: "dns", workspace_name: "dns", display_name: "", shares_name: false },
   run: buildRun({ run_number: 7, operation: "apply", status: "failed", plan_summary: { add: 1, change: 0, destroy: 0 } })
 });
 
 // A failed plan run.
 const failedPlan = buildAttention("run_failed", {
-  stack_template: { id: "st-3", workspace_name: "cache", display_name: "" },
+  stack_template: { id: "st-3", key: "cache", workspace_name: "cache", display_name: "", shares_name: false },
   run: buildRun({ run_number: 2, operation: "plan", status: "failed" })
 });
 
@@ -137,11 +137,19 @@ describe("StackAttentionScreen", () => {
   });
 
   it("names a template by its display name when it has one", async () => {
-    stubFetch(attentionPage({ ...waitingPlan, stack_template: { id: "st-1", workspace_name: "network", display_name: "Core network" } }));
+    stubFetch(attentionPage({ ...waitingPlan, stack_template: { id: "st-1", key: "network", workspace_name: "network", display_name: "Core network", shares_name: false } }));
 
     renderAttention();
 
     expect(await screen.findByRole("link", { name: "Payments / Core network" })).toBeInTheDocument();
+  });
+
+  it("tags a template with its key when another install in its stack shares its name", async () => {
+    stubFetch(attentionPage({ ...waitingPlan, stack_template: { id: "st-1", key: "eu-west", workspace_name: "meg_payments_000000st", display_name: "whoami", shares_name: true } }));
+
+    renderAttention();
+
+    expect(await screen.findByRole("link", { name: "Payments / whoami · eu-west" })).toBeInTheDocument();
   });
 
   it("lists a failed destroy under Destroy failed, saying resources may remain", async () => {
@@ -193,7 +201,7 @@ describe("StackAttentionScreen", () => {
   });
 
   it("orders the groups waiting, then failed destroys, then failed runs", async () => {
-    stubFetch(attentionPage(failedPlan, buildAttention("destroy_failed", { stack_template: { id: "st-4", workspace_name: "vpc", display_name: "" } }), waitingPlan));
+    stubFetch(attentionPage(failedPlan, buildAttention("destroy_failed", { stack_template: { id: "st-4", key: "vpc", workspace_name: "vpc", display_name: "", shares_name: false } }), waitingPlan));
     renderAttention();
     await screen.findByRole("heading", { name: "Waiting for approval" });
 

@@ -107,7 +107,7 @@ export function buildAttention(kind: AttentionItem["kind"], overrides: Partial<A
   return {
     kind,
     stack: { id: "stack-1", name: "Payments", slug: "payments" },
-    stack_template: { id: "st-1", workspace_name: "network", display_name: "" },
+    stack_template: { id: "st-1", key: "network", workspace_name: "network", display_name: "", shares_name: false },
     run: null,
     ...overrides
   };

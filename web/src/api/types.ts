@@ -430,7 +430,9 @@ export interface AttentionItem {
   // destroy, plan or apply stopped. Absent when unknown.
   at?: string;
   stack: { id: string; name: string; slug: string };
-  stack_template: { id: string; workspace_name: string; display_name: string };
+  // shares_name: another install in the stack goes by the same name, so the
+  // label adds a tag from the key, as the stack's own pages do.
+  stack_template: { id: string; key: string; workspace_name: string; display_name: string; shares_name: boolean };
   // The plan waiting for approval, the destroy that failed, or the plan or
   // apply that failed. Null for a failed template with no destroy run on
   // record.

@@ -160,7 +160,7 @@ describe("StacksListScreen", () => {
   // Two items on two stacks: one waiting plan on payments, one failed destroy on staging.
   const onTwoStacks = page([
     buildAttention("waiting_approval"),
-    buildAttention("destroy_failed", { stack: { id: "stack-2", name: "Staging", slug: "staging" }, stack_template: { id: "st-9", workspace_name: "dns", display_name: "" } })
+    buildAttention("destroy_failed", { stack: { id: "stack-2", name: "Staging", slug: "staging" }, stack_template: { id: "st-9", key: "dns", workspace_name: "dns", display_name: "", shares_name: false } })
   ]);
 
   it("says how many stacks need attention, linking to the list of what does", async () => {

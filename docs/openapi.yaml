@@ -2984,8 +2984,19 @@ components:
           type: object
           properties:
             id: { type: string }
+            key: { type: string }
+            workspace_name:
+              type: string
+              description: Names the template when display_name is empty, as on the stack's own pages.
             display_name: { type: string }
-          required: [id, display_name]
+            shares_name:
+              type: boolean
+              description: |
+                True when another install in the stack goes by the same name,
+                as two installs of one template do. A client then tags the
+                name with the key, or the key's last eight characters when it
+                is the install's id, as the stack's own pages do.
+          required: [id, key, workspace_name, display_name, shares_name]
         run:
           description: |
             The plan waiting for approval, the destroy that failed, or the

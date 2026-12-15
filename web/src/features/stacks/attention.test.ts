@@ -51,7 +51,7 @@ describe("attentionByStack", () => {
 
 describe("attentionByStackTemplate", () => {
   it("finds each stack template's item by its id", () => {
-    const item = buildAttention("waiting_approval", { stack_template: { id: "st-9", workspace_name: "dns", display_name: "" } });
+    const item = buildAttention("waiting_approval", { stack_template: { id: "st-9", key: "dns", workspace_name: "dns", display_name: "", shares_name: false } });
 
     expect(attentionByStackTemplate([item]).get("st-9")).toBe(item);
   });

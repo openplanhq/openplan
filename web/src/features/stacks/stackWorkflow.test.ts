@@ -9,16 +9,58 @@ import {
   revisionChangeCandidates,
   stackTemplateLabel,
   stackTemplateStatus,
+  taggedStackTemplateLabel,
   variableValuesFromConfig
 } from "./stackWorkflow";
 
 describe("stackTemplateLabel", () => {
   it("is the display name when one is set", () => {
-    expect(stackTemplateLabel({ display_name: "Core network", workspace_name: "network" })).toBe("Core network");
+    const stackTemplate = buildStackTemplate({ display_name: "Core network", workspace_name: "network" });
+
+    expect(stackTemplateLabel(stackTemplate, [stackTemplate])).toBe("Core network");
   });
 
   it("falls back to the workspace name when the display name is empty", () => {
-    expect(stackTemplateLabel({ display_name: "", workspace_name: "network" })).toBe("network");
+    const stackTemplate = buildStackTemplate({ display_name: "", workspace_name: "network" });
+
+    expect(stackTemplateLabel(stackTemplate, [stackTemplate])).toBe("network");
+  });
+
+  it("adds the key someone set when another install in the stack goes by the same name", () => {
+    const euWest = buildStackTemplate({ id: "st-1", key: "eu-west", display_name: "whoami" });
+    const other = buildStackTemplate({ id: "st-2", key: "us-east", display_name: "whoami" });
+
+    expect(stackTemplateLabel(euWest, [euWest, other])).toBe("whoami · eu-west");
+  });
+
+  // The key defaults to the ID; its last eight characters are 683ef4a0.
+  it("adds the end of the ID when the key is the ID", () => {
+    const id = "stack_template_9c41d2e07b5a4f6e8d3c2b1a683ef4a0";
+    const stackTemplate = buildStackTemplate({ id, key: id, display_name: "whoami" });
+    const other = buildStackTemplate({ id: "st-2", key: "st-2", display_name: "whoami" });
+
+    expect(stackTemplateLabel(stackTemplate, [stackTemplate, other])).toBe("whoami · 683ef4a0");
+  });
+
+  it("leaves a name no other install in the stack goes by as it is", () => {
+    const whoami = buildStackTemplate({ id: "st-1", key: "eu-west", display_name: "whoami" });
+    const dns = buildStackTemplate({ id: "st-2", key: "dns", display_name: "dns" });
+
+    expect(stackTemplateLabel(whoami, [whoami, dns])).toBe("whoami");
+  });
+});
+
+describe("taggedStackTemplateLabel", () => {
+  it("adds the key when told another install shares the name", () => {
+    const stackTemplate = buildStackTemplate({ key: "eu-west", display_name: "whoami" });
+
+    expect(taggedStackTemplateLabel(stackTemplate, true)).toBe("whoami · eu-west");
+  });
+
+  it("is the name alone when told none does", () => {
+    const stackTemplate = buildStackTemplate({ key: "eu-west", display_name: "whoami" });
+
+    expect(taggedStackTemplateLabel(stackTemplate, false)).toBe("whoami");
   });
 });
 

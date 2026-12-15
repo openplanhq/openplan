@@ -1,10 +1,39 @@
 import { parseExact, stringifyExact } from "../../api/exactJSON";
 import type { StackTemplate, TemplateRevision, TemplateVariable } from "../../api/types";
 
-// No ref suffix: the ref is a revision's, not the install's name, and the
-// revision panel shows it where it is about a specific commit.
-export function stackTemplateLabel(stackTemplate: Pick<StackTemplate, "display_name" | "workspace_name">): string {
+type LabelledStackTemplate = Pick<StackTemplate, "id" | "key" | "display_name" | "workspace_name">;
+
+// The name an install goes by: its template's name in the catalogue, or its
+// workspace's when the revision has none. No ref suffix: the ref is a
+// revision's, not the install's name, and the revision panel shows it where
+// it is about a specific commit.
+//
+// Two installs of one template in a stack share that name, so where another
+// of the stack's installs goes by it too, each label adds a tag from its key
+// (issue #859, option A, the owner, 2026-12-15): the key itself if someone
+// set one, else the end of the ID, which is what the key defaults to.
+// stackTemplates are the stack's installs; it may hold this one too.
+export function stackTemplateLabel(stackTemplate: LabelledStackTemplate, stackTemplates: readonly LabelledStackTemplate[]): string {
+  const name = installName(stackTemplate);
+  const shared = stackTemplates.some((other) => other.id !== stackTemplate.id && installName(other) === name);
+  return taggedStackTemplateLabel(stackTemplate, shared);
+}
+
+// stackTemplateLabel for a reader that doesn't hold the stack's installs,
+// and so is told whether another of them goes by the same name.
+export function taggedStackTemplateLabel(stackTemplate: LabelledStackTemplate, sharesName: boolean): string {
+  const name = installName(stackTemplate);
+  return sharesName ? `${name} · ${keyTag(stackTemplate)}` : name;
+}
+
+function installName(stackTemplate: LabelledStackTemplate): string {
   return stackTemplate.display_name || stackTemplate.workspace_name;
+}
+
+// The last eight characters of an ID that stands in for the key are the
+// ones its workspace's name ends with too.
+function keyTag(stackTemplate: LabelledStackTemplate): string {
+  return stackTemplate.key && stackTemplate.key !== stackTemplate.id ? stackTemplate.key : stackTemplate.id.slice(-8);
 }
 
 function canChangeStackTemplateRevision(stackTemplate: StackTemplate | null, templateRevision: TemplateRevision | null): boolean {

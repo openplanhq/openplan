@@ -19,6 +19,8 @@ const network = buildStackTemplate({ id: "st-1", workspace_name: "network" });
 const dns = buildStackTemplate({ id: "st-2", workspace_name: "dns" });
 const cache = buildStackTemplate({ id: "st-3", workspace_name: "cache" });
 // dns with a plan waiting for approval.
+const euWest = buildStackTemplate({ id: "st-1", key: "eu-west", display_name: "whoami" });
+const usEast = buildStackTemplate({ id: "st-2", key: "us-east", display_name: "whoami" });
 const dnsWaiting = buildStackTemplate({ id: "st-2", workspace_name: "dns", pending_plan_run_id: "run-4" });
 
 function stackRead(templates: StackTemplate[], capabilities: Partial<StackCapabilities> = {}) {
@@ -148,6 +150,38 @@ describe("StackPage", () => {
     expect(templateRow("Core network")).toBeInTheDocument();
   });
 
+  // Two installs of one template share its catalogue name, whoami; their keys tell them apart.
+  it("tags two installs that share a name with their keys", async () => {
+    routesWith(stackRead([euWest, usEast]));
+    renderStackPage();
+
+    const list = await templateList();
+
+    expect(within(list).getAllByRole("link").map((link) => link.textContent)).toEqual([
+      expect.stringMatching(/^whoami · eu-west/),
+      expect.stringMatching(/^whoami · us-east/)
+    ]);
+  });
+
+  it("tags the panel's heading as the list does", async () => {
+    routesWith(stackRead([euWest, usEast]));
+    renderStackPage();
+
+    expect(await panelHeading()).toHaveTextContent("whoami · eu-west");
+  });
+
+  it("finds an install by its tag", async () => {
+    routesWith(stackRead([euWest, usEast]));
+    renderStackPage();
+    await templateList();
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter templates" }), { target: { value: "us-east" } });
+
+    expect(within(screen.getByRole("list", { name: "Templates" })).getAllByRole("link").map((link) => link.textContent)).toEqual([
+      expect.stringMatching(/^whoami · us-east/)
+    ]);
+  });
+
   it("opens on the first template when nothing needs a person", async () => {
     routesWith(stackRead([network, dns]));
 
@@ -257,7 +291,7 @@ describe("StackPage", () => {
   });
 
   it("chips a template with a plan waiting for approval", async () => {
-    routesWith(stackRead([network, dnsWaiting]), [buildAttention("waiting_approval", { stack_template: { id: "st-2", workspace_name: "dns", display_name: "" } })]);
+    routesWith(stackRead([network, dnsWaiting]), [buildAttention("waiting_approval", { stack_template: { id: "st-2", key: "dns", workspace_name: "dns", display_name: "", shares_name: false } })]);
     renderStackPage();
 
     await templateList();
@@ -277,9 +311,9 @@ describe("StackPage", () => {
   it("ignores what needs attention on other stacks", async () => {
     routesWith(stackRead([network, dnsWaiting]), [
       // On this stack, so the list has the attention list once dns is chipped.
-      buildAttention("waiting_approval", { stack_template: { id: "st-2", workspace_name: "dns", display_name: "" } }),
+      buildAttention("waiting_approval", { stack_template: { id: "st-2", key: "dns", workspace_name: "dns", display_name: "", shares_name: false } }),
       // On another stack, under a template id the same as network's.
-      buildAttention("waiting_approval", { stack: { id: "stack-2", name: "Staging", slug: "staging" }, stack_template: { id: "st-1", workspace_name: "network", display_name: "" } })
+      buildAttention("waiting_approval", { stack: { id: "stack-2", name: "Staging", slug: "staging" }, stack_template: { id: "st-1", key: "network", workspace_name: "network", display_name: "", shares_name: false } })
     ]);
     renderStackPage();
     await templateList();
@@ -346,7 +380,7 @@ describe("StackPage: what last happened", () => {
   // Saturday 14 March 2026, 05:21 UTC; the tests run in UTC.
   const AT = "2026-03-14T05:21:00Z";
   const applied = buildStackTemplate({ id: "st-1", workspace_name: "network", live_state: "matches", last_applied_at: AT });
-  const dnsTemplate = { id: "st-2", workspace_name: "dns", display_name: "" };
+  const dnsTemplate = { id: "st-2", key: "dns", workspace_name: "dns", display_name: "", shares_name: false };
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });

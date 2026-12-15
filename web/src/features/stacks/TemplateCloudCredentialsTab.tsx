@@ -50,7 +50,7 @@ export default function TemplateCloudCredentialsTab() {
   const stackView = useStackQuery(tenantID, stackId).data;
   const stackName = stackView?.stack.name ?? stackId;
   const canManage = stackView?.stack.effective_capabilities.can_manage_access ?? false;
-  const label = stackTemplateLabel(stackTemplate);
+  const label = stackTemplateLabel(stackTemplate, stackView?.templates ?? []);
   const owner = { scope: "stack-templates", id: stackTemplate.id } as const;
   const own = useAwsConnectionQuery(tenantID, owner);
   const stacks = useAwsConnectionQuery(tenantID, { scope: "stacks", id: stackId });

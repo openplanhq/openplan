@@ -208,6 +208,7 @@ function TemplateConnections({
             key={stackTemplate.id}
             stackId={stackId}
             stackTemplate={stackTemplate}
+            label={stackTemplateLabel(stackTemplate, templates)}
             connection={connection}
             canManage={canManage}
             stackEnvironment={stackEnvironment}
@@ -221,12 +222,15 @@ function TemplateConnections({
 function TemplateConnectionRow({
   stackId,
   stackTemplate,
+  label,
   connection,
   canManage,
   stackEnvironment
 }: {
   stackId: string;
   stackTemplate: StackTemplate;
+  /** Its label, tagged where another of the stack's installs shares it. */
+  label: string;
   connection: AWSConnection;
   canManage: boolean;
   stackEnvironment: CredentialMetadata[];
@@ -243,7 +247,6 @@ function TemplateConnectionRow({
   const unread = !loading && own.status === "error" && signIn?.plan.by !== "key";
   const phases = signIn && !unread ? [signIn.plan, signIn.apply] : [];
   const accounts = [...new Set(phases.flatMap((phase) => (phase.by === "role" && phase.account ? [phase.account] : [])))];
-  const label = stackTemplateLabel(stackTemplate);
   return (
     <TableRow className="h-12 border-divider hover:bg-transparent">
       <TableCell className={metaCellClass}>
