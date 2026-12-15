@@ -604,7 +604,7 @@ describe("CloudCredentialsScreen", () => {
     ).toBeInTheDocument();
   });
 
-  it("lists which connection each template signs in with", async () => {
+  it("lists which connection each template's plans and applies sign in with", async () => {
     const network = buildStackTemplate({ id: "st-1", workspace_name: "network" });
     const dns = buildStackTemplate({ id: "st-2", workspace_name: "dns" });
     routesWith({
@@ -618,7 +618,15 @@ describe("CloudCredentialsScreen", () => {
 
     renderCloudCredentials();
 
-    expect(await screen.findByRole("row", { name: "dns its own connection 444455556666" })).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: "dns its own connection its own connection 444455556666" })).toBeInTheDocument();
+  });
+
+  it("names the columns Plans and Applies", async () => {
+    routesWith({ connection: json(connected), templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })], more: { [templateConnection("st-1")]: notFound() } });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "Template Plans Applies Account" })).toBeInTheDocument();
   });
 
   it("says a template's connection is still loading", async () => {
@@ -650,7 +658,11 @@ describe("CloudCredentialsScreen", () => {
 
     renderCloudCredentials();
 
-    expect(await screen.findByRole("link", { name: "its own connection" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-2/cloud-credentials");
+    // One link for plans, one for applies.
+    expect((await screen.findAllByRole("link", { name: "its own connection" })).map((link) => link.getAttribute("href"))).toEqual([
+      "/stacks/stack-1/templates/st-2/cloud-credentials",
+      "/stacks/stack-1/templates/st-2/cloud-credentials"
+    ]);
   });
 
   it("says a template signs in with the Environment's key when the stack's Environment sets one", async () => {
@@ -663,7 +675,7 @@ describe("CloudCredentialsScreen", () => {
 
     renderCloudCredentials();
 
-    expect(await screen.findByRole("row", { name: "network the Environment's key" })).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: "network the Environment's key the Environment's key" })).toBeInTheDocument();
   });
 
   it("says a key in a template's own Environment wins over its own connection", async () => {
@@ -678,7 +690,7 @@ describe("CloudCredentialsScreen", () => {
 
     renderCloudCredentials();
 
-    expect(await screen.findByRole("row", { name: "dns its Environment's key" })).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: "dns its Environment's key its Environment's key" })).toBeInTheDocument();
   });
 
   it("links a template's key to the template's Environment", async () => {
@@ -693,7 +705,209 @@ describe("CloudCredentialsScreen", () => {
 
     renderCloudCredentials();
 
-    expect(await screen.findByRole("link", { name: "its Environment's key" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/environment");
+    expect((await screen.findAllByRole("link", { name: "its Environment's key" })).map((link) => link.getAttribute("href"))).toEqual([
+      "/stacks/stack-1/templates/st-1/environment",
+      "/stacks/stack-1/templates/st-1/environment"
+    ]);
+  });
+
+  it("says plans sign in with a plan role the stack's Environment sets and applies with this connection", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-read-only" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network the Environment's role this connection 123456789012" })).toBeInTheDocument();
+  });
+
+  it("links a role the stack's Environment sets to the stack's Environment", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-read-only" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("link", { name: "the Environment's role" })).toHaveAttribute("href", "/stacks/stack-1/environment");
+  });
+
+  it("signs both phases in with a run role the stack's Environment sets, in the role's account", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-terraform" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network the Environment's role the Environment's role 210987654321" })).toBeInTheDocument();
+  });
+
+  it("lists both accounts when plans and applies sign in to different ones", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-deploy" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network this connection the Environment's role 123456789012 210987654321" })).toBeInTheDocument();
+  });
+
+  it("says a role in a template's own Environment wins over its own connection's", async () => {
+    routesWith({
+      connection: json(connected),
+      templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
+      more: {
+        [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" })),
+        [templateCredentials("st-2")]: json({ items: [buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { scope: "stack_template", value: "arn:aws:iam::444455556666:role/dns-deploy" })], next_cursor: null })
+      }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "dns its own connection its Environment's role 444455556666" })).toBeInTheDocument();
+  });
+
+  it("links a role in a template's own Environment to the template's Environment", async () => {
+    routesWith({
+      connection: json(connected),
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: {
+        [templateConnection("st-1")]: notFound(),
+        [templateCredentials("st-1")]: json({ items: [buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { scope: "stack_template", value: "arn:aws:iam::123456789012:role/network-read" })], next_cursor: null })
+      }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("link", { name: "its Environment's role" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/environment");
+  });
+
+  it("says a run role in a template's Environment replaces both of this connection's roles", async () => {
+    routesWith({
+      connection: json(connected),
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: {
+        [templateConnection("st-1")]: notFound(),
+        [templateCredentials("st-1")]: json({ items: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { scope: "stack_template", value: "arn:aws:iam::123456789012:role/network-terraform" })], next_cursor: null })
+      }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network its Environment's role its Environment's role 123456789012" })).toBeInTheDocument();
+  });
+
+  it("says a template doesn't sign in when the stack's Environment turns sign-in off", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "false" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network doesn't sign in doesn't sign in" })).toBeInTheDocument();
+  });
+
+  it("says a template can't sign in when the switch is neither true nor false, which fails its runs", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "yes" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network can't sign in can't sign in" })).toBeInTheDocument();
+  });
+
+  it("says a template can't sign in when the switch is neither true nor false, even with a key", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined }), buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "yes" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network can't sign in can't sign in" })).toBeInTheDocument();
+  });
+
+  it("says a key wins over a connection's role that asks for another audience", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined }), buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network the Environment's key the Environment's key" })).toBeInTheDocument();
+  });
+
+  it("says runs fail when the stack's Environment sets the switch to neither true nor false", async () => {
+    routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "yes" })] });
+
+    renderCloudCredentials();
+
+    expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_PROVIDER_AUTH to yes, which is neither true nor false, so runs fail before they sign in.")).toBeInTheDocument();
+  });
+
+  it("says a template can't sign in with this connection's roles when the stack's Environment asks for another audience", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network can't sign in can't sign in" })).toBeInTheDocument();
+  });
+
+  it("leaves a role set by hand to trust the audience the stack's Environment asks for", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [
+        buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" }),
+        buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-terraform" })
+      ],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network the Environment's role the Environment's role 123456789012" })).toBeInTheDocument();
+  });
+
+  it("says a template's own connection sits above the stack's Environment", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" })],
+      templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
+      more: { [templateConnection("st-2")]: json(buildAWSConnection({ scope: "stack_template", account_id: "444455556666" })) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "dns its own connection its own connection 444455556666" })).toBeInTheDocument();
   });
 
   it("doesn't read a template's Environment for a viewer, who can't", async () => {
@@ -705,7 +919,7 @@ describe("CloudCredentialsScreen", () => {
     });
     renderCloudCredentials();
 
-    await screen.findByRole("row", { name: "network this connection 123456789012" });
+    await screen.findByRole("row", { name: "network this connection this connection 123456789012" });
 
     expect(requests.map((request) => request.url)).not.toContain(templateCredentials("st-1"));
   });

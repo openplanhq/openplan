@@ -80,6 +80,117 @@ export function environmentAWS(credentials: CredentialMetadata[]): EnvironmentAW
   };
 }
 
+/** Where one phase of a template's runs signs in to AWS from. */
+export type PhaseSignIn =
+  /** Static keys, from the template's Environment or the stack's: they win over any role. */
+  | { by: "key"; from: "stack" | "template" }
+  /** A role, from a connection or an Environment, with its account when the page can tell it. */
+  | { by: "role"; from: "stack" | "template"; set: "connection" | "environment"; account?: string }
+  /** Sign-in is off: runs don't sign in to AWS. */
+  | { by: "nothing" }
+  /** Sign-in is on but runs can't sign in: no role, a switch neither true nor
+      false (the run fails), or a connection's role asked for an audience it
+      doesn't trust. */
+  | { by: "error" };
+
+/** What a template's runs are made of, lowest first, as the runner lays them on. */
+export interface SignInLayers {
+  stackConnection: AWSConnection | null;
+  stackEnvironment: CredentialMetadata[];
+  templateConnection: AWSConnection | null;
+  templateEnvironment: CredentialMetadata[];
+}
+
+// One name as the layers leave it: its value, whether it's a secret, which
+// layer set it, and the connection when one did.
+interface Layered {
+  value: string;
+  sensitive: boolean;
+  from: "stack" | "template";
+  connection?: AWSConnection;
+}
+
+/**
+ * How each phase of a template's runs signs in to AWS, as the runner works
+ * it out (resolveCredentialEnvironment, then AWSRoleFor): the stack's
+ * connection, the stack's Environment, the template's connection and the
+ * template's Environment, each laid over the one before, name by name; a
+ * run role set by hand clears the phase roles a connection beneath it
+ * brought. A key, from either Environment, wins over the role, but not
+ * over a switch or a missing role that fails the run first.
+ */
+export function templateSignIn({ stackConnection, stackEnvironment, templateConnection, templateEnvironment }: SignInLayers): { plan: PhaseSignIn; apply: PhaseSignIn } {
+  const keyFrom = templateEnvironment.some((credential) => credential.name === ACCESS_KEY) ? "template" : stackEnvironment.some((credential) => credential.name === ACCESS_KEY) ? "stack" : null;
+  const key = keyFrom ? ({ by: "key", from: keyFrom } as const) : null;
+  const run = new Map<string, Layered>();
+  const lay = (from: Layered["from"], connection: AWSConnection | null, environment: CredentialMetadata[]) => {
+    // A waiting connection puts nothing in: nobody has said its roles exist.
+    if (connection?.status === "connected") {
+      for (const [name, value] of [
+        [PROVIDER_AUTH, "true"],
+        [PLAN_ROLE, connection.plan_role_arn],
+        [APPLY_ROLE, connection.apply_role_arn],
+        [AUDIENCE, DEFAULT_AUDIENCE]
+      ]) {
+        run.set(name, { value, sensitive: false, from, connection });
+      }
+    }
+    for (const credential of environment) {
+      run.set(credential.name, { value: credential.value ?? "", sensitive: credential.sensitive, from });
+      if (credential.name === RUN_ROLE) {
+        for (const name of [PLAN_ROLE, APPLY_ROLE]) {
+          if (run.get(name)?.connection) {
+            run.delete(name);
+          }
+        }
+      }
+    }
+  };
+  lay("stack", stackConnection, stackEnvironment);
+  lay("template", templateConnection, templateEnvironment);
+  return { plan: phaseSignIn(run, PLAN_ROLE, key), apply: phaseSignIn(run, APPLY_ROLE, key) };
+}
+
+// The runner works out the role before it runs, keys or not, so a switch it
+// can't read or a phase with no role fails the run even with a key there.
+// Past that, a key wins over the role.
+function phaseSignIn(run: Map<string, Layered>, phaseRole: string, key: PhaseSignIn | null): PhaseSignIn {
+  const auth = run.get(PROVIDER_AUTH);
+  // Empty or false is off and true is on; anything else fails the run. A
+  // secret's value never comes back, so a secret switch counts as on.
+  if (!auth || (!auth.sensitive && (auth.value === "" || auth.value === "false"))) {
+    return key ?? { by: "nothing" };
+  }
+  if (!auth.sensitive && auth.value !== "true") {
+    return { by: "error" };
+  }
+  // The phase's own role, else the run role; an empty one is none.
+  const role = [run.get(phaseRole), run.get(RUN_ROLE)].find((entry) => entry && (entry.sensitive || entry.value !== ""));
+  if (!role) {
+    return { by: "error" };
+  }
+  if (key) {
+    return key;
+  }
+  if (role.connection) {
+    // A connection's roles trust AWS's default audience only; an empty
+    // audience is the default. A secret one can't be read, so it counts as
+    // another, as the page's note says.
+    const audience = run.get(AUDIENCE);
+    if (audience && (audience.sensitive || (audience.value !== "" && audience.value !== DEFAULT_AUDIENCE))) {
+      return { by: "error" };
+    }
+    return { by: "role", from: role.from, set: "connection", account: role.connection.account_id };
+  }
+  // A role set by hand may trust any audience, so the page can't judge it.
+  return { by: "role", from: role.from, set: "environment", account: role.sensitive ? undefined : roleAccount(role.value) };
+}
+
+/** The account in an IAM role's ARN, "arn:aws:iam::123456789012:role/name". */
+function roleAccount(arn: string): string | undefined {
+  return /^arn:aws[\w-]*:iam::(\d{12}):role\//.exec(arn)?.[1];
+}
+
 /** What an empty place says to someone who can't connect it: who can, not what to do. */
 export function viewerDescription(stackName: string): string {
   return `Someone who manages ${stackName}'s credentials can connect it, so its plans sign in to AWS with a read role and its applies with a write role.`;
@@ -691,7 +802,9 @@ export function EnvironmentNote({ aws, whose, roles }: { aws: EnvironmentAWS; wh
           {whose} Environment sets <Code>{PROVIDER_AUTH}</Code>{" "}
           {off.sensitive
             ? "as a secret, so runs sign in with these roles only if it is true."
-            : `to ${off.value === "" ? "an empty value" : off.value}, so runs don't sign in with these roles.`}
+            : off.value === "" || off.value === "false"
+              ? `to ${off.value === "" ? "an empty value" : off.value}, so runs don't sign in with these roles.`
+              : `to ${off.value}, which is neither true nor false, so runs fail before they sign in.`}
         </InfoNote>
       )}
       {audience && (
