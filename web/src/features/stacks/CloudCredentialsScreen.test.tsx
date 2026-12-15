@@ -834,6 +834,40 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network can't sign in can't sign in" })).toBeInTheDocument();
   });
 
+  it("says a template can't sign in when the switch is neither true nor false, even with a key", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined }), buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "yes" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network can't sign in can't sign in" })).toBeInTheDocument();
+  });
+
+  it("says a key wins over a connection's role that asks for another audience", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined }), buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [templateConnection("st-1")]: notFound() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network the Environment's key the Environment's key" })).toBeInTheDocument();
+  });
+
+  it("says runs fail when the stack's Environment sets the switch to neither true nor false", async () => {
+    routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "yes" })] });
+
+    renderCloudCredentials();
+
+    expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_PROVIDER_AUTH to yes, which is neither true nor false, so runs fail before they sign in.")).toBeInTheDocument();
+  });
+
   it("says a template can't sign in with this connection's roles when the stack's Environment asks for another audience", async () => {
     routesWith({
       connection: json(connected),

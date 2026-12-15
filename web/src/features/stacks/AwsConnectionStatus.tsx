@@ -116,18 +116,12 @@ interface Layered {
  * connection, the stack's Environment, the template's connection and the
  * template's Environment, each laid over the one before, name by name; a
  * run role set by hand clears the phase roles a connection beneath it
- * brought. A key wins over any role, from either Environment.
+ * brought. A key, from either Environment, wins over the role, but not
+ * over a switch or a missing role that fails the run first.
  */
 export function templateSignIn({ stackConnection, stackEnvironment, templateConnection, templateEnvironment }: SignInLayers): { plan: PhaseSignIn; apply: PhaseSignIn } {
-  for (const [from, environment] of [
-    ["template", templateEnvironment],
-    ["stack", stackEnvironment]
-  ] as const) {
-    if (environment.some((credential) => credential.name === ACCESS_KEY)) {
-      const key = { by: "key", from } as const;
-      return { plan: key, apply: key };
-    }
-  }
+  const keyFrom = templateEnvironment.some((credential) => credential.name === ACCESS_KEY) ? "template" : stackEnvironment.some((credential) => credential.name === ACCESS_KEY) ? "stack" : null;
+  const key = keyFrom ? ({ by: "key", from: keyFrom } as const) : null;
   const run = new Map<string, Layered>();
   const lay = (from: Layered["from"], connection: AWSConnection | null, environment: CredentialMetadata[]) => {
     // A waiting connection puts nothing in: nobody has said its roles exist.
@@ -154,15 +148,18 @@ export function templateSignIn({ stackConnection, stackEnvironment, templateConn
   };
   lay("stack", stackConnection, stackEnvironment);
   lay("template", templateConnection, templateEnvironment);
-  return { plan: phaseSignIn(run, PLAN_ROLE), apply: phaseSignIn(run, APPLY_ROLE) };
+  return { plan: phaseSignIn(run, PLAN_ROLE, key), apply: phaseSignIn(run, APPLY_ROLE, key) };
 }
 
-function phaseSignIn(run: Map<string, Layered>, phaseRole: string): PhaseSignIn {
+// The runner works out the role before it runs, keys or not, so a switch it
+// can't read or a phase with no role fails the run even with a key there.
+// Past that, a key wins over the role.
+function phaseSignIn(run: Map<string, Layered>, phaseRole: string, key: PhaseSignIn | null): PhaseSignIn {
   const auth = run.get(PROVIDER_AUTH);
   // Empty or false is off and true is on; anything else fails the run. A
   // secret's value never comes back, so a secret switch counts as on.
   if (!auth || (!auth.sensitive && (auth.value === "" || auth.value === "false"))) {
-    return { by: "nothing" };
+    return key ?? { by: "nothing" };
   }
   if (!auth.sensitive && auth.value !== "true") {
     return { by: "error" };
@@ -171,6 +168,9 @@ function phaseSignIn(run: Map<string, Layered>, phaseRole: string): PhaseSignIn 
   const role = [run.get(phaseRole), run.get(RUN_ROLE)].find((entry) => entry && (entry.sensitive || entry.value !== ""));
   if (!role) {
     return { by: "error" };
+  }
+  if (key) {
+    return key;
   }
   if (role.connection) {
     // A connection's roles trust AWS's default audience only; an empty
@@ -802,7 +802,9 @@ export function EnvironmentNote({ aws, whose, roles }: { aws: EnvironmentAWS; wh
           {whose} Environment sets <Code>{PROVIDER_AUTH}</Code>{" "}
           {off.sensitive
             ? "as a secret, so runs sign in with these roles only if it is true."
-            : `to ${off.value === "" ? "an empty value" : off.value}, so runs don't sign in with these roles.`}
+            : off.value === "" || off.value === "false"
+              ? `to ${off.value === "" ? "an empty value" : off.value}, so runs don't sign in with these roles.`
+              : `to ${off.value}, which is neither true nor false, so runs fail before they sign in.`}
         </InfoNote>
       )}
       {audience && (
