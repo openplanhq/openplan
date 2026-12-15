@@ -22,10 +22,14 @@ export default function EnvironmentScreen() {
   // keeps the list it had.
   const failed = list.status === "error" && list.data === undefined;
 
-  let content: ReactNode;
+  // A refusal fills the panel on its own, as the route's guard draws one,
+  // rather than sitting under the section's title.
   if (failed && boundary !== null) {
-    content = boundary;
-  } else if (list.status === "pending") {
+    return <>{boundary}</>;
+  }
+
+  let content: ReactNode;
+  if (list.status === "pending") {
     content = (
       <LoadingLine>Loading environment…</LoadingLine>
     );

@@ -302,7 +302,7 @@ describe("CloudCredentialsScreen", () => {
     expect(writeText).toHaveBeenCalledWith(LINK);
   });
 
-  it("goes back to the empty page when the form is cancelled", async () => {
+  it("goes back to not connected when the form is cancelled", async () => {
     routesWith();
     renderCloudCredentials();
     fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));

@@ -2,20 +2,24 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { RouterProvider } from "react-router-dom";
 import { describe, expect, it } from "vitest";
-import { buildMe } from "../test/builders";
+import { buildMe, buildStackTemplate, buildStackView } from "../test/builders";
 import { json, stubRoutes } from "../test/fetch";
 import { testQueryClient } from "../test/render";
 import { router } from "./router";
 
 const emptyPage = () => json({ items: [], next_cursor: null });
 
-// The app at url, signed in as me, against a server with no stacks.
-async function openApp(url: string, me = buildMe()) {
+const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
+
+// The app at url, signed in as me, against a server with no stacks but what
+// more answers.
+async function openApp(url: string, me = buildMe(), more: Record<string, Response> = {}) {
   const requests = stubRoutes({
     "/v1/me": json(me),
     "/v1/tenants/tenant-1/stacks": emptyPage(),
     "/v1/tenants/tenant-1/attention": emptyPage(),
-    "/v1/tenants/tenant-1/templates": emptyPage()
+    "/v1/tenants/tenant-1/templates": emptyPage(),
+    ...more
   });
   await act(() => router.navigate(url));
   render(
@@ -55,6 +59,30 @@ describe("router", () => {
 
   it("refuses platform access to someone who doesn't manage it", async () => {
     await openApp("/access");
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
+  // A stack's own sections are drawn in its page, beside its templates.
+  it("draws a stack's Environment beside its templates", async () => {
+    await openApp("/stacks/stack-1/environment", buildMe(), {
+      [STACK]: json(buildStackView({ can_manage_access: true }, [buildStackTemplate({ id: "st-1", workspace_name: "network" })])),
+      [`${STACK}/credentials`]: emptyPage()
+    });
+
+    await screen.findByRole("heading", { level: 2, name: "Environment" });
+
+    expect(screen.getByRole("list", { name: "Templates" })).toBeInTheDocument();
+  });
+
+  it("refuses a stack's Environment to someone who doesn't manage its access", async () => {
+    await openApp("/stacks/stack-1/environment", buildMe(), { [STACK]: json(buildStackView()) });
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
+  it("refuses a stack's Access to someone who doesn't manage it", async () => {
+    await openApp("/stacks/stack-1/access", buildMe(), { [STACK]: json(buildStackView()) });
 
     expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
   });

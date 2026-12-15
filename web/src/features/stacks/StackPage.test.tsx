@@ -309,7 +309,9 @@ describe("StackPage", () => {
 
     await templateList();
 
-    expect(screen.queryByRole("link", { current: "page" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Environment" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Cloud credentials" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Access" })).not.toHaveAttribute("aria-current");
   });
 
   // The stack's Cloud credentials and a template's share a name; a row leads

@@ -32,36 +32,39 @@ export default function StackAccessScreen() {
   const useSearch = (query: string) => useSearchUsersQuery(tenantID, stackId, query);
 
   // Your own grant changed: re-read the stack, so if you can no longer
-  // manage its access the page turns into its refusal, as any page does.
+  // manage its access the panel turns into its refusal, as the route's guard
+  // draws it; the rail and the stack's header stay.
   const onOwnAccessChanged = () => void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackId) });
+
+  // A refusal fills the panel on its own, as the route's guard draws one,
+  // rather than sitting under the section's title.
+  if (boundary !== null) return <>{boundary}</>;
 
   return (
     <StackSectionPanel title="Access" scope={`Who can see, run and change ${stackName}.`}>
-      {boundary ?? (
-        <AccessList
-          roles={STACK_ROLES}
-          copy={{
-            access: `access to ${stackName}`,
-            where: `on ${stackName}`,
-            listLabel: `People with access to ${stackName}`,
-            loadError: `Something went wrong while loading who has access to ${stackName}.`,
-            emptyTitle: `No one has access to ${stackName} yet`
-          }}
-          grants={grants.data}
-          status={grants.status}
-          error={grants.error}
-          onRetry={() => void grants.refetch()}
-          meSub={me?.sub}
-          // The server refuses to remove or demote a stack's last owner.
-          lockLastTop
-          useSearch={useSearch}
-          assign={(userSub, role) => assign.mutateAsync({ userSub, role })}
-          revoke={(userSub) => revoke.mutateAsync(userSub)}
-          onOwnAccessChanged={onOwnAccessChanged}
-          // Inside the panel, framed as a table is there.
-          className="rounded-lg"
-        />
-      )}
+      <AccessList
+        roles={STACK_ROLES}
+        copy={{
+          access: `access to ${stackName}`,
+          where: `on ${stackName}`,
+          listLabel: `People with access to ${stackName}`,
+          loadError: `Something went wrong while loading who has access to ${stackName}.`,
+          emptyTitle: `No one has access to ${stackName} yet`
+        }}
+        grants={grants.data}
+        status={grants.status}
+        error={grants.error}
+        onRetry={() => void grants.refetch()}
+        meSub={me?.sub}
+        // The server refuses to remove or demote a stack's last owner.
+        lockLastTop
+        useSearch={useSearch}
+        assign={(userSub, role) => assign.mutateAsync({ userSub, role })}
+        revoke={(userSub) => revoke.mutateAsync(userSub)}
+        onOwnAccessChanged={onOwnAccessChanged}
+        // Inside the panel, framed as a table is there.
+        className="rounded-lg"
+      />
     </StackSectionPanel>
   );
 }
