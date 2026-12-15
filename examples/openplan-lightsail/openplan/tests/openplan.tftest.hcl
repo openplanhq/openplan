@@ -174,3 +174,45 @@ run "snapshot_time_must_be_a_whole_hour" {
 
   expect_failures = [var.snapshot_time]
 }
+
+run "the_2gb_plan_is_named_for_most_regions" {
+  command = plan
+
+  variables {
+    region = "eu-central-1"
+  }
+
+  assert {
+    condition     = aws_lightsail_instance.this.bundle_id == "small_3_0"
+    error_message = "the 2 GB plan in eu-central-1 isn't small_3_0"
+  }
+}
+
+run "the_2gb_plan_is_named_for_mumbai" {
+  command = plan
+
+  variables {
+    region = "ap-south-1"
+  }
+
+  assert {
+    # Lightsail refused small_3_0 there: "The specified bundle does not
+    # exist in this region".
+    condition     = aws_lightsail_instance.this.bundle_id == "small_3_1" && aws_lightsail_instance.this.availability_zone == "ap-south-1a"
+    error_message = "the 2 GB plan in ap-south-1 isn't small_3_1 in ap-south-1a"
+  }
+}
+
+run "bundle_id_overrides_the_plan" {
+  command = plan
+
+  variables {
+    region    = "ap-south-1"
+    bundle_id = "medium_3_1"
+  }
+
+  assert {
+    condition     = aws_lightsail_instance.this.bundle_id == "medium_3_1"
+    error_message = "bundle_id doesn't replace the default plan"
+  }
+}

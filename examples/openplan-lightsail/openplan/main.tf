@@ -9,6 +9,15 @@ locals {
   # Where openplan is served: the browser, Dex's issuer and GitHub's callback
   # all use this one name.
   host = var.subdomain == "" ? var.domain_name : "${var.subdomain}.${var.domain_name}"
+
+  # The 2 GB plan. A plan's ID ends in a suffix that depends on the region:
+  # Mumbai and Sydney, whose plans include less traffic, have their own
+  # (ap-south-1 _2_1 and ap-southeast-2 _2_2 in the previous generation,
+  # when every other region had _2_0), and any other ID is refused there.
+  bundle_id = coalesce(var.bundle_id, "small_${lookup({
+    "ap-south-1"     = "3_1"
+    "ap-southeast-2" = "3_2"
+  }, var.region, "3_0")}")
 }
 
 # The key Terraform deploys openplan with. It's in the state, like every
@@ -26,7 +35,7 @@ resource "aws_lightsail_instance" "this" {
   name              = var.name
   availability_zone = "${var.region}a"
   blueprint_id      = "ubuntu_24_04"
-  bundle_id         = var.bundle_id
+  bundle_id         = local.bundle_id
   key_pair_name     = aws_lightsail_key_pair.this.name
   user_data         = file("${path.module}/templates/bootstrap.sh")
 

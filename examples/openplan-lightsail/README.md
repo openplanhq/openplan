@@ -38,7 +38,8 @@ Two root modules:
 
 ## Cost
 
-Per month, roughly; the same in every region Lightsail offers:
+Per month, roughly; the same in every region Lightsail offers, though Mumbai
+and Sydney include less traffic:
 
 | | $ |
 |---|---|
@@ -273,8 +274,10 @@ hostile:
   GitHub with the right callback, and the executor's network reached only
   Temporal and Valkey. The executor itself needs cgroup v2, which that host
   lacked and Ubuntu 24.04 has. Still unverified: the Lightsail plan and image
-  names (`small_3_0`, `ubuntu_24_04`; `aws lightsail get-bundles` and
-  `get-blueprints` list the current ones) and the Let's Encrypt certificate.
+  names (`small_3_1` in Mumbai, `small_3_2` in Sydney, `small_3_0` elsewhere,
+  and `ubuntu_24_04`; `aws lightsail get-bundles` and `get-blueprints` list
+  the current ones, and `bundle_id` overrides the plan) and the Let's Encrypt
+  certificate. `small_3_0` is confirmed wrong in Mumbai.
 - **Temporal is unauthenticated** on 7233, and the executor can reach it,
   exactly as under docker compose. Temporal mTLS isn't wired up yet.
 - **Temporal's `auto-setup` image** migrates its schema on boot. A larger

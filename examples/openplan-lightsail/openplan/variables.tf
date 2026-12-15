@@ -28,9 +28,9 @@ variable "openplan_version" {
 }
 
 variable "bundle_id" {
-  description = "The Lightsail plan. small_3_0 is 2 GB of memory, 2 vCPUs and 60 GB of disk for $12 a month, enough for one run at a time. Changing it replaces the server: see the README before you do."
+  description = "The Lightsail plan, as `aws lightsail get-bundles --region <region>` names it. Unset, it's the 2 GB plan (2 vCPUs, 60 GB of disk, $12 a month, enough for one run at a time) under the region's own ID. Changing it replaces the server: see the README before you do."
   type        = string
-  default     = "small_3_0"
+  default     = null
 }
 
 variable "github_client_id" {
