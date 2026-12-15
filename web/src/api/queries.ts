@@ -115,6 +115,18 @@ export function useAwsConnectionQuery(tenantID: string, owner: CredentialOwner) 
 }
 
 /**
+ * Whether openplan knows account holds its identity provider, asked by a
+ * Connect AWS form in owner: read once the account is 12 digits.
+ */
+export function useAwsIdentityProviderQuery(tenantID: string, owner: CredentialOwner, account: string) {
+  return useQuery({
+    queryKey: queryKeys.awsIdentityProvider(tenantID, account),
+    queryFn: () => client.getAWSIdentityProvider(tenantID, owner, account),
+    enabled: /^\d{12}$/.test(account)
+  });
+}
+
+/**
  * The writes that change one owner's AWS connection. Each answers
  * with the connection as it now is, so the answer replaces it in place; a
  * refused one reads it again, since a refusal (someone connected or

@@ -315,3 +315,68 @@ func TestCancelAWSConnection_AViewerIsForbidden(t *testing.T) {
 	assert.ErrorIs(t, err, app.ErrForbidden)
 	assert.Len(t, w.Store.AWSConnections, 1)
 }
+
+// The form asks before it starts, so what it shows is what a start sends.
+
+func TestAWSIdentityProviderRegistered_AnAccountWithAConfirmedConnectionIsRegistered(t *testing.T) {
+	w := connectWorld(t)
+	w.Store.IdentityProviders = []string{"tenant-1/123456789012"}
+
+	account, registered, err := w.Service.AWSIdentityProviderRegistered(apptest.As(owner), stackScope, "1234-5678-9012")
+
+	require.NoError(t, err)
+	assert.Equal(t, "123456789012", account)
+	assert.True(t, registered)
+}
+
+func TestAWSIdentityProviderRegistered_AnAccountOpenplanDoesntKnowIsNot(t *testing.T) {
+	w := connectWorld(t)
+	w.Store.IdentityProviders = []string{"tenant-1/123456789012"}
+
+	_, registered, err := w.Service.AWSIdentityProviderRegistered(apptest.As(owner), stackScope, "210987654321")
+
+	require.NoError(t, err)
+	assert.False(t, registered)
+}
+
+// What another tenant registered is that tenant's: its provider is in an
+// account this one may not share.
+func TestAWSIdentityProviderRegistered_AnotherTenantsProviderDoesntCount(t *testing.T) {
+	w := connectWorld(t)
+	w.Store.IdentityProviders = []string{"tenant-2/123456789012"}
+
+	_, registered, err := w.Service.AWSIdentityProviderRegistered(apptest.As(owner), stackScope, "123456789012")
+
+	require.NoError(t, err)
+	assert.False(t, registered)
+}
+
+// A viewer can't start a connection, so they can't ask what one would make.
+func TestAWSIdentityProviderRegistered_AViewerIsForbidden(t *testing.T) {
+	w := connectWorld(t)
+	w.GrantStack(stackViewer, authorization.RelationViewer)
+
+	_, _, err := w.Service.AWSIdentityProviderRegistered(apptest.As(stackViewer), stackScope, "123456789012")
+
+	assert.ErrorIs(t, err, app.ErrForbidden)
+}
+
+func TestAWSIdentityProviderRegistered_AnElevenDigitAccountIsAQueryError(t *testing.T) {
+	w := connectWorld(t)
+
+	_, _, err := w.Service.AWSIdentityProviderRegistered(apptest.As(owner), stackScope, "12345678901")
+
+	require.ErrorIs(t, err, app.ErrInvalidQuery)
+	require.Len(t, app.FieldErrors(err), 1)
+	assert.Equal(t, "account_id", app.FieldErrors(err)[0].Parameter)
+}
+
+func TestAWSIdentityProviderRegistered_ATemplateScopeAsksForItsStack(t *testing.T) {
+	w, scope := templateConnectWorld(t)
+	w.Store.IdentityProviders = []string{"tenant-1/123456789012"}
+
+	_, registered, err := w.Service.AWSIdentityProviderRegistered(apptest.As(owner), scope, "123456789012")
+
+	require.NoError(t, err)
+	assert.True(t, registered)
+}

@@ -204,3 +204,41 @@ func TestDeleteAWSConnection_AnUnknownStatusIsABadQuery(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, response.Code)
 	assert.Len(t, h.world.Store.AWSConnections, 1)
 }
+
+func TestGetIdentityProvider_SaysAnAccountWithAConfirmedConnectionIsRegistered(t *testing.T) {
+	h := connectHarness(t)
+	h.world.Store.IdentityProviders = []string{"tenant-1/123456789012"}
+
+	response := h.call("olive", http.MethodGet, stackAWSConnection+"/identity-provider?account_id=1234-5678-9012", "")
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.JSONEq(t, `{"account_id":"123456789012","registered":true}`, response.Body.String())
+}
+
+func TestGetIdentityProvider_AnswersATemplatesForm(t *testing.T) {
+	h := newHarness(t, api.WithWorkloadIdentity(workloadIssuer(t)))
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("olive", authorization.RelationOwner)
+
+	response := h.call("olive", http.MethodGet, templateAWSConnection+"/identity-provider?account_id=123456789012", "")
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.JSONEq(t, `{"account_id":"123456789012","registered":false}`, response.Body.String())
+}
+
+func TestGetIdentityProvider_WithoutAnAccountIsABadQuery(t *testing.T) {
+	h := connectHarness(t)
+
+	response := h.call("olive", http.MethodGet, stackAWSConnection+"/identity-provider", "")
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+}
+
+func TestGetIdentityProvider_AViewerIsForbidden(t *testing.T) {
+	h := connectHarness(t)
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, stackAWSConnection+"/identity-provider?account_id=123456789012", "")
+
+	assert.Equal(t, http.StatusForbidden, response.Code)
+}

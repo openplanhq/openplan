@@ -46,6 +46,13 @@ type awsConnectionResponse struct {
 	QuickCreateURL string `json:"quick_create_url,omitempty"`
 }
 
+// awsIdentityProviderResponse is whether openplan knows an account holds its
+// identity provider: then a start there doesn't create one.
+type awsIdentityProviderResponse struct {
+	AccountID  string `json:"account_id"`
+	Registered bool   `json:"registered"`
+}
+
 func (routes awsConnectionRoutes) connectionScope(request *http.Request) app.AWSConnectionScope {
 	stackID, stackTemplateID := routes.owner(request)
 	return app.AWSConnectionScope{
@@ -80,6 +87,17 @@ func (routes awsConnectionRoutes) start(response http.ResponseWriter, request *h
 func (routes awsConnectionRoutes) confirm(response http.ResponseWriter, request *http.Request) {
 	view, err := routes.server.service.ConfirmAWSConnection(request.Context(), routes.connectionScope(request))
 	routes.answer(response, view, err)
+}
+
+// identityProvider answers a Connect AWS form that has an account typed in:
+// whether a start there would register openplan's identity provider.
+func (routes awsConnectionRoutes) identityProvider(response http.ResponseWriter, request *http.Request) {
+	account, registered, err := routes.server.service.AWSIdentityProviderRegistered(request.Context(), routes.connectionScope(request), request.URL.Query().Get("account_id"))
+	if err != nil {
+		writeAppError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, awsIdentityProviderResponse{AccountID: account, Registered: registered})
 }
 
 // disconnect removes the connection. With status=waiting it only cancels a

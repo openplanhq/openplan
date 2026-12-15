@@ -967,6 +967,39 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/InternalError" }
 
+  /v1/tenants/{tenant_id}/stacks/{stack_id}/aws-connection/identity-provider:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/StackID"
+    get:
+      tags: [Cloud credentials]
+      summary: Say whether starting the stack's AWS connection registers openplan
+      description: |
+        Whether openplan knows the account holds its identity provider, as
+        it does once a connection there was confirmed. A start there that
+        leaves out `create_identity_provider` then doesn't register it, so
+        the Connect AWS form asks this to show what AWS will create before
+        it starts. Only who may start the stack's connection may ask.
+      operationId: getStackAWSIdentityProvider
+      parameters:
+        - name: account_id
+          in: query
+          required: true
+          schema: { type: string }
+          description: The AWS account, 12 digits; dashes and spaces are ignored.
+          example: "1234-5678-9012"
+      responses:
+        "200":
+          description: What openplan knows of the account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AWSIdentityProvider" }
+        "400": { $ref: "#/components/responses/InvalidQuery" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
   /v1/tenants/{tenant_id}/stacks/{stack_id}/grants:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -1462,6 +1495,39 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AWSConnection" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/aws-connection/identity-provider:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/StackTemplateID"
+    get:
+      tags: [Cloud credentials]
+      summary: Say whether starting the template's own AWS connection registers openplan
+      description: |
+        Whether openplan knows the account holds its identity provider, as
+        it does once a connection there was confirmed. A start there that
+        leaves out `create_identity_provider` then doesn't register it, so
+        the Connect AWS form asks this to show what AWS will create before
+        it starts. Only who may start the template's own connection may ask.
+      operationId: getStackTemplateAWSIdentityProvider
+      parameters:
+        - name: account_id
+          in: query
+          required: true
+          schema: { type: string }
+          description: The AWS account, 12 digits; dashes and spaces are ignored.
+          example: "1234-5678-9012"
+      responses:
+        "200":
+          description: What openplan knows of the account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AWSIdentityProvider" }
+        "400": { $ref: "#/components/responses/InvalidQuery" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -2965,6 +3031,29 @@ components:
         templates:
           type: array
           items: { $ref: "#/components/schemas/StackTemplate" }
+        workload_identity:
+          type: object
+          description: |
+            What a cloud trust policy names to trust the runs of every
+            template in the stack, including templates added later: the
+            issuer, as on each template, and the `sub` each phase's token
+            matches, with `*` for the install, as a stack's Connect AWS roles
+            match it with `StringLike`. Omitted when this openplan has no
+            workload identity issuer.
+          properties:
+            issuer:
+              type: string
+              format: uri
+              description: The issuer every token's iss names, with no trailing slash.
+              example: https://openplan.example.com/oidc
+            plan_subject:
+              type: string
+              description: What a plan's sub matches.
+              example: stack:stack_01:install:*:phase:plan
+            apply_subject:
+              type: string
+              description: What an apply's sub matches.
+              example: stack:stack_01:install:*:phase:apply
       required: [stack, templates]
 
     AddTemplateToStackRequest:
@@ -3191,6 +3280,20 @@ components:
             allows one per issuer and keeps it when a connection's stack is
             deleted.
       required: [account_id, plan_policy_arns, apply_policy_arns]
+
+    AWSIdentityProvider:
+      type: object
+      properties:
+        account_id:
+          type: string
+          description: The account, as AWS writes it.
+          example: "123456789012"
+        registered:
+          type: boolean
+          description: |
+            openplan knows the account holds its identity provider, so a
+            start there doesn't create one unless asked to.
+      required: [account_id, registered]
 
     AWSConnection:
       type: object

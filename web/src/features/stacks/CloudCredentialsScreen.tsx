@@ -75,7 +75,7 @@ export default function CloudCredentialsScreen() {
             onRace={flow.lostRace}
           >
             {connection.status === "connected" && stackView.templates.length > 0 && (
-              <TemplateConnections stackId={stackId} templates={stackView.templates} connection={connection} />
+              <TemplateConnections stackId={stackId} templates={stackView.templates} connection={connection} canManage={canManage} stackKeys={aws.keys} />
             )}
           </AwsConnectionStatus>
         </Card>
@@ -88,7 +88,7 @@ export default function CloudCredentialsScreen() {
             heading="Connect AWS"
             scope={`For every template in ${stackName}, and any added later.`}
             registered={aws.handSet !== null}
-            issuer={stackView.templates.find((stackTemplate) => stackTemplate.workload_identity)?.workload_identity?.issuer ?? ""}
+            issuer={stackView.workload_identity?.issuer ?? ""}
             notes={<EnvironmentNote aws={aws} whose={whose} roles />}
             handoff={flow.handoff}
             onStart={flow.markMoved}
@@ -160,13 +160,31 @@ function NotConnected({ stackName, canManage, onConnect, focusOnMount }: { stack
   );
 }
 
-// "its own connection", the widest word, plus the cell's padding; an account
-// is 12 mono digits. The template's name takes what is left.
-const SIGNS_IN_WIDTH = "w-36";
+// "its Environment's key", the widest words, plus the cell's padding; an
+// account is 12 mono digits. The template's name takes what is left.
+const SIGNS_IN_WIDTH = "w-40";
 const ACCOUNT_WIDTH = "w-32";
 
-/** Which connection each template in the stack signs in with: this one, or its own. */
-function TemplateConnections({ stackId, templates, connection }: { stackId: string; templates: StackTemplate[]; connection: AWSConnection }) {
+/**
+ * What each template in the stack signs in with: this connection, its own,
+ * or a key in an Environment, which wins over any role. Only who manages the
+ * stack's credentials can read the Environments, so a viewer's rows name
+ * connections alone.
+ */
+function TemplateConnections({
+  stackId,
+  templates,
+  connection,
+  canManage,
+  stackKeys
+}: {
+  stackId: string;
+  templates: StackTemplate[];
+  connection: AWSConnection;
+  canManage: boolean;
+  /** The stack's Environment sets AWS_ACCESS_KEY_ID. */
+  stackKeys: boolean;
+}) {
   return (
     <section aria-labelledby="aws-templates" className="flex flex-col gap-3">
       <h3 id="aws-templates" className="text-section-title">
@@ -174,19 +192,37 @@ function TemplateConnections({ stackId, templates, connection }: { stackId: stri
       </h3>
       <DataTable columns={[undefined, SIGNS_IN_WIDTH, ACCOUNT_WIDTH]} headings={["Template", "Signs in with", "Account"]} cellClass={metaCellClass}>
         {templates.map((stackTemplate) => (
-          <TemplateConnectionRow key={stackTemplate.id} stackId={stackId} stackTemplate={stackTemplate} connection={connection} />
+          <TemplateConnectionRow key={stackTemplate.id} stackId={stackId} stackTemplate={stackTemplate} connection={connection} canManage={canManage} stackKeys={stackKeys} />
         ))}
       </DataTable>
     </section>
   );
 }
 
-function TemplateConnectionRow({ stackId, stackTemplate, connection }: { stackId: string; stackTemplate: StackTemplate; connection: AWSConnection }) {
+function TemplateConnectionRow({
+  stackId,
+  stackTemplate,
+  connection,
+  canManage,
+  stackKeys
+}: {
+  stackId: string;
+  stackTemplate: StackTemplate;
+  connection: AWSConnection;
+  canManage: boolean;
+  stackKeys: boolean;
+}) {
   const tenantID = useTenantID();
   const own = useAwsConnectionQuery(tenantID, { scope: "stack-templates", id: stackTemplate.id });
-  // A template's own connection wins once connected; waiting, it signs in
-  // nothing, so the stack's still does.
-  const signsInWith = own.status !== "success" ? null : own.data?.status === "connected" ? own.data : connection;
+  const environment = useCredentials(tenantID, { scope: "stack-templates", id: canManage ? stackTemplate.id : "" }).list;
+  const loading = own.status === "pending" || (canManage && environment.status === "pending");
+  // A key wins over any role, from either Environment; the template's sits
+  // above the stack's, so its key is the one runs use. An Environment that
+  // failed to load says nothing, as on the page.
+  const key = loading ? null : environmentAWS(environment.data ?? []).keys ? "own" : stackKeys ? "stack" : null;
+  // Otherwise a template's own connection wins once connected; waiting, it
+  // signs in nothing, so the stack's still does.
+  const signsInWith = loading || key || own.status !== "success" ? null : own.data?.status === "connected" ? own.data : connection;
   const label = stackTemplateLabel(stackTemplate);
   return (
     <TableRow className="h-12 border-divider hover:bg-transparent">
@@ -196,12 +232,22 @@ function TemplateConnectionRow({ stackId, stackTemplate, connection }: { stackId
         </Link>
       </TableCell>
       <TableCell className={metaCellClass}>
-        {own.status === "pending" && (
+        {loading && (
           <StatusLabel icon={LoaderCircle} tone="settled">
             loading
           </StatusLabel>
         )}
-        {own.status === "error" && (
+        {key === "own" && (
+          <Link to={stackTemplatePath(stackId, stackTemplate.id, "environment")} className="text-primary hover:underline">
+            its Environment's key
+          </Link>
+        )}
+        {key === "stack" && (
+          <Link to={`/stacks/${stackId}/environment`} className="text-primary hover:underline">
+            the Environment's key
+          </Link>
+        )}
+        {!loading && !key && own.status === "error" && (
           <StatusLabel icon={TriangleAlert} tone="failed">
             couldn't load
           </StatusLabel>

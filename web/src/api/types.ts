@@ -242,6 +242,10 @@ export type LiveState = "never" | "differs" | "matches";
 export interface StackView {
   stack: Stack;
   templates: StackTemplate[];
+  // What the stack's own roles trust: every install's runs, its subjects
+  // patterns with * for the install. Absent when the api has no workload
+  // identity issuer.
+  workload_identity?: WorkloadIdentity;
 }
 
 export interface CredentialMetadata {
@@ -261,6 +265,12 @@ export interface CredentialMetadata {
 export interface CredentialOwner {
   scope: "stacks" | "stack-templates";
   id: string;
+}
+
+/** Whether openplan knows an account holds its identity provider: then a start there doesn't create one. */
+export interface AWSIdentityProvider {
+  account_id: string;
+  registered: boolean;
 }
 
 /**
