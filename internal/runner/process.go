@@ -14,6 +14,9 @@ import (
 // the lowercase http_proxy. The sandbox forwards these same names into its
 // environment, and processEnvironment then filters that through this list
 // again, so they are one list: a name in only one would be dropped silently.
+//
+// SSL_CERT_FILE and SSL_CERT_DIR are what Go programs read, tofu among them.
+// git does not: gitTrustVariables carries the same CA to it.
 var EgressVariables = []string{
 	"HTTP_PROXY",
 	"HTTPS_PROXY",
@@ -36,16 +39,41 @@ var EgressVariables = []string{
 // the host into every tenant's run.
 var processEnvironmentAllowlist = append([]string{"PATH", "HOME", "TMPDIR"}, EgressVariables...)
 
+// gitTrustVariables maps each CA variable Go reads to the one git reads for
+// the same thing. git's HTTPS transport is libcurl, which verifies against the
+// bundle path compiled into it and ignores SSL_CERT_FILE and SSL_CERT_DIR, so
+// behind a TLS-inspecting proxy a fetch fails on the proxy's certificate while
+// tofu's downloads beside it succeed. Every subprocess gets these, not only
+// the git commands this package starts: tofu runs git itself to fetch a
+// module with a git source.
+//
+// The two are not exact twins. GIT_SSL_CAINFO replaces libcurl's bundle, as
+// SSL_CERT_FILE replaces Go's. GIT_SSL_CAPATH takes the same colon-separated
+// list, but OpenSSL finds a certificate in a directory only under its
+// subject-hash name (what c_rehash writes), where Go reads every file.
+var gitTrustVariables = []struct{ from, to string }{
+	{"SSL_CERT_FILE", "GIT_SSL_CAINFO"},
+	{"SSL_CERT_DIR", "GIT_SSL_CAPATH"},
+}
+
 // processEnvironment returns a subprocess's whole environment: the
-// allowlisted variables that are set, TF_IN_AUTOMATION, then env. env comes
-// last so a caller's value wins; exec.Cmd keeps the last of duplicate names.
+// allowlisted variables that are set, git's CA variables for the CA those
+// name, TF_IN_AUTOMATION, then env. env comes last so a caller's value wins;
+// exec.Cmd keeps the last of duplicate names.
 func processEnvironment(lookup func(string) (string, bool), env []string) []string {
-	base := make([]string, 0, len(processEnvironmentAllowlist)+1+len(env))
+	base := make([]string, 0, len(processEnvironmentAllowlist)+len(gitTrustVariables)+1+len(env))
 	for _, name := range processEnvironmentAllowlist {
 		// Unset stays unset rather than becoming empty, which some readers
 		// treat differently.
 		if value, ok := lookup(name); ok {
 			base = append(base, name+"="+value)
+		}
+	}
+	for _, trust := range gitTrustVariables {
+		// Empty is unset, as Go reads them; to git an empty GIT_SSL_CAINFO
+		// would be a bundle that isn't there.
+		if value, _ := lookup(trust.from); value != "" {
+			base = append(base, trust.to+"="+value)
 		}
 	}
 	// Drops tofu's suggestions of commands to run next, written for a person

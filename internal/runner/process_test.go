@@ -87,3 +87,63 @@ func TestSubprocessKeepsASetButEmptyVariableAndLeavesAnUnsetOneOut(t *testing.T)
 	assert.Contains(t, env, "HTTP_PROXY=")
 	assert.NotContains(t, strings.Join(env, "\n"), "SSL_CERT_DIR=")
 }
+
+func TestSubprocessIsGivenTheHostsCAFileAsGitsCABundle(t *testing.T) {
+	// git's libcurl ignores SSL_CERT_FILE, so without GIT_SSL_CAINFO a fetch
+	// through a TLS-inspecting proxy fails on the proxy's certificate.
+	t.Setenv("SSL_CERT_FILE", "/etc/openplan/proxy-ca.pem")
+
+	env := childEnvironment(t, nil)
+
+	assert.Contains(t, env, "GIT_SSL_CAINFO=/etc/openplan/proxy-ca.pem")
+}
+
+func TestSubprocessIsGivenTheHostsCADirectoriesAsGitsCAPath(t *testing.T) {
+	t.Setenv("SSL_CERT_DIR", "/etc/openplan/trusted-ca:/etc/ssl/certs")
+
+	env := childEnvironment(t, nil)
+
+	assert.Contains(t, env, "GIT_SSL_CAPATH=/etc/openplan/trusted-ca:/etc/ssl/certs")
+}
+
+func TestSubprocessGetsNoGitCAVariableWhenTheHostNamesNoCA(t *testing.T) {
+	// Unset or empty, git keeps its own bundle. The host's own GIT_SSL_*
+	// isn't a substitute: only the CA the sandbox mounts is passed on.
+	tests := []struct {
+		name string
+		set  func(t *testing.T)
+	}{
+		{name: "unset", set: func(t *testing.T) {
+			// t.Setenv before the unset restores them after the test.
+			t.Setenv("SSL_CERT_FILE", "unset-below")
+			t.Setenv("SSL_CERT_DIR", "unset-below")
+			require.NoError(t, os.Unsetenv("SSL_CERT_FILE"))
+			require.NoError(t, os.Unsetenv("SSL_CERT_DIR"))
+		}},
+		{name: "empty", set: func(t *testing.T) {
+			t.Setenv("SSL_CERT_FILE", "")
+			t.Setenv("SSL_CERT_DIR", "")
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			test.set(t)
+			t.Setenv("GIT_SSL_CAINFO", "/host/other-ca.pem")
+			t.Setenv("GIT_SSL_CAPATH", "/host/other-certs")
+
+			env := childEnvironment(t, nil)
+
+			assert.NotContains(t, strings.Join(env, "\n"), "GIT_SSL_")
+		})
+	}
+}
+
+func TestSubprocessTakesTheCallersGitCABundleOverTheHostsCAFile(t *testing.T) {
+	t.Setenv("SSL_CERT_FILE", "/etc/openplan/proxy-ca.pem")
+
+	env := childEnvironment(t, []string{"GIT_SSL_CAINFO=/work/ca.pem"})
+
+	// exec.Cmd keeps the last of duplicate names, and env prints what's kept.
+	assert.Contains(t, env, "GIT_SSL_CAINFO=/work/ca.pem")
+	assert.NotContains(t, env, "GIT_SSL_CAINFO=/etc/openplan/proxy-ca.pem")
+}

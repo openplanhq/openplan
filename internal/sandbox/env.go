@@ -33,7 +33,9 @@ func baseEnvironment(lookup func(string) (string, bool)) []string {
 // path. They are the executor's files, which the guest root doesn't have:
 // forwarded alone, the variables would name nothing, and a sandbox would
 // quietly trust only the guest's own bundle, failing every fetch through a
-// TLS-inspecting proxy. A path that is relative or missing fails the
+// TLS-inspecting proxy. git inside the sandbox is given the same paths as
+// GIT_SSL_CAINFO and GIT_SSL_CAPATH (runner.ProcessExecutor), since it reads
+// neither variable. A path that is relative or missing fails the
 // executor's start rather than every sandbox's create.
 func trustMounts(lookup func(string) (string, bool)) ([]Mount, error) {
 	type named struct{ variable, path string }
