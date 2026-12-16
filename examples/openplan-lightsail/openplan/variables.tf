@@ -5,7 +5,7 @@ variable "region" {
 }
 
 variable "name" {
-  description = "Name of the Lightsail instance, its static IP and key pair, and the Project tag."
+  description = "Name of the Lightsail instance and its static IP (the key pair is <name>-ssh), and the Project tag."
   type        = string
   default     = "openplan"
 }

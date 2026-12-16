@@ -136,6 +136,17 @@ run "server_is_snapshotted_daily" {
   }
 }
 
+run "key_pair_name_is_free_of_the_server_name" {
+  command = plan
+
+  # Lightsail refused the instance and static IP while a key pair held
+  # "openplan": "Some names are already in use: openplan".
+  assert {
+    condition     = aws_lightsail_key_pair.this.name == "openplan-ssh" && aws_lightsail_instance.this.name == "openplan"
+    error_message = "the key pair shares the server's name, which Lightsail refuses"
+  }
+}
+
 run "name_points_at_the_static_ip" {
   command = plan
 

@@ -27,7 +27,9 @@ resource "tls_private_key" "ssh" {
 }
 
 resource "aws_lightsail_key_pair" "this" {
-  name       = var.name
+  # Lightsail names are unique per region across resource types: a key pair
+  # named var.name made the instance and static IP fail "already in use".
+  name       = "${var.name}-ssh"
   public_key = tls_private_key.ssh.public_key_openssh
 }
 
