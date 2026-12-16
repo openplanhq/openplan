@@ -1,12 +1,18 @@
-#!/bin/bash
+#!/bin/sh
 # First boot of the openplan server (Lightsail's Ubuntu 24.04): swap, Docker
 # and Compose. Terraform then copies openplan's files over SSH and starts it,
 # once /var/lib/openplan-bootstrap/done says this has finished.
 #
 # Lightsail runs this once, as root, when the instance is created, and can't
 # change it afterwards. ../main.tf ignores later edits to it rather than
-# replace the server, and its data, to apply them.
-set -euxo pipefail
+# replace the server, and its data, to apply them; ../deploy.tf runs it again
+# over SSH on a server whose first boot didn't finish, so it must be safe to
+# run twice.
+#
+# POSIX sh, not bash: Lightsail puts its own launch script in front of this
+# one and runs the two as one /bin/sh script, so the line above is never
+# read. Ubuntu's sh is dash, which refused `set -o pipefail` and stopped here.
+set -eux
 
 # 2 GiB of swap. The server has 2 GiB of memory, and a run's providers can
 # briefly want more than openplan's services leave.

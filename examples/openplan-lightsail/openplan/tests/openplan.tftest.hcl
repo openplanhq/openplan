@@ -141,6 +141,18 @@ run "ssh_from_anywhere_names_no_console_alias" {
   }
 }
 
+run "bootstrap_runs_under_sh" {
+  command = plan
+
+  # Lightsail runs user data as /bin/sh behind its own launch script, so the
+  # script's own #! is never read, and dash refused `set -euxo pipefail`:
+  # "set: Illegal option -o pipefail".
+  assert {
+    condition     = startswith(aws_lightsail_instance.this.user_data, "#!/bin/sh\n") && length(regexall("(?m)^set .*pipefail", aws_lightsail_instance.this.user_data)) == 0
+    error_message = "bootstrap.sh asks for more than POSIX sh, which is what Lightsail runs it with"
+  }
+}
+
 run "server_is_snapshotted_daily" {
   command = plan
 

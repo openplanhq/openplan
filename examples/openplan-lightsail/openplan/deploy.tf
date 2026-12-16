@@ -72,13 +72,22 @@ resource "terraform_data" "deploy" {
     timeout = "10m"
   }
 
-  # First boot installs Docker; wait for it.
+  # First boot installs Docker; wait for it. A first boot that didn't finish
+  # is finished here, by running the same script again: Lightsail never runs
+  # it twice, so a server whose first boot failed would otherwise stay
+  # without Docker, and its output then shows in the run's log.
+  provisioner "file" {
+    source      = "${path.module}/templates/bootstrap.sh"
+    destination = "/tmp/openplan-bootstrap.sh"
+  }
+
   provisioner "remote-exec" {
     inline = [
       "#!/bin/bash",
       "set -euo pipefail",
       "cloud-init status --wait >/dev/null || true",
-      "if [ ! -f /var/lib/openplan-bootstrap/done ]; then echo 'First boot failed:'; sudo tail -n 40 /var/log/cloud-init-output.log; exit 1; fi",
+      "if [ ! -f /var/lib/openplan-bootstrap/done ]; then echo 'First boot did not finish; running bootstrap.sh again:'; sudo sh /tmp/openplan-bootstrap.sh; fi",
+      "rm -f /tmp/openplan-bootstrap.sh",
       "rm -rf ${local.staging} && install -d -m 0700 ${local.staging}",
     ]
   }
