@@ -130,13 +130,22 @@ resource "terraform_data" "deploy" {
       "sudo install -m 0600 .env /opt/openplan/.env",
       "cd / && rm -rf ${local.staging}",
       "cd /opt/openplan",
+      # What a failed deploy prints, ending on the answer, since the end of
+      # the log is what gets read: which containers are down, the last lines
+      # of the three on the browser's path, whether the name points here, and
+      # what the health check got. The api starts only once it can fetch
+      # Dex's discovery document over HTTPS, so it waits on Caddy's
+      # certificate, which waits on DNS: a name that doesn't resolve to this
+      # server shows up as all three. Temporal's logs, a page a minute even
+      # when it's fine, are left out.
+      "diagnose() { echo '--- containers'; sudo docker compose ps -a; for s in caddy dex api; do echo \"--- $s, last 15 lines\"; sudo docker compose logs --no-color --no-log-prefix --tail 15 $s; done; echo \"--- DNS: ${local.host} is $(getent ahostsv4 ${local.host} | awk 'NR == 1 { print $1 }' | grep . || echo 'not resolvable'), this server is ${aws_lightsail_static_ip.this.ip_address}\"; echo '--- the health check'; curl -fsS -o /dev/null --max-time 10 --resolve '${local.host}:443:127.0.0.1' 'https://${local.host}/healthz' || true; }",
       # `up` fails as soon as a service that others wait on isn't healthy, and
       # leaves those others created but not started. A service that fell over
       # once while everything started at the same time is back by the next
-      # try; one that stays down has its logs printed, which say why.
-      "for i in 1 2 3; do sudo docker compose up -d --remove-orphans && break; if [ $i = 3 ]; then echo 'docker compose up failed three times:'; sudo docker compose ps -a; sudo docker compose logs --no-color --tail 40; exit 1; fi; echo 'docker compose up failed; trying again in 20s'; sleep 20; done",
-      "for i in $(seq 1 90); do if curl -fsS -o /dev/null --resolve '${local.host}:443:127.0.0.1' 'https://${local.host}/healthz'; then echo 'openplan is up at https://${local.host}'; exit 0; fi; sleep 10; done",
-      "echo 'openplan did not come up within 15 minutes:'; sudo docker compose ps; sudo docker compose logs --tail 40 caddy api dex temporal executor; exit 1",
+      # try.
+      "for i in 1 2 3; do sudo docker compose up -d --remove-orphans && break; if [ $i = 3 ]; then echo 'docker compose up failed three times.'; diagnose; exit 1; fi; echo 'docker compose up failed; trying again in 20s'; sleep 20; done",
+      "for i in $(seq 1 90); do if curl -fsS -o /dev/null --resolve '${local.host}:443:127.0.0.1' 'https://${local.host}/healthz' 2>/dev/null; then echo 'openplan is up at https://${local.host}'; exit 0; fi; sleep 10; done",
+      "echo 'openplan did not come up within 15 minutes.'; diagnose; exit 1",
     ]
   }
 
