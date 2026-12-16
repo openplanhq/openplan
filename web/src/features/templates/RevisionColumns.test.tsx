@@ -37,6 +37,18 @@ describe("RevisionColumns", () => {
     expect(screen.queryByText("latest")).not.toBeInTheDocument();
   });
 
+  it("marks the revision a template runs current", () => {
+    render(<RevisionColumns revision={featureRevision} latest={false} current />);
+
+    expect(screen.getByText("current")).toBeInTheDocument();
+  });
+
+  it("marks no revision current unless told it is", () => {
+    render(<RevisionColumns revision={featureRevision} latest />);
+
+    expect(screen.queryByText("current")).not.toBeInTheDocument();
+  });
+
   it("adds no focus stop of its own inside a picker option", async () => {
     // Registered 2026-03-14T05:21Z (buildRevision), seen four days on. Only Date is fake.
     vi.useFakeTimers({ toFake: ["Date"] });

@@ -108,8 +108,18 @@ function SelectLabel({
 function SelectItem({
   className,
   children,
+  checked,
   ...props
-}: SelectPrimitive.Item.Props) {
+}: SelectPrimitive.Item.Props & {
+  // Added to the CLI's output: where the check goes when it marks something
+  // other than the choice. Change revision checks the revision the template
+  // runs, which is never the one being chosen, so a check that followed the
+  // choice would say the template already runs it. Left out, it follows the
+  // choice.
+  checked?: boolean
+}) {
+  const check = <CheckIcon className="pointer-events-none" />
+  const indicatorClass = "pointer-events-none absolute right-2 flex size-4 items-center justify-center"
   return (
     <SelectPrimitive.Item
       data-slot="select-item"
@@ -125,13 +135,13 @@ function SelectItem({
       <SelectPrimitive.ItemText className="flex min-w-0 flex-1 gap-2 whitespace-nowrap">
         {children}
       </SelectPrimitive.ItemText>
-      <SelectPrimitive.ItemIndicator
-        render={
-          <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center" />
-        }
-      >
-        <CheckIcon className="pointer-events-none" />
-      </SelectPrimitive.ItemIndicator>
+      {checked === undefined ? (
+        <SelectPrimitive.ItemIndicator render={<span className={indicatorClass} />}>
+          {check}
+        </SelectPrimitive.ItemIndicator>
+      ) : (
+        checked && <span className={indicatorClass}>{check}</span>
+      )}
     </SelectPrimitive.Item>
   )
 }
