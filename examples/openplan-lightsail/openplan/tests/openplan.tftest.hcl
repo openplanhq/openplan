@@ -153,6 +153,26 @@ run "bootstrap_runs_under_sh" {
   }
 }
 
+run "dex_reads_a_client_id_and_org_of_digits_as_text" {
+  command = plan
+
+  variables {
+    github_client_id = "12345678901234567890"
+    github_orgs      = ["2024"]
+  }
+
+  # Unquoted, Dex read the client ID as a number and refused to start:
+  # "cannot unmarshal number into Go struct field Config.clientID of type
+  # string".
+  assert {
+    condition = [
+      yamldecode(local.dex_config).connectors[0].config.clientID,
+      yamldecode(local.dex_config).connectors[0].config.orgs[0].name,
+    ] == ["12345678901234567890", "2024"]
+    error_message = "dex.yaml gives Dex a client ID or org name of digits as a number"
+  }
+}
+
 run "server_is_snapshotted_daily" {
   command = plan
 

@@ -46,7 +46,10 @@ connectors:
     id: github
     name: GitHub
     config:
-      clientID: ${github_client_id}
+      # Quoted, as every value a person types here is: unquoted, a client ID
+      # of digits alone reads as a number, and Dex refuses to start: "cannot
+      # unmarshal number into Go struct field Config.clientID of type string".
+      clientID: ${jsonencode(github_client_id)}
       clientSecret: $GITHUB_CLIENT_SECRET
       redirectURI: https://${host}/dex/callback
       # The sub carries GitHub's numeric user ID rather than the login: a
@@ -56,6 +59,6 @@ connectors:
       # Only members of these organizations get through.
       orgs:
 %{ for org in github_orgs ~}
-        - name: ${org}
+        - name: ${jsonencode(org)}
 %{ endfor ~}
 %{ endif ~}
