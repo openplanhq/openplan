@@ -16,9 +16,11 @@ variable "domain_name" {
 }
 
 variable "subdomain" {
-  description = "openplan is served at <subdomain>.<domain_name>. Empty serves it at the zone's apex."
+  # Empty by default: openplan's Variables form reads an empty box as "not
+  # set", so a non-empty default could never be emptied from it.
+  description = "openplan is served at <subdomain>.<domain_name>, or at domain_name itself while this is empty, as it is by default."
   type        = string
-  default     = "openplan"
+  default     = ""
 }
 
 variable "openplan_version" {

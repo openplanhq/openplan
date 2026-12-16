@@ -6,7 +6,7 @@ Compose, with Caddy in front for HTTPS and a certificate from Let's Encrypt.
 People sign in with GitHub. It runs one Terraform run at a time.
 
 ```
-     Route 53: openplan.example.com ─► static IP     GitHub (sign-in, via Dex)
+     Route 53: example.com ─────────► static IP     GitHub (sign-in, via Dex)
                                          │
   ┌──────────────────────────────────────┴──────────────────────────────────┐
   │ Lightsail, Ubuntu 24.04, 2 GB + 2 GB swap, 60 GB disk ($12/mo)          │
@@ -77,8 +77,11 @@ RDS (about $100 a month at the smallest sizes):
 - **A GitHub OAuth App** that people sign in through. Create it under your
   account's (or organization's) Settings → Developer settings → OAuth Apps,
   with:
-  - Homepage URL: `https://openplan.<domain>`
-  - Authorization callback URL: `https://openplan.<domain>/dex/callback`
+  - Homepage URL: `https://<domain>`
+  - Authorization callback URL: `https://<domain>/dex/callback`
+
+  `<domain>` is the `domain_name` you give `openplan` below, or
+  `<subdomain>.<domain_name>` if you set `subdomain`.
 
   Note its client ID, and generate a client secret.
 - **The first administrator's numeric GitHub user ID**, not the login:
@@ -148,8 +151,9 @@ to resolve.
 | `root_github_user_id` | the first administrator's numeric GitHub ID |
 | `region` | the region nearest you, such as `ap-south-1` (Mumbai) or `eu-central-1`; `us-east-1` by default |
 
-Optional ones: `subdomain` (default `openplan`; `""` serves openplan at the
-domain itself), `ssh_cidrs`, `snapshot_time` (the UTC hour of the daily
+Optional ones: `subdomain` (empty by default, which serves openplan at
+`domain_name` itself; `openplan` serves it at `openplan.<domain_name>`),
+`ssh_cidrs`, `snapshot_time` (the UTC hour of the daily
 snapshot, `20:00` by default), `openplan_version`, `bundle_id`,
 `executor_sandbox_memory` and `terraform_timeout`.
 

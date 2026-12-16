@@ -37,12 +37,27 @@ run "root_is_the_github_user_dex_names" {
   }
 }
 
-run "openplan_is_served_on_its_subdomain" {
+run "openplan_is_served_at_the_domain_by_default" {
   command = plan
 
+  # The Variables form can't send an empty subdomain, so the default must be
+  # the one that serves at domain_name itself.
   assert {
-    condition     = output.url == "https://openplan.example.com" && output.github_callback_url == "https://openplan.example.com/dex/callback"
-    error_message = "openplan isn't served at openplan.<domain_name> by default"
+    condition     = output.url == "https://example.com" && output.github_callback_url == "https://example.com/dex/callback"
+    error_message = "openplan isn't served at domain_name by default"
+  }
+}
+
+run "subdomain_comes_before_the_domain" {
+  command = plan
+
+  variables {
+    subdomain = "openplan"
+  }
+
+  assert {
+    condition     = output.url == "https://openplan.example.com" && aws_route53_record.openplan.name == "openplan.example.com"
+    error_message = "subdomain openplan doesn't serve openplan at openplan.example.com"
   }
 }
 
@@ -66,12 +81,12 @@ run "env_runs_the_release_on_the_host" {
     condition = alltrue([
       for line in [
         "OPENPLAN_VERSION=v0.5.0",
-        "OPENPLAN_HOST=openplan.example.com",
+        "OPENPLAN_HOST=example.com",
         "OPENPLAN_ROOT_SUBJECT=CgY1ODMyMzESBmdpdGh1Yg",
         "GITHUB_CLIENT_SECRET=0123456789abcdef0123456789abcdef01234567",
       ] : contains(split("\n", nonsensitive(local.env)), line)
     ])
-    error_message = ".env doesn't run v0.5.0 at openplan.example.com for GitHub user 583231"
+    error_message = ".env doesn't run v0.5.0 at example.com for GitHub user 583231"
   }
 }
 
@@ -83,7 +98,7 @@ run "dex_admits_only_github_org_members" {
       for k, v in yamldecode(local.dex_config) : k => v
       if contains(["issuer", "enablePasswordDB", "connectors"], k)
       } == {
-      issuer           = "https://openplan.example.com/dex"
+      issuer           = "https://example.com/dex"
       enablePasswordDB = false
       connectors = [{
         type = "github"
@@ -92,7 +107,7 @@ run "dex_admits_only_github_org_members" {
         config = {
           clientID     = "Ov23liTestClientId"
           clientSecret = "$GITHUB_CLIENT_SECRET"
-          redirectURI  = "https://openplan.example.com/dex/callback"
+          redirectURI  = "https://example.com/dex/callback"
           useLoginAsID = false
           orgs         = [{ name = "openplanhq" }]
         }
@@ -198,8 +213,8 @@ run "name_points_at_the_static_ip" {
   command = plan
 
   assert {
-    condition     = aws_route53_record.openplan.name == "openplan.example.com" && aws_route53_record.openplan.records == toset(["203.0.113.10"])
-    error_message = "openplan.example.com doesn't resolve to the server's static IP"
+    condition     = aws_route53_record.openplan.name == "example.com" && aws_route53_record.openplan.records == toset(["203.0.113.10"])
+    error_message = "example.com doesn't resolve to the server's static IP"
   }
 }
 
