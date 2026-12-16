@@ -165,6 +165,38 @@ func TestLoadAPIConfigReadsTheSessionLifetimes(t *testing.T) {
 	assert.Equal(t, 30*time.Minute, cfg.Security.SessionIdleTTL)
 }
 
+func TestLoadAPIConfigReadsTheCommandLineSessionLifetimes(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("OPENPLAN_CLI_SESSION_ABSOLUTE_TTL", "240h").
+		with("OPENPLAN_CLI_SESSION_IDLE_TTL", "24h").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, 240*time.Hour, cfg.Security.CLISessionAbsoluteTTL)
+	assert.Equal(t, 24*time.Hour, cfg.Security.CLISessionIdleTTL)
+}
+
+func TestLoadAPIConfigRefusesACommandLineIdleLifetimePastItsAbsoluteOne(t *testing.T) {
+	_, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("OPENPLAN_CLI_SESSION_ABSOLUTE_TTL", "24h").
+		with("OPENPLAN_CLI_SESSION_IDLE_TTL", "24h1s").getenv)
+
+	assertRefused(t, err, "OPENPLAN_CLI_SESSION_IDLE_TTL must not exceed OPENPLAN_CLI_SESSION_ABSOLUTE_TTL")
+}
+
+// The default idle bound is 7 days, so an absolute one set below it alone is
+// the same mistake, and is refused rather than quietly shortening the idle.
+func TestLoadAPIConfigRefusesACommandLineAbsoluteLifetimeBelowTheDefaultIdleOne(t *testing.T) {
+	_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_CLI_SESSION_ABSOLUTE_TTL", "24h").getenv)
+
+	assertRefused(t, err, "OPENPLAN_CLI_SESSION_IDLE_TTL must not exceed OPENPLAN_CLI_SESSION_ABSOLUTE_TTL")
+}
+
+func TestLoadAPIConfigRefusesACommandLineIdleLifetimeNoLongerThanTheTouchInterval(t *testing.T) {
+	_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_CLI_SESSION_IDLE_TTL", "5m").getenv)
+
+	assertRefused(t, err, "OPENPLAN_CLI_SESSION_IDLE_TTL must exceed the 5m0s session touch interval")
+}
+
 // The values run against the Terraform timeout, where a bare number is the
 // mistake that matters: minutes and seconds confused once is found by an
 // apply that dies, so it is refused rather than read as some unit. Each
@@ -177,6 +209,8 @@ func TestLoadAPIConfigRefusesADurationThatIsNotAPositiveDuration(t *testing.T) {
 		{"OPENPLAN_TERRAFORM_TIMEOUT", "0s"},
 		{"OPENPLAN_SESSION_ABSOLUTE_TTL", "0s"},
 		{"OPENPLAN_SESSION_IDLE_TTL", "0s"},
+		{"OPENPLAN_CLI_SESSION_ABSOLUTE_TTL", "0s"},
+		{"OPENPLAN_CLI_SESSION_IDLE_TTL", "30"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {

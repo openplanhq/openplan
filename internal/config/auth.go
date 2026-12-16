@@ -43,6 +43,11 @@ type SecurityConfig struct {
 	SessionEncryptionKey   Secret
 	SessionAbsoluteTTL     time.Duration
 	SessionIdleTTL         time.Duration
+	// The bounds of a session a command line holds, which a person approved
+	// from a browser. Longer than a browser's, since signing in again there
+	// costs a trip to one.
+	CLISessionAbsoluteTTL time.Duration
+	CLISessionIdleTTL     time.Duration
 
 	OpenFGA OpenFGAConfig
 }
@@ -100,7 +105,7 @@ func (cfg OpenFGAConfig) GoString() string {
 
 func (cfg SecurityConfig) String() string {
 	return fmt.Sprintf(
-		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} Root:{Subject:%q} PublicURL:%v WorkloadIdentityIssuer:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s OpenFGA:%s}",
+		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} Root:{Subject:%q} PublicURL:%v WorkloadIdentityIssuer:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s CLISessionAbsoluteTTL:%s CLISessionIdleTTL:%s OpenFGA:%s}",
 		cfg.TenantID,
 		cfg.OIDC.IssuerURL,
 		cfg.OIDC.ClientID,
@@ -111,6 +116,8 @@ func (cfg SecurityConfig) String() string {
 		cfg.SessionEncryptionKey,
 		cfg.SessionAbsoluteTTL,
 		cfg.SessionIdleTTL,
+		cfg.CLISessionAbsoluteTTL,
+		cfg.CLISessionIdleTTL,
 		cfg.OpenFGA,
 	)
 }
@@ -177,6 +184,23 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 		return SecurityConfig{}, configError("OPENPLAN_SESSION_IDLE_TTL must exceed the %s session touch interval, or an idle session expires before it can ever slide", authentication.SessionTouchInterval)
 	}
 
+	cliSessionAbsoluteTTL, err := optionalPositiveDuration(getenv, "OPENPLAN_CLI_SESSION_ABSOLUTE_TTL", authentication.DefaultCLISessionAbsoluteTTL)
+	if err != nil {
+		return SecurityConfig{}, err
+	}
+	cliSessionIdleTTL, err := optionalPositiveDuration(getenv, "OPENPLAN_CLI_SESSION_IDLE_TTL", authentication.DefaultCLISessionIdleTTL)
+	if err != nil {
+		return SecurityConfig{}, err
+	}
+	// The same two mistakes as the browser's bounds above, for the same
+	// reasons.
+	if cliSessionIdleTTL > cliSessionAbsoluteTTL {
+		return SecurityConfig{}, configError("OPENPLAN_CLI_SESSION_IDLE_TTL must not exceed OPENPLAN_CLI_SESSION_ABSOLUTE_TTL")
+	}
+	if cliSessionIdleTTL <= authentication.SessionTouchInterval {
+		return SecurityConfig{}, configError("OPENPLAN_CLI_SESSION_IDLE_TTL must exceed the %s session touch interval, or an idle session expires before it can ever slide", authentication.SessionTouchInterval)
+	}
+
 	openFGA, err := loadOpenFGAConfig(getenv)
 	if err != nil {
 		return SecurityConfig{}, err
@@ -211,6 +235,8 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 		SessionEncryptionKey:   sessionKey,
 		SessionAbsoluteTTL:     sessionAbsoluteTTL,
 		SessionIdleTTL:         sessionIdleTTL,
+		CLISessionAbsoluteTTL:  cliSessionAbsoluteTTL,
+		CLISessionIdleTTL:      cliSessionIdleTTL,
 
 		OpenFGA: openFGA,
 	}, nil

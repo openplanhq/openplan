@@ -2961,6 +2961,196 @@
             },
             "description": "A server-to-server POST from Dex, not a redirect the browser follows.\nDex v2.45.1 never calls it; a Dex release with browser sessions does,\nonce the client registers it as `backchannelLogoutURI`. The address\nmust be one Dex can reach — on the Compose stack\n`http://api:8081/v1/auth/backchannel-logout`, not `OPENPLAN_PUBLIC_URL`.\n\nIt ends openplan sessions as soon as the Dex session behind them ends,\ninstead of at their own expiry — openplan stops consulting Dex once a\nsession exists.\n\nThe body is capped at 64 KiB.\n\nOnly the identity provider can send a valid logout token. A forged one is refused."
           }
+        },
+        {
+          "name": "Start a command line's sign-in",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/auth/device",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "auth",
+                "device"
+              ]
+            },
+            "description": "The first step of the device flow. Needs no session: the command line\nhas none yet. It shows the person `user_code` and\n`verification_uri`, or opens `verification_uri_complete`, and polls\n`POST /v1/auth/device/token` with `device_code` every `interval`\nseconds until someone decides.\n\nThe request waits ten minutes. At most 10000 wait at once; past that\nthe answer is `503` with `Retry-After`."
+          }
+        },
+        {
+          "name": "Collect the session of an approved sign-in",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/auth/device/token",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "auth",
+                "device",
+                "token"
+              ]
+            },
+            "description": "The command line's poll. Needs no session: `device_code` is the\ncredential.\n\nUntil someone decides, the answer is `409`\n(`device-authorization-pending`), or `429` (`device-slow-down`) for a\npoll sooner than `interval` seconds after the one before. Once\napproved, the first poll is answered `200` with the session, and the\nrequest is gone: a device code gives its session once. Once denied,\nthe first poll is answered `409` (`device-authorization-denied`), and\nthe request is gone too.\n\nA code that was never given out, has expired, or was already\ncollected is a `404`. They are not told apart.\n\n`session` is the value of the `openplan_session` cookie. The command\nline sends it as `Cookie: openplan_session=\u003csession\u003e` on every request\nfrom then on, and ends it with `POST /v1/auth/logout`."
+          },
+          "response": [
+            {
+              "name": "409 Conflict",
+              "originalRequest": {
+                "header": [],
+                "method": "POST",
+                "url": {
+                  "raw": "{{base_url}}/v1/auth/device/token",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "auth",
+                    "device",
+                    "token"
+                  ]
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://openplan.run/problems/device-authorization-pending\",\n  \"title\": \"The sign-in is waiting for approval\",\n  \"status\": 409,\n  \"detail\": \"Nobody has approved or denied the sign-in in a browser yet. Ask again after the interval.\",\n  \"request_id\": \"8cf6602cb5083bde8ff76e5dffded40d\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "Read a waiting command-line sign-in",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/auth/device/codes/{{user_code}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "auth",
+                "device",
+                "codes",
+                "{{user_code}}"
+              ]
+            },
+            "description": "What the `/cli` page shows before a person decides: which machine\nasked, and how long the session they would hand out lasts."
+          }
+        },
+        {
+          "name": "Approve a command line's sign-in",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204', () =\u003e pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/auth/device/codes/{{user_code}}/approve",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "auth",
+                "device",
+                "codes",
+                "{{user_code}}",
+                "approve"
+              ]
+            },
+            "description": "Signs the waiting command line in as the caller: its next poll is\nanswered with a session carrying the caller's identity and access.\nA sign-in is decided once."
+          }
+        },
+        {
+          "name": "Deny a command line's sign-in",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204', () =\u003e pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/auth/device/codes/{{user_code}}/deny",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "auth",
+                "device",
+                "codes",
+                "{{user_code}}",
+                "deny"
+              ]
+            },
+            "description": "The waiting command line's next poll is told no, and nothing is signed in."
+          }
         }
       ]
     }

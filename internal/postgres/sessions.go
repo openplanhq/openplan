@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,8 +27,10 @@ func (store *Store) CreateSession(ctx context.Context, session authentication.Se
 			id_token_ciphertext,
 			created_at,
 			last_seen_at,
-			absolute_expires_at
-		) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			absolute_expires_at,
+			kind,
+			label
+		) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	`,
 		session.IDHash,
 		session.Subject,
@@ -39,6 +42,10 @@ func (store *Store) CreateSession(ctx context.Context, session authentication.Se
 		session.CreatedAt,
 		session.LastSeenAt,
 		session.AbsoluteExpiresAt,
+		// A session with no kind is a browser's, as every caller before
+		// kinds made them.
+		cmp.Or(session.Kind, authentication.SessionKindBrowser),
+		session.Label,
 	)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
@@ -64,7 +71,9 @@ func (store *Store) SessionByHash(ctx context.Context, idHash string) (authentic
 			created_at,
 			last_seen_at,
 			absolute_expires_at,
-			revoked_at
+			revoked_at,
+			kind,
+			label
 		from sessions
 		where id_hash = $1
 	`, idHash).Scan(
@@ -79,6 +88,8 @@ func (store *Store) SessionByHash(ctx context.Context, idHash string) (authentic
 		&session.LastSeenAt,
 		&session.AbsoluteExpiresAt,
 		&revokedAt,
+		&session.Kind,
+		&session.Label,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return authentication.Session{}, authentication.ErrSessionNotFound
@@ -162,11 +173,13 @@ func (store *Store) DeleteSessionsExpiredBefore(ctx context.Context, cutoff time
 	return int(tag.RowsAffected()), nil
 }
 
-// RevokeSessionsBySubjectWithoutIDPSession revokes this subject's sessions
-// that carry no IdP session id. Those rows are unreachable by a sid-keyed
-// revoke, so a back-channel logout naming a sid we never stored has no other
-// way to reach them; rows that do carry a sid are deliberately left alone,
-// since each is addressable by its own.
+// RevokeSessionsBySubjectWithoutIDPSession revokes this subject's browser
+// sessions that carry no IdP session id. Those rows are unreachable by a
+// sid-keyed revoke, so a back-channel logout naming a sid we never stored has
+// no other way to reach them; rows that do carry a sid are deliberately left
+// alone, since each is addressable by its own. So is a CLI's session, which
+// never carries one: signing one browser out is not signing the command line
+// out, and a logout that names the person, not a sid, still ends it.
 func (store *Store) RevokeSessionsBySubjectWithoutIDPSession(ctx context.Context, subject string, at time.Time) (int, error) {
-	return store.revokeSessions(ctx, "revoke sessions by subject without idp session", "subject = $1 and idp_session_id = ''", subject, at)
+	return store.revokeSessions(ctx, "revoke sessions by subject without idp session", "subject = $1 and idp_session_id = '' and kind = 'browser'", subject, at)
 }

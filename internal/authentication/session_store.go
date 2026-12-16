@@ -19,7 +19,15 @@ import (
 // the browser exists only in the callback handler and the cookie; the record
 // can hold nothing but its hash, so a database leak yields no usable cookies.
 type Session struct {
-	IDHash            string
+	IDHash string
+	// Kind says what holds the session. It decides the session's bounds and
+	// what the session may do: only a browser may approve a CLI's sign-in.
+	// Empty reads as a browser, which is what every row was before kinds.
+	Kind SessionKind
+	// Label names the machine a CLI session was asked from, as that machine
+	// reported it. It is for people to tell sessions apart; nothing trusts it.
+	// Empty on a browser's session.
+	Label             string
 	Subject           string
 	Name              string
 	PreferredUsername string
@@ -45,11 +53,45 @@ const (
 	// DefaultSessionIdleTTL ends a session this long after its last request,
 	// so an unattended browser does not stay authenticated overnight.
 	DefaultSessionIdleTTL = time.Hour
+	// DefaultCLISessionAbsoluteTTL caps a command line's session. Signing in
+	// there costs a trip to the browser, so it lasts weeks rather than a
+	// workday; the price is that someone removed at the provider keeps the
+	// session until a bound or a revoke ends it.
+	DefaultCLISessionAbsoluteTTL = 30 * 24 * time.Hour
+	// DefaultCLISessionIdleTTL ends a command line's session this long after
+	// its last request, so one nobody uses does not stand for the full month.
+	DefaultCLISessionIdleTTL = 7 * 24 * time.Hour
 	// SessionTouchInterval is how stale LastSeenAt may get before a request
 	// writes it back. Sliding on every request would mean a write per
 	// request; this bounds the idle check's accuracy instead.
 	SessionTouchInterval = 5 * time.Minute
 )
+
+// SessionKind is what holds a session.
+type SessionKind string
+
+const (
+	// SessionKindBrowser is a session the OIDC callback created.
+	SessionKindBrowser SessionKind = "browser"
+	// SessionKindCLI is a session a browser session approved for a command
+	// line, through the device flow.
+	SessionKindCLI SessionKind = "cli"
+)
+
+// SessionIdleTTLs is how long each kind of session may sit unused.
+type SessionIdleTTLs struct {
+	Browser time.Duration
+	CLI     time.Duration
+}
+
+// For is the idle bound of a session of this kind. Any kind but a CLI's reads
+// as a browser's, the shorter bound.
+func (ttls SessionIdleTTLs) For(kind SessionKind) time.Duration {
+	if kind == SessionKindCLI {
+		return ttls.CLI
+	}
+	return ttls.Browser
+}
 
 var ErrSessionNotFound = errors.New("session not found")
 
@@ -114,9 +156,12 @@ type SessionStore interface {
 	RevokeSessionsByIDPSessionID(ctx context.Context, idpSessionID string, at time.Time) (int, error)
 	RevokeSessionsBySubject(ctx context.Context, subject string, at time.Time) (int, error)
 	// RevokeSessionsBySubjectWithoutIDPSession revokes only this subject's
-	// sessions that carry no IdP session id. Those are exactly the rows a
-	// sid-keyed revoke can never reach, which is what makes it safe to use as
-	// a fallback: a session that does have a sid stays addressable by its own.
+	// browser sessions that carry no IdP session id. Those are exactly the
+	// rows a sid-keyed revoke can never reach, which is what makes it safe to
+	// use as a fallback: a session that does have a sid stays addressable by
+	// its own. A CLI's session never carries a sid and is left alone: it was
+	// not created by the sign-in a sid names, and signing one browser out
+	// does not sign the command line out.
 	RevokeSessionsBySubjectWithoutIDPSession(ctx context.Context, subject string, at time.Time) (int, error)
 	// DeleteSessionsExpiredBefore removes rows whose absolute bound has passed
 	// and reports how many. Revoking a session marks it rather than deleting

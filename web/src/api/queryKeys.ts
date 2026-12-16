@@ -2,6 +2,7 @@ import type { CredentialOwner } from "./types";
 
 export const queryKeys = {
   me: ["me"] as const,
+  deviceAuthorization: (userCode: string) => ["deviceAuthorization", userCode] as const,
   stacks: (tenantID: string) => ["stacks", tenantID] as const,
   // One filter's pages of the stacks list; invalidating stacks() reaches every one.
   stackList: (tenantID: string, q: string) => ["stacks", tenantID, q] as const,

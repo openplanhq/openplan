@@ -1,0 +1,21 @@
+$kind: http-example
+request:
+  url: '{{base_url}}/v1/auth/device/token'
+  method: POST
+response:
+  statusCode: 409
+  statusText: Conflict
+  headers:
+    - key: Content-Type
+      value: application/problem+json
+  body:
+    type: json
+    content: |-
+      {
+        "type": "https://openplan.run/problems/device-authorization-pending",
+        "title": "The sign-in is waiting for approval",
+        "status": 409,
+        "detail": "Nobody has approved or denied the sign-in in a browser yet. Ask again after the interval.",
+        "request_id": "8cf6602cb5083bde8ff76e5dffded40d"
+      }
+order: 1000

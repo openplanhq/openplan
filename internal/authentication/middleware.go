@@ -28,7 +28,7 @@ import (
 // wants a credential openplan issues and can revoke, not this.
 func RequireAuthentication(
 	sessions SessionStore,
-	idleTTL time.Duration,
+	idleTTLs SessionIdleTTLs,
 	clock func() time.Time,
 	publicPaths ...string,
 ) func(http.Handler) http.Handler {
@@ -47,7 +47,7 @@ func RequireAuthentication(
 				return
 			}
 
-			principal, err := authenticate(request, sessions, idleTTL, clock)
+			principal, err := authenticate(request, sessions, idleTTLs, clock)
 			switch {
 			case errors.Is(err, errNoSession):
 				writeProblem(response, http.StatusUnauthorized, "Sign in to continue.")
@@ -73,7 +73,7 @@ var errNoSession = errors.New("no live session")
 func authenticate(
 	request *http.Request,
 	sessions SessionStore,
-	idleTTL time.Duration,
+	idleTTLs SessionIdleTTLs,
 	clock func() time.Time,
 ) (Principal, error) {
 	// A server built without WithAuth has no session store. Cookies cannot
@@ -93,6 +93,7 @@ func authenticate(
 		return Principal{}, err
 	}
 
+	idleTTL := idleTTLs.For(session.Kind)
 	now := clock()
 	if !session.IsLive(now, idleTTL) {
 		return Principal{}, errNoSession
@@ -120,6 +121,7 @@ func authenticate(
 		Name:              session.Name,
 		PreferredUsername: session.PreferredUsername,
 		Email:             session.Email,
+		SessionKind:       session.Kind,
 		ExpiresAt:         session.ExpiresAt(idleTTL),
 	}, nil
 }

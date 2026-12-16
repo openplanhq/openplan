@@ -17,7 +17,11 @@ type Principal struct {
 	Name              string
 	PreferredUsername string
 	Email             string
-	ExpiresAt         time.Time
+	// SessionKind is what holds the session the request came in on. It is the
+	// one fact about the session, rather than the person, a handler decides
+	// on: a CLI's session may not approve another CLI's sign-in.
+	SessionKind SessionKind
+	ExpiresAt   time.Time
 }
 
 // DisplayName labels the person from the claims copied onto the session row

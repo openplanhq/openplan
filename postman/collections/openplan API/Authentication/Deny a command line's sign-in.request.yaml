@@ -1,0 +1,9 @@
+$kind: http-request
+description: The waiting command line's next poll is told no, and nothing is signed in.
+method: POST
+url: '{{base_url}}/v1/auth/device/codes/{{user_code}}/deny'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 204', () => pm.response.to.have.status(204));
+    language: text/javascript
+order: 9000

@@ -119,6 +119,9 @@ func TestLoadAPIConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
 	assert.Equal(t, 45*time.Minute, cfg.TerraformTimeout)
 	assert.Equal(t, 8*time.Hour, cfg.Security.SessionAbsoluteTTL)
 	assert.Equal(t, time.Hour, cfg.Security.SessionIdleTTL)
+	// 30 days and 7 days.
+	assert.Equal(t, 720*time.Hour, cfg.Security.CLISessionAbsoluteTTL)
+	assert.Equal(t, 168*time.Hour, cfg.Security.CLISessionIdleTTL)
 	assert.Equal(t, "openplan", cfg.Security.OpenFGA.StoreName)
 	assert.Equal(t, config.ArtifactStoreFilesystem, cfg.ArtifactStore.Kind)
 	assert.Equal(t, "/tmp/openplan/artifacts", cfg.ArtifactStore.FilesystemRoot)

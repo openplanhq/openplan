@@ -84,7 +84,11 @@ func serve(sessions authentication.SessionStore, request *http.Request) (*httpte
 		response.WriteHeader(http.StatusNoContent)
 	})
 	clock := func() time.Time { return requestTime }
-	handler := authentication.RequireAuthentication(sessions, authentication.DefaultSessionIdleTTL, clock, "/healthz")(next)
+	idleTTLs := authentication.SessionIdleTTLs{
+		Browser: authentication.DefaultSessionIdleTTL,
+		CLI:     authentication.DefaultCLISessionIdleTTL,
+	}
+	handler := authentication.RequireAuthentication(sessions, idleTTLs, clock, "/healthz")(next)
 
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
@@ -112,6 +116,26 @@ func TestMiddlewareGivesTheHandlerThePrincipalOfALiveSession(t *testing.T) {
 		// Seen at 10:59 with a 1h idle bound: 11:59.
 		ExpiresAt: requestTime.Add(-time.Minute + time.Hour),
 	}, principal)
+}
+
+func TestMiddlewareKeepsACLISessionLivePastABrowsersIdleBound(t *testing.T) {
+	// Last seen two hours ago: past a browser's 1h idle bound, well inside a
+	// command line's 7 days.
+	session := signedInSession(requestTime.Add(-2 * time.Hour))
+	session.Kind = authentication.SessionKindCLI
+
+	recorder, _, _ := serve(storeHolding(session), requestWithCookie("/v1/stacks", cookieValue))
+
+	assert.Equal(t, http.StatusNoContent, recorder.Code)
+}
+
+func TestMiddlewareTellsTheHandlerWhatKindOfSessionTheRequestCameInOn(t *testing.T) {
+	session := signedInSession(requestTime.Add(-time.Minute))
+	session.Kind = authentication.SessionKindCLI
+
+	_, principal, _ := serve(storeHolding(session), requestWithCookie("/v1/stacks", cookieValue))
+
+	assert.Equal(t, authentication.SessionKindCLI, principal.SessionKind)
 }
 
 func TestMiddlewareRefusesARequestWithoutAUsableSession(t *testing.T) {

@@ -1,0 +1,27 @@
+$kind: http-request
+description: |-
+  The command line's poll. Needs no session: `device_code` is the
+  credential.
+
+  Until someone decides, the answer is `409`
+  (`device-authorization-pending`), or `429` (`device-slow-down`) for a
+  poll sooner than `interval` seconds after the one before. Once
+  approved, the first poll is answered `200` with the session, and the
+  request is gone: a device code gives its session once. Once denied,
+  the first poll is answered `409` (`device-authorization-denied`), and
+  the request is gone too.
+
+  A code that was never given out, has expired, or was already
+  collected is a `404`. They are not told apart.
+
+  `session` is the value of the `openplan_session` cookie. The command
+  line sends it as `Cookie: openplan_session=<session>` on every request
+  from then on, and ends it with `POST /v1/auth/logout`.
+method: POST
+url: '{{base_url}}/v1/auth/device/token'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+examples: ./.resources/Collect the session of an approved sign-in.resources/examples
+order: 6000

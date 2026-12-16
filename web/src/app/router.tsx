@@ -6,6 +6,7 @@ import NotFound from "./NotFound";
 import RequireCapability from "../auth/RequireCapability";
 import SessionProvider from "../auth/SessionProvider";
 import SignInScreen from "../auth/SignInScreen";
+import CliSignInScreen from "../auth/CliSignInScreen";
 import StacksListScreen from "../features/stacks/StacksListScreen";
 import StackAttentionScreen from "../features/stacks/StackAttentionScreen";
 import StackPage from "../features/stacks/StackPage";
@@ -72,6 +73,10 @@ const routeConfig: RouteObject[] = [
     path: "/",
     element: <SessionProvider />,
     children: [
+      // Approving a command line's sign-in. Inside the session, since approving
+      // lends it, and outside the shell: it is a threshold like /signin, and
+      // someone sent here by a terminal has not come to browse.
+      { path: "cli", element: <CliSignInScreen /> },
       {
         element: <AppShell />,
         children: [

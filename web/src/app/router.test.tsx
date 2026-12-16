@@ -51,6 +51,13 @@ describe("router", () => {
     expect(requests).toEqual([]);
   });
 
+  it("shows the command line's sign-in outside the app's navigation", async () => {
+    await openApp("/cli");
+
+    expect(await screen.findByRole("heading", { name: "Sign in to the openplan CLI" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+
   it("refuses New stack to someone who may not create stacks", async () => {
     await openApp("/stacks/new");
 

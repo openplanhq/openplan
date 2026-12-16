@@ -1,0 +1,11 @@
+$kind: http-request
+description: |-
+  What the `/cli` page shows before a person decides: which machine
+  asked, and how long the session they would hand out lasts.
+method: GET
+url: '{{base_url}}/v1/auth/device/codes/{{user_code}}'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 7000

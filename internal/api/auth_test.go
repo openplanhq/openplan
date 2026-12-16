@@ -65,8 +65,10 @@ func (s *sessions) RevokeSessionsBySubject(_ context.Context, subject string, at
 }
 
 func (s *sessions) RevokeSessionsBySubjectWithoutIDPSession(_ context.Context, subject string, at time.Time) (int, error) {
+	// A command line's session never has a sid, and is not one a sid was
+	// meant to reach, so the store leaves it out.
 	return s.countRevoked(at, func(session authentication.Session) bool {
-		return session.Subject == subject && session.IDPSessionID == ""
+		return session.Subject == subject && session.IDPSessionID == "" && session.Kind != authentication.SessionKindCLI
 	})
 }
 
@@ -154,6 +156,8 @@ type authHarness struct {
 	idp      *idp
 	sealer   *encryption.Cipher
 	sessions *sessions
+	devices  *deviceAuthorizations
+	clock    *movableClock
 	server   http.Handler
 }
 
@@ -164,6 +168,9 @@ func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier) *authHarness
 	require.NoError(t, err)
 	provider := &idp{subject: "uma", sid: "sid-1"}
 	store := &sessions{rows: map[string]authentication.Session{}}
+	devices := &deviceAuthorizations{rows: map[string]authentication.DeviceAuthorization{}}
+	clock := &movableClock{now: apptest.Now}
+	world.Service.Clock = clock
 	server := api.NewAuthenticatedServer(world.Service, apptest.Tenant, false, api.WithAuth(api.AuthConfig{
 		Flow:                provider,
 		Verifier:            provider,
@@ -173,8 +180,12 @@ func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier) *authHarness
 		SessionAbsoluteTTL:  8 * time.Hour,
 		SessionIdleTTL:      time.Hour,
 		LogoutTokenVerifier: verifier,
+
+		DeviceAuthorizations:  devices,
+		CLISessionAbsoluteTTL: 30 * 24 * time.Hour,
+		CLISessionIdleTTL:     7 * 24 * time.Hour,
 	}))
-	return &authHarness{world: world, idp: provider, sealer: sealer, sessions: store, server: server}
+	return &authHarness{world: world, idp: provider, sealer: sealer, sessions: store, devices: devices, clock: clock, server: server}
 }
 
 // givenSession stores a standing session that the cookie value cookie names,

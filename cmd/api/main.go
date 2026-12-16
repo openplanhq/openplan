@@ -445,6 +445,10 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 	if err != nil {
 		return fmt.Errorf("wire session store: %w", err)
 	}
+	deviceAuthorizations, err := requiredPort[authentication.DeviceAuthorizationStore](store)
+	if err != nil {
+		return fmt.Errorf("wire device authorization store: %w", err)
+	}
 
 	// Before serving, not alongside it. A fresh install has zero
 	// administrators and granting admin requires already being one, so until
@@ -467,6 +471,10 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 			Sessions:            sessions,
 			SessionAbsoluteTTL:  cfg.Security.SessionAbsoluteTTL,
 			SessionIdleTTL:      cfg.Security.SessionIdleTTL,
+
+			DeviceAuthorizations:  deviceAuthorizations,
+			CLISessionAbsoluteTTL: cfg.Security.CLISessionAbsoluteTTL,
+			CLISessionIdleTTL:     cfg.Security.CLISessionIdleTTL,
 		}),
 		api.WithWorkloadIdentity(workloadIssuer),
 	)

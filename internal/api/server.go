@@ -79,6 +79,14 @@ func (server *Server) CloseLiveStreams() {
 	server.closeLiveStreams.Do(func() { close(server.liveStreamsClosing) })
 }
 
+// The device flow's two routes a command line calls before it has a session.
+// They are named once because each is both a route and a public path, and the
+// two lists must not drift.
+const (
+	deviceStartPath = "/v1/auth/device"
+	devicePollPath  = "/v1/auth/device/token"
+)
+
 // AuthFlow is the subset of the OIDC flow the handlers use. *authentication.Flow
 // satisfies it; the interface exists so handler tests need no live IdP.
 type AuthFlow interface {
@@ -105,6 +113,12 @@ type AuthConfig struct {
 	// LogoutTokenVerifier authenticates back-channel logout notifications.
 	// *authentication.OIDCVerifier satisfies it in production.
 	LogoutTokenVerifier LogoutTokenVerifier
+	// DeviceAuthorizations persists a command line's requests to sign in.
+	// Setting it enables the device flow's routes, which mint sessions bounded
+	// by the two CLI TTLs.
+	DeviceAuthorizations  authentication.DeviceAuthorizationStore
+	CLISessionAbsoluteTTL time.Duration
+	CLISessionIdleTTL     time.Duration
 }
 
 // WithAuth enables the browser login routes.
@@ -141,6 +155,10 @@ func requireCompleteAuthWiring(service *app.Service, auth AuthConfig) {
 		panic("api: WithAuth configured without a positive SessionAbsoluteTTL")
 	case auth.SessionIdleTTL <= 0:
 		panic("api: WithAuth configured without a positive SessionIdleTTL")
+	case auth.DeviceAuthorizations != nil && auth.CLISessionAbsoluteTTL <= 0:
+		panic("api: WithAuth configured with DeviceAuthorizations but without a positive CLISessionAbsoluteTTL")
+	case auth.DeviceAuthorizations != nil && auth.CLISessionIdleTTL <= 0:
+		panic("api: WithAuth configured with DeviceAuthorizations but without a positive CLISessionIdleTTL")
 	}
 }
 
@@ -166,6 +184,13 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 		server.mux.HandleFunc("GET /v1/auth/callback", server.handleAuthCallback)
 		server.mux.HandleFunc("POST /v1/auth/logout", server.handleAuthLogout)
 		server.mux.HandleFunc("POST /v1/auth/backchannel-logout", server.handleBackchannelLogout)
+		if server.auth.DeviceAuthorizations != nil {
+			server.mux.HandleFunc("POST "+deviceStartPath, server.handleStartDeviceAuthorization)
+			server.mux.HandleFunc("POST "+devicePollPath, server.handleDeviceToken)
+			server.mux.HandleFunc("GET /v1/auth/device/codes/{user_code}", server.handleGetDeviceAuthorization)
+			server.mux.HandleFunc("POST /v1/auth/device/codes/{user_code}/approve", server.handleApproveDeviceAuthorization)
+			server.mux.HandleFunc("POST /v1/auth/device/codes/{user_code}/deny", server.handleDenyDeviceAuthorization)
+		}
 	}
 
 	// Health routes.
@@ -351,12 +376,15 @@ func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debu
 	// server.auth.Verifier by hand because nothing in the type system said so.
 	server.handler = authentication.RequireAuthentication(
 		server.auth.Sessions,
-		server.auth.SessionIdleTTL,
+		authentication.SessionIdleTTLs{Browser: server.auth.SessionIdleTTL, CLI: server.auth.CLISessionIdleTTL},
 		// One clock for the whole server: sessions age by the time handlers stamp.
 		server.service.Clock.Now,
 		// Sign-in has to be reachable before there is a session, and a cloud
-		// checking a run's token has none.
+		// checking a run's token has none. Of the device flow only the command
+		// line's two routes are here: the three that decide a request are a
+		// signed-in browser's.
 		"/healthz", "/v1/auth/login", "/v1/auth/callback", "/v1/auth/logout", "/v1/auth/backchannel-logout",
+		deviceStartPath, devicePollPath,
 		workloadIdentityDiscoveryPath, workloadIdentityJWKSPath,
 	)(server.handler)
 	return server

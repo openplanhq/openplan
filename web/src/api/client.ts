@@ -9,6 +9,7 @@ import type {
   CredentialMetadata,
   CredentialOwner,
   CredentialRequest,
+  DeviceAuthorization,
   GrantView,
   ListPage,
   Operation,
@@ -92,6 +93,25 @@ interface RunReasonRequest {
 
 export function getMe(): Promise<Me> {
   return requestJSON("/v1/me");
+}
+
+function deviceCodePath(userCode: string, ...segments: string[]): string {
+  return ["/v1/auth/device/codes", userCode, ...segments].map((segment, index) => (index === 0 ? segment : encodeURIComponent(segment))).join("/");
+}
+
+/** The command-line sign-in a code names, while it waits; a 404 once it doesn't. */
+export function getDeviceAuthorization(userCode: string): Promise<DeviceAuthorization> {
+  return requestJSON(deviceCodePath(userCode));
+}
+
+/** Signs the waiting command line in as the caller. */
+export function approveDeviceAuthorization(userCode: string): Promise<void> {
+  return requestNoContent(deviceCodePath(userCode, "approve"), { method: "POST" });
+}
+
+/** Tells the waiting command line no. */
+export function denyDeviceAuthorization(userCode: string): Promise<void> {
+  return requestNoContent(deviceCodePath(userCode, "deny"), { method: "POST" });
 }
 
 // Encodes every segment, fixed ones included (they encode to themselves).

@@ -27,8 +27,18 @@ info:
     `GET /v1/auth/callback`. The provider is the only way in: openplan checks
     no password of its own.
 
+    A command line has no browser to be redirected, so it signs in by the
+    device flow: `POST /v1/auth/device` gives it a short code to show, a person
+    approves that code at `/cli` in a browser where they are already signed
+    in, and `POST /v1/auth/device/token` then hands the command line a session
+    of its own. It sends that session as the same `openplan_session` cookie.
+    The field names are RFC 8628's; openplan is the authorization server, and
+    the identity provider is not involved.
+
     A session ends at the earlier of its idle and absolute bounds, both of
-    which openplan owns independently of the provider's token lifetimes.
+    which openplan owns independently of the provider's token lifetimes. A
+    command line's session has longer bounds than a browser's (30 days and 7
+    days by default, against 8 hours and 1 hour).
     `GET /v1/me` returns `session_expires_at` so a client can re-authenticate at
     a quiet moment instead of being interrupted by a `401`.
 
@@ -344,6 +354,197 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+
+  /v1/auth/device:
+    post:
+      tags: [Authentication]
+      summary: Start a command line's sign-in
+      description: |
+        The first step of the device flow. Needs no session: the command line
+        has none yet. It shows the person `user_code` and
+        `verification_uri`, or opens `verification_uri_complete`, and polls
+        `POST /v1/auth/device/token` with `device_code` every `interval`
+        seconds until someone decides.
+
+        The request waits ten minutes. At most 10000 wait at once; past that
+        the answer is `503` with `Retry-After`.
+      operationId: startDeviceAuthorization
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StartDeviceAuthorizationRequest" }
+      responses:
+        "200":
+          description: The pair of codes. `device_code` is a credential; it is shown once, here.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceCodes" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Too many sign-ins are waiting to be approved (`about:blank`).
+          headers:
+            Retry-After:
+              description: Seconds until every request waiting now has expired.
+              schema: { type: integer }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /v1/auth/device/token:
+    post:
+      tags: [Authentication]
+      summary: Collect the session of an approved sign-in
+      description: |
+        The command line's poll. Needs no session: `device_code` is the
+        credential.
+
+        Until someone decides, the answer is `409`
+        (`device-authorization-pending`), or `429` (`device-slow-down`) for a
+        poll sooner than `interval` seconds after the one before. Once
+        approved, the first poll is answered `200` with the session, and the
+        request is gone: a device code gives its session once. Once denied,
+        the first poll is answered `409` (`device-authorization-denied`), and
+        the request is gone too.
+
+        A code that was never given out, has expired, or was already
+        collected is a `404`. They are not told apart.
+
+        `session` is the value of the `openplan_session` cookie. The command
+        line sends it as `Cookie: openplan_session=<session>` on every request
+        from then on, and ends it with `POST /v1/auth/logout`.
+      operationId: pollDeviceAuthorization
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                device_code: { type: string }
+              required: [device_code]
+              additionalProperties: false
+      responses:
+        "200":
+          description: Approved. The command line is signed in as whoever approved.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceSession" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: The device code names no waiting sign-in (`about:blank`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: |
+            Nobody has decided yet (`device-authorization-pending`): poll
+            again after `interval`. Or the sign-in was denied
+            (`device-authorization-denied`): stop.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              example:
+                type: https://openplan.run/problems/device-authorization-pending
+                title: The sign-in is waiting for approval
+                status: 409
+                detail: Nobody has approved or denied the sign-in in a browser yet. Ask again after the interval.
+                request_id: 8cf6602cb5083bde8ff76e5dffded40d
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "429":
+          description: Polled sooner than `interval` after the last poll (`device-slow-down`).
+          headers:
+            Retry-After:
+              description: The interval, in seconds.
+              schema: { type: integer }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/auth/device/codes/{user_code}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceUserCode"
+    get:
+      tags: [Authentication]
+      summary: Read a waiting command-line sign-in
+      description: |
+        What the `/cli` page shows before a person decides: which machine
+        asked, and how long the session they would hand out lasts.
+      operationId: getDeviceAuthorization
+      responses:
+        "200":
+          description: The waiting sign-in.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceAuthorization" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/DeviceDecisionFromCommandLine"
+        "404":
+          $ref: "#/components/responses/DeviceCodeNotWaiting"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/auth/device/codes/{user_code}/approve:
+    parameters:
+      - $ref: "#/components/parameters/DeviceUserCode"
+    post:
+      tags: [Authentication]
+      summary: Approve a command line's sign-in
+      description: |
+        Signs the waiting command line in as the caller: its next poll is
+        answered with a session carrying the caller's identity and access.
+        A sign-in is decided once.
+      operationId: approveDeviceAuthorization
+      responses:
+        "204":
+          description: Approved.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/DeviceDecisionFromCommandLine"
+        "404":
+          $ref: "#/components/responses/DeviceCodeNotWaiting"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/auth/device/codes/{user_code}/deny:
+    parameters:
+      - $ref: "#/components/parameters/DeviceUserCode"
+    post:
+      tags: [Authentication]
+      summary: Deny a command line's sign-in
+      description: The waiting command line's next poll is told no, and nothing is signed in.
+      operationId: denyDeviceAuthorization
+      responses:
+        "204":
+          description: Denied.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/DeviceDecisionFromCommandLine"
+        "404":
+          $ref: "#/components/responses/DeviceCodeNotWaiting"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /v1/me:
     get:
@@ -2286,6 +2487,14 @@ components:
       in: path
       required: true
       schema: { type: string }
+    DeviceUserCode:
+      name: user_code
+      in: path
+      required: true
+      description: |
+        The code the command line showed: eight letters, with or without the
+        hyphen, in either case (`WDJB-MJHT`, `wdjbmjht`).
+      schema: { type: string }
     Limit:
       name: limit
       in: query
@@ -2339,6 +2548,34 @@ components:
             title: Not Found
             status: 404
             detail: The resource doesn't exist, or you can't see it.
+            request_id: 8cf6602cb5083bde8ff76e5dffded40d
+    DeviceCodeNotWaiting:
+      description: |
+        The code names no waiting sign-in (`about:blank`): it expired, was
+        already decided, or was never given out. They are not told apart.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example:
+            type: about:blank
+            title: Not Found
+            status: 404
+            detail: That code isn't waiting. It may have expired or been used already.
+            request_id: 8cf6602cb5083bde8ff76e5dffded40d
+    DeviceDecisionFromCommandLine:
+      description: |
+        The caller's session is a command line's (`about:blank`). Only a
+        browser's session may look at or decide a sign-in; otherwise a command
+        line could approve its own next one and never reach its absolute
+        bound.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example:
+            type: about:blank
+            title: Forbidden
+            status: 403
+            detail: A command line's session can't approve a sign-in. Open this in a browser.
             request_id: 8cf6602cb5083bde8ff76e5dffded40d
     BadRequest:
       description: |
@@ -2568,7 +2805,7 @@ components:
         type: { type: string }
         name: { type: string }
         provider_name: { type: string }
-        deposed: { type: string, description: The deposed object's key, for a change to a deposed object. Empty otherwise. }
+        deposed: { type: string, description: "The deposed object's key, for a change to a deposed object. Empty otherwise." }
         action:
           type: string
           description: |
@@ -2662,6 +2899,9 @@ components:
             - https://openplan.run/problems/credential-encryption-unavailable
             - https://openplan.run/problems/queue-unavailable
             - https://openplan.run/problems/live-logs-unavailable
+            - https://openplan.run/problems/device-authorization-pending
+            - https://openplan.run/problems/device-authorization-denied
+            - https://openplan.run/problems/device-slow-down
         title:
           type: string
           description: |
@@ -2726,6 +2966,71 @@ components:
           description: One sentence for people, naming the field.
       required: [issue, detail]
 
+    StartDeviceAuthorizationRequest:
+      type: object
+      properties:
+        client_name:
+          type: string
+          description: |
+            The machine the command line runs on, for the person approving to
+            recognise. Kept as printable ASCII, at most 64 characters; `a
+            command line` when absent.
+      additionalProperties: false
+    DeviceCodes:
+      type: object
+      description: RFC 8628's device authorization response.
+      properties:
+        device_code:
+          type: string
+          description: The command line's secret, for polling. Never shown to a person.
+        user_code:
+          type: string
+          description: What the person types or checks, `XXXX-XXXX`.
+          example: WDJB-MJHT
+        verification_uri:
+          type: string
+          format: uri
+          description: Where the person enters the code.
+        verification_uri_complete:
+          type: string
+          format: uri
+          description: The same, with the code filled in.
+        expires_in:
+          type: integer
+          description: Seconds until the codes stop working.
+          example: 600
+        interval:
+          type: integer
+          description: The fewest seconds to leave between polls.
+          example: 5
+      required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval]
+    DeviceSession:
+      type: object
+      properties:
+        session:
+          type: string
+          description: The value of the `openplan_session` cookie. It is the session, and is shown once.
+        session_expires_at:
+          type: string
+          format: date-time
+          description: When the session ends if it is never used. `GET /v1/me` gives the current value.
+      required: [session, session_expires_at]
+    DeviceAuthorization:
+      type: object
+      properties:
+        user_code: { type: string, example: WDJB-MJHT }
+        client_name:
+          type: string
+          description: The machine that asked, as it named itself. Not verified.
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        session_absolute_seconds:
+          type: integer
+          description: The session approving creates ends this long after it starts,
+        session_idle_seconds:
+          type: integer
+          description: or this long after its last use, whichever is first.
+      required: [user_code, client_name, created_at, expires_at, session_absolute_seconds, session_idle_seconds]
     Me:
       type: object
       description: |

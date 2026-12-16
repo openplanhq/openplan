@@ -111,6 +111,8 @@ connects to Postgres or Temporal or starts its HTTP listener.
 | `OPENPLAN_WORKLOAD_IDENTITY_ISSUER` | No | Optional OIDC issuer named by the tokens template runs exchange for AWS credentials; defaults to `<OPENPLAN_PUBLIC_URL>/oidc`. Must be `https://` with no port, reachable by AWS, and chosen once: see [workload identity](workload-identity.md) |
 | `OPENPLAN_SESSION_ABSOLUTE_TTL` | No | Optional hard cap on a session from sign-in, never extended; defaults to `8h` |
 | `OPENPLAN_SESSION_IDLE_TTL` | No | Optional idle bound, sliding on activity; defaults to `1h`; must not exceed `OPENPLAN_SESSION_ABSOLUTE_TTL` |
+| `OPENPLAN_CLI_SESSION_ABSOLUTE_TTL` | No | Optional hard cap on a command line's session from the moment it is approved, never extended; defaults to `720h` (30 days) |
+| `OPENPLAN_CLI_SESSION_IDLE_TTL` | No | Optional idle bound on a command line's session, sliding on use; defaults to `168h` (7 days); must not exceed `OPENPLAN_CLI_SESSION_ABSOLUTE_TTL` |
 | `OPENPLAN_ROOT_SUBJECT` | No | Required OIDC `sub` of the bootstrap administrator; see "Root" above |
 | `OPENFGA_STORE_NAME` | No | Optional name of the store the API adopts; defaults to `openplan` |
 
@@ -176,7 +178,7 @@ An `Authorization` header authenticates nothing. openplan previously accepted an
 `Authorization: Bearer <id-token>` header for "a CLI or service-to-service
 caller," and that was removed because:
 
-- **Nothing used it.** There is no CLI in this repository; the executor reaches
+- **Nothing used it.** There was no CLI in this repository; the executor reaches
   only Temporal and the artifact store and never calls the API; and the web
   client sends no `Authorization` header — it relies on the cookie.
 - **A CLI could not have used it.** The flow is server-side, so no endpoint
@@ -190,11 +192,17 @@ caller," and that was removed because:
   admin disabling an account all mark a session row. None of them can reach a
   JWT somebody already holds.
 
-A non-browser caller therefore wants a credential openplan issues and can revoke
-— personal access tokens, the device authorization flow, or service accounts —
-not a re-used ID token. None of those exist yet.
+A non-browser caller therefore wants a credential openplan issues and can revoke,
+not a re-used ID token. For a person at a terminal that is the device flow: see
+"Command-Line Sign-In" below. It ends in a session of the same kind a browser
+has, sent as the same cookie, so this path has still exactly one credential.
+For a caller with no person behind it (CI, a service) nothing exists yet:
+personal access tokens or service accounts would be the answer, and neither is
+built.
 
-`/healthz`, the four `/v1/auth/*` routes below and the workload identity
+`/healthz`, the four `/v1/auth/*` routes below, the two the command line calls
+before it has a session (`POST /v1/auth/device` and
+`POST /v1/auth/device/token`) and the workload identity
 issuer's two documents (`/oidc/.well-known/openid-configuration` and
 `/oidc/.well-known/jwks.json`, which a cloud fetches to check a run's token)
 remain public, and they are the only paths that do: every other path needs a session, inside `/v1` or not,
@@ -435,6 +443,88 @@ one client, not a credential. It is only true here because `/v1` no longer
 accepts bearer tokens — while it did, a copy read out of any of those logs was
 a working API credential that survived the very logout that wrote it there.
 
+### Command-Line Sign-In
+
+A command line cannot follow the redirect to the identity provider, and it must
+not ask for a password openplan does not have. It signs in by the device flow
+(RFC 8628, by its field names), with openplan as the authorization server: the
+identity provider takes no part, because the person approving is already
+signed in to openplan in a browser, and that session is what vouches for them.
+
+1. `POST /v1/auth/device` gives the command line a **device code**, which it
+   keeps, and a **user code**, which it shows, with the address `/cli`. It may
+   name the machine it runs on (`client_name`).
+2. The person opens `/cli` in a browser. The page is inside the session, so
+   someone signed out signs in first and returns to it. It shows the code, who
+   they are signed in as, the machine's name and how long the command line
+   would stay signed in, and offers Approve and Deny.
+3. The command line polls `POST /v1/auth/device/token` with the device code,
+   no more often than every 5 seconds. Once approved, one poll is answered
+   with a session, and the request is deleted in the same transaction that
+   read it: a device code yields its session once.
+
+The session is a row in `sessions` like any other, with `kind = 'cli'` and the
+machine's name as its `label`. It carries the approver's subject and display
+claims, copied from the approver's own session, and no ID token and no `sid`:
+it was not made by a sign-in at the provider. The command line sends its value
+as the `openplan_session` cookie, so the middleware has nothing new to accept.
+
+What bounds it:
+
+- **Its own lifetimes.** `OPENPLAN_CLI_SESSION_ABSOLUTE_TTL` (30 days) and
+  `OPENPLAN_CLI_SESSION_IDLE_TTL` (7 days), longer than a browser's because
+  signing in again costs a trip to one.
+- **It cannot renew itself.** The three routes under
+  `/v1/auth/device/codes/{user_code}` answer `403` to a command line's
+  session. If one could approve a sign-in, it could approve its own next one
+  and never reach its absolute bound.
+- **`openplan logout`**, which is `POST /v1/auth/logout` with its cookie, and
+  revokes the row.
+- **A back-channel logout of the person** (a logout token with `sub` and no
+  `sid`), which revokes every session of theirs, this kind included.
+
+What does not end it: signing out of the browser that approved it, and a
+back-channel logout that names a browser by `sid`. Each is about one browser.
+The fallback for a `sid` that matches nothing
+(`RevokeSessionsBySubjectWithoutIDPSession`) covers browser sessions only, for
+the same reason.
+
+The codes:
+
+- The user code is eight letters from `BCDFGHJKLMNPQRSTVWXZ`, shown as
+  `WDJB-MJHT`: no vowels, so none spells a word, and read case-insensitively
+  with or without the hyphen. That is 20^8, about 2.6e10, of which at most
+  10000 wait at once.
+- The device code is 32 random bytes, stored as its SHA-256 like a session's
+  id. The user code is stored as it is: it is not a secret from the database,
+  and is useless without a signed-in browser to approve it.
+- Both last 10 minutes. Expired requests are deleted when the next one is
+  created, so the table holds only what is waiting; at 10000 rows a new
+  request is refused with `503`.
+- A code that was never given out, has expired, was decided or was collected
+  gets the same `404` on every route.
+
+Known limits, stated so nobody assumes otherwise:
+
+- **A signed-in person can guess codes.** Nothing limits how many user codes
+  one session looks up. A hit lets them approve a stranger's command line as
+  *themselves*, which gives the stranger their access, so the guesser gains
+  nothing; the odds of a hit are about 1 in 2.6 million per try even with the
+  table full. A per-session limit would still be tidier.
+- **Approving the wrong code gives your access away.** This is the device
+  flow's phishing risk: someone starts a sign-in and talks a victim into
+  approving the code. The page says who asked and warns in words; it cannot
+  know.
+- **Removing someone at the identity provider does not end their command
+  line's session** until one of its bounds does, unless the provider sends a
+  back-channel logout for them. Dex v2.45.1 sends none. The same is true of a
+  browser session, but for 8 hours rather than 30 days. There is no
+  administrator action to end a person's sessions yet.
+- **If storing the session fails after an approved poll**, the sign-in is lost
+  and the command line starts again. The request is removed before the
+  session is written, since the other order could answer two polls with two
+  sessions.
+
 ### Back-Channel Logout
 
 `POST /v1/auth/backchannel-logout` is unauthenticated by necessity: it is
@@ -455,7 +545,8 @@ with Dex a `sid` match (`RevokeSessionsByIDPSessionID`) revokes exactly one
 browser session. The handler also falls back to `sub` for a provider that
 leaves `sid` out of one token or the other: a `sub`-only token revokes every
 session for that user (`RevokeSessionsBySubject`), and a `sid` that matches
-nothing revokes that user's sessions that carry no `sid` of their own. The
+nothing revokes that user's browser sessions that carry no `sid` of their own
+(a command line's session never has one, and is left to a `sub`-only token). The
 endpoint returns `200` whether or not anything matched — whether openplan holds
 a session for a given `sid` is not something an unauthenticated caller gets to
 learn.

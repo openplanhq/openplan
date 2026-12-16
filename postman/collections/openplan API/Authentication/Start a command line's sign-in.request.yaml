@@ -1,0 +1,17 @@
+$kind: http-request
+description: |-
+  The first step of the device flow. Needs no session: the command line
+  has none yet. It shows the person `user_code` and
+  `verification_uri`, or opens `verification_uri_complete`, and polls
+  `POST /v1/auth/device/token` with `device_code` every `interval`
+  seconds until someone decides.
+
+  The request waits ten minutes. At most 10000 wait at once; past that
+  the answer is `503` with `Retry-After`.
+method: POST
+url: '{{base_url}}/v1/auth/device'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 5000

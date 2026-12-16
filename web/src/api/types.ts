@@ -494,3 +494,18 @@ export interface ListPage<T> {
   items: T[];
   next_cursor: string | null;
 }
+
+// A sign-in an openplan command line is waiting on, as the /cli page shows it
+// before the person decides.
+export interface DeviceAuthorization {
+  /** As the command line printed it: WDJB-MJHT. */
+  user_code: string;
+  /** The machine that asked, as it named itself. */
+  client_name: string;
+  created_at: string;
+  expires_at: string;
+  /** The session approving creates ends this long after it starts, */
+  session_absolute_seconds: number;
+  /** or this long after its last use, whichever is first. */
+  session_idle_seconds: number;
+}
