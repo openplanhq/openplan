@@ -22,6 +22,7 @@ import type { StatusLabelTone } from "../../shared/StatusLabel";
 import { useLiveTemplateRunLog } from "./useLiveTemplateRunLog";
 import type { LiveTemplateRunLog } from "./useLiveTemplateRunLog";
 import LoadingLine from "../../shared/LoadingLine";
+import { approvalOf } from "./approval";
 
 interface RunLogsPanelProps {
   runId: string;
@@ -112,16 +113,15 @@ function groupByPhase(logs: TemplateRunLog[]): { phase: RunPhase; logs: Template
   return groups;
 }
 
-// "started by Priya Raman · 3 Oct, 15:00". An apply that follows a plan was
-// started by approving it; an auto-approved apply, the run's only phase, was
-// started like a plan. Null until the run's executions arrive, so the header
-// names only the phase.
+// "started by Priya Raman · 3 Oct, 15:00", or "approved by" for an apply
+// started by approving its plan (approvalOf). Null until the run's executions
+// arrive, so the header names only the phase.
 function phaseDetail(phase: RunPhase, executions: TemplateRunExecution[] | undefined): ReactNode {
   const execution = executions?.find((candidate) => candidate.phase === phase);
   if (!execution) {
     return null;
   }
-  const approved = phase === "apply" && executions?.some((candidate) => candidate.phase === "plan");
+  const approved = execution === approvalOf(executions);
   return (
     <>
       {approved ? "approved by" : "started by"} {execution.actor_display_name} ·{" "}

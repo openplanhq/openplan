@@ -37,6 +37,7 @@ import { cn } from "@/lib/utils";
 import { stackTemplatePath } from "../stacks/templateSelection";
 import RunChanges, { RunViewFrame } from "./RunChanges";
 import RunLogsPanel from "./RunLogsPanel";
+import { approvalOf } from "./approval";
 import { defaultRunView } from "./planChanges";
 import type { RunView } from "./planChanges";
 import type { TemplateRun, TemplateRunLog } from "../../api/types";
@@ -73,6 +74,7 @@ export default function RunDetailScreen() {
   const runQuery = useTemplateRunQuery(tenantID, runId, { poll: true });
   const boundary = useQueryErrorBoundary(lookupError ?? runQuery.error);
   const run = runQuery.data ?? null;
+  const approval = approvalOf(run?.executions);
 
   const progressTag = run ? runProgressTag(run) : "";
   const logsQuery = useTemplateRunLogsQuery(tenantID, runId, progressTag);
@@ -333,6 +335,14 @@ export default function RunDetailScreen() {
               </Detail>
             )}
             <Detail term="Started by">{run.trigger_actor_display_name}</Detail>
+            {approval && (
+              <Detail term="Approved by">
+                {approval.actor_display_name} ·{" "}
+                <Timestamp at={approval.started_at} event="Approved">
+                  {formatDateTime(approval.started_at)}
+                </Timestamp>
+              </Detail>
+            )}
             <Detail term="Source" mono>
               {run.source_ref} @ {shortCommitSHA(run.resolved_commit_sha)}
             </Detail>
