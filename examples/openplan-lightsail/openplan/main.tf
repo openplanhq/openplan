@@ -27,8 +27,9 @@ resource "tls_private_key" "ssh" {
 }
 
 resource "aws_lightsail_key_pair" "this" {
-  # Lightsail names are unique per region across resource types: a key pair
-  # named var.name made the instance and static IP fail "already in use".
+  # Lightsail names are unique per region across resource types, and the
+  # server holds var.name: a key pair named var.name made the server fail
+  # "Some names are already in use".
   name       = "${var.name}-ssh"
   public_key = tls_private_key.ssh.public_key_openssh
 }
@@ -61,9 +62,10 @@ resource "aws_lightsail_instance" "this" {
 }
 
 # A fixed address, free while it's attached, so the DNS record survives the
-# server stopping and starting.
+# server stopping and starting. Its own name, as the key pair has: named
+# var.name, it failed "Some names are already in use" beside the server.
 resource "aws_lightsail_static_ip" "this" {
-  name = var.name
+  name = "${var.name}-ip"
 }
 
 resource "aws_lightsail_static_ip_attachment" "this" {
@@ -95,8 +97,11 @@ resource "aws_lightsail_instance_public_ports" "this" {
     from_port = 22
     to_port   = 22
     cidrs     = var.ssh_cidrs
-    # The Lightsail console's browser SSH, whatever ssh_cidrs says.
-    cidr_list_aliases = ["lightsail-connect"]
+    # The Lightsail console's browser SSH, whatever ssh_cidrs says. Lightsail
+    # refuses the alias beside 0.0.0.0/0, the default, which already lets the
+    # console in: "You cannot specify a CIDR or a CIDR list alias together
+    # with "0.0.0.0/0"".
+    cidr_list_aliases = contains(var.ssh_cidrs, "0.0.0.0/0") ? [] : ["lightsail-connect"]
   }
 }
 

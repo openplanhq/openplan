@@ -127,6 +127,20 @@ run "ssh_is_limited_to_ssh_cidrs_and_the_console" {
   }
 }
 
+run "ssh_from_anywhere_names_no_console_alias" {
+  command = plan
+
+  # ssh_cidrs' default. Lightsail refused lightsail-connect beside it: "You
+  # cannot specify a CIDR or a CIDR list alias together with "0.0.0.0/0"".
+  assert {
+    condition = [
+      for p in aws_lightsail_instance_public_ports.this.port_info : [p.cidrs, length(p.cidr_list_aliases)]
+      if p.from_port == 22
+    ] == [[toset(["0.0.0.0/0"]), 0]]
+    error_message = "SSH from anywhere also names lightsail-connect, which Lightsail refuses"
+  }
+}
+
 run "server_is_snapshotted_daily" {
   command = plan
 
@@ -136,14 +150,15 @@ run "server_is_snapshotted_daily" {
   }
 }
 
-run "key_pair_name_is_free_of_the_server_name" {
+run "names_are_free_of_the_server_name" {
   command = plan
 
-  # Lightsail refused the instance and static IP while a key pair held
-  # "openplan": "Some names are already in use: openplan".
+  # Lightsail names are unique per region across resource types. It refused
+  # the server while a key pair held "openplan", then the static IP while
+  # the server did: "Some names are already in use: openplan".
   assert {
-    condition     = aws_lightsail_key_pair.this.name == "openplan-ssh" && aws_lightsail_instance.this.name == "openplan"
-    error_message = "the key pair shares the server's name, which Lightsail refuses"
+    condition     = [aws_lightsail_instance.this.name, aws_lightsail_key_pair.this.name, aws_lightsail_static_ip.this.name] == ["openplan", "openplan-ssh", "openplan-ip"]
+    error_message = "the key pair or static IP shares the server's name, which Lightsail refuses"
   }
 }
 
