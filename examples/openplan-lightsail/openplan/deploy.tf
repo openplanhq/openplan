@@ -130,7 +130,11 @@ resource "terraform_data" "deploy" {
       "sudo install -m 0600 .env /opt/openplan/.env",
       "cd / && rm -rf ${local.staging}",
       "cd /opt/openplan",
-      "sudo docker compose up -d --remove-orphans",
+      # `up` fails as soon as a service that others wait on isn't healthy, and
+      # leaves those others created but not started. A service that fell over
+      # once while everything started at the same time is back by the next
+      # try; one that stays down has its logs printed, which say why.
+      "for i in 1 2 3; do sudo docker compose up -d --remove-orphans && break; if [ $i = 3 ]; then echo 'docker compose up failed three times:'; sudo docker compose ps -a; sudo docker compose logs --no-color --tail 40; exit 1; fi; echo 'docker compose up failed; trying again in 20s'; sleep 20; done",
       "for i in $(seq 1 90); do if curl -fsS -o /dev/null --resolve '${local.host}:443:127.0.0.1' 'https://${local.host}/healthz'; then echo 'openplan is up at https://${local.host}'; exit 0; fi; sleep 10; done",
       "echo 'openplan did not come up within 15 minutes:'; sudo docker compose ps; sudo docker compose logs --tail 40 caddy api dex temporal executor; exit 1",
     ]
