@@ -203,6 +203,7 @@ What it does not cover:
 MVP executor deployments should use the following guardrails:
 
 - Run the executor as `docker-compose.yaml` does: root with `cap_drop: [ALL]`, `cap_add: [SYS_ADMIN, SETUID, SETGID, SETFCAP, CHOWN, NET_ADMIN, NET_RAW]`, `no-new-privileges`, `seccomp=unconfined`, `apparmor=unconfined`, `net.ipv4.ip_forward=1`, a private cgroup namespace, and the run root (mounted `exec`, since providers run from it) and sandbox state on tmpfs. On Kubernetes that takes the Pod Security level "privileged" and an allowed `net.ipv4.ip_forward` sysctl. The executor refuses to start without any of these.
+- `EXECUTOR_SANDBOX_UNLIMITED=true` drops the per-sandbox memory, CPU and process limits, and with them the executor's need for cgroup v2, for a development machine that has none. Everything else about the sandbox stays. An executor with `OPENPLAN_ENVIRONMENT=production` refuses it; the executor reads that variable for this alone, so set it on production executors as well as on the API.
 - Keep the sandboxes' subnet (`EXECUTOR_SANDBOX_SUBNET`, default `10.237.0.0/24`) clear of every network tofu must reach: addresses inside it route to the sandboxes' bridge.
 - Avoid host mounts and shared writable volumes beyond the artifacts volume.
 - Inject only the credential sets required for the target stack or template run, and prefer short-lived credentials: on AWS, [workload identity](workload-identity.md) instead of a static key.

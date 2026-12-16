@@ -37,13 +37,14 @@ executor runs only in its Linux image, so keep it in Compose. Start the UI with
 `npm run dev`.
 
 In a Claude Code cloud session, run the product itself rather than stopping at
-unit tests: `scripts/cloud/stack.sh up` starts the dependencies in Compose and
-this checkout's API and web app on the host, at `http://localhost:5173`
-(`admin@openplan.local`; its password is in `docs/authentication.md`). Drive it
-with the session's Playwright; `scripts/cloud/sign-in-check.cjs` is the
-pattern, and checks the command-line sign-in end to end. The executor does not
-start there (it needs cgroup v2, which that machine lacks), so a run stays
-queued: say so rather than report a run as tested.
+unit tests: `scripts/cloud/stack.sh up` starts the whole stack from this
+checkout, at `http://localhost:5173` (`admin@openplan.local`; its password is
+in `docs/authentication.md`). Drive it with the session's Playwright. Two
+checks show how, and are worth running after a change to what they cover:
+`scripts/cloud/sign-in-check.cjs` signs a command line in through Dex, and
+`scripts/cloud/run-check.cjs` registers a template from a pushed ref, applies
+it and approves the plan. Sandboxes there run without resource limits
+(`EXECUTOR_SANDBOX_UNLIMITED`), so nothing about the limits is tested there.
 
 ## Coding Style & Naming Conventions
 

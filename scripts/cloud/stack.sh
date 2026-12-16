@@ -37,6 +37,7 @@ compose() { docker compose -f docker-compose.yaml -f scripts/cloud/compose.yaml 
 docker_host=172.17.0.1
 forward_port=34196
 export OPENPLAN_CLOUD_PROXY="http://$docker_host:$forward_port"
+export OPENPLAN_CLOUD_ARTIFACTS="$state/artifacts"
 export OPENPLAN_CLOUD_CA="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
 
 running() { [ -f "$state/$1.pid" ] && kill -0 "$(cat "$state/$1.pid")" 2>/dev/null; }
@@ -64,6 +65,12 @@ up() {
 
   [ -f .env ] || cp .env.example .env
 
+  # Owned and set-group-id as Dockerfile.executor makes the directory, so what
+  # a sandbox writes the API can read and the other way round.
+  mkdir -p "$OPENPLAN_CLOUD_ARTIFACTS"
+  chown 10001:10001 "$OPENPLAN_CLOUD_ARTIFACTS"
+  chmod 2770 "$OPENPLAN_CLOUD_ARTIFACTS"
+
   for image in "${hub_images[@]}"; do
     docker image inspect "$image" >/dev/null 2>&1 && continue
     if docker pull -q "mirror.gcr.io/$image" >/dev/null; then
@@ -75,12 +82,22 @@ up() {
   for image in "${other_images[@]}"; do
     docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null
   done
-  compose up -d --wait --pull never postgres dex valkey temporal
+  compose up -d --wait --pull never postgres dex valkey
+  # A Temporal that starts on a new address can't join the cluster its last
+  # run recorded, and exits a minute later. It is the only member, so the
+  # record is safe to drop. On a first start the table isn't there yet.
+  if [ -z "$(compose ps -q --status running temporal)" ]; then
+    compose exec -T postgres psql -q -U "${OPENPLAN_DB_USER:-openplan}" -d temporal \
+      -c 'delete from cluster_membership' >/dev/null 2>&1 || true
+  fi
+  compose up -d --wait --pull never temporal
 
   if ! running api; then
     go build -o "$state/openplan-api" ./cmd/api
     (
       set -a; . ./.env; set +a
+      # The store the executor's containers mount, whatever .env names.
+      export ARTIFACT_STORE_KIND=filesystem ARTIFACT_STORE_FILESYSTEM_ROOT="$OPENPLAN_CLOUD_ARTIFACTS"
       # Dex is on this machine, not behind the session's proxy.
       export NO_PROXY="${NO_PROXY:-},localhost,.localhost" no_proxy="${no_proxy:-},localhost,.localhost"
       nohup "$state/openplan-api" >"$state/api.log" 2>&1 &

@@ -47,6 +47,10 @@ spec:
           # Secret key, so the values file is the whole of the executor's
           # configuration.
           env:
+            # The executor reads it for one thing: in production it refuses
+            # EXECUTOR_SANDBOX_UNLIMITED, which takes the sandboxes' limits off.
+            - name: OPENPLAN_ENVIRONMENT
+              value: production
             - name: EXECUTOR_RUN_ROOT
               value: /var/lib/openplan/runs
             - name: EXECUTOR_SANDBOX_ROOT

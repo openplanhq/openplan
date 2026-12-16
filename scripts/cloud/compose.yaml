@@ -15,4 +15,10 @@ services:
       NO_PROXY: temporal,valkey,localhost,127.0.0.1
       SSL_CERT_FILE: /etc/ssl/cloud-session-ca.pem
     volumes:
+      # One artifact store for the executor and the API on the host: a
+      # directory of this machine's in place of the Compose volume.
+      - ${OPENPLAN_CLOUD_ARTIFACTS:?set by stack.sh}:/var/lib/openplan/artifacts
       - ${OPENPLAN_CLOUD_CA:?set by stack.sh}:/etc/ssl/cloud-session-ca.pem:ro
+      # The guest root's own bundle too: git there is built on libcurl, which
+      # reads that file and not SSL_CERT_FILE.
+      - ${OPENPLAN_CLOUD_CA}:/opt/openplan/guest/etc/ssl/certs/ca-certificates.crt:ro
