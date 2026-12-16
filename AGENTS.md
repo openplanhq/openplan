@@ -36,6 +36,15 @@ dependencies as described in `README.md`, then run `go run ./cmd/api`. The
 executor runs only in its Linux image, so keep it in Compose. Start the UI with
 `npm run dev`.
 
+In a Claude Code cloud session, run the product itself rather than stopping at
+unit tests: `scripts/cloud/stack.sh up` starts the dependencies in Compose and
+this checkout's API and web app on the host, at `http://localhost:5173`
+(`admin@openplan.local`; its password is in `docs/authentication.md`). Drive it
+with the session's Playwright; `scripts/cloud/sign-in-check.cjs` is the
+pattern, and checks the command-line sign-in end to end. The executor does not
+start there (it needs cgroup v2, which that machine lacks), so a run stays
+queued: say so rather than report a run as tested.
+
 ## Coding Style & Naming Conventions
 
 Use standard Go formatting (`gofmt`) and idiomatic Go names: exported symbols
