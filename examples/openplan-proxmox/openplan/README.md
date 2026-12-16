@@ -8,6 +8,8 @@ one thing to change for an upgrade. The session and credential keys come
 from `dependencies`, which holds the database they encrypt.
 
 Install it after `dependencies`, on the same stack, and destroy it first.
+The sizes are what lets several environments share a cluster; the
+example's README works out what fits.
 
 ## Variables
 
@@ -19,8 +21,10 @@ Install it after `dependencies`, on the same stack, and destroy it first.
 | `root_subject` | | the `dependencies` template's `root_subject` output, shown in its apply log |
 | `cluster_workspace`, `state_bucket` | | as in `dependencies`: read the connection from the cluster template's state |
 | `domain` | `home.arpa` | as in `dependencies` |
-| `namespace` | `openplan` | as in `dependencies` |
+| `namespace` | `openplan-<environment>` | as in `dependencies`: its `namespace` output |
 | `executor_replicas` | `1` | each executor runs one Terraform run at a time |
+| `api_resources` | the chart's, 2 CPUs and 2Gi | the api pod's `{ cpu, memory }`, its requests and limits alike, such as `{ cpu = "1", memory = "1Gi" }` |
+| `executor_resources` | the chart's, 2 CPUs and 2Gi | each executor pod's `{ cpu, memory }`, its requests and limits alike. Memory is at least `2Gi`: the run's 1536 MiB sandbox and the executor's 512 MiB are counted in the pod |
 
 Without `cluster_workspace`, the connection comes from the same
 `TF_VAR_kube_*` credentials as `dependencies`.

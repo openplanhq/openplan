@@ -1,5 +1,5 @@
 variable "environment" {
-  description = "The environment this cluster is, such as prod or bench. It names the VMs and every file left on the host."
+  description = "The cluster's name, such as dev. It names the VMs and every file left on the host. The openplan environments the cluster runs each have their own name, set on their dependencies and openplan templates."
   type        = string
 
   validation {

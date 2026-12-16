@@ -17,6 +17,7 @@ provider "helm" {
 }
 
 locals {
+  namespace     = coalesce(var.namespace, "openplan-${var.environment}")
   openplan_host = "openplan.${var.environment}.${var.domain}"
   dex_host      = "dex.${var.environment}.${var.domain}"
   issuer_url    = "https://${local.dex_host}/dex"

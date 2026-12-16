@@ -1,6 +1,6 @@
 resource "kubernetes_namespace_v1" "openplan" {
   metadata {
-    name = var.namespace
+    name = local.namespace
     labels = {
       "app.kubernetes.io/part-of" = "openplan"
       # The executor runs gVisor as root with SYS_ADMIN, which every lower Pod

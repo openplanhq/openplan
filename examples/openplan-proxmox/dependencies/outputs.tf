@@ -22,3 +22,8 @@ output "ca_certificate" {
   description = "This environment's CA, to trust on the machine that opens openplan."
   value       = tls_self_signed_cert.ca.cert_pem
 }
+
+output "namespace" {
+  description = "The namespace openplan and its dependencies run in, for the openplan template's namespace."
+  value       = kubernetes_namespace_v1.openplan.metadata[0].name
+}

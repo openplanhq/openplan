@@ -13,7 +13,7 @@ locals {
   rendered = flatten([
     for file in local.manifest_files : [
       for document in split("\n---\n", templatefile("${path.module}/manifests/${file}.yaml.tftpl", {
-        namespace      = var.namespace
+        namespace      = local.namespace
         postgres_image = local.postgres_image
         dex_host       = local.dex_host
         # A hash reveals nothing of what it hashes.

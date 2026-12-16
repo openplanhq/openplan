@@ -2,9 +2,11 @@
 
 A k3s cluster on Proxmox: one server VM and one or more agent VMs from a
 Debian 13 cloud image, k3s at a pinned version with its own Traefik off (the
-`dependencies` module installs one). The module makes the cluster's CAs and a
-cluster-admin certificate itself, so the apply ends holding a way into the
-cluster, which `dependencies` and `openplan` read from this module's state.
+`platform` module installs one). One cluster runs any number of openplan
+environments, each in its own namespace; the example's README works out how
+many fit. The module makes the cluster's CAs and a cluster-admin certificate
+itself, so the apply ends holding a way into the cluster, which `platform`,
+`dependencies` and `openplan` read from this module's state, from any stack.
 The apply waits for the API to answer `/readyz`, and warns if it never does:
 a warning rather than an error, so a cluster that's down can still be
 planned and destroyed.
@@ -69,11 +71,11 @@ Besides the state bucket's (see the example's README):
 
 | Variable | Default | |
 |---|---|---|
-| `environment` | | names the VMs (`openplan-<environment>-<index>`) and every file left on the host |
+| `environment` | | the cluster's name: it names the VMs (`openplan-<environment>-<index>`) and every file left on the host. The environments it runs have names of their own |
 | `node_name` | | the Proxmox node |
-| `addresses` | | one per node, the server first; at least two, all inside `network_cidr` |
+| `addresses` | | one per node, the server first; at least two, all inside `network_cidr`. A node added at the end joins as an agent and leaves the others alone |
 | `cpu_affinity` | none | host threads, such as `0-2,6-8`, so environments don't share physical cores. Proxmox lets only `root@pam` set it, even through a token, so with the role above leave it empty |
-| `cpu_units` | `100` | CPU weight when environments compete; give `prod` more than `bench` (say `200` and `50`) so a benchmark never slows prod |
+| `cpu_units` | `100` | CPU weight against the host's other VMs, other clusters included, when they compete; give a cluster that runs `prod` more than one for benchmarks (say `200` and `50`) |
 | `k3s_version` | | such as `v1.36.5+k3s1` |
 | `ssh_authorized_key` | | a public key that can SSH into the nodes as `debian` |
 | `cores` | `4` | per node |

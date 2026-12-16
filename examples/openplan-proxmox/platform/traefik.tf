@@ -1,3 +1,9 @@
+# One Traefik for the whole cluster, shared by every openplan on it: each
+# environment's Ingresses name their own hosts and TLS Secrets, and Traefik
+# routes by host. Installed here rather than taken from the cluster, so every
+# cluster gets the same one; k3s's own is turned off by the cluster template.
+# Pinned to what the evaluation harness runs.
+#
 # Its own resource rather than Helm's create_namespace, which a destroy would
 # leave behind.
 resource "kubernetes_namespace_v1" "traefik" {
@@ -6,9 +12,6 @@ resource "kubernetes_namespace_v1" "traefik" {
   }
 }
 
-# Installed here rather than taken from the cluster, so every cluster gets the
-# same one; k3s's own is turned off by the cluster template. Pinned to what the
-# evaluation harness runs.
 resource "helm_release" "traefik" {
   name       = "traefik"
   repository = "https://traefik.github.io/charts"

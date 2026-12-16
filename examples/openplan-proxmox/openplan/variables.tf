@@ -15,9 +15,14 @@ variable "domain" {
 }
 
 variable "namespace" {
-  description = "The namespace the dependencies template made."
+  description = "The namespace the dependencies template made: empty means openplan-<environment>, as there."
   type        = string
-  default     = "openplan"
+  default     = null
+
+  validation {
+    condition     = var.namespace == null || can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", var.namespace))
+    error_message = "namespace must be a Kubernetes name: lowercase letters, digits and hyphens, at most 63 characters."
+  }
 }
 
 variable "chart_repository" {
@@ -60,8 +65,54 @@ variable "executor_replicas" {
   }
 }
 
+# Requests equal limits, as the chart has them, so each pod stays Guaranteed
+# and an environment never takes more of a node than it reserved: what lets
+# several environments share one cluster without one starving another.
+variable "api_resources" {
+  description = "The api pod's CPU and memory, its requests and limits alike, such as { cpu = \"1\", memory = \"1Gi\" }. Empty keeps the chart's 2 CPUs and 2Gi."
+  type = object({
+    cpu    = string
+    memory = string
+  })
+  default = null
+
+  validation {
+    condition     = var.api_resources == null || can(regex("^([0-9]+m|[0-9]+(\\.[0-9]+)?)$", var.api_resources.cpu))
+    error_message = "api_resources.cpu must be a CPU quantity, such as 500m or 1."
+  }
+
+  validation {
+    condition     = var.api_resources == null || can(regex("^[0-9]+(Mi|Gi)$", var.api_resources.memory))
+    error_message = "api_resources.memory must be in Mi or Gi, such as 1Gi."
+  }
+}
+
+variable "executor_resources" {
+  description = "Each executor pod's CPU and memory, its requests and limits alike, such as { cpu = \"1\", memory = \"2Gi\" }. Its one run's sandbox takes 1536 MiB of the memory and the executor 512 MiB, so memory is at least 2Gi. Empty keeps the chart's 2 CPUs and 2Gi."
+  type = object({
+    cpu    = string
+    memory = string
+  })
+  default = null
+
+  validation {
+    condition     = var.executor_resources == null || can(regex("^([0-9]+m|[0-9]+(\\.[0-9]+)?)$", var.executor_resources.cpu))
+    error_message = "executor_resources.cpu must be a CPU quantity, such as 500m or 1."
+  }
+
+  # The chart's sandbox (1536 MiB) and the executor beside it (512 MiB) are
+  # counted in this pod; less memory and the kernel kills the run mid-apply.
+  validation {
+    condition = var.executor_resources == null || (
+      can(regex("^[0-9]+(Mi|Gi)$", var.executor_resources.memory)) &&
+      try(tonumber(regex("^[0-9]+", var.executor_resources.memory)) * (endswith(var.executor_resources.memory, "Gi") ? 1024 : 1), 0) >= 2048
+    )
+    error_message = "executor_resources.memory must be in Mi or Gi and at least 2Gi: the run's 1536 MiB sandbox and the executor's 512 MiB are counted in the pod."
+  }
+}
+
 variable "cluster_workspace" {
-  description = "The workspace of this stack's cluster template, shown in its run logs (\"Switched to workspace\"). Set, the connection comes from that template's state and no TF_VAR_kube_* credential is needed."
+  description = "The workspace of the cluster template, on this stack or the cluster's own, shown in its run logs (\"Switched to workspace\"). Set, the connection comes from that template's state and no TF_VAR_kube_* credential is needed."
   type        = string
   default     = null
 }

@@ -1,5 +1,5 @@
 variable "environment" {
-  description = "The environment this stack is, such as prod or bench. It names the hosts: openplan.<environment>.<domain>."
+  description = "The openplan environment this stack is, such as prod or dev, one of several a cluster can run. It names the hosts: openplan.<environment>.<domain>."
   type        = string
 
   validation {
@@ -15,13 +15,18 @@ variable "domain" {
 }
 
 variable "namespace" {
-  description = "The namespace openplan and its dependencies run in."
+  description = "The namespace openplan and its dependencies run in. Empty means openplan-<environment>, so every environment on a cluster has its own."
   type        = string
-  default     = "openplan"
+  default     = null
+
+  validation {
+    condition     = var.namespace == null || can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", var.namespace))
+    error_message = "namespace must be a Kubernetes name: lowercase letters, digits and hyphens, at most 63 characters."
+  }
 }
 
 variable "dns_mode" {
-  description = "How pods reach Dex at the browser's name: k3s writes k3s's coredns-custom ConfigMap; none leaves CoreDNS alone, for a cluster whose CoreDNS has no import hook (Docker Desktop), where the rewrite is made by hand."
+  description = "How pods reach Dex at the browser's name: k3s writes this environment's rewrite into coredns-custom, which the platform template makes; none leaves CoreDNS alone, for a cluster whose CoreDNS has no import hook (Docker Desktop), where the rewrite is made by hand."
   type        = string
   default     = "k3s"
 
@@ -48,7 +53,7 @@ variable "dex_admin_user_id" {
 }
 
 variable "cluster_workspace" {
-  description = "The workspace of this stack's cluster template, shown in its run logs (\"Switched to workspace\"). Set, the connection comes from that template's state and no TF_VAR_kube_* credential is needed."
+  description = "The workspace of the cluster template, on this stack or the cluster's own, shown in its run logs (\"Switched to workspace\"). Set, the connection comes from that template's state and no TF_VAR_kube_* credential is needed."
   type        = string
   default     = null
 }

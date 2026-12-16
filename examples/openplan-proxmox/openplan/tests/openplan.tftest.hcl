@@ -148,3 +148,110 @@ run "no_connection_fails" {
 
   expect_failures = [var.kube_host, var.kube_cluster_ca_data, var.kube_client_certificate_data, var.kube_client_key_data]
 }
+
+run "namespace_per_environment" {
+  # The dependencies template's default: one namespace per environment, so
+  # several share a cluster.
+  assert {
+    condition     = helm_release.openplan.namespace == "openplan-prod"
+    error_message = "the release is in ${helm_release.openplan.namespace}, not openplan-prod"
+  }
+}
+
+run "namespace_set" {
+  variables {
+    namespace = "openplan"
+  }
+
+  assert {
+    condition     = helm_release.openplan.namespace == "openplan"
+    error_message = "a namespace that is set isn't the release's"
+  }
+}
+
+run "api_resources_requests_equal_limits" {
+  variables {
+    api_resources = { cpu = "1", memory = "1Gi" }
+  }
+
+  assert {
+    condition = yamldecode(helm_release.openplan.values[0]).api.resources == {
+      requests = { cpu = "1", memory = "1Gi" }
+      limits   = { cpu = "1", memory = "1Gi" }
+    }
+    error_message = "the api's requests and limits aren't both the resources given"
+  }
+}
+
+run "executor_resources_requests_equal_limits" {
+  variables {
+    executor_resources = { cpu = "500m", memory = "2Gi" }
+  }
+
+  assert {
+    condition = yamldecode(helm_release.openplan.values[0]).executor == {
+      replicas = 1
+      resources = {
+        requests = { cpu = "500m", memory = "2Gi" }
+        limits   = { cpu = "500m", memory = "2Gi" }
+      }
+    }
+    error_message = "the executor's requests and limits aren't both the resources given"
+  }
+}
+
+run "executor_memory_at_the_floor" {
+  # 1536 MiB for the sandbox and 512 MiB for the executor: 2048Mi exactly.
+  command = plan
+
+  variables {
+    executor_resources = { cpu = "1", memory = "2048Mi" }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.openplan.values[0]).executor.resources.limits.memory == "2048Mi"
+    error_message = "2048Mi, the sandbox and the executor exactly, isn't accepted"
+  }
+}
+
+run "executor_memory_under_the_sandbox_refused" {
+  # 1536 + 512 = 2048 MiB, so 2047Mi is one short.
+  command = plan
+
+  variables {
+    executor_resources = { cpu = "1", memory = "2047Mi" }
+  }
+
+  expect_failures = [var.executor_resources]
+}
+
+run "executor_memory_in_gigabytes_refused" {
+  # 1G is 10^9 bytes; only Mi and Gi are taken, so the floor stays exact.
+  command = plan
+
+  variables {
+    executor_resources = { cpu = "1", memory = "3G" }
+  }
+
+  expect_failures = [var.executor_resources]
+}
+
+run "api_cpu_not_a_quantity_refused" {
+  command = plan
+
+  variables {
+    api_resources = { cpu = "1 core", memory = "1Gi" }
+  }
+
+  expect_failures = [var.api_resources]
+}
+
+run "bad_namespace_refused" {
+  command = plan
+
+  variables {
+    namespace = "openplan-"
+  }
+
+  expect_failures = [var.namespace]
+}

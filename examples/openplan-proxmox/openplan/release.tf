@@ -1,5 +1,11 @@
 locals {
+  namespace     = coalesce(var.namespace, "openplan-${var.environment}")
   openplan_host = "openplan.${var.environment}.${var.domain}"
+
+  # Set only when given, so an install that sets neither keeps the chart's
+  # defaults and its values don't change.
+  api_resources      = var.api_resources == null ? {} : { resources = { requests = var.api_resources, limits = var.api_resources } }
+  executor_resources = var.executor_resources == null ? {} : { resources = { requests = var.executor_resources, limits = var.executor_resources } }
 }
 
 # The published chart at one version. No image tag is set, so the chart runs
@@ -10,7 +16,7 @@ locals {
 # they live and die with it, not with this release.
 resource "helm_release" "openplan" {
   name       = "openplan"
-  namespace  = var.namespace
+  namespace  = local.namespace
   repository = var.chart_repository
   chart      = "openplan"
   version    = var.chart_version
@@ -39,13 +45,13 @@ resource "helm_release" "openplan" {
       clientID           = "openplan-api"
       clientSecretSecret = { name = "openplan-dependencies", key = "oidc-client-secret" }
     }
-    api = {
+    api = merge({
       rootSubject                   = var.root_subject
       sessionEncryptionKeySecret    = { name = "openplan-keys", key = "session-encryption-key" }
       credentialEncryptionKeySecret = { name = "openplan-keys", key = "credential-encryption-key" }
       trustedCASecret               = "openplan-trusted-ca"
-    }
-    executor = { replicas = var.executor_replicas }
+    }, local.api_resources)
+    executor = merge({ replicas = var.executor_replicas }, local.executor_resources)
     ingress = {
       className     = "traefik"
       host          = local.openplan_host

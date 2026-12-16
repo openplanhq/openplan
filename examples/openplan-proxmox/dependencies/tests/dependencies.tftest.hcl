@@ -80,15 +80,34 @@ run "every_container_limited" {
   }
 }
 
-run "dns_k3s" {
+run "dns_k3s_rewrites_dex_to_traefik" {
   assert {
-    condition     = length(kubernetes_config_map_v1.coredns_custom) == 1
-    error_message = "dns_mode k3s must write coredns-custom"
+    condition = kubernetes_config_map_v1_data.coredns[0].data == tomap({
+      "openplan-prod.override" = "rewrite name exact dex.prod.home.arpa traefik.traefik.svc.cluster.local answer auto\n"
+    })
+    error_message = "coredns-custom does not get this environment's rewrite of Dex's name to Traefik, under its own key"
+  }
+}
+
+run "dns_key_in_the_platform_configmap" {
+  # The platform template makes coredns-custom; an environment only writes
+  # its own key into it.
+  assert {
+    condition     = kubernetes_config_map_v1_data.coredns[0].metadata[0].name == "coredns-custom" && kubernetes_config_map_v1_data.coredns[0].metadata[0].namespace == "kube-system"
+    error_message = "the rewrite isn't written into kube-system/coredns-custom"
+  }
+}
+
+run "dns_field_manager_per_environment" {
+  # Two environments write the same ConfigMap; each owns only its key, so a
+  # destroy of one never takes the other's.
+  variables {
+    environment = "dev"
   }
 
   assert {
-    condition     = strcontains(one(values(kubernetes_config_map_v1.coredns_custom[0].data)), "rewrite name exact dex.prod.home.arpa traefik.traefik.svc.cluster.local answer auto")
-    error_message = "coredns-custom does not rewrite Dex's name to Traefik"
+    condition     = kubernetes_config_map_v1_data.coredns[0].field_manager == "openplan-dev"
+    error_message = "the rewrite's field manager is ${kubernetes_config_map_v1_data.coredns[0].field_manager}, not openplan-dev"
   }
 }
 
@@ -98,9 +117,48 @@ run "dns_none" {
   }
 
   assert {
-    condition     = length(kubernetes_config_map_v1.coredns_custom) == 0
+    condition     = length(kubernetes_config_map_v1_data.coredns) == 0
     error_message = "dns_mode none must leave CoreDNS alone"
   }
+}
+
+run "namespace_per_environment" {
+  # Two environments on one cluster must not share a namespace: the default
+  # carries the environment.
+  assert {
+    condition     = kubernetes_namespace_v1.openplan.metadata[0].name == "openplan-prod" && output.namespace == "openplan-prod"
+    error_message = "the default namespace is ${kubernetes_namespace_v1.openplan.metadata[0].name}, not openplan-prod"
+  }
+}
+
+run "namespace_set" {
+  # An environment from before the platform template keeps its namespace by
+  # setting it.
+  variables {
+    namespace = "openplan"
+  }
+
+  assert {
+    condition     = kubernetes_namespace_v1.openplan.metadata[0].name == "openplan" && alltrue([for m in kubernetes_manifest.dependency : m.manifest.metadata.namespace == "openplan"])
+    error_message = "a namespace that is set isn't the one every object goes to"
+  }
+}
+
+run "manifests_in_the_environment_namespace" {
+  assert {
+    condition     = alltrue([for m in kubernetes_manifest.dependency : m.manifest.metadata.namespace == "openplan-prod"])
+    error_message = "a dependency isn't in the environment's namespace"
+  }
+}
+
+run "bad_namespace_fails" {
+  command = plan
+
+  variables {
+    namespace = "Openplan_Prod"
+  }
+
+  expect_failures = [var.namespace]
 }
 
 run "missing_client_key_fails" {
