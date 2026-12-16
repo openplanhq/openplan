@@ -91,6 +91,57 @@ func TestTheBundleRunscBootsIsExactlyTheDeclaredSandbox(t *testing.T) {
 	}, runsc.spec(t))
 }
 
+// bootUnlimitedPlan is bootPlan on a runtime told to run without limits, as
+// a development machine with no cgroup v2 has it.
+func bootUnlimitedPlan(t *testing.T) *fakeRunsc {
+	t.Helper()
+	runsc := newFakeRunsc(t)
+	runsc.sandboxWill(t, "frames", served(t, writes("", "planned")))
+	runtime := runsc.runtime(t)
+	runtime.Unlimited = true
+	require.NoError(t, run(runtime, planJob).err)
+	return runsc
+}
+
+func TestAnUnlimitedSandboxIsGivenNoCgroupAndNoLimits(t *testing.T) {
+	runsc := bootUnlimitedPlan(t)
+
+	spec := runsc.spec(t)
+	assert.Empty(t, spec.Linux.CgroupsPath)
+	assert.Nil(t, spec.Linux.Resources)
+}
+
+// Unlimited loosens the limits and nothing else: the user, the lack of
+// capabilities, the read-only root and the namespaces are the boundary
+// against tenant code, and stay.
+func TestAnUnlimitedSandboxKeepsTheRestOfItsBoundary(t *testing.T) {
+	runsc := bootUnlimitedPlan(t)
+
+	spec := runsc.spec(t)
+	assert.Equal(t, specs.User{UID: 70000, GID: 70000, AdditionalGids: []uint32{10001}}, spec.Process.User)
+	assert.Equal(t, &specs.LinuxCapabilities{}, spec.Process.Capabilities)
+	assert.True(t, spec.Process.NoNewPrivileges)
+	assert.Equal(t, &specs.Root{Path: "/opt/openplan/guest", Readonly: true}, spec.Root)
+	assert.Equal(t, []specs.LinuxNamespace{
+		{Type: specs.PIDNamespace}, {Type: specs.IPCNamespace},
+		{Type: specs.UTSNamespace}, {Type: specs.MountNamespace},
+	}, spec.Linux.Namespaces)
+}
+
+// Without the flag runsc makes the sandbox a cgroup of its own choosing, and
+// fails on a machine that can't.
+func TestRunscIsToldToLeaveCgroupsAloneForAnUnlimitedSandbox(t *testing.T) {
+	runsc := bootUnlimitedPlan(t)
+
+	assert.Contains(t, runsc.calls(t)[0], " --network sandbox --ignore-cgroups create ")
+}
+
+func TestRunscIsNotToldToLeaveCgroupsAloneOtherwise(t *testing.T) {
+	runsc, _ := bootPlan(t)
+
+	assert.NotContains(t, runsc.calls(t)[0], "--ignore-cgroups")
+}
+
 func TestTheBundleIsPrivateToTheExecutor(t *testing.T) {
 	// The bundle directory 0700, its config.json 0600: it names every host
 	// path the sandbox mounts.

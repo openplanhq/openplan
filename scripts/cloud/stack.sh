@@ -12,9 +12,12 @@
 # source, so they are this branch's code: http://localhost:5173, signing in as
 # admin@openplan.local / admin-local-only.
 #
-# The executor is not started. It needs cgroup v2, and a cloud session's
-# machine mounts the memory and pids controllers as cgroup v1 for its own use.
-# Everything up to starting a run works; a run stays queued.
+# The executor runs in Compose too, built from this checkout over the
+# published image (scripts/cloud/executor.Dockerfile). Two things differ from
+# a real install, both in scripts/cloud/compose.yaml: its sandboxes have no
+# memory, CPU or process limit, because this machine has no cgroup v2 to set
+# them with (EXECUTOR_SANDBOX_UNLIMITED), and they reach the network through
+# the session's proxy.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -25,7 +28,16 @@ cd "$repo"
 # Docker Hub rate-limits a cloud session's shared address; Google's mirror of
 # it does not. Each image is tried there first and tagged as Compose names it.
 hub_images=(postgres:16-alpine valkey/valkey:8-alpine temporalio/auto-setup:1.28.1)
-other_images=(ghcr.io/dexidp/dex:v2.45.1)
+other_images=(ghcr.io/dexidp/dex:v2.45.1 ghcr.io/openplanhq/openplan-executor:latest)
+
+compose() { docker compose -f docker-compose.yaml -f scripts/cloud/compose.yaml "$@"; }
+
+# Docker's address for this machine, which every container can reach, and the
+# port the forwarder to the session's proxy listens on there.
+docker_host=172.17.0.1
+forward_port=34196
+export OPENPLAN_CLOUD_PROXY="http://$docker_host:$forward_port"
+export OPENPLAN_CLOUD_CA="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
 
 running() { [ -f "$state/$1.pid" ] && kill -0 "$(cat "$state/$1.pid")" 2>/dev/null; }
 
@@ -63,7 +75,7 @@ up() {
   for image in "${other_images[@]}"; do
     docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null
   done
-  docker compose up -d --wait --pull never postgres dex valkey temporal
+  compose up -d --wait --pull never postgres dex valkey temporal
 
   if ! running api; then
     go build -o "$state/openplan-api" ./cmd/api
@@ -87,22 +99,35 @@ up() {
   fi
   wait_for web http://127.0.0.1:5173/
 
+  if ! running forward; then
+    proxy="${HTTPS_PROXY:-${https_proxy:-}}"
+    proxy="${proxy#*://}"
+    [ -n "$proxy" ] || { echo "no HTTPS_PROXY to forward the executor to" >&2; return 1; }
+    nohup python3 scripts/cloud/forward.py "$docker_host" "$forward_port" "${proxy%%:*}" "${proxy##*:}" >"$state/forward.log" 2>&1 &
+    echo $! >"$state/forward.pid"
+  fi
+  mkdir -p "$state/executor"
+  CGO_ENABLED=0 go build -trimpath -o "$state/executor/openplan-executor" ./cmd/executor
+  cp scripts/cloud/executor.Dockerfile "$state/executor/Dockerfile"
+  docker build -q -t openplan-executor:cloud "$state/executor" >/dev/null
+  compose up -d --no-build --pull never executor
+
   echo "openplan is up at http://localhost:5173 (API on :8081). Logs in $state."
 }
 
 down() {
-  for name in web api; do
+  for name in web api forward; do
     if running "$name"; then kill "$(cat "$state/$name.pid")"; fi
     rm -f "$state/$name.pid"
   done
-  docker info >/dev/null 2>&1 && docker compose down
+  docker info >/dev/null 2>&1 && compose down
 }
 
 status() {
-  for name in api web; do
+  for name in api web forward; do
     if running "$name"; then echo "$name: running"; else echo "$name: stopped"; fi
   done
-  docker info >/dev/null 2>&1 && docker compose ps --format 'table {{.Service}}\t{{.Status}}'
+  docker info >/dev/null 2>&1 && compose ps --format 'table {{.Service}}\t{{.Status}}'
 }
 
 case "${1:-}" in

@@ -34,6 +34,11 @@ type Runtime struct {
 	CgroupFS string
 	Cgroups  string
 	Limits   Limits
+	// Unlimited starts every sandbox with no cgroup, so with no limit on
+	// its memory, CPU or processes, for a development machine without
+	// cgroup v2. The sandbox is otherwise the same. CgroupFS, Cgroups and
+	// Limits are unused.
+	Unlimited bool
 	// Env is every sandbox's environment: baseEnvironment, never this
 	// process's own.
 	Env []string
@@ -60,11 +65,23 @@ func NewRuntime(runsc, state, guestRoot, cgroupFS, cgroups string, limits Limits
 	}, nil
 }
 
+// NewUnlimitedRuntime is NewRuntime for a machine that can't give sandboxes
+// cgroups: they run with no limit on memory, CPU or processes. Development
+// only; one run can starve the others, and the machine.
+func NewUnlimitedRuntime(runsc, state, guestRoot string, network *Network) (*Runtime, error) {
+	runtime, err := NewRuntime(runsc, state, guestRoot, "", "", Limits{}, network)
+	if err != nil {
+		return nil, err
+	}
+	runtime.Unlimited = true
+	return runtime, nil
+}
+
 // runscTimeout bounds every runsc command but the wait for a sandbox's body.
 const runscTimeout = 30 * time.Second
 
 func (r *Runtime) args(subcommand string, args ...string) []string {
-	return append([]string{
+	global := []string{
 		"--root", filepath.Join(r.State, "runsc"),
 		// No KVM: systrap runs wherever Linux 5.6 or later does.
 		"--platform", "systrap",
@@ -72,8 +89,13 @@ func (r *Runtime) args(subcommand string, args ...string) []string {
 		"--overlay2", "root:memory",
 		// gVisor's own network stack, in the namespace the bundle names.
 		"--network", "sandbox",
-		subcommand,
-	}, args...)
+	}
+	if r.Unlimited {
+		// Otherwise runsc makes the sandbox a cgroup of its own choosing,
+		// and fails where it can't.
+		global = append(global, "--ignore-cgroups")
+	}
+	return append(append(global, subcommand), args...)
 }
 
 func (r *Runtime) runsc(ctx context.Context, args ...string) error {
@@ -266,12 +288,20 @@ func logHead(name string) string {
 // after every sandbox's.
 func (r *Runtime) spec(job Job, id string, network sandboxNetwork) *specs.Spec {
 	job.Mounts = append(slices.Clone(r.Mounts), job.Mounts...)
-	return ociSpec(job, r.GuestRoot, r.Env, path.Join(r.Cgroups, id), r.Limits, network)
+	spec := ociSpec(job, r.GuestRoot, r.Env, path.Join(r.Cgroups, id), r.Limits, network)
+	if r.Unlimited {
+		spec.Linux.CgroupsPath = ""
+		spec.Linux.Resources = nil
+	}
+	return spec
 }
 
 // oomKilled reports whether the kernel killed anything in the sandbox's
 // cgroup for memory.
 func (r *Runtime) oomKilled(id string) bool {
+	if r.Unlimited {
+		return false
+	}
 	events, err := os.ReadFile(filepath.Join(r.CgroupFS, r.Cgroups, id, "memory.events"))
 	return err == nil && oomKilled(string(events))
 }

@@ -100,6 +100,10 @@ type SandboxConfig struct {
 	// Subnet holds the bridge's gateway and one address per running
 	// sandbox. Destinations inside it are unreachable from sandboxes.
 	Subnet netip.Prefix
+	// Unlimited is EXECUTOR_SANDBOX_UNLIMITED: sandboxes run with no cgroup,
+	// so with none of the three limits, for a development machine without
+	// cgroup v2. Refused in production.
+	Unlimited bool
 }
 
 type ArtifactStoreKind string
@@ -250,6 +254,19 @@ func LoadExecutorConfig(getenv func(string) string) (ExecutorConfig, error) {
 	} {
 		if *setting.value, err = optionalPositiveInt(getenv, setting.name, *setting.value); err != nil {
 			return ExecutorConfig{}, err
+		}
+	}
+	// The limits are what keep one tenant's run from starving another's, so
+	// an executor that says it is production's never runs without them. The
+	// executor reads the environment for this alone.
+	cfg.Sandbox.Unlimited = parseBool(getenv("EXECUTOR_SANDBOX_UNLIMITED"))
+	if cfg.Sandbox.Unlimited {
+		environment, err := parseEnvironment(getenv("OPENPLAN_ENVIRONMENT"))
+		if err != nil {
+			return ExecutorConfig{}, err
+		}
+		if environment == EnvironmentProduction {
+			return ExecutorConfig{}, configError("EXECUTOR_SANDBOX_UNLIMITED must not be set in production: sandboxes would run with no memory, CPU or process limit")
 		}
 	}
 	// Every running sandbox holds one of the subnet's addresses, and every

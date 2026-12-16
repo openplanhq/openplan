@@ -34,6 +34,7 @@ for id; do :; done
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--root|--platform|--overlay2|--network) shift 2 ;;
+	--ignore-cgroups) shift ;;
 	*) break ;;
 	esac
 done

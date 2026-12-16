@@ -88,6 +88,14 @@ func defaultExecutorDependencies() executorDependencies {
 			if err := (sandbox.Workspaces{Root: runRoot}).Check(); err != nil {
 				return nil, err
 			}
+			if cfg.Unlimited {
+				log.Print("WARNING: EXECUTOR_SANDBOX_UNLIMITED is set: sandboxes run with no memory, CPU or process limit. Development only.")
+				network, err := sandbox.SetupNetwork(cfg.Root, cfg.Subnet)
+				if err != nil {
+					return nil, err
+				}
+				return sandbox.NewUnlimitedRuntime(cfg.Runsc, cfg.Root, guestRoot, network)
+			}
 			cgroups, err := sandbox.DelegateCgroups(cgroupFS)
 			if err != nil {
 				return nil, err

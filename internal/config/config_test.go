@@ -539,3 +539,28 @@ func TestLoadExecutorConfigRefusesASubnetTooSmallForMaxSessions(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadExecutorConfigReadsSandboxesAsUnlimitedWhenToldTo(t *testing.T) {
+	cfg, err := config.LoadExecutorConfig(executorEnv().with("EXECUTOR_SANDBOX_UNLIMITED", "true").getenv)
+
+	require.NoError(t, err)
+	assert.True(t, cfg.Sandbox.Unlimited)
+}
+
+// The limits keep one tenant's run from starving another's.
+func TestLoadExecutorConfigRefusesUnlimitedSandboxesInProduction(t *testing.T) {
+	_, err := config.LoadExecutorConfig(executorEnv().
+		with("EXECUTOR_SANDBOX_UNLIMITED", "true").
+		with("OPENPLAN_ENVIRONMENT", "production").getenv)
+
+	assertRefused(t, err, "EXECUTOR_SANDBOX_UNLIMITED must not be set in production")
+}
+
+// A typo in the environment must not read as development and let it through.
+func TestLoadExecutorConfigRefusesUnlimitedSandboxesInAnUnknownEnvironment(t *testing.T) {
+	_, err := config.LoadExecutorConfig(executorEnv().
+		with("EXECUTOR_SANDBOX_UNLIMITED", "true").
+		with("OPENPLAN_ENVIRONMENT", "prod").getenv)
+
+	assertRefused(t, err, "OPENPLAN_ENVIRONMENT must be development or production")
+}

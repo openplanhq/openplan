@@ -1,0 +1,18 @@
+# What a cloud session changes about the executor; stack.sh layers it over
+# docker-compose.yaml.
+services:
+  executor:
+    image: openplan-executor:cloud
+    pull_policy: never
+    environment:
+      # The machine has no cgroup v2 to limit sandboxes with.
+      EXECUTOR_SANDBOX_UNLIMITED: "true"
+      # The session's proxy, through stack.sh's forwarder, and its CA. The
+      # executor hands both to every sandbox.
+      HTTPS_PROXY: ${OPENPLAN_CLOUD_PROXY:?set by stack.sh}
+      HTTP_PROXY: ${OPENPLAN_CLOUD_PROXY}
+      # Its own two connections stay on the Compose network.
+      NO_PROXY: temporal,valkey,localhost,127.0.0.1
+      SSL_CERT_FILE: /etc/ssl/cloud-session-ca.pem
+    volumes:
+      - ${OPENPLAN_CLOUD_CA:?set by stack.sh}:/etc/ssl/cloud-session-ca.pem:ro
