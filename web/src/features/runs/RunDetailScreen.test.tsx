@@ -199,13 +199,22 @@ describe("RunDetailScreen: the run", () => {
     expect(screen.queryByRole("definition", { name: "Approved by" })).not.toBeInTheDocument();
   });
 
-  it("names no approver for an auto-approved apply, which no one approved", async () => {
-    serveRun(buildRun({ operation: "apply", auto_approve: true, executions: [applyBy("Grace")] }));
+  it("names whoever started an auto-approved apply as its approver, as they started it", async () => {
+    serveRun(buildRun({ operation: "apply", auto_approve: true, trigger_actor_display_name: "Grace", executions: [applyBy("Grace")] }));
 
     renderRunPage();
 
-    await fact("Started by");
-    expect(screen.queryByRole("definition", { name: "Approved by" })).not.toBeInTheDocument();
+    // buildRun's created_at, 2026-03-14T05:21Z in UTC: auto-approve is given
+    // with the request, not when the apply's workflow starts (06:00).
+    expect(await fact("Approved by")).toHaveTextContent("Grace · auto-approved · 14 Mar, 05:21");
+  });
+
+  it("names the approver of an auto-approved apply still queued, before any workflow carries it", async () => {
+    serveRun(buildRun({ operation: "apply", status: "queued", auto_approve: true, trigger_actor_display_name: "Grace", executions: [] }));
+
+    renderRunPage();
+
+    expect(await fact("Approved by")).toHaveTextContent("Grace · auto-approved · 14 Mar, 05:21");
   });
 
   it("names the ref and short commit the run ran", async () => {
