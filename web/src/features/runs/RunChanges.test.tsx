@@ -80,6 +80,12 @@ describe("RunChanges: the list", () => {
     expect(await screen.findByRole("row", { name: /aws_s3_bucket\.old/ })).toHaveTextContent(/^−destroyed/);
   });
 
+  it("says what an auto-approved apply did to each resource", async () => {
+    renderChanges([web], buildRun({ ...appliedWith(1), auto_approve: true }));
+
+    expect(await screen.findByRole("row", { name: /aws_instance\.web/ })).toHaveTextContent(/^\+created/);
+  });
+
   it("says why a resource changes", async () => {
     renderChanges([oldBucket]);
 
@@ -168,13 +174,13 @@ describe("RunChanges: no list", () => {
     expect(requests.map((request) => request.url.split("?")[0])).not.toContain(runPath("changes"));
   });
 
-  it("points an auto-approved apply to its log", async () => {
+  it("points an auto-approved apply from before the list to its log", async () => {
     serveRun(buildRun({ operation: "apply", auto_approve: true, status: "completed", plan_summary: { add: 1, change: 0, destroy: 0 } }));
     renderRunPage();
 
     await openChanges();
 
-    expect(await screen.findByText("An auto-approved apply saves no plan to list; its log says what it changed.")).toBeInTheDocument();
+    expect(await screen.findByText("This run applied before openplan listed an auto-approved apply's changes; its log says what it changed.")).toBeInTheDocument();
   });
 
   it("says the changes come once a plan in flight finishes", async () => {

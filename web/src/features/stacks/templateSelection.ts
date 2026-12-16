@@ -39,6 +39,24 @@ export function templateTabOf(pathname: string): TemplateTab {
   }
 }
 
+/** The stack's own sections, each drawn in the panel beside its templates. */
+export type StackSection = "environment" | "cloud-credentials" | "access";
+
+/** The stack section a path is on, or null on a template or the stack's index. */
+export function stackSectionOf(pathname: string): StackSection | null {
+  const match = matchPath("/stacks/:stackId/:section", pathname);
+  switch (match?.params.section) {
+    case "environment":
+      return "environment";
+    case "cloud-credentials":
+      return "cloud-credentials";
+    case "access":
+      return "access";
+    default:
+      return null;
+  }
+}
+
 /** Where a template's tab lives, or Change revision, which sits under Settings. */
 export function stackTemplatePath(stackId: string, stackTemplateId: string, section: TemplateTab | "change-revision" = "runs"): string {
   return `/stacks/${stackId}/templates/${stackTemplateId}/${section}`;

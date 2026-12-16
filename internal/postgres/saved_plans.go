@@ -196,6 +196,35 @@ func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityI
 	return outcome, nil
 }
 
+// RecordAutoApprovedPlan records what an auto-approved apply run's plan
+// changes, once its apply phase has planned and before it applies that plan:
+// the plan's counts on the run's running apply execution, where the applied
+// event later puts what the apply did, and its resource changes, as
+// FinishTemplatePlan records a plan's. Nil changes records them as
+// unavailable. Only a running auto-approved run takes it, and a retry
+// records the same again.
+func (store *Store) RecordAutoApprovedPlan(ctx context.Context, input domain.RecordAutoApprovedPlanActivityInput, changes *domain.PlanChanges) error {
+	return store.withTx(ctx, "record auto-approved plan", func(tx pgx.Tx) error {
+		var runID domain.TemplateRunID
+		err := tx.QueryRow(ctx, `
+			select id
+			from template_runs
+			where tenant_id = $1 and id = $2 and status = $3 and auto_approve
+			for update
+		`, input.TenantID, input.RunID, domain.TemplateRunRunning).Scan(&runID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("read auto-approved run: %w", err)
+		}
+		if err := recordRunningCounts(ctx, tx, input.TenantID, input.RunID, input.Summary); err != nil {
+			return err
+		}
+		return recordPlanChanges(ctx, tx, input.TenantID, input.RunID, changes)
+	})
+}
+
 // BeginTemplateApply claims a run for its apply phase by moving it to running:
 // from approved, or, for an auto-approved apply run that never had a plan to
 // approve, from queued. The claim starts the run's apply execution as

@@ -10,15 +10,15 @@ import {
 import { queryKeys } from "../../api/queryKeys";
 import { useAuth } from "../../auth/AuthContext";
 import { useTenantID } from "../../auth/useTenantID";
-import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import AccessList from "../access/AccessList";
 import { STACK_ROLES } from "../access/roles";
+import StackSectionPanel from "./StackSectionPanel";
 
-// A stack's Access page, on openplan UI: who holds which of the stack's roles,
-// and the ways to change that. The list and its parts are AccessList, which
-// the platform's Access screen shares; this page gives it the stack's roles,
-// words and API calls.
+// /stacks/:stackId/access: who holds which of the stack's roles, and the ways
+// to change that, in the panel beside its templates. The list and its parts
+// are AccessList, which the platform's Access screen shares; this page gives
+// it the stack's roles, words and API calls.
 export default function StackAccessScreen() {
   const tenantID = useTenantID();
   const { stackId = "" } = useParams<{ stackId: string }>();
@@ -32,20 +32,16 @@ export default function StackAccessScreen() {
   const useSearch = (query: string) => useSearchUsersQuery(tenantID, stackId, query);
 
   // Your own grant changed: re-read the stack, so if you can no longer
-  // manage its access the page turns into its refusal, as any page does.
+  // manage its access the panel turns into its refusal, as the route's guard
+  // draws it; the rail and the stack's header stay.
   const onOwnAccessChanged = () => void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackId) });
 
+  // A refusal fills the panel on its own, as the route's guard draws one,
+  // rather than sitting under the section's title.
   if (boundary !== null) return <>{boundary}</>;
 
   return (
-    <section className="mx-auto max-w-260">
-      <PageHeader
-        title="Access"
-        trail={[
-          { label: "Stacks", to: "/stacks" },
-          { label: stackName, to: `/stacks/${stackId}` }
-        ]}
-      />
+    <StackSectionPanel title="Access" scope={`Who can see, run and change ${stackName}.`}>
       <AccessList
         roles={STACK_ROLES}
         copy={{
@@ -66,7 +62,9 @@ export default function StackAccessScreen() {
         assign={(userSub, role) => assign.mutateAsync({ userSub, role })}
         revoke={(userSub) => revoke.mutateAsync(userSub)}
         onOwnAccessChanged={onOwnAccessChanged}
+        // Inside the panel, framed as a table is there.
+        className="rounded-lg"
       />
-    </section>
+    </StackSectionPanel>
   );
 }

@@ -563,8 +563,9 @@ type StartTemplateRunCommand struct {
 	TenantID        domain.TenantID
 	StackTemplateID domain.StackTemplateID
 	Operation       domain.OperationType
-	// AutoApprove applies straight away, with no saved plan and no approval.
-	// Only an apply run takes it. It needs approve access as well as operate
+	// AutoApprove applies straight away, with no approval: the apply phase
+	// plans, then applies that plan. Only an apply run takes it. It needs
+	// approve access as well as operate
 	// access: it is an approval given in advance.
 	AutoApprove bool
 }
@@ -1024,7 +1025,7 @@ func (service *Service) AddTemplateToStack(ctx context.Context, command AddTempl
 // dispatch intent atomically for an asynchronous dispatcher to process.
 //
 // A run starts in the plan workflow, except an auto-approved apply run, which
-// has no plan and starts in the apply workflow. Its approval is given here, so
+// has no plan to approve and starts in the apply workflow, which plans it. Its approval is given here, so
 // its audit record is written here too.
 func (service *Service) StartTemplateRun(ctx context.Context, command StartTemplateRunCommand) (domain.TemplateRun, error) {
 	attempt := writeAttempt{Operation: domain.AuditOperationStartTemplateRun, TenantID: command.TenantID, TargetID: string(command.StackTemplateID)}

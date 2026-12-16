@@ -622,7 +622,8 @@ claimed by its apply, can be discarded, which ends it `canceled`.
 Steps, in order: `waiting_for_executor`, `preparing_workspace`,
 `fetching_source`, `restoring_plan` (approved apply only), `initializing`,
 `selecting_workspace`, then `planning` and `saving_plan` in the plan phase or
-`applying` in the apply phase.
+`applying` in the apply phase. An auto-approved apply has only the apply
+phase, and plans in it: `planning`, then `applying` that plan.
 
 What a run does to its stack template is recorded as an event, not a status:
 `applied` makes the run the template's live state, and a destroy records

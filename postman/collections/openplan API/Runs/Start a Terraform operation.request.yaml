@@ -11,10 +11,11 @@ description: |-
   and a plan with changes waits in `waiting_approval`, where approving it
   applies exactly that saved plan (see the approval endpoint).
 
-  `auto_approve` is allowed on `apply` only. The run then applies
-  straight away, with no saved plan and nothing to approve, and records
-  the counts the apply reports. It takes approve permission on the stack
-  as well as operate permission.
+  `auto_approve` is allowed on `apply` only. The run then plans and
+  applies that plan straight away, with nothing to approve: it records
+  what the plan changes, as any plan with changes does, then the counts
+  the apply reports. It takes approve permission on the stack as well as
+  operate permission.
 
   One installed template runs one operation at a time, and a plan waiting for
   approval counts. Starting a second while one is in flight returns `409

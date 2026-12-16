@@ -58,12 +58,13 @@ const lastOwner = () =>
   );
 
 describe("StackAccessScreen", () => {
-  it("leads back to the stack, by name, in its trail", async () => {
+  // The stack's page draws it in its panel, under the stack's own h1.
+  it("titles its panel Access", async () => {
     routesWith(page([adaOwner]));
 
     renderAccess();
 
-    expect(await screen.findByRole("link", { name: "Payments" })).toHaveAttribute("href", "/stacks/stack-1");
+    expect(await screen.findByRole("heading", { level: 2 })).toHaveTextContent("Access");
   });
 
   it("says it is loading who has access until the grants arrive", () => {

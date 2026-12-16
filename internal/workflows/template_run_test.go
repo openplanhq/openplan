@@ -39,6 +39,15 @@ func (h *harness) failCommand(command domain.TerraformCommandType, err error) {
 		})
 }
 
+// commandAnswers arranges what each Terraform command reports; a command not
+// named reports no changes.
+func (h *harness) commandAnswers(outputs map[domain.TerraformCommandType]domain.RunTerraformActivityOutput) {
+	h.env.OnActivity(domain.RunTerraformActivityName, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, input domain.RunTerraformActivityInput) (domain.RunTerraformActivityOutput, error) {
+			return outputs[input.Command], nil
+		})
+}
+
 // commandFailed is the failure RunTerraform reports when Terraform itself
 // exits non-zero: non-retryable, carrying what the command said.
 func commandFailed(said string) error {
@@ -318,17 +327,130 @@ func TestApplyWorkflowRestoresThePlanThisRunSavedUnderItsExistingKey(t *testing.
 	}, inputsOf[domain.PlanArtifactActivityInput](h, domain.DownloadPlanActivityName))
 }
 
-func TestApplyWorkflowForAnAutoApprovedRunAppliesWithoutASavedPlan(t *testing.T) {
+func TestApplyWorkflowForAnAutoApprovedRunPlansThenAppliesThatPlan(t *testing.T) {
 	h := newHarness(t)
 
 	err := h.run(domain.TemplateApplyWorkflowName, autoApproved(runInput(domain.OperationApply)))
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.TerraformCommandType{
-		domain.TerraformCommandInit, domain.TerraformCommandSelectWorkspace, domain.TerraformCommandApplyAutoApprove,
+		domain.TerraformCommandInit, domain.TerraformCommandSelectWorkspace, domain.TerraformCommandPlan, domain.TerraformCommandApply,
 	}, h.commands())
-	assert.Zero(t, h.attempts(domain.DownloadPlanActivityName))
+}
+
+func TestApplyWorkflowForAnAutoApprovedRunKeepsItsPlanInTheWorkspace(t *testing.T) {
+	// The plan is applied where it was made: nothing is saved to the
+	// artifact store, and nothing is put back.
+	h := newHarness(t)
+
+	err := h.run(domain.TemplateApplyWorkflowName, autoApproved(runInput(domain.OperationApply)))
+
+	require.NoError(t, err)
 	assert.Zero(t, h.attempts(domain.SealPlanKeyActivityName))
+	assert.Zero(t, h.attempts(domain.UploadPlanActivityName))
+	assert.Zero(t, h.attempts(domain.DownloadPlanActivityName))
+}
+
+func TestApplyWorkflowRecordsAnAutoApprovedPlanBetweenThePlanAndItsApply(t *testing.T) {
+	// Recorded before the apply starts, the list shows while it runs, and
+	// stays if it fails.
+	h := newHarness(t)
+
+	err := h.run(domain.TemplateApplyWorkflowName, autoApproved(runInput(domain.OperationApply)))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"terraform init",
+		"terraform select_workspace",
+		"terraform plan",
+		domain.RecordAutoApprovedPlanActivityName,
+		"terraform apply",
+	}, h.sequence(domain.RunTerraformActivityName, domain.RecordAutoApprovedPlanActivityName))
+}
+
+func TestApplyWorkflowRecordsTheAutoApprovedPlansOwnCounts(t *testing.T) {
+	// The plan's counts, not the apply's, which the applied event records.
+	h := newHarness(t)
+	h.commandAnswers(map[domain.TerraformCommandType]domain.RunTerraformActivityOutput{
+		domain.TerraformCommandPlan:  {HasChanges: true, Summary: domain.PlanSummary{Add: 2, Destroy: 1}},
+		domain.TerraformCommandApply: {HasChanges: true, Summary: domain.PlanSummary{Add: 1}},
+	})
+
+	err := h.run(domain.TemplateApplyWorkflowName, autoApproved(runInput(domain.OperationApply)))
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.RecordAutoApprovedPlanActivityInput{
+		{TenantID: "tenant-1", RunID: "run-1", Summary: domain.PlanSummary{Add: 2, Destroy: 1}},
+	}, inputsOf[domain.RecordAutoApprovedPlanActivityInput](h, domain.RecordAutoApprovedPlanActivityName))
+}
+
+func TestApplyWorkflowRecordsWhatAnAutoApprovedApplyDidAsApplied(t *testing.T) {
+	// The applied event carries the apply's counts, which can differ from
+	// the plan's: an apply can stop short of its plan.
+	h := newHarness(t)
+	h.commandAnswers(map[domain.TerraformCommandType]domain.RunTerraformActivityOutput{
+		domain.TerraformCommandPlan:  {HasChanges: true, Summary: domain.PlanSummary{Add: 2, Destroy: 1}},
+		domain.TerraformCommandApply: {HasChanges: true, Summary: domain.PlanSummary{Add: 1}},
+	})
+
+	err := h.run(domain.TemplateApplyWorkflowName, autoApproved(runInput(domain.OperationApply)))
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateRunEventActivityInput{{
+		RunID: "run-1", TenantID: "tenant-1", StackTemplateID: "stack-template-1",
+		Operation: domain.OperationApply, Event: domain.TemplateRunApplied, Summary: &domain.PlanSummary{Add: 1},
+	}}, h.events())
+}
+
+func TestApplyWorkflowStillAppliesAnAutoApprovedPlanWithNothingToChange(t *testing.T) {
+	// As `tofu apply -auto-approve` applies one.
+	h := newHarness(t)
+	h.commandAnswers(map[domain.TerraformCommandType]domain.RunTerraformActivityOutput{})
+
+	err := h.run(domain.TemplateApplyWorkflowName, autoApproved(runInput(domain.OperationApply)))
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TerraformCommandType{
+		domain.TerraformCommandInit, domain.TerraformCommandSelectWorkspace, domain.TerraformCommandPlan, domain.TerraformCommandApply,
+	}, h.commands())
+}
+
+func TestApplyWorkflowRecordsNoAutoApprovedPlanWithNothingToChange(t *testing.T) {
+	// No changes, no list: the run's Changes view says the apply changed
+	// nothing.
+	h := newHarness(t)
+	h.commandAnswers(map[domain.TerraformCommandType]domain.RunTerraformActivityOutput{})
+
+	err := h.run(domain.TemplateApplyWorkflowName, autoApproved(runInput(domain.OperationApply)))
+
+	require.NoError(t, err)
+	assert.Zero(t, h.attempts(domain.RecordAutoApprovedPlanActivityName))
+}
+
+func TestApplyWorkflowForAnAutoApprovedRunWhosePlanFailsAppliesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.failCommand(domain.TerraformCommandPlan, commandFailed("Error: Unsupported argument"))
+
+	err := h.run(domain.TemplateApplyWorkflowName, autoApproved(runInput(domain.OperationApply)))
+
+	require.Error(t, err)
+	assert.Equal(t, []domain.TerraformCommandType{
+		domain.TerraformCommandInit, domain.TerraformCommandSelectWorkspace, domain.TerraformCommandPlan,
+	}, h.commands())
+}
+
+func TestApplyWorkflowForAnAutoApprovedRunAppliesNothingWhenItsPlanCannotBeRecorded(t *testing.T) {
+	// The list is recorded before the apply, or the apply does not run: a
+	// run that changed infrastructure would otherwise have no list of it.
+	h := newHarness(t)
+	h.env.OnActivity(domain.RecordAutoApprovedPlanActivityName, mock.Anything, mock.Anything).Return(errors.New("connection reset by peer"))
+
+	err := h.run(domain.TemplateApplyWorkflowName, autoApproved(runInput(domain.OperationApply)))
+
+	require.ErrorContains(t, err, "connection reset by peer")
+	assert.Equal(t, []domain.TerraformCommandType{
+		domain.TerraformCommandInit, domain.TerraformCommandSelectWorkspace, domain.TerraformCommandPlan,
+	}, h.commands())
 }
 
 func TestApplyWorkflowRecordsWhatTheApplyDidThenCompletes(t *testing.T) {

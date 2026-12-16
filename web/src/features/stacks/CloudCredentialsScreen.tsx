@@ -11,7 +11,6 @@ import EmptyState from "../../shared/EmptyState";
 import ExternalLink from "../../shared/ExternalLink";
 import LoadError from "../../shared/LoadError";
 import LoadingLine from "../../shared/LoadingLine";
-import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import StatusLabel from "../../shared/StatusLabel";
 import { cn } from "@/lib/utils";
@@ -28,12 +27,13 @@ import AwsConnectionStatus, {
   viewerDescription
 } from "./AwsConnectionStatus";
 import ConnectAwsForm from "./ConnectAwsForm";
+import StackSectionPanel from "./StackSectionPanel";
 import { stackTemplatePath } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
 
 /**
  * /stacks/:stackId/cloud-credentials: how every template in a stack signs in
- * to AWS. Nothing connected, roles set by hand in its Environment, the
+ * to AWS, in the panel beside its templates. Nothing connected, roles set by hand in its Environment, the
  * Connect AWS form, waiting for someone to finish in AWS, or connected, with
  * which connection each template signs in with. Everyone who can view the
  * stack reads it; only who manages its credentials changes it, and only they
@@ -56,14 +56,12 @@ export default function CloudCredentialsScreen() {
 
   let content: ReactNode;
   if (!stackView || get.status === "pending" || (canManage && environment.status === "pending")) {
-    content = <Card><LoadingLine>Loading cloud credentials…</LoadingLine></Card>;
+    content = <LoadingLine>Loading cloud credentials…</LoadingLine>;
   } else if (get.status === "error") {
     content = boundary ?? (
-      <Card>
-        <LoadError error={get.error} onRetry={() => void get.refetch()}>
-          Something went wrong while loading the cloud credentials.
-        </LoadError>
-      </Card>
+      <LoadError error={get.error} onRetry={() => void get.refetch()}>
+        Something went wrong while loading the cloud credentials.
+      </LoadError>
     );
   } else {
     // An Environment that failed to load says nothing: the page then shows
@@ -72,54 +70,51 @@ export default function CloudCredentialsScreen() {
     const whose = `${stackName}'s`;
     if (connection) {
       content = (
-        <Card>
-          <AwsConnectionStatus
-            owner={owner}
-            connection={connection}
-            name={stackName}
-            who={`Every template in ${stackName}`}
-            canManage={canManage}
-            handoff={flow.handoff}
-            notes={<EnvironmentNote aws={aws} whose={whose} roles />}
-            focusOnMount={flow.moved}
-            onChange={flow.markMoved}
-            onRace={flow.lostRace}
-          >
-            {connection.status === "connected" && stackView.templates.length > 0 && (
-              <TemplateConnections stackId={stackId} templates={stackView.templates} connection={connection} canManage={canManage} stackEnvironment={environment.data ?? []} />
-            )}
-          </AwsConnectionStatus>
-        </Card>
+        <AwsConnectionStatus
+          owner={owner}
+          connection={connection}
+          name={stackName}
+          who={`Every template in ${stackName}`}
+          canManage={canManage}
+          handoff={flow.handoff}
+          notes={<EnvironmentNote aws={aws} whose={whose} roles />}
+          headingLevel={3}
+          focusOnMount={flow.moved}
+          onChange={flow.markMoved}
+          onRace={flow.lostRace}
+        >
+          {connection.status === "connected" && stackView.templates.length > 0 && (
+            <TemplateConnections stackId={stackId} templates={stackView.templates} connection={connection} canManage={canManage} stackEnvironment={environment.data ?? []} />
+          )}
+        </AwsConnectionStatus>
       );
     } else if (flow.connecting) {
       content = (
-        <Card>
-          <ConnectAwsForm
-            owner={owner}
-            heading="Connect AWS"
-            scope={`For every template in ${stackName}, and any added later.`}
-            registered={aws.handSet !== null}
-            issuer={stackView.workload_identity?.issuer ?? ""}
-            notes={<EnvironmentNote aws={aws} whose={whose} roles />}
-            handoff={flow.handoff}
-            onStart={flow.markMoved}
-            onRace={flow.lostRace}
-            onCancel={flow.cancel}
-          />
-        </Card>
+        <ConnectAwsForm
+          owner={owner}
+          heading="Connect AWS"
+          headingLevel={3}
+          scope={`For every template in ${stackName}, and any added later.`}
+          registered={aws.handSet !== null}
+          issuer={stackView.workload_identity?.issuer ?? ""}
+          notes={<EnvironmentNote aws={aws} whose={whose} roles />}
+          handoff={flow.handoff}
+          onStart={flow.markMoved}
+          onRace={flow.lostRace}
+          onCancel={flow.cancel}
+        />
       );
     } else if (aws.handSet) {
       content = (
-        <Card>
-          <HandSet
-            whose={whose}
-            environmentPath={`/stacks/${stackId}/environment`}
-            roles={aws.handSet}
-            winning={aws.roles.length > 0}
-            onConnect={flow.connect}
-            focusOnMount={flow.moved}
-          />
-        </Card>
+        <HandSet
+          whose={whose}
+          environmentPath={`/stacks/${stackId}/environment`}
+          roles={aws.handSet}
+          winning={aws.roles.length > 0}
+          headingLevel={3}
+          onConnect={flow.connect}
+          focusOnMount={flow.moved}
+        />
       );
     } else {
       content = <NotConnected stackName={stackName} canManage={canManage} onConnect={flow.connect} focusOnMount={flow.moved} />;
@@ -127,32 +122,19 @@ export default function CloudCredentialsScreen() {
   }
 
   return (
-    <section className="mx-auto max-w-260">
-      <PageHeader
-        title="Cloud credentials"
-        trail={[
-          { label: "Stacks", to: "/stacks" },
-          { label: stackName, to: `/stacks/${stackId}` }
-        ]}
-      />
+    <StackSectionPanel title="Cloud credentials" scope={`How the templates in ${stackName} sign in to AWS.`}>
       <RaceNotice race={flow.race} connection={connection} />
       {content}
-    </section>
+    </StackSectionPanel>
   );
-}
-
-/** The page's card, as Environment and Access draw theirs. */
-function Card({ children }: { children: ReactNode }) {
-  return <div className="rounded-panel border bg-card px-7 pt-6 pb-7">{children}</div>;
 }
 
 function NotConnected({ stackName, canManage, onConnect, focusOnMount }: { stackName: string; canManage: boolean; onConnect: () => void; focusOnMount: boolean }) {
   const connectRef = useFocusOnMount<HTMLButtonElement>(focusOnMount);
   return (
     <EmptyState
-      variant="page"
       icon={Cloud}
-      titleAs="h2"
+      titleAs="h3"
       title={`${stackName} isn't connected to AWS`}
       description={canManage ? connectingDoes(stackName) : viewerDescription(stackName)}
       action={
@@ -209,9 +191,9 @@ function TemplateConnections({
   const environmentStatus: ListStatus = canManage ? environments.status : "success";
   return (
     <section aria-labelledby="aws-templates" className="flex flex-col gap-3">
-      <h3 id="aws-templates" className="text-section-title">
+      <h4 id="aws-templates" className="text-section-title">
         Templates
-      </h3>
+      </h4>
       <DataTable columns={[undefined, SIGNS_IN_WIDTH, SIGNS_IN_WIDTH, ACCOUNT_WIDTH]} headings={["Template", "Plans", "Applies", "Account"]} cellClass={metaCellClass}>
         {templates.map((stackTemplate) => (
           <TemplateConnectionRow

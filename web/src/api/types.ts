@@ -381,11 +381,11 @@ export interface TemplateRun {
   command_error: string;
   // Counts runs within one stack template, from 1. Shown as "Run #N".
   run_number: number;
-  // An apply run that applies straight away, with no saved plan and no
-  // approval.
+  // An apply run that plans and applies straight away, with no approval.
   auto_approve: boolean;
-  // What the plan would change, or, for an auto-approved apply, what it
-  // changed. Null until a plan with changes, or the apply, finishes.
+  // What the plan would change, or, for an auto-approved apply, what its plan
+  // would change until the apply finishes, then what it changed. Null until a
+  // plan with changes, or the apply, finishes.
   plan_summary: PlanSummary | null;
   // What the run's list of resource changes is, once a plan with changes has
   // finished: every change, the first of total, or none although the plan

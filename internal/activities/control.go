@@ -34,12 +34,16 @@ type PlanKeyStore interface {
 	PlanKey(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) ([]byte, error)
 }
 
-// PlanRecorder records the two steps between a run's plan and its apply.
+// PlanRecorder records the steps between a run's plan and its apply.
 type PlanRecorder interface {
 	// FinishTemplatePlan records a finished plan and decides what follows it.
 	// changes is the plan's resource changes; nil for a plan with changes
 	// means they could not be listed.
 	FinishTemplatePlan(ctx context.Context, input domain.FinishPlanActivityInput, changes *domain.PlanChanges) (domain.PlanOutcome, error)
+	// RecordAutoApprovedPlan records what a running auto-approved apply
+	// run's plan changes, before its apply: the counts, and the resource
+	// changes, where nil means they could not be listed.
+	RecordAutoApprovedPlan(ctx context.Context, input domain.RecordAutoApprovedPlanActivityInput, changes *domain.PlanChanges) error
 	// BeginTemplateApply claims a run for its apply phase by moving it to
 	// running, and starts its apply execution as workflowID: an approved run,
 	// or with autoApprove a queued one. It reports true for a run it already
@@ -247,8 +251,9 @@ func (activities *ControlActivities) SealPlanKey(ctx context.Context, input doma
 	return domain.SealPlanKeyActivityOutput{SealedPlanKey: sealed}, nil
 }
 
-// FinishPlan records a finished plan and reports what follows: completion, a
-// wait for approval, or, for an auto-approved run, its apply.
+// FinishPlan records a finished plan and reports what follows: completion, or
+// a wait for approval. An auto-approved run's plan is never finished here: its
+// apply workflow plans it and records it with RecordAutoApprovedPlan.
 func (activities *ControlActivities) FinishPlan(ctx context.Context, input domain.FinishPlanActivityInput) (domain.PlanOutcome, error) {
 	changes, err := activities.planChanges(ctx, input)
 	if err != nil {
@@ -267,17 +272,46 @@ func (activities *ControlActivities) FinishPlan(ctx context.Context, input domai
 	return outcome, nil
 }
 
-// planChanges reads the resource changes the run's executor uploaded for its
-// plan. They come from the sandbox that ran the template's code, so they are
-// checked again here: anything missing, unreadable or over the limits is
-// recorded as unavailable rather than failing the plan, since the plan log
-// still has every change. Only a store that can't be reached is an error, so
-// the activity retries it.
+// RecordAutoApprovedPlan records what an auto-approved apply run's plan
+// changes, between the plan its apply workflow runs and the apply of that
+// plan. The workflow calls it only for a plan with changes, and reads them
+// as FinishPlan reads a plan's, so the run's Changes view lists them the same
+// way: during the apply, and after it, whether the apply succeeds or not.
+func (activities *ControlActivities) RecordAutoApprovedPlan(ctx context.Context, input domain.RecordAutoApprovedPlanActivityInput) error {
+	changes, err := activities.uploadedPlanChanges(ctx, input.TenantID, input.RunID)
+	if err != nil {
+		return fmt.Errorf("record auto-approved plan: %w", err)
+	}
+	if err := activities.store.RecordAutoApprovedPlan(ctx, input, changes); err != nil {
+		return fmt.Errorf("record auto-approved plan: %w", err)
+	}
+	// As FinishPlan's: Postgres has the list, so the upload can go.
+	if changes != nil {
+		_ = activities.changes.DeletePlanChanges(ctx, input.TenantID, input.RunID)
+	}
+	return nil
+}
+
+// planChanges reads the resource changes the run's executor uploaded for a
+// finished plan, which only a plan with changes has.
 func (activities *ControlActivities) planChanges(ctx context.Context, input domain.FinishPlanActivityInput) (*domain.PlanChanges, error) {
-	if !input.HasChanges || activities.changes == nil {
+	if !input.HasChanges {
 		return nil, nil
 	}
-	body, err := activities.changes.GetPlanChanges(ctx, input.TenantID, input.RunID)
+	return activities.uploadedPlanChanges(ctx, input.TenantID, input.RunID)
+}
+
+// uploadedPlanChanges reads the resource changes the run's executor uploaded
+// for its plan. They come from the sandbox that ran the template's code, so
+// they are checked again here: anything missing, unreadable or over the limits
+// is recorded as unavailable rather than failing the plan, since the plan log
+// still has every change. Only a store that can't be reached is an error, so
+// the activity retries it.
+func (activities *ControlActivities) uploadedPlanChanges(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) (*domain.PlanChanges, error) {
+	if activities.changes == nil {
+		return nil, nil
+	}
+	body, err := activities.changes.GetPlanChanges(ctx, tenantID, runID)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
