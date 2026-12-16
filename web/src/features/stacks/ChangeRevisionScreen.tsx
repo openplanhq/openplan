@@ -51,10 +51,15 @@ export default function ChangeRevisionScreen() {
   // draw with nothing chosen and then jump to latest.
   const templateQuery = useTemplateQuery(tenantID, stackTemplate.template_id);
   const template = templateQuery.data;
-  const candidates = revisionChangeCandidates(templateRevisionsQuery.data ?? [], stackTemplate);
+  const revisions = templateRevisionsQuery.data ?? [];
+  const candidates = revisionChangeCandidates(revisions, stackTemplate);
+  // What the picker lists: the candidates and, in its place among them, the
+  // revision the template runs, so the list says where the template stands as
+  // well as where it can go. That one carries the check, and can't be chosen.
+  const listed = revisions.filter((revision) => revision.id === stackTemplate.desired_template_revision_id || candidates.includes(revision));
   // Latest, as the template's other screens mark it: never simply the newest
   // revision, which can be another branch's commit (#747).
-  const latestID = template ? defaultRevision(template, templateRevisionsQuery.data ?? [])?.id : undefined;
+  const latestID = template ? defaultRevision(template, revisions)?.id : undefined;
   // Preselected only when latest is a candidate. A stack already on latest
   // has nothing to default to, and the newest other revision may be an
   // unmerged branch, so the person picks.
@@ -229,14 +234,29 @@ export default function ChangeRevisionScreen() {
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {candidates.map((candidate) => (
-                    <SelectItem key={candidate.id} value={candidate.id} className="py-1.5 pointer-coarse:min-h-11">
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <RevisionSubject subject={candidate.commit_subject} />
-                        <RevisionColumns revision={candidate} latest={candidate.id === latestID} />
-                      </span>
-                    </SelectItem>
-                  ))}
+                  {listed.map((revision) => {
+                    const current = revision.id === stackTemplate.desired_template_revision_id;
+                    return (
+                      // The check is on the revision the template runs, never
+                      // on the one chosen: checked there, the proposed latest
+                      // read as the one already running. The choice shows in
+                      // the trigger, and opening the list puts it over it. The
+                      // current one stays at full strength: it isn't
+                      // unavailable, it is where the template is.
+                      <SelectItem
+                        key={revision.id}
+                        value={revision.id}
+                        disabled={current}
+                        checked={current}
+                        className={cn("py-1.5 pointer-coarse:min-h-11", current && "data-disabled:opacity-100")}
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <RevisionSubject subject={revision.commit_subject} />
+                          <RevisionColumns revision={revision} latest={revision.id === latestID} current={current} />
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
             </div>

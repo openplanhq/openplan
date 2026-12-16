@@ -142,6 +142,38 @@ describe("ChangeRevisionScreen", () => {
     expect(await changeButton()).toBeDisabled();
   });
 
+  it("lists the installed revision among the others, marked current", async () => {
+    routesWith();
+    const user = userEvent.setup();
+    renderChangeRevision();
+
+    await user.click(await screen.findByRole("combobox", { name: "Revision" }));
+
+    // rev-1, "First", is the one installed.
+    expect(await screen.findByRole("option", { name: /First/ })).toHaveTextContent(/current$/);
+  });
+
+  it("does not offer the installed revision as one to change to", async () => {
+    routesWith();
+    const user = userEvent.setup();
+    renderChangeRevision();
+
+    await user.click(await screen.findByRole("combobox", { name: "Revision" }));
+
+    expect(await screen.findByRole("option", { name: /First/ })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("does not mark the proposed latest current", async () => {
+    routesWith();
+    const user = userEvent.setup();
+    renderChangeRevision();
+
+    await user.click(await screen.findByRole("combobox", { name: "Revision" }));
+
+    // rev-3, "Add a zone", is latest and proposed, not installed.
+    expect(await screen.findByRole("option", { name: /Add a zone/ })).not.toHaveTextContent("current");
+  });
+
   it("says there is nothing to change to when the installed revision is the only active one", async () => {
     // rev-0 is invalid, so it cannot be installed.
     routesWith({ revisions: page([rev1, rev0]), variables: { "rev-1": page([region]) } });
