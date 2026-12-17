@@ -1,128 +1,199 @@
-# openplan on Kubernetes, deployed by openplan
+# openplan on Kubernetes on Proxmox, built by openplan
 
 A homelab example, not a supported topology. These OpenTofu modules are
-registered as openplan templates, and an openplan instance uses them to stand
-up another openplan on a Kubernetes cluster: its dependencies first, then
-openplan itself. They're also openplan run against real infrastructure, so
-what they need that openplan can't do yet is the point.
+registered as openplan templates. An openplan instance uses them to build a
+k3s cluster on a Proxmox host, and everything the openplan instances on that
+cluster share. Argo CD is there to deploy the instances themselves, from
+git; no Application is set up yet. The modules are also openplan run against
+real infrastructure, so what they need that openplan can't do yet is the
+point.
 
-| Module | What it installs |
+## The stack
+
+One stack holds every template, installed in this order:
+
+| Template | What it installs |
 |---|---|
-| [`dependencies/`](dependencies) | Postgres, Temporal, Dex, Valkey and MinIO, Traefik, a CA and TLS certificate per environment, and the DNS entry that lets openplan reach Dex |
+| [`cluster`](cluster) | A k3s cluster of Debian VMs on one Proxmox host |
+| `cert-manager` | cert-manager, and a `letsencrypt` ClusterIssuer that proves domains through Cloudflare DNS |
+| `tailscale-operator` | Tailscale's operator, which puts cluster Services on your tailnet |
+| `traefik` | Traefik, reachable on the tailnet only as the device `openplan`, serving one certificate for `live.openplan.run` and `*.live.openplan.run` |
+| `dns` | Two Cloudflare records, `live.openplan.run` and `*.live.openplan.run`, at Traefik's tailnet address; and the same names inside the cluster, through k3s's CoreDNS |
+| `argocd` | Argo CD, at `https://argocd.live.openplan.run` |
+| `postgres` | CloudNativePG and one Postgres cluster, with a `provisioner` role that can create roles and databases but isn't a superuser |
+| `minio` | MinIO, one pod, with generated root credentials |
 
-The dependencies are the evaluation harness's (`deploy/helm/evaluation`) as
-a module: single pods with no replication or backups inside the cluster.
+Register each folder as a template from `openplanhq/openplan`, with the
+folder as its root path, for example `examples/openplan-proxmox/traefik`.
+[`modules/cluster`](modules/cluster) is a child module, not a template:
+every template but `cluster` reads the cluster's connection through it, from
+the cluster template's state.
 
-## Registering and installing
+## Before the first apply
 
-Register each module as a template from `openplanhq/openplan` with its folder
-as the root path, for example `examples/openplan-proxmox/dependencies`. One
-stack is one environment (`local`, `prod`, `bench`) and installs the modules
-in the order of the table above. Destroy them in reverse.
+These are done by hand, outside any template:
 
-One environment per cluster: `dependencies` owns cluster-wide objects (the
-`traefik` release and namespace, k3s's `coredns-custom`), so a second
-environment on the same cluster would collide with the first.
+- **Proxmox.** The host setup, credentials and settings `cluster` needs are
+  in [its README](cluster).
+- **Tailscale.**
+  - In the tailnet policy file, let the operator own the tags its devices
+    get:
+    ```json
+    "tagOwners": {
+      "tag:k8s-operator": [],
+      "tag:k8s": ["tag:k8s-operator"]
+    }
+    ```
+  - Create an OAuth client (Settings → OAuth clients; newer admin consoles
+    call the page Trust credentials) with write on Devices → Core and Keys →
+    Auth Keys, each with `tag:k8s-operator`. Tailscale's install guide also
+    asks for General → Services, which only its ProxyGroups use; nothing here
+    does. The client's ID and secret are two of the credentials below.
+- **Cloudflare.** Create an API token with Zone → Zone → Read and Zone → DNS
+  → Edit on the `openplan.run` zone. cert-manager and the `dns` template both
+  look the zone up by name, which needs Zone Read.
+- **Leftovers from the old layout.** If this cluster ran the earlier
+  `dependencies` and `openplan` templates, destroy `openplan`, then
+  `dependencies`, first. They owned the `traefik` namespace and release and
+  k3s's `coredns-custom`, which the `traefik` and `dns` templates create.
+
+## Credentials
+
+Set these on the stack, not on an installed template. A credential's value is
+a single line.
+
+| Credential | Sensitive | Used by | Value |
+|---|---|---|---|
+| `TF_CLI_ARGS_init` | no | all | `-backend-config=bucket=<bucket>` |
+| `AWS_ENDPOINT_URL_S3` | no | all | `https://<account-id>.r2.cloudflarestorage.com` |
+| `AWS_ACCESS_KEY_ID` | yes | all | the R2 token's access key |
+| `AWS_SECRET_ACCESS_KEY` | yes | all | the R2 token's secret |
+| `TF_VAR_cloudflare_api_token` | yes | `cert-manager`, `dns` | the Cloudflare token above |
+| `TF_VAR_tailscale_oauth_client_id` | yes | `tailscale-operator` | the OAuth client's ID |
+| `TF_VAR_tailscale_oauth_client_secret` | yes | `tailscale-operator` | the OAuth client's secret |
+
+`cluster` has its own credentials too; see [its README](cluster).
+
+## Configuration
+
+Every template but `cluster` takes the same two settings:
+
+- `cluster_workspace`: the cluster template's workspace, which its run logs
+  name on the line where tofu says it switched to workspace `"<name>"`;
+- `state_bucket`: the bucket in `TF_CLI_ARGS_init`.
+
+A mistyped or not-yet-applied `cluster_workspace` fails the plan with a
+message that names it.
+
+| Template | Setting | Default |
+|---|---|---|
+| `cert-manager` | `acme_email`: where Let's Encrypt sends notices | (required) |
+| `traefik`, `dns`, `argocd` | `domain` | `live.openplan.run` |
+| `dns` | `zone`: the Cloudflare zone `domain` is in | `openplan.run` |
+| `postgres`, `minio` | `storage_size` | `20Gi` |
+
+Give `traefik`, `dns` and `argocd` the same `domain`. `storage_size` counts at
+the first apply only: a local-path volume doesn't grow.
+
+## What a first apply waits for
+
+In apply order:
+
+- **`traefik` waits for its tailnet address.** Its apply finishes only once
+  the operator has given Traefik's Service an address. An apply that times
+  out after five minutes means the operator couldn't: check its logs
+  (`kubectl -n tailscale logs deploy/operator`), usually for the OAuth client
+  or the tags.
+- **The certificate arrives one to three minutes after `traefik`'s apply.**
+  Until cert-manager has it, Traefik serves a self-signed certificate.
+  `kubectl -n traefik get certificate` shows Ready when it's there.
+- **`dns` needs Traefik's tailnet address.** Planned too early, it fails
+  naming `tailscale-operator`, instead of writing an empty record. The
+  records follow Traefik's address only when `dns` is applied: if Traefik's
+  tailnet device is re-created (a re-applied `traefik` or operator), apply
+  `dns` again.
+- **`postgres` waits until the `provisioner` role can sign in,** up to 15
+  minutes: a cold node pulls Postgres's image first, which took about 7
+  minutes on the Proxmox host this was tested on.
+
+## Reaching it
+
+- **Only on the tailnet.** The records are public but point at a 100.x
+  address, so they connect only from a device on your tailnet that the
+  policy file lets reach `tag:k8s` on ports 80 and 443 (the default policy
+  allows all).
+- **Home routers.** One with DNS-rebinding protection may refuse a public
+  name that resolves to a private address. If `live.openplan.run` won't
+  resolve at home, allow the domain in the router.
+- **Inside the cluster,** the same names land on Traefik's Service, so a pod
+  uses the URL a browser does.
+- **kubectl** runs on the server node: `ssh debian@<the first of cluster's
+  addresses>` (with the key whose public half is `cluster`'s
+  `ssh_authorized_key`), then `sudo k3s kubectl …`. Every `kubectl` command
+  here works there as written, after `sudo k3s`.
+- **Argo CD** signs in as `admin`. Read its first password with:
+  ```bash
+  kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
+  ```
+
+## Shared data services
+
+Each openplan instance gets its own database and bucket from these. The
+instance's setup (outside these templates) creates them with:
+
+- **Postgres:** the `provisioner` role, with its username and password in
+  the basic-auth Secret `postgres/provisioner`. It has no database of its
+  own, so sign in to `postgres`. The server is
+  `postgres-rw.postgres.svc.cluster.local`.
+- **MinIO:** the root credentials, in the Secret `minio/minio-root`. Its
+  endpoint is `http://minio.minio.svc.cluster.local:9000`.
+
+## Destroying
+
+Destroy in reverse order. Three things to know:
+
+- **Destroying `postgres`, `minio` or `cluster` deletes the data.** Every
+  instance loses its databases or buckets; there are no backups.
+- **`traefik` before `tailscale-operator`.** The operator puts a finalizer
+  on Traefik's Service and removes its tailnet device. With the operator
+  gone first, the Service never finishes deleting, the `traefik` namespace
+  stays Terminating, traefik's destroy times out, and the device stays in
+  the tailnet.
+- **The operator's own device stays.** Destroying `tailscale-operator`
+  leaves its device, `openplan-k8s-operator`, in the tailnet: remove it in
+  the admin console.
+
+`cluster` goes last: every other template needs it to plan a destroy.
+
+## Limits
+
+- **No backups.** Postgres and MinIO each keep their data on one node's
+  local disk. Lose that disk, and every instance loses its databases or
+  buckets.
+- **One Proxmox host,** which every node depends on.
+- **Let's Encrypt issues at most 5 certificates for the same names in 7
+  days.** Each fresh `traefik` (after a destroy, or on a rebuilt cluster)
+  requests one. Past the limit, Traefik serves its self-signed certificate
+  until Let's Encrypt allows another, one every 34 hours.
+- **CRDs outlive a destroy.** Traefik's, cert-manager's and CloudNativePG's
+  CRDs stay on the cluster, and Helm never upgrades Traefik's CRDs when its
+  chart version changes.
 
 ## State
 
 Every module keeps its state in one S3-compatible bucket (the example uses
-Cloudflare R2). openplan gives each installed template its own Terraform
-workspace, so one bucket holds every stack. The backend settings that are
-yours come from the stack's credentials, because a backend block can't read
-variables.
+Cloudflare R2), each under its own key. openplan gives every installed
+template its own Terraform workspace, so one bucket holds every stack. The
+backend settings that are yours come from the stack's credentials, because a
+backend block can't read variables.
 
-## Credentials
+## Tests
 
-Set these on the stack, not on an installed template. A credential's value
-is a single line, so certificates are base64, as kubeconfig holds them
-(`certificate-authority-data`, `client-certificate-data`, `client-key-data`).
-
-| Credential | Sensitive | Value |
-|---|---|---|
-| `TF_CLI_ARGS_init` | no | `-backend-config=bucket=<bucket>` |
-| `AWS_ENDPOINT_URL_S3` | no | `https://<account-id>.r2.cloudflarestorage.com` |
-| `AWS_ACCESS_KEY_ID` | yes | the R2 token's access key |
-| `AWS_SECRET_ACCESS_KEY` | yes | the R2 token's secret |
-| `TF_VAR_kube_host` | no | the cluster's API server URL, unless `cluster_workspace` is set |
-| `TF_VAR_kube_cluster_ca_data` | no | the cluster CA, base64, unless `cluster_workspace` is set |
-| `TF_VAR_kube_client_certificate_data` | no | a cluster-admin client certificate, base64, unless `cluster_workspace` is set |
-| `TF_VAR_kube_client_key_data` | yes | its key, base64, unless `cluster_workspace` is set |
-| `TF_VAR_kube_tls_server_name` | no | only when the API's address isn't in its certificate |
-| `TF_VAR_dex_admin_password_hash` | yes | a bcrypt hash of the administrator's password |
-
-Make the hash with:
+CI doesn't run these. Run a module's tests in a container, where `<module>`
+is a template's folder or `modules/cluster`:
 
 ```bash
-htpasswd -BnC 10 admin | cut -d: -f2
-```
-
-## dependencies
-
-| Variable | Default | |
-|---|---|---|
-| `environment` | | names the hosts: `openplan.<environment>.<domain>`, `dex.<environment>.<domain>` |
-| `domain` | `home.arpa` | |
-| `namespace` | `openplan` | |
-| `dns_mode` | `k3s` | `k3s` writes k3s's `coredns-custom`; `none` leaves CoreDNS alone |
-| `dex_admin_email` | | the administrator's sign-in email |
-| `dex_admin_user_id` | derived from the issuer | the administrator's Dex userID, which fixes `root_subject` |
-| `cluster_workspace` | | the workspace of this stack's `cluster` template; set, the connection comes from its state and no `TF_VAR_kube_*` credential is needed |
-| `state_bucket` | | with `cluster_workspace`: the bucket in `TF_CLI_ARGS_init` |
-
-openplan can't pass one template's outputs to another, and a sensitive
-output (the cluster's client key) never shows in a log to be copied, so on a
-cluster this example made, `dependencies` reads the cluster template's state
-instead. Its workspace name is in the cluster template's run logs, on the
-line where tofu says it switched to workspace `"<name>"`.
-
-It also makes openplan's session and credential keys (Secret
-`openplan-keys`), beside the database the credential key encrypts: destroying
-this template destroys every credential that openplan stored, and its state,
-in a versioned bucket, is the key's backup.
-
-Its outputs are what the machine you open openplan from needs, and what
-openplan's own module takes: `openplan_host`, `dex_issuer_url`,
-`oidc_client_id`, `root_subject`, and `ca_certificate`.
-
-After an apply, on the machine you'll open openplan from:
-
-- save the `ca_certificate` output as `ca.pem` and trust it (macOS:
-  `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem`);
-- point both hosts at Traefik in `/etc/hosts`: the cluster's node address,
-  or `127.0.0.1` on Docker Desktop.
-
-### On Docker Desktop
-
-Tear the evaluation harness down first
-(`deploy/helm/evaluation/teardown.sh`): its Traefik, namespace and CoreDNS
-rewrite would collide with these.
-
-- From inside openplan's executor the API server is
-  `https://host.docker.internal:6443`, which isn't a name in its
-  certificate, so also set `TF_VAR_kube_tls_server_name` to
-  `kubernetes.docker.internal`. The certificates come from the
-  `docker-desktop` user in `~/.kube/config`.
-- Install with `dns_mode = "none"`. Docker Desktop's CoreDNS has no import
-  hook, and writing its whole Corefile from a module would delete it on
-  destroy, so add the rewrite once by hand, as `setup.sh` does (here for
-  `environment = "local"`). It does nothing if the rewrite is already there:
-
-```bash
-name=dex.local.home.arpa
-kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}' > /tmp/Corefile
-grep -q "$name" /tmp/Corefile || {
-  awk -v n="$name" '{ print } NR == 1 { print "    rewrite name exact " n " traefik.traefik.svc.cluster.local answer auto" }' /tmp/Corefile > /tmp/Corefile.new
-  kubectl -n kube-system create configmap coredns --from-file=Corefile=/tmp/Corefile.new --dry-run=client -o yaml | kubectl apply -f -
-  kubectl -n kube-system rollout restart deployment/coredns
-}
-```
-
-After destroying the stack, take it out again:
-
-```bash
-name=dex.local.home.arpa
-kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}' | grep -v "$name" > /tmp/Corefile.new
-kubectl -n kube-system create configmap coredns --from-file=Corefile=/tmp/Corefile.new --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n kube-system rollout restart deployment/coredns
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/w \
+  -w /w/examples/openplan-proxmox/<module> --entrypoint sh \
+  ghcr.io/opentofu/opentofu:1.12 -c 'tofu init -backend=false && tofu test'
 ```

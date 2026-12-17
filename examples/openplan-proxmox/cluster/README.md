@@ -2,9 +2,9 @@
 
 A k3s cluster on Proxmox: one server VM and one or more agent VMs from a
 Debian 13 cloud image, k3s at a pinned version with its own Traefik off (the
-`dependencies` module installs one). The module makes the cluster's CAs and a
+`traefik` template installs one). The module makes the cluster's CAs and a
 cluster-admin certificate itself, so the apply ends holding a way into the
-cluster, which `dependencies` and `openplan` read from this module's state.
+cluster, which every other template here reads from this module's state.
 The apply waits for the API to answer `/readyz`, and warns if it never does:
 a warning rather than an error, so a cluster that's down can still be
 planned and destroyed.
