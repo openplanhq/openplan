@@ -192,6 +192,11 @@ func TestSafeReturnToReplacesAnythingOffSiteOrUnsafeWithTheRoot(t *testing.T) {
 		{"the API root", "/v1"},
 		{"the login route, which would loop", "/v1/auth/login"},
 		{"any API path", "/v1/stacks"},
+		// The router decodes the path before it matches, so these reach the
+		// same routes as the two above: %76 is "v" and %31 is "1".
+		{"the login route with v percent-encoded", "/%761/auth/login"},
+		{"an API path with 1 percent-encoded", "/v%31/stacks"},
+		{"the API root with a query", "/v1?tab=runs"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
