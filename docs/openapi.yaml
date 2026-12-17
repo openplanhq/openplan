@@ -88,9 +88,12 @@ info:
     sign in again.
 
     A request no route matches gets `404`, or `405` with an `Allow` header for
-    a known path and the wrong method. The sign-in routes are the exception
-    to all of this: their failures are an HTML page for the browser, and
-    back-channel logout answers Dex in plain text.
+    a known path and the wrong method. That takes a session: without one,
+    every path but the few that need none answers `401` before it is routed,
+    so a caller who isn't signed in can't learn which paths exist. The
+    sign-in routes are the exception to all of this: their failures are an
+    HTML page for the browser, and back-channel logout answers Dex in plain
+    text.
 
     Every response carries an `X-Request-Id` header. A `500` says nothing
     about its cause; the API logs the cause under that id, so quote it when
@@ -2654,6 +2657,7 @@ components:
             - https://openplan.run/problems/stack-template-not-editable
             - https://openplan.run/problems/stack-template-revision-not-changeable
             - https://openplan.run/problems/revision-not-installable
+            - https://openplan.run/problems/template-in-use
             - https://openplan.run/problems/duplicate-slug
             - https://openplan.run/problems/duplicate-stack-template-key
             - https://openplan.run/problems/duplicate-credential-name
@@ -2738,7 +2742,7 @@ components:
           type: string
           description: The subject identifier, stable across sign-ins.
         display_name: { type: string }
-        email: { type: string, format: email }
+        email: { type: string, description: "As the identity provider gave it. Omitted when it gave none." }
         global_capabilities:
           type: object
           properties:
@@ -2767,7 +2771,7 @@ components:
       properties:
         sub: { type: string }
         display_name: { type: string }
-        email: { type: string, format: email }
+        email: { type: string, description: "As the identity provider gave it. Empty when it gave none." }
       required: [sub, display_name, email]
 
     RegisterTemplateRevisionRequest:
@@ -3834,7 +3838,7 @@ components:
         user_sub: { type: string }
         role: { $ref: "#/components/schemas/StackRole" }
         display_name: { type: string }
-        email: { type: string, format: email }
+        email: { type: string, description: "As the person's identity provider last gave it. Empty when there is none." }
       required: [user_sub, role, display_name, email]
 
     AssignPlatformRoleRequest:
@@ -3861,7 +3865,7 @@ components:
         user_sub: { type: string }
         role: { $ref: "#/components/schemas/PlatformRole" }
         display_name: { type: string }
-        email: { type: string, format: email }
+        email: { type: string, description: "As the person's identity provider last gave it. Empty when there is none." }
       required: [user_sub, role, display_name, email]
 
     QueueItem:
