@@ -87,6 +87,33 @@ func TestTenantRoute_AnotherTenantIs404(t *testing.T) {
 	assert.JSONEq(t, notFoundBody, response.Body.String())
 }
 
+// A path ID with a NUL or invalid UTF-8 names nothing that could exist, since
+// Postgres can't store it, so it is the same 404 as an unknown ID rather than
+// the store's encoding error. %00 decodes to a NUL and %ff to a byte that is
+// never valid UTF-8. The grant's person is no exception, though a sub that is
+// merely malformed is a 422 there.
+func TestTenantRoute_IDPostgresCannotHoldIsNotFound(t *testing.T) {
+	routes := map[string]struct{ method, path, body string }{
+		"a run read with a NUL":                    {http.MethodGet, tenantRoot + "/template-runs/%00", ""},
+		"a stack template read with invalid UTF-8": {http.MethodGet, tenantRoot + "/stack-templates/%ff/runs", ""},
+		"a run write with invalid UTF-8":           {http.MethodPost, tenantRoot + "/template-runs/%ff/approve", ""},
+		"a stack template write with a NUL":        {http.MethodPost, tenantRoot + "/stack-templates/st-%00/runs", startPlan},
+		"a grant write with a NUL in the person":   {http.MethodPut, tenantRoot + "/stacks/stack-1/grants/%00", `{"role":"viewer"}`},
+	}
+	for name, route := range routes {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.world.GivenStack()
+			h.world.GrantPlatform("ada", authorization.RelationAdmin)
+
+			response := h.call("ada", route.method, route.path, route.body)
+
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.JSONEq(t, notFoundBody, response.Body.String())
+		})
+	}
+}
+
 const startPlan = `{"operation":"plan"}`
 
 func TestStartRun_ViewerIsForbidden(t *testing.T) {

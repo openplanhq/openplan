@@ -443,11 +443,10 @@ func (service *Service) auditRejection(ctx context.Context, principal authentica
 	service.auditError(ctx, event)
 }
 
-// auditField makes a caller-controlled value storable. A path ID reaches the app
-// decoded and Postgres text rejects NUL and invalid UTF-8, so without this %00 in
-// a URL would fail the insert and leave no record of the attempt.
+// auditField cuts a caller-controlled value to auditFieldMaxBytes, on a rune
+// boundary. Its bytes are already ones Postgres text can hold: a tenant route
+// answers 404 to a path ID that isn't, before the app sees it.
 func auditField(value string) string {
-	value = strings.ToValidUTF8(strings.ReplaceAll(value, "\x00", ""), "�")
 	if len(value) <= auditFieldMaxBytes {
 		return value
 	}

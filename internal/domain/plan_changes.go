@@ -7,7 +7,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/vishu42/openplan/internal/strval"
 )
 
 // PlanChangeAction is what a plan does to one resource, folded from the
@@ -184,9 +185,9 @@ func (change PlanResourceChange) validate() error {
 		change.Address, change.PreviousAddress, change.ModuleAddress, change.Mode, change.Type, change.Name,
 		change.ProviderName, change.Deposed, string(change.Action), change.ActionReason, change.ImportingID,
 	} {
-		// Postgres text can't hold a NUL; the parser scrubs them, so one here
-		// was put there by something else.
-		if len(text) > MaxPlanChangeTextBytes || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		// The parser scrubs NULs, so text Postgres can't hold was put here by
+		// something else.
+		if len(text) > MaxPlanChangeTextBytes || !strval.StorableText(text) {
 			return errors.New("a text field is too long, not UTF-8 or holds a NUL")
 		}
 	}
