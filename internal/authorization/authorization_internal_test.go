@@ -67,6 +67,10 @@ func TestGrantFromTupleFailsOnTuplesThatCannotBeTrusted(t *testing.T) {
 		"typed wildcard subject":       {User: "user:*", Relation: "owner", Object: "stack:abc"},
 		"subject with a second prefix": {User: "user:user:alice", Relation: "owner", Object: "stack:abc"},
 		"empty user id":                {User: "user:", Relation: "owner", Object: "stack:abc"},
+		"conditioned tuple": {
+			User: "user:alice", Relation: "owner", Object: "stack:abc",
+			Condition: &openfgav1.RelationshipCondition{Name: "after_hours"},
+		},
 	}
 	for name, key := range cases {
 		t.Run(name, func(t *testing.T) {

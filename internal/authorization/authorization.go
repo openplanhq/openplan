@@ -318,6 +318,7 @@ var (
 //	{user:alice, nonsense, stack:abc}, stack:abc      → errMalformedTuple  (unknown; unstorable)
 //	{user:alice, owner, stack:other}, stack:abc       → errMalformedTuple  (wrong object)
 //	{user:al#ce, owner, stack:abc}, stack:abc         → errMalformedTuple  (unparseable subject)
+//	{user:alice, owner, stack:abc, cond}, stack:abc   → errMalformedTuple  (conditioned)
 //	nil, stack:abc                                    → errMalformedTuple
 func grantFromTuple(key *openfgav1.TupleKey, requestedObject Object) (Grant, error) {
 	if key == nil {
@@ -346,6 +347,12 @@ func grantFromTuple(key *openfgav1.TupleKey, requestedObject Object) (Grant, err
 	relation, err := NewRelation(key.GetRelation())
 	if err != nil || !storable(subject.Type(), relation, requestedObject.Type()) {
 		return Grant{}, fmt.Errorf("%w: the model cannot store %q on %s for a %s", errMalformedTuple, key.GetRelation(), requestedObject.Type(), subjectType)
+	}
+	// The model declares no conditions, so OpenFGA would not have stored a
+	// conditioned tuple either, and a Grant has no way to carry one: listing
+	// it would show conditional access as unconditional.
+	if key.GetCondition().GetName() != "" {
+		return Grant{}, fmt.Errorf("%w: tuple carries condition %q", errMalformedTuple, key.GetCondition().GetName())
 	}
 	if relation.Structural() {
 		return Grant{}, fmt.Errorf("%w: relation %q is structural", errNotAGrant, key.GetRelation())
