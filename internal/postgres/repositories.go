@@ -225,9 +225,13 @@ func templateSyncGone(ctx context.Context, exec pgxExecutor, tenantID domain.Ten
 	return !exists, nil
 }
 
-// RecordTemplateSyncStatus records a status transition. A
-// sync that is gone, deleted with its template, has nothing left to
-// record and succeeds; see templateSyncGone.
+// RecordTemplateSyncStatus records a status transition of a sync that has not
+// finished. A finished sync keeps its record and the write changes nothing:
+// a sync activity retried after its first attempt completed the sync can
+// still fail, and a status write that timed out can still commit, and neither
+// may overwrite what the sync found (#618). A sync that is gone, deleted with
+// its template, has nothing left to record and succeeds too; see
+// templateSyncGone.
 func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.TemplateSyncStatusActivityInput) error {
 	// Only a terminal status completes the sync.
 	_, err := store.pool.Exec(ctx, `
@@ -240,6 +244,7 @@ func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.T
 			completed_at = case when $7 then coalesce(completed_at, now()) else completed_at end
 		where tenant_id = $5
 			and id = $6
+			and status in ('pending', 'running')
 	`,
 		input.Status,
 		input.TemplateRevisionID,
@@ -298,9 +303,11 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 			}
 		}
 		// The sync is written last, and only while it is unfinished. A second
-		// attempt of the same sync running alongside the first waits on the
-		// revision's unique index until the first commits, then finds the sync
-		// completed here and rolls back, so the first attempt's record stands.
+		// attempt of the same sync running alongside the first waits until the
+		// first commits: on the revision's unique index when both read the same
+		// commit, or on the template's row, which recordLatestTemplateRevision
+		// locks, when they read different ones. It then finds the sync completed
+		// here and rolls back, so the first attempt's record stands.
 		completed, err := tx.Exec(ctx, `
 			update template_syncs
 			set
@@ -1919,6 +1926,11 @@ func foreignKeyViolation(err error, constraint string) bool {
 // It reports whether latest moved: a sync of a commit already recorded still
 // found something new when it made that commit latest, as when the template's
 // ref fast-forwards onto a commit a feature branch's sync recorded (#747).
+//
+// The row lock is no key update, the lock the update takes anyway: a sync
+// that stored a new revision holds a key share on the template from that
+// revision's foreign key, and a full for update would wait on every other
+// sync's share while they wait on its own, a deadlock.
 func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision domain.TemplateRevision, syncRef string) (bool, error) {
 	var moved bool
 	err := tx.QueryRow(ctx, `
@@ -1927,7 +1939,7 @@ func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevisi
 			from templates
 			where tenant_id = $2
 				and id = $3
-			for update
+			for no key update
 		)
 		update templates
 		set
