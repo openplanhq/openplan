@@ -308,6 +308,40 @@ func TestListGrantsFailsWhenTheStoreHoldsATupleOpenFGAWouldNeverWrite(t *testing
 	assert.Nil(t, grants)
 }
 
+func TestListGrantsFailsWhenTheStoreHoldsATupleTheModelCannotStore(t *testing.T) {
+	// The stack's owner relation takes users only, so OpenFGA would never
+	// have written the platform there. It is planted straight into the
+	// datastore because the server refuses it.
+	ctx := context.Background()
+	auth, datastore := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	require.NoError(t, datastore.Write(ctx, auth.StoreID(), nil, storage.Writes{
+		tuple.NewTupleKey("stack:one", "owner", "platform:openplan"),
+	}))
+
+	grants, err := auth.ListGrants(ctx, stackObject(t, "one"))
+
+	require.ErrorContains(t, err, "tuple is malformed")
+	assert.Nil(t, grants)
+}
+
+func TestListGrantsLeavesRootOffThePlatformsGrants(t *testing.T) {
+	// Root is seeded at boot, not granted, so the platform's access list
+	// shows the roles the grant API manages and nothing else.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	root, err := authorization.NewStructuralRelationship(subject(t, "rooty"), authorization.Platform, authorization.RelationRoot)
+	require.NoError(t, err)
+	admin, err := authorization.NewGrant(subject(t, "ada"), authorization.Platform, authorization.RelationAdmin)
+	require.NoError(t, err)
+	require.NoError(t, auth.Grant(ctx, root, admin))
+
+	grants, err := auth.ListGrants(ctx, authorization.Platform)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user:ada admin platform:openplan"}, render(grants))
+}
+
 func TestListGrantsRefusesAZeroObjectAsInvalidInput(t *testing.T) {
 	auth, _ := newAuthorization(t)
 

@@ -136,13 +136,15 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 //
 // The read is filtered by object alone, so OpenFGA returns every tuple stored
 // against it -- not only grants. Each one is classified by whether it could
-// legitimately be there: a structural edge is real and is not access, so it is
-// skipped, while anything OpenFGA would never have stored means the store or
-// the response cannot be trusted, and fails the call. See grantFromTuple.
+// legitimately be there: a structural edge is real and not a grant the API
+// manages, so it is skipped, while anything the model would never have let
+// OpenFGA store means the store or the response cannot be trusted, and fails
+// the call. See grantFromTuple.
 //
 //	[{alice, owner, one}]                      → [{alice, owner, one}]
-//	[{platform:openplan, parent, one}]           → []            (structural)
+//	[{platform:openplan, parent, one}]         → []            (structural)
 //	[{alice, can_view, one}]                   → error         (unstorable)
+//	[{platform:openplan, owner, one}]          → error         (unstorable)
 //	[{alice, owner, one}, {bob, viewer, one}]  → both, sorted by subject
 //	[{alice, owner, other}]                    → error         (wrong object)
 func (auth *Authorization) ListGrants(ctx context.Context, object Object) ([]Grant, error) {
@@ -290,32 +292,34 @@ func deleteKeys(grants []Grant) ([]*openfgav1.TupleKeyWithoutCondition, error) {
 // all of them are grants. These sentinels separate the two reasons one cannot
 // become a Grant, because callers must treat them differently.
 var (
-	// errNotAGrant reports a tuple that legitimately exists and simply is not
-	// access -- a structural edge such as {platform:openplan, parent, stack:X}.
-	// "Who has access to this stack" still has a correct and complete answer
-	// with such a tuple present, so a lister skips it.
+	// errNotAGrant reports a tuple that legitimately exists and that the grant
+	// API neither writes nor lists: a structural edge, the stack's parent or
+	// the platform's root. "Who holds a role here" still has a correct and
+	// complete answer with one present, so a lister skips it.
 	errNotAGrant = errors.New("tuple is not a grant")
 	// errMalformedTuple reports a tuple that could not be trusted at all: no
 	// key, an object other than the one asked about, a subject that does not
-	// survive canonicalization, or a relation OpenFGA would never have stored.
-	// There is no safe answer when the provider returns one, so a lister fails
-	// closed rather than returning a shortened list that looks ordinary.
+	// survive canonicalization, or a tuple the model would never let OpenFGA
+	// store. There is no safe answer when the provider returns one, so a
+	// lister fails closed rather than returning a shortened list that looks
+	// ordinary.
 	errMalformedTuple = errors.New("tuple is malformed")
 )
 
 // grantFromTuple converts one stored tuple into a Grant, classifying anything
 // that is not one as either not-a-grant or malformed.
 //
-//	{user:alice, owner, stack:abc}, stack:abc       → Grant{…}, nil
+//	{user:alice, owner, stack:abc}, stack:abc         → Grant{…}, nil
 //	{platform:openplan, parent, stack:abc}, stack:abc → errNotAGrant       (structural edge)
-//	{user:alice, root, stack:abc}, stack:abc        → errNotAGrant       (structural)
-//	{user:alice, can_view, stack:abc}, stack:abc    → errMalformedTuple  (derived; unstorable)
-//	{user:alice, nonsense, stack:abc}, stack:abc    → errMalformedTuple  (unknown; unstorable)
-//	{user:alice, owner, stack:other}, stack:abc     → errMalformedTuple  (wrong object)
-//	{user:al#ce, owner, stack:abc}, stack:abc       → errMalformedTuple  (unparseable subject)
-//	nil, stack:abc                                  → errMalformedTuple
+//	{user:alice, root, platform:openplan}, platform   → errNotAGrant       (seeded at boot)
+//	{user:alice, root, stack:abc}, stack:abc          → errMalformedTuple  (no root on a stack)
+//	{platform:openplan, owner, stack:abc}, stack:abc  → errMalformedTuple  (owner takes users)
+//	{user:alice, can_view, stack:abc}, stack:abc      → errMalformedTuple  (derived; unstorable)
+//	{user:alice, nonsense, stack:abc}, stack:abc      → errMalformedTuple  (unknown; unstorable)
+//	{user:alice, owner, stack:other}, stack:abc       → errMalformedTuple  (wrong object)
+//	{user:al#ce, owner, stack:abc}, stack:abc         → errMalformedTuple  (unparseable subject)
+//	nil, stack:abc                                    → errMalformedTuple
 func grantFromTuple(key *openfgav1.TupleKey, requestedObject Object) (Grant, error) {
-	const subjectPrefix = "user:"
 	if key == nil {
 		return Grant{}, fmt.Errorf("%w: missing key", errMalformedTuple)
 	}
@@ -325,41 +329,59 @@ func grantFromTuple(key *openfgav1.TupleKey, requestedObject Object) (Grant, err
 	if key.GetObject() != requestedObject.String() {
 		return Grant{}, fmt.Errorf("%w: object is not the one requested", errMalformedTuple)
 	}
-	// A non-user subject is legitimate: #141 stores {platform:openplan, parent,
-	// stack:X} on every stack so admins inherit stack permissions. It is a
-	// structural edge, not access, so it is skipped rather than refused.
-	if !strings.HasPrefix(key.GetUser(), subjectPrefix) {
-		return Grant{}, fmt.Errorf("%w: subject is not a user", errNotAGrant)
-	}
-	// Past the prefix, the subject must canonicalize back to exactly what was
-	// stored. A "user:"-prefixed value that does not is anomalous rather than
-	// merely uninteresting -- usersets and other types are caught above by
-	// their own prefix -- so this fails rather than skips.
-	subject, err := SubjectFromOIDCSub(strings.TrimPrefix(key.GetUser(), subjectPrefix))
-	if err != nil || subject.String() != key.GetUser() {
+	// The subject must be a plain "type:id", as openplan writes it. A userset,
+	// a wildcard or a second prefix is refused by newIdentifier's own rules.
+	subjectType, subjectID, _ := strings.Cut(key.GetUser(), ":")
+	ident, err := newIdentifier(ObjectType(subjectType), subjectID)
+	if err != nil {
 		return Grant{}, fmt.Errorf("%w: subject is not canonical", errMalformedTuple)
 	}
+	subject := Subject{identifier: ident}
+	// Storability, against the model itself, is what separates a tuple that
+	// can legitimately sit on the object from one that cannot. OpenFGA refuses
+	// to write a derived relation, an unknown one, or a subject type the
+	// relation does not take, so being handed one means the store is corrupt
+	// or not the one we think it is, and the listing fails rather than
+	// quietly shortening the answer.
 	relation, err := NewRelation(key.GetRelation())
-	if err != nil {
-		return Grant{}, fmt.Errorf("%w: relation name is invalid", errMalformedTuple)
+	if err != nil || !storable(subject.Type(), relation, requestedObject.Type()) {
+		return Grant{}, fmt.Errorf("%w: the model cannot store %q on %s for a %s", errMalformedTuple, key.GetRelation(), requestedObject.Type(), subjectType)
 	}
-	// Storability, not grantability, is what separates these two. A structural
-	// relation is one OpenFGA stores and that is not access, so it legitimately
-	// sits on the object and is skipped.
 	if relation.Structural() {
 		return Grant{}, fmt.Errorf("%w: relation %q is structural", errNotAGrant, key.GetRelation())
-	}
-	// Anything else non-grantable cannot legitimately be stored at all -- a
-	// derived relation declares no directly_related_user_types and OpenFGA
-	// rejects the write, and an unknown relation does not exist on the type.
-	// Being handed one means the store is corrupt or this is not the store we
-	// think it is, so it fails rather than quietly shortening the answer.
-	if !relation.Grantable() {
-		return Grant{}, fmt.Errorf("%w: relation %q cannot be a stored grant", errMalformedTuple, key.GetRelation())
 	}
 	grant, err := NewGrant(subject, requestedObject, relation)
 	if err != nil {
 		return Grant{}, fmt.Errorf("%w: %w", errMalformedTuple, err)
 	}
 	return grant, nil
+}
+
+// storable reports whether the repository's model lets OpenFGA store relation
+// on an object of objectType for a subject of subjectType: the relation is
+// declared on objectType and takes subjectType itself, not a userset or a
+// wildcard of it, among its direct types.
+//
+//	storable(user, owner, stack)       → true
+//	storable(platform, parent, stack)  → true
+//	storable(user, root, platform)     → true
+//	storable(user, root, stack)        → false  (stack declares no root)
+//	storable(platform, owner, stack)   → false  (owner takes users only)
+//	storable(user, can_view, stack)    → false  (derived: no direct types)
+func storable(subjectType ObjectType, relation Relation, objectType ObjectType) bool {
+	model, err := authorizationModel()
+	if err != nil {
+		return false
+	}
+	for _, definition := range model.GetTypeDefinitions() {
+		if definition.GetType() != string(objectType) {
+			continue
+		}
+		for _, direct := range definition.GetMetadata().GetRelations()[relation.String()].GetDirectlyRelatedUserTypes() {
+			if direct.GetType() == string(subjectType) && direct.GetRelationOrWildcard() == nil {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -80,7 +80,7 @@ func TestGrantRelationRefusesEveryNonGrantableName(t *testing.T) {
 }
 
 func TestStructuralRelationsAreStoredButNeverGrantable(t *testing.T) {
-	// "parent" and "root" are the edges a who-has-access reader skips; if
+	// "parent" and "root" are the edges a grants reader skips; if
 	// either became grantable, a grant endpoint could write it.
 	cases := map[string]authorization.Relation{
 		"parent": authorization.RelationParent,

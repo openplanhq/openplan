@@ -244,14 +244,14 @@ type Grant struct {
 	subject  Subject
 	object   Object
 	relation Relation
-	// structural marks the edge as stored-but-not-access. Only
-	// NewStructuralRelationship sets it, so a grant built the ordinary way can
-	// never carry a structural relation past Valid.
+	// structural marks the edge as one the grant API neither writes nor
+	// lists. Only NewStructuralRelationship sets it, so a grant built the
+	// ordinary way can never carry a structural relation past Valid.
 	structural bool
 }
 
-// Structural reports whether the grant is a stored edge that is not access. A
-// reader answering "who has access" skips these.
+// Structural reports whether the grant is a stored edge the grant API neither
+// writes nor lists. A reader listing grants skips these.
 func (grant Grant) Structural() bool {
 	return grant.structural
 }
@@ -311,9 +311,10 @@ func (grant Grant) Valid() bool {
 	return grant.relation.Grantable()
 }
 
-// NewStructuralRelationship builds a stored edge that is not access: today only
-// {platform:openplan, parent, stack:X}, the edge that carries administrator
-// inheritance onto a stack.
+// NewStructuralRelationship builds a stored edge the grant API neither writes
+// nor lists: {platform:openplan, parent, stack:X}, the edge that carries
+// administrator inheritance onto a stack, and {user:X, root,
+// platform:openplan}, which root seeding writes at boot.
 //
 // It is a separate door from NewGrant on purpose. Grant.Valid requires a
 // grantable relation, and that refusal is the only thing standing between a

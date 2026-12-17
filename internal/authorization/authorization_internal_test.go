@@ -35,9 +35,18 @@ func TestGrantFromTupleSkipsThePlatformParentEdge(t *testing.T) {
 	require.ErrorIs(t, err, errNotAGrant)
 }
 
+func TestGrantFromTupleSkipsTheRootTupleOnThePlatform(t *testing.T) {
+	// Root is access, but it comes from OPENPLAN_ROOT_SUBJECT at boot rather
+	// than through the grant API, so the platform's grants leave it out.
+	_, err := grantFromTuple(&openfgav1.TupleKey{User: "user:alice", Relation: "root", Object: "platform:openplan"}, Platform)
+
+	require.ErrorIs(t, err, errNotAGrant)
+}
+
 func TestGrantFromTupleFailsOnTuplesThatCannotBeTrusted(t *testing.T) {
-	// Each is something OpenFGA would never have returned for this read;
-	// skipping it would hand back a shortened list that looks ordinary.
+	// Each is something OpenFGA would never have stored against this model,
+	// or returned for this read; skipping it would hand back a shortened list
+	// that looks ordinary.
 	stack := mustObject(TypeStack, "abc")
 	cases := map[string]*openfgav1.TupleKey{
 		"missing key":                  nil,
@@ -47,6 +56,13 @@ func TestGrantFromTupleFailsOnTuplesThatCannotBeTrusted(t *testing.T) {
 		"derived relation":             {User: "user:alice", Relation: "can_view", Object: "stack:abc"},
 		"unknown relation":             {User: "user:alice", Relation: "nonsense", Object: "stack:abc"},
 		"malformed relation":           {User: "user:alice", Relation: "own er", Object: "stack:abc"},
+		"platform subject on a role":   {User: "platform:openplan", Relation: "owner", Object: "stack:abc"},
+		"user subject on the parent":   {User: "user:alice", Relation: "parent", Object: "stack:abc"},
+		"root on a stack":              {User: "user:alice", Relation: "root", Object: "stack:abc"},
+		"platform tier on a stack":     {User: "user:alice", Relation: "admin", Object: "stack:abc"},
+		"stack subject":                {User: "stack:other", Relation: "parent", Object: "stack:abc"},
+		"platform userset subject":     {User: "platform:openplan#admin", Relation: "parent", Object: "stack:abc"},
+		"subject with no type":         {User: "alice", Relation: "owner", Object: "stack:abc"},
 		"userset subject":              {User: "user:al#ce", Relation: "owner", Object: "stack:abc"},
 		"typed wildcard subject":       {User: "user:*", Relation: "owner", Object: "stack:abc"},
 		"subject with a second prefix": {User: "user:user:alice", Relation: "owner", Object: "stack:abc"},

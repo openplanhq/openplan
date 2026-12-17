@@ -2064,7 +2064,7 @@ var platformRoles = []authorization.Relation{
 }
 
 // ListPlatformGrants lists who holds a platform role. Root is not among them:
-// it is structure, not a grant, and ListGrants skips it.
+// it is seeded at boot, not granted, and ListGrants skips it.
 func (service *Service) ListPlatformGrants(ctx context.Context, command ListPlatformGrantsCommand) (ListPlatformGrantsResult, error) {
 	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanManagePlatformAccess); err != nil {
 		return ListPlatformGrantsResult{}, err
