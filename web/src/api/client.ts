@@ -506,6 +506,29 @@ async function fetchWithAuth(path: string, init: RequestInit): Promise<Response>
   return response;
 }
 
+// A server-sent event stream, which the browser holds open and reconnects by
+// itself, so it can't go through fetchWithAuth. Each connection the server
+// accepts is counted as fetchWithAuth counts a request, since it slides the
+// session's idle bound the same way. A stream the browser gives up on was
+// refused, and EventSource can't say why: a /v1/me through fetchWithAuth
+// asks, so a lost session takes the one way to sign-in, and any other refusal
+// is left to the caller's own failure.
+export function openEventStream(url: string): EventSource {
+  // Same origin, so the session cookie travels with the request.
+  const source = new EventSource(url);
+  source.addEventListener("open", () => {
+    requestsMade += 1;
+  });
+  source.addEventListener("error", () => {
+    // An error while CONNECTING is a reconnect underway, not a refusal.
+    if (source.readyState === EventSource.CLOSED) {
+      // A probe that fails tells nothing; the caller has already failed the stream.
+      fetchWithAuth("/v1/me", {}).catch(() => {});
+    }
+  });
+  return source;
+}
+
 export function logout(): void {
   // A real form POST, never fetch. The response is a 303 whose Location carries
   // the ID token as id_token_hint; a navigation lets the browser follow it
