@@ -34,7 +34,7 @@ export default function ErrorPanel({
   /** What failed, in a few words: "Sync failed". */
   title: ReactNode;
   /** The title's element: a heading where the panel heads a section. */
-  titleAs?: "h3" | "h4" | "p";
+  titleAs?: "h4" | "p";
   /** The next step, in one or two sentences. */
   children?: ReactNode;
   /**
