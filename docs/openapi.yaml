@@ -2568,7 +2568,9 @@ components:
         type: { type: string }
         name: { type: string }
         provider_name: { type: string }
-        deposed: { type: string, description: The deposed object's key, for a change to a deposed object. Empty otherwise. }
+        deposed:
+          type: string
+          description: The deposed object's key, for a change to a deposed object. Empty otherwise.
         action:
           type: string
           description: |
