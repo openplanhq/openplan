@@ -259,6 +259,21 @@ func TestRunTerraformFailureMessageMasksACredentialInALaterError(t *testing.T) {
 	assert.Equal(t, "Error: No valid credential sources found\n\nError: key ****** was rejected", commandMessage(t, err))
 }
 
+// The sandbox hands output over in frames cut anywhere, through a credential
+// as easily as anywhere else. The message is read from the spool, after
+// redaction, so it never holds the value.
+func TestRunTerraformFailureMessageMasksACredentialSplitAcrossWrites(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(func(_ terraformRequest, output io.Writer) (json.RawMessage, error) {
+		_, _ = io.WriteString(output, "Error: key wJalrXUt")
+		_, _ = io.WriteString(output, "nFEMI-example was rejected\n")
+		return nil, errors.New("plan: exit status 1")
+	})
+
+	assert.Equal(t, "Error: key ****** was rejected", commandMessage(t, err))
+}
+
 // The message is template-controlled text stored on every failed execution,
 // so it is capped at 4096 bytes.
 func TestRunTerraformFailureMessageIsCappedAt4096Bytes(t *testing.T) {
