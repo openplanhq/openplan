@@ -18,7 +18,7 @@ description: |-
   request already performed. The role is written in the request's own
   transaction, so it is in effect when the response arrives.
 
-  Grants a role to the person the search saved. Needs a second person who has signed in once; without one there is nobody to grant a role to.
+  Grants a role to the person the search saved. Skipped until someone other than you has signed in once; on a local install, sign in once as member@openplan.local.
 method: PUT
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/grants/{{user_sub}}'
 headers:
@@ -28,6 +28,9 @@ body:
   type: json
   content: '{ "role": "viewer" }'
 scripts:
+  - type: beforeRequest
+    code: if (!pm.environment.get('user_sub')) { pm.execution.skipRequest(); }
+    language: text/javascript
   - type: afterResponse
     code: pm.test('status is one of 201, 200', () => pm.expect(pm.response.code).to.be.oneOf([201, 200]));
     language: text/javascript

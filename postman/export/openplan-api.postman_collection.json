@@ -2032,6 +2032,15 @@
           "name": "Set a person's role on a stack",
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get('user_sub')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
@@ -2073,12 +2082,21 @@
                 "{{user_sub}}"
               ]
             },
-            "description": "Creates the person's grant, or replaces whatever role they already\nheld — one person has at most one role on a stack. Answers `201` when\nthe person held no role before, and `200` when the call changed or\nkept the role they had. The person is named by the path only; a body\nthat also sends `user_sub` is refused as an unknown field (`400\nmalformed-body`).\n\nThe person must have signed in to openplan at least once. openplan is\nnot a directory: a person exists here only once a verified token has\nprojected them. Granting to a subject it has never seen returns `422\nvalidation-failed` with an `errors` entry on `#/user_sub` whose issue\nis `not_signed_in`. Use `GET /v1/tenants/{tenant_id}/users/search` to\nfind one.\n\nThe response is the grant, rendered from the identity lookup the\nrequest already performed. The role is written in the request's own\ntransaction, so it is in effect when the response arrives.\n\nGrants a role to the person the search saved. Needs a second person who has signed in once; without one there is nobody to grant a role to."
+            "description": "Creates the person's grant, or replaces whatever role they already\nheld — one person has at most one role on a stack. Answers `201` when\nthe person held no role before, and `200` when the call changed or\nkept the role they had. The person is named by the path only; a body\nthat also sends `user_sub` is refused as an unknown field (`400\nmalformed-body`).\n\nThe person must have signed in to openplan at least once. openplan is\nnot a directory: a person exists here only once a verified token has\nprojected them. Granting to a subject it has never seen returns `422\nvalidation-failed` with an `errors` entry on `#/user_sub` whose issue\nis `not_signed_in`. Use `GET /v1/tenants/{tenant_id}/users/search` to\nfind one.\n\nThe response is the grant, rendered from the identity lookup the\nrequest already performed. The role is written in the request's own\ntransaction, so it is in effect when the response arrives.\n\nGrants a role to the person the search saved. Skipped until someone other than you has signed in once; on a local install, sign in once as member@openplan.local."
           }
         },
         {
           "name": "Revoke a role on a stack",
           "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get('user_sub')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
             {
               "listen": "test",
               "script": {
@@ -2106,7 +2124,8 @@
                 "grants",
                 "{{user_sub}}"
               ]
-            }
+            },
+            "description": "Revokes the role the request before it granted; skipped with it."
           }
         },
         {
@@ -2605,7 +2624,7 @@
           }
         },
         {
-          "name": "Non-integer max is 400",
+          "name": "Non-integer limit is 400",
           "event": [
             {
               "listen": "test",
@@ -2615,7 +2634,7 @@
                   "pm.test('status is 400', () =\u003e pm.response.to.have.status(400));",
                   "pm.test('is a problem document', () =\u003e pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));",
                   "pm.test('type is https://openplan.run/problems/invalid-query', () =\u003e pm.expect(pm.response.json().type).to.eql('https://openplan.run/problems/invalid-query'));",
-                  "pm.test('first error is on max', () =\u003e pm.expect(pm.response.json().errors[0].parameter).to.eql('max'));"
+                  "pm.test('first error is on limit', () =\u003e pm.expect(pm.response.json().errors[0].parameter).to.eql('limit'));"
                 ]
               }
             }
@@ -2624,7 +2643,7 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/users/search?q=a\u0026max=ten",
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/users/search?q=a\u0026limit=ten",
               "host": [
                 "{{base_url}}"
               ],
@@ -2641,7 +2660,7 @@
                   "value": "a"
                 },
                 {
-                  "key": "max",
+                  "key": "limit",
                   "value": "ten"
                 }
               ]
