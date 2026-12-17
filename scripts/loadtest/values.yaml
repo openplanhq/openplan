@@ -33,6 +33,12 @@ oidc:
   clientSecretSecret: {name: openplan-dependencies, key: oidc-client-secret}
 api:
   rootSubject: ""
+  # Half the chart's default: the API serves only k6's few requests, and the
+  # other node has to hold it beside Floci and every dependency that isn't on
+  # the bench node.
+  resources:
+    requests: {cpu: "1", memory: 1Gi}
+    limits: {cpu: "1", memory: 1Gi}
   sessionEncryptionKeySecret: {name: openplan-keys, key: session-encryption-key}
   credentialEncryptionKeySecret: {name: openplan-keys, key: credential-encryption-key}
   trustedCASecret: openplan-trusted-ca
