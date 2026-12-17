@@ -7,8 +7,10 @@ resource "kubernetes_namespace_v1" "tailscale" {
 }
 
 # Serves loadBalancerClass: tailscale, which puts Traefik on the tailnet.
-# Destroy Traefik first: with the operator gone, nothing removes Traefik's
-# device from the tailnet.
+# Destroy Traefik first. The operator puts a finalizer on the Services it
+# exposes and removes their devices; with it gone first, Traefik's Service
+# never finishes deleting, its namespace stays Terminating, traefik's destroy
+# times out, and the device stays in the tailnet.
 resource "helm_release" "tailscale_operator" {
   name       = "tailscale-operator"
   repository = "https://pkgs.tailscale.com/helmcharts"

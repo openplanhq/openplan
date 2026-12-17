@@ -76,6 +76,23 @@ run "tailnet_only" {
     condition     = yamldecode(helm_release.traefik.values[0]).service.annotations["tailscale.com/hostname"] == "openplan"
     error_message = "Traefik's tailnet device isn't named openplan"
   }
+
+  assert {
+    # A LoadBalancer Service opens NodePorts on every node by default, which
+    # the LAN can reach; the operator's proxy needs only the ClusterIP.
+    condition     = yamldecode(helm_release.traefik.values[0]).service.spec.allocateLoadBalancerNodePorts == false
+    error_message = "Traefik's Service opens NodePorts, reachable off the tailnet"
+  }
+}
+
+run "tls_store_honoured" {
+  # Without its CRDs or the CRD provider, Traefik ignores the TLSStore and
+  # serves its self-signed certificate to every instance, and the apply
+  # still succeeds.
+  assert {
+    condition     = !helm_release.traefik.skip_crds && try(yamldecode(helm_release.traefik.values[0]).providers.kubernetesCRD.enabled, true)
+    error_message = "Traefik won't read the TLSStore: its CRDs are skipped or the CRD provider is off"
+  }
 }
 
 run "redirects_to_https" {

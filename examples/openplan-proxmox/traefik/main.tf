@@ -52,10 +52,12 @@ resource "helm_release" "traefik" {
       default = { defaultCertificate = { secretName = local.tls_secret } }
     }
     # Reachable on the tailnet only, as the device "openplan": the Tailscale
-    # operator serves this class. Nothing listens on the LAN.
+    # operator serves this class through the ClusterIP. A LoadBalancer
+    # Service would otherwise open NodePorts on every node, which the LAN
+    # reaches.
     service = {
       annotations = { "tailscale.com/hostname" = "openplan" }
-      spec        = { type = "LoadBalancer", loadBalancerClass = "tailscale" }
+      spec        = { type = "LoadBalancer", loadBalancerClass = "tailscale", allocateLoadBalancerNodePorts = false }
     }
   })]
 
