@@ -3,9 +3,10 @@
 A homelab example, not a supported topology. These OpenTofu modules are
 registered as openplan templates. An openplan instance uses them to build a
 k3s cluster on a Proxmox host, and everything the openplan instances on that
-cluster share. Argo CD then deploys the instances themselves, from git. The
-modules are also openplan run against real infrastructure, so what they need
-that openplan can't do yet is the point.
+cluster share. Argo CD is there to deploy the instances themselves, from
+git; no Application is set up yet. The modules are also openplan run against
+real infrastructure, so what they need that openplan can't do yet is the
+point.
 
 ## The stack
 
@@ -16,47 +17,24 @@ One stack holds every template, installed in this order:
 | [`cluster`](cluster) | A k3s cluster of Debian VMs on one Proxmox host |
 | `cert-manager` | cert-manager, and a `letsencrypt` ClusterIssuer that proves domains through Cloudflare DNS |
 | `tailscale-operator` | Tailscale's operator, which puts cluster Services on your tailnet |
-| `traefik` | Traefik, reachable on the tailnet only as the device `openplan`, serving one certificate for `live.openplan.run` and every name under it |
+| `traefik` | Traefik, reachable on the tailnet only as the device `openplan`, serving one certificate for `live.openplan.run` and `*.live.openplan.run` |
 | `dns` | Two Cloudflare records, `live.openplan.run` and `*.live.openplan.run`, at Traefik's tailnet address; and the same names inside the cluster, through k3s's CoreDNS |
 | `argocd` | Argo CD, at `https://argocd.live.openplan.run` |
 | `postgres` | CloudNativePG and one Postgres cluster, with a `provisioner` role that can create roles and databases but isn't a superuser |
 | `minio` | MinIO, one pod, with generated root credentials |
 
-Every template but `cluster` reads the cluster's connection from the
-cluster template's state, through [`modules/cluster`](modules/cluster).
-
-What to expect on a first apply:
-
-- **`traefik` waits for its tailnet address.** Its apply finishes only once
-  the operator has given Traefik's Service an address. An apply that times
-  out after five minutes means the operator couldn't: check its logs
-  (`kubectl -n tailscale logs deploy/operator`), usually for the OAuth client
-  or the tags.
-- **The certificate comes a minute or few after `traefik`'s apply.** Until
-  cert-manager has it, Traefik serves a self-signed certificate.
-  `kubectl -n traefik get certificate` shows Ready when it's there.
-- **`postgres` waits until the `provisioner` role can sign in,** up to 15
-  minutes: a cold node pulls Postgres's image first, which took about 7
-  minutes on this host.
-- **`dns` needs that address.** Planned too early, it fails naming
-  `tailscale-operator`, instead of writing an empty record. The records
-  follow Traefik's address only when `dns` is applied: if Traefik's tailnet
-  device is re-created (a re-applied `traefik` or operator), apply `dns`
-  again.
-
-Destroy in reverse order. Two parts of that order matter most:
-
-- **`traefik` before `tailscale-operator`.** The operator puts a finalizer
-  on Traefik's Service and removes its tailnet device. With the operator
-  gone first, the Service never finishes deleting, the `traefik` namespace
-  stays Terminating, traefik's destroy times out, and the device stays in
-  the tailnet.
-- **`cluster` last.** Every other template needs it to plan a destroy.
+Register each folder as a template from `openplanhq/openplan`, with the
+folder as its root path, for example `examples/openplan-proxmox/traefik`.
+[`modules/cluster`](modules/cluster) is a child module, not a template:
+every template but `cluster` reads the cluster's connection through it, from
+the cluster template's state.
 
 ## Before the first apply
 
 These are done by hand, outside any template:
 
+- **Proxmox.** The host setup, credentials and settings `cluster` needs are
+  in [its README](cluster).
 - **Tailscale.**
   - In the tailnet policy file, let the operator own the tags its devices
     get:
@@ -66,16 +44,18 @@ These are done by hand, outside any template:
       "tag:k8s": ["tag:k8s-operator"]
     }
     ```
-  - Under Settings → OAuth clients, create a client with the Devices Core
-    and Auth Keys write scopes, tagged `tag:k8s-operator`. Its ID and secret
-    are two of the credentials below.
-- **Cloudflare.** Create an API token with Zone → DNS → Edit on the
-  `openplan.run` zone.
+  - Create an OAuth client (Settings → OAuth clients; newer admin consoles
+    call the page Trust credentials) with write on Devices → Core and Keys →
+    Auth Keys, each with `tag:k8s-operator`. Tailscale's install guide also
+    asks for General → Services, which only its ProxyGroups use; nothing here
+    does. The client's ID and secret are two of the credentials below.
+- **Cloudflare.** Create an API token with Zone → Zone → Read and Zone → DNS
+  → Edit on the `openplan.run` zone. cert-manager and the `dns` template both
+  look the zone up by name, which needs Zone Read.
 - **Leftovers from the old layout.** If this cluster ran the earlier
   `dependencies` and `openplan` templates, destroy `openplan`, then
-  `dependencies`, first. They owned a Traefik release, k3s's
-  `coredns-custom` and an `openplan` namespace, which collide with the
-  templates here.
+  `dependencies`, first. They owned the `traefik` namespace and release and
+  k3s's `coredns-custom`, which the `traefik` and `dns` templates create.
 
 ## Credentials
 
@@ -92,7 +72,7 @@ a single line.
 | `TF_VAR_tailscale_oauth_client_id` | yes | `tailscale-operator` | the OAuth client's ID |
 | `TF_VAR_tailscale_oauth_client_secret` | yes | `tailscale-operator` | the OAuth client's secret |
 
-`cluster` takes its Proxmox credentials too; see [its README](cluster).
+`cluster` has its own credentials too; see [its README](cluster).
 
 ## Configuration
 
@@ -112,15 +92,45 @@ message that names it.
 | `dns` | `zone`: the Cloudflare zone `domain` is in | `openplan.run` |
 | `postgres`, `minio` | `storage_size` | `20Gi` |
 
+Give `traefik`, `dns` and `argocd` the same `domain`. `storage_size` counts at
+the first apply only: a local-path volume doesn't grow.
+
+## What a first apply waits for
+
+In apply order:
+
+- **`traefik` waits for its tailnet address.** Its apply finishes only once
+  the operator has given Traefik's Service an address. An apply that times
+  out after five minutes means the operator couldn't: check its logs
+  (`kubectl -n tailscale logs deploy/operator`), usually for the OAuth client
+  or the tags.
+- **The certificate arrives one to three minutes after `traefik`'s apply.**
+  Until cert-manager has it, Traefik serves a self-signed certificate.
+  `kubectl -n traefik get certificate` shows Ready when it's there.
+- **`dns` needs Traefik's tailnet address.** Planned too early, it fails
+  naming `tailscale-operator`, instead of writing an empty record. The
+  records follow Traefik's address only when `dns` is applied: if Traefik's
+  tailnet device is re-created (a re-applied `traefik` or operator), apply
+  `dns` again.
+- **`postgres` waits until the `provisioner` role can sign in,** up to 15
+  minutes: a cold node pulls Postgres's image first, which took about 7
+  minutes on the Proxmox host this was tested on.
+
 ## Reaching it
 
 - **Only on the tailnet.** The records are public but point at a 100.x
-  address, so they connect only from a device on your tailnet.
+  address, so they connect only from a device on your tailnet that the
+  policy file lets reach `tag:k8s` on ports 80 and 443 (the default policy
+  allows all).
 - **Home routers.** One with DNS-rebinding protection may refuse a public
   name that resolves to a private address. If `live.openplan.run` won't
   resolve at home, allow the domain in the router.
 - **Inside the cluster,** the same names land on Traefik's Service, so a pod
   uses the URL a browser does.
+- **kubectl** runs on the server node: `ssh debian@<the first of cluster's
+  addresses>` (with the key whose public half is `cluster`'s
+  `ssh_authorized_key`), then `sudo k3s kubectl …`. Every `kubectl` command
+  here works there as written, after `sudo k3s`.
 - **Argo CD** signs in as `admin`. Read its first password with:
   ```bash
   kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
@@ -131,23 +141,43 @@ message that names it.
 Each openplan instance gets its own database and bucket from these. The
 instance's setup (outside these templates) creates them with:
 
-- **Postgres:** the `provisioner` role, whose password is the Secret
-  `postgres/provisioner`. Its server is `postgres-rw.postgres.svc.cluster.local`.
+- **Postgres:** the `provisioner` role, with its username and password in
+  the basic-auth Secret `postgres/provisioner`. It has no database of its
+  own, so sign in to `postgres`. The server is
+  `postgres-rw.postgres.svc.cluster.local`.
 - **MinIO:** the root credentials, in the Secret `minio/minio-root`. Its
   endpoint is `http://minio.minio.svc.cluster.local:9000`.
 
+## Destroying
+
+Destroy in reverse order. Three things to know:
+
+- **Destroying `postgres`, `minio` or `cluster` deletes the data.** Every
+  instance loses its databases or buckets; there are no backups.
+- **`traefik` before `tailscale-operator`.** The operator puts a finalizer
+  on Traefik's Service and removes its tailnet device. With the operator
+  gone first, the Service never finishes deleting, the `traefik` namespace
+  stays Terminating, traefik's destroy times out, and the device stays in
+  the tailnet.
+- **The operator's own device stays.** Destroying `tailscale-operator`
+  leaves its device, `openplan-k8s-operator`, in the tailnet: remove it in
+  the admin console.
+
+`cluster` goes last: every other template needs it to plan a destroy.
+
 ## Limits
 
+- **No backups.** Postgres and MinIO each keep their data on one node's
+  local disk. Lose that disk, and every instance loses its databases or
+  buckets.
+- **One Proxmox host,** which every node depends on.
+- **Let's Encrypt issues at most 5 certificates for the same names in 7
+  days.** Each fresh `traefik` (after a destroy, or on a rebuilt cluster)
+  requests one. Past the limit, Traefik serves its self-signed certificate
+  until Let's Encrypt allows another, one every 34 hours.
 - **CRDs outlive a destroy.** Traefik's, cert-manager's and CloudNativePG's
   CRDs stay on the cluster, and Helm never upgrades Traefik's CRDs when its
   chart version changes.
-
-- **No backups.** Postgres and MinIO keep their data on one VM's local disk.
-  Lose that disk, and every instance loses its databases and buckets.
-- **One Proxmox host,** which every node depends on.
-- **Let's Encrypt allows 5 duplicate certificates a week.** Rebuilding
-  `cert-manager` and `traefik` more often than that leaves the site
-  without a valid certificate until the week is up.
 
 ## State
 
@@ -159,9 +189,11 @@ backend block can't read variables.
 
 ## Tests
 
-CI doesn't run these. Run a module's tests in a container:
+CI doesn't run these. Run a module's tests in a container, where `<module>`
+is a template's folder or `modules/cluster`:
 
 ```bash
-docker run --rm -v "$PWD":/w -w /w/examples/openplan-proxmox/<template> --entrypoint sh \
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/w \
+  -w /w/examples/openplan-proxmox/<module> --entrypoint sh \
   ghcr.io/opentofu/opentofu:1.12 -c 'tofu init -backend=false && tofu test'
 ```

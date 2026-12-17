@@ -22,13 +22,13 @@ variable "acme_email" {
 # TF_VAR_cloudflare_api_token. The null default keeps it out of the stack's
 # form, and the check turns a missing one into a plan error that names it.
 variable "cloudflare_api_token" {
-  description = "A Cloudflare API token that can edit DNS in the zone the certificates are for. Credential TF_VAR_cloudflare_api_token."
+  description = "A Cloudflare API token that can read the zone the certificates are for and edit its DNS. Credential TF_VAR_cloudflare_api_token."
   type        = string
   default     = null
   sensitive   = true
 
   validation {
     condition     = var.cloudflare_api_token != null
-    error_message = "Set the stack credential TF_VAR_cloudflare_api_token to a Cloudflare API token with Zone DNS edit on the certificates' zone."
+    error_message = "Set the stack credential TF_VAR_cloudflare_api_token to a Cloudflare API token with Zone Read and DNS Edit on the certificates' zone (cert-manager looks the zone up by name)."
   }
 }
