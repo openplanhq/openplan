@@ -111,6 +111,35 @@ run "secret_is_basic_auth" {
   }
 }
 
+run "apply_waits_for_the_provisioner_to_sign_in" {
+  # Helm counts the Cluster ready once the API server takes it, so only a
+  # sign-in proves Postgres is up with the role's password before the apply
+  # reports success.
+  assert {
+    condition     = kubernetes_job_v1.provisioner_signs_in.wait_for_completion == true
+    error_message = "the apply doesn't wait for the sign-in Job"
+  }
+
+  assert {
+    condition = {
+      for e in kubernetes_job_v1.provisioner_signs_in.spec[0].template[0].spec[0].container[0].env : e.name => e.value if e.name != "PGPASSWORD"
+      } == {
+      PGHOST     = "postgres-rw.postgres.svc.cluster.local"
+      PGUSER     = "provisioner"
+      PGDATABASE = "postgres"
+    }
+    error_message = "the Job doesn't sign in to postgres-rw as provisioner"
+  }
+
+  assert {
+    condition = [
+      for e in kubernetes_job_v1.provisioner_signs_in.spec[0].template[0].spec[0].container[0].env :
+      "${e.value_from[0].secret_key_ref[0].name}/${e.value_from[0].secret_key_ref[0].key}" if e.name == "PGPASSWORD"
+    ] == ["provisioner/password"]
+    error_message = "the Job's password isn't the Secret provisioner's"
+  }
+}
+
 run "outputs_name_the_service_and_secret" {
   # What each instance's provisioning reads to reach its database.
   assert {

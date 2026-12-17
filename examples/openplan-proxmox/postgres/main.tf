@@ -9,6 +9,7 @@ locals {
   # primary's.
   cluster_name = "postgres"
   role         = "provisioner"
+  host         = "${local.cluster_name}-rw.${kubernetes_namespace_v1.postgres.metadata[0].name}.svc.cluster.local"
 }
 
 resource "kubernetes_namespace_v1" "cnpg_system" {
@@ -92,4 +93,76 @@ resource "helm_release" "cluster" {
   })]
 
   depends_on = [helm_release.operator]
+}
+
+# Helm counts the Cluster ready as soon as the API server takes it, so the
+# release returns before Postgres is up. This holds the apply until the
+# provisioner role signs in with the Secret's password: a broken image, a
+# volume that never binds or a role the operator can't make fails this apply,
+# not a later template's.
+resource "kubernetes_job_v1" "provisioner_signs_in" {
+  metadata {
+    name      = "provisioner-signs-in"
+    namespace = kubernetes_namespace_v1.postgres.metadata[0].name
+  }
+
+  spec {
+    # The pod's own loop retries, so a second pod adds nothing; the deadline
+    # ends it before the provider's timeout, so the failure names the Job. A
+    # cold node pulls the Postgres image first, which took about 7 minutes from
+    # a VM on the same Proxmox host (2026-12-17).
+    backoff_limit           = 0
+    active_deadline_seconds = 840
+
+    template {
+      metadata {}
+
+      spec {
+        restart_policy = "Never"
+
+        container {
+          name = "psql"
+          # The Cluster's own image (the chart's default), so the pull is
+          # often already done and psql matches the server.
+          image   = "ghcr.io/cloudnative-pg/postgresql:16"
+          command = ["sh", "-c", "until psql -c 'select 1'; do sleep 5; done"]
+
+          env {
+            name  = "PGHOST"
+            value = local.host
+          }
+
+          env {
+            name  = "PGUSER"
+            value = local.role
+          }
+
+          # Always there, so the sign-in needs no database of the role's own.
+          env {
+            name  = "PGDATABASE"
+            value = "postgres"
+          }
+
+          env {
+            name = "PGPASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_secret_v1.provisioner.metadata[0].name
+                key  = "password"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  wait_for_completion = true
+
+  timeouts {
+    create = "15m"
+    update = "15m"
+  }
+
+  depends_on = [helm_release.cluster]
 }
