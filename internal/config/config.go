@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -119,9 +120,42 @@ type S3Config struct {
 	Bucket          string
 	Region          string
 	Endpoint        string
+	AccessKeyID     Secret
+	SecretAccessKey Secret
+	ForcePathStyle  bool
+}
+
+// s3JSON is S3Config with its keys in the clear. The executor sends its
+// artifact store's config to each storage sandbox as JSON, keys and all,
+// since that sandbox is what writes to the store. A Secret has no JSON of its
+// own, so no other secret can be encoded by accident; S3Config carries its
+// keys across on purpose.
+type s3JSON struct {
+	Bucket          string
+	Region          string
+	Endpoint        string
 	AccessKeyID     string
 	SecretAccessKey string
 	ForcePathStyle  bool
+}
+
+func (cfg S3Config) MarshalJSON() ([]byte, error) {
+	return json.Marshal(s3JSON{
+		Bucket: cfg.Bucket, Region: cfg.Region, Endpoint: cfg.Endpoint,
+		AccessKeyID: cfg.AccessKeyID.Value(), SecretAccessKey: cfg.SecretAccessKey.Value(), ForcePathStyle: cfg.ForcePathStyle,
+	})
+}
+
+func (cfg *S3Config) UnmarshalJSON(data []byte) error {
+	var wire s3JSON
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*cfg = S3Config{
+		Bucket: wire.Bucket, Region: wire.Region, Endpoint: wire.Endpoint,
+		AccessKeyID: NewSecret(wire.AccessKeyID), SecretAccessKey: NewSecret(wire.SecretAccessKey), ForcePathStyle: wire.ForcePathStyle,
+	}
+	return nil
 }
 
 // Environment is the kind of install the api runs as.
@@ -278,7 +312,7 @@ func sandboxAddresses(subnet netip.Prefix) int {
 // unset, which means credential encryption is unavailable, not misconfigured,
 // while SESSION_ENCRYPTION_KEY's caller refuses it.
 func optionalEncryptionKey(getenv func(string) string, name string) (Secret, error) {
-	key := newSecret(strings.TrimSpace(getenv(name)))
+	key := NewSecret(strings.TrimSpace(getenv(name)))
 	if key.Empty() {
 		return key, nil
 	}
@@ -314,7 +348,7 @@ func (cfg GitHubAppConfig) Enabled() bool {
 // would otherwise surface much later as an unexplained authentication failure.
 func loadGitHubAppConfig(getenv func(string) string) (GitHubAppConfig, error) {
 	appID := strings.TrimSpace(getenv("GITHUB_APP_ID"))
-	privateKey := newSecret(strings.TrimSpace(getenv("GITHUB_APP_PRIVATE_KEY")))
+	privateKey := NewSecret(strings.TrimSpace(getenv("GITHUB_APP_PRIVATE_KEY")))
 
 	if appID == "" && privateKey.Empty() {
 		return GitHubAppConfig{}, nil
@@ -342,8 +376,8 @@ func loadArtifactStoreConfig(getenv func(string) string) (ArtifactStoreConfig, e
 			Bucket:          strings.TrimSpace(getenv("S3_BUCKET")),
 			Region:          strings.TrimSpace(getenv("S3_REGION")),
 			Endpoint:        strings.TrimSpace(getenv("S3_ENDPOINT")),
-			AccessKeyID:     strings.TrimSpace(getenv("S3_ACCESS_KEY_ID")),
-			SecretAccessKey: strings.TrimSpace(getenv("S3_SECRET_ACCESS_KEY")),
+			AccessKeyID:     NewSecret(strings.TrimSpace(getenv("S3_ACCESS_KEY_ID"))),
+			SecretAccessKey: NewSecret(strings.TrimSpace(getenv("S3_SECRET_ACCESS_KEY"))),
 			ForcePathStyle:  parseBool(getenv("S3_FORCE_PATH_STYLE")),
 		},
 	}
@@ -354,8 +388,8 @@ func loadArtifactStoreConfig(getenv func(string) string) (ArtifactStoreConfig, e
 		if err := requireAll(
 			setting{"S3_BUCKET", cfg.S3.Bucket},
 			setting{"S3_REGION", cfg.S3.Region},
-			setting{"S3_ACCESS_KEY_ID", cfg.S3.AccessKeyID},
-			setting{"S3_SECRET_ACCESS_KEY", cfg.S3.SecretAccessKey},
+			setting{"S3_ACCESS_KEY_ID", cfg.S3.AccessKeyID.Value()},
+			setting{"S3_SECRET_ACCESS_KEY", cfg.S3.SecretAccessKey.Value()},
 		); err != nil {
 			return ArtifactStoreConfig{}, err
 		}

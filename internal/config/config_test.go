@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"net/netip"
 	"testing"
@@ -349,11 +350,28 @@ func TestLoadAPIConfigReadsAnS3ArtifactStore(t *testing.T) {
 			Bucket:          "openplan-artifacts",
 			Region:          "eu-west-1",
 			Endpoint:        "http://minio:9000",
-			AccessKeyID:     "AKIAEXAMPLE",
-			SecretAccessKey: "secret-example",
+			AccessKeyID:     config.NewSecret("AKIAEXAMPLE"),
+			SecretAccessKey: config.NewSecret("secret-example"),
 			ForcePathStyle:  true,
 		},
 	}, cfg.ArtifactStore)
+}
+
+// The S3 keys must not reach a log that formats the config, as the other
+// secrets don't (issue #47).
+func TestS3ArtifactStoreFormatsWithoutItsKeys(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(s3Env().getenv)
+	require.NoError(t, err)
+
+	for _, verb := range []string{"%v", "%+v", "%#v"} {
+		t.Run(verb, func(t *testing.T) {
+			formatted := fmt.Sprintf(verb, cfg.ArtifactStore)
+
+			assert.NotContains(t, formatted, "AKIAEXAMPLE")
+			assert.NotContains(t, formatted, "secret-example")
+			assert.Contains(t, formatted, "[REDACTED]")
+		})
+	}
 }
 
 func TestLoadAPIConfigRefusesAnS3ArtifactStoreMissingASetting(t *testing.T) {
