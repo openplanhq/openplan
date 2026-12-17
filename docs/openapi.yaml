@@ -3555,10 +3555,10 @@ components:
         command_error:
           type: string
           description: |
-            The first error the Terraform or OpenTofu command the run failed in
-            printed, as it printed it: redacted, and cut to 4096 bytes. Empty
-            when the run did not fail in a command. `error_summary` still holds
-            the workflow's wrapper around it.
+            The errors the Terraform or OpenTofu command the run failed in
+            printed, from the first on, as it printed them: redacted, and cut
+            to 4096 bytes. Empty when the run did not fail in a command.
+            `error_summary` still holds the workflow's wrapper around it.
         run_number:
           type: integer
           minimum: 1
@@ -3686,9 +3686,10 @@ components:
         command_error:
           type: string
           description: |
-            The first error the Terraform or OpenTofu command this execution
-            failed in printed, as it printed it: redacted, and cut to 4096
-            bytes. Empty when this execution did not fail in a command.
+            The errors the Terraform or OpenTofu command this execution failed
+            in printed, from the first on, as it printed them: redacted, and
+            cut to 4096 bytes. Empty when this execution did not fail in a
+            command.
         summary:
           type: [object, "null"]
           description: |

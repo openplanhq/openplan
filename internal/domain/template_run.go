@@ -236,8 +236,8 @@ type TemplateRunWorkflowExecution struct {
 	StartedAt    time.Time `json:"started_at"`
 	FinishedAt   time.Time `json:"finished_at,omitzero"`
 	ErrorSummary string    `json:"error_summary"`
-	// CommandError is what the Terraform command it failed in said, its first
-	// error block; empty when it did not fail in one.
+	// CommandError is what the Terraform command it failed in said, its errors
+	// from the first on; empty when it did not fail in one.
 	CommandError string `json:"command_error"`
 	// Summary is what a plan would change, or what an apply did. Nil for a
 	// plan with no changes, and until it is known.

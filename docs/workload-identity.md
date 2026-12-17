@@ -363,9 +363,9 @@ errors like any secret; the role ARN and the session name are not.
 ## Troubleshooting
 
 The AWS provider leads a failed sign-in with `Error: No valid credential
-sources found`; AWS's own reason is the `Error:` after it, in the command's log
-on the run page. The run's error panel shows only the first error. Connect
-AWS's own failures are in the CloudFormation stack's Events tab.
+sources found`; AWS's own reason is the `Error:` after it, which the run's
+error panel shows under the first. Connect AWS's own failures are in the
+CloudFormation stack's Events tab.
 
 | What you see | What to check |
 |---|---|

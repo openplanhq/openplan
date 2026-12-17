@@ -124,7 +124,7 @@ const TerraformCommandFailedErrorType = "TerraformCommandFailed"
 // TerraformCommandFailure is what a failed Terraform command said, kept apart
 // from the workflow's wrapper around it so a run can lead with it (issue 522).
 type TerraformCommandFailure struct {
-	// Message is the command's first error block, redacted and capped.
+	// Message is the command's errors, from its first on, redacted and capped.
 	Message string
 }
 

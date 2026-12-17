@@ -8,14 +8,16 @@ import (
 
 // commandErrorLimit caps the message a failed command leaves on its run. It
 // is template-controlled text stored on every failed execution, so it is
-// bounded; Terraform's first error fits in it with room to spare.
+// bounded; a long error past the first is cut rather than dropped.
 const commandErrorLimit = 4096
 
-// commandError is the first error a failed Terraform command printed, as it
-// printed it: the "Error: " line and the lines under it, up to the next
-// diagnostic. Every command runs with -no-color, so diagnostics are plain
-// lines with nothing to strip. It is "" when the output holds no error,
-// as when the command was killed (issue 522).
+// commandError is the errors a failed Terraform command printed, as it
+// printed them: from its first "Error: " line on, up to a warning or the end.
+// Errors that follow the first stay: a provider often says what failed first
+// and the cloud's reason next, as AWS does when it refuses a role (#821).
+// Every command runs with -no-color, so diagnostics are plain lines with
+// nothing to strip. It is "" when the output holds no error, as when the
+// command was killed (issue 522).
 func commandError(log []byte) string {
 	var block []string
 	for line := range strings.SplitSeq(string(log), "\n") {
@@ -25,7 +27,7 @@ func commandError(log []byte) string {
 			}
 			continue
 		}
-		if strings.HasPrefix(line, "Error: ") || strings.HasPrefix(line, "Warning: ") {
+		if strings.HasPrefix(line, "Warning: ") {
 			break
 		}
 		block = append(block, line)

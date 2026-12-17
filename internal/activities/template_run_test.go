@@ -217,13 +217,30 @@ func TestRunTerraformFailsWithTheCommandsFirstErrorRedacted(t *testing.T) {
 	assert.Equal(t, "Error: invalid credentials\n\n  key ****** was rejected", commandMessage(t, err))
 }
 
-func TestRunTerraformFailureMessageEndsAtTheNextError(t *testing.T) {
+// The AWS provider says it found no credentials first and why second, the
+// cloud's own reason, as the run proving workload identity printed it (#821).
+func TestRunTerraformFailureMessageKeepsTheErrorsAfterTheFirst(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 
-	err := r.plan(fails("Error: Unsupported argument\n\n  on main.tf line 3:\n\n" +
-		"Error: Missing required argument\n\n  on main.tf line 9:\n"))
+	err := r.plan(fails("Planning failed.\n\n" +
+		"Error: No valid credential sources found\n\n  with provider[\"registry.opentofu.org/hashicorp/aws\"],\n\n" +
+		"Error: failed to refresh cached credentials, operation error STS: AssumeRoleWithWebIdentity, " +
+		"StatusCode: 403, api error AccessDenied: Not authorized to perform sts:AssumeRoleWithWebIdentity\n\n"))
 
-	assert.Equal(t, "Error: Unsupported argument\n\n  on main.tf line 3:", commandMessage(t, err))
+	assert.Equal(t, "Error: No valid credential sources found\n\n  with provider[\"registry.opentofu.org/hashicorp/aws\"],\n\n"+
+		"Error: failed to refresh cached credentials, operation error STS: AssumeRoleWithWebIdentity, "+
+		"StatusCode: 403, api error AccessDenied: Not authorized to perform sts:AssumeRoleWithWebIdentity", commandMessage(t, err))
+}
+
+// Every error the message keeps comes from the redacted spool, so a
+// credential in a later one is masked as in the first.
+func TestRunTerraformFailureMessageMasksACredentialInALaterError(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: No valid credential sources found\n\n" +
+		"Error: key wJalrXUtnFEMI-example was rejected\n"))
+
+	assert.Equal(t, "Error: No valid credential sources found\n\nError: key ****** was rejected", commandMessage(t, err))
 }
 
 // The message is template-controlled text stored on every failed execution,
