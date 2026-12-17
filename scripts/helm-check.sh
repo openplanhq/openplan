@@ -35,8 +35,8 @@ for key in $keys; do
 done
 
 # An empty ingress.tlsSecretName leaves the certificate to the ingress
-# controller's default: the Ingress still lists the host under tls, so it is
-# served over HTTPS, but names no Secret.
+# controller's default: the Ingress still lists the host under tls, which some
+# controllers key HTTPS on, but names no Secret.
 ingress() { helm template openplan "$chart" -f "$values" "$@" --show-only templates/ingress.yaml; }
 if ! ingress | grep -q 'secretName: openplan-tls'; then
   echo "the Ingress doesn't name ingress.tlsSecretName's Secret"
@@ -51,7 +51,7 @@ if printf '%s\n' "$out" | grep -q 'secretName'; then
   echo "with ingress.tlsSecretName empty, the Ingress still names a Secret"
   exit 1
 fi
-if ! printf '%s\n' "$out" | grep -A2 '^  tls:' | grep -q 'openplan.example.com'; then
+if ! printf '%s\n' "$out" | grep -q '^        - "openplan.example.com"$'; then
   echo "with ingress.tlsSecretName empty, the Ingress no longer lists its host under tls"
   exit 1
 fi
