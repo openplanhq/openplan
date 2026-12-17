@@ -3425,7 +3425,13 @@ components:
           description: |
             The provider environment variable name, such as
             `AWS_SECRET_ACCESS_KEY`. Must be a valid environment variable name
-            and unique within its scope.
+            and unique within its scope. A name that would change how Terraform
+            runs or what it logs, or a variable openplan sets itself, is
+            reserved and refused with issue `invalid`: `TF_LOG` and `TF_LOG_*`,
+            `TF_CLI_ARGS` and `TF_CLI_ARGS_*` other than `TF_CLI_ARGS_init`,
+            `TF_WORKSPACE`, `TF_IN_AUTOMATION`, `PATH`, `HOME`, `TMPDIR`, the
+            proxy variables, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `AWS_ROLE_ARN`,
+            `AWS_ROLE_SESSION_NAME` and `AWS_WEB_IDENTITY_TOKEN_FILE`.
         value:
           type: string
           format: password

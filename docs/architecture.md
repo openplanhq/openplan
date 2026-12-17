@@ -512,6 +512,14 @@ Credential
 
 A run gets its stack's credentials with its installed template's on top: a template credential with the same name overrides the stack's.
 
+A credential only ever supplies a credential. Credentials come last in a command's environment, where they win, so saving one under a reserved name is refused with a field error on its name (`app.reservedCredentialName`):
+
+- `TF_LOG` and `TF_LOG_*`: Terraform's debug log writes values redaction can't catch, such as STS tokens and request signatures, into a log stack viewers can read.
+- `TF_CLI_ARGS` and `TF_CLI_ARGS_<command>`: they add arguments to the commands openplan runs. `TF_CLI_ARGS_init` is the exception, as the way a stack passes its state backend's `-backend-config` ([workload identity](workload-identity.md)).
+- What openplan sets itself: `PATH`, `HOME`, `TMPDIR`, `TF_IN_AUTOMATION`, the proxy and CA variables the executor forwards (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` in either case, `SSL_CERT_FILE`, `SSL_CERT_DIR`), `TF_WORKSPACE` (openplan selects the workspace, and tofu refuses to select one while it is set), and the AWS variables workload identity sets (`AWS_ROLE_ARN`, `AWS_ROLE_SESSION_NAME`, `AWS_WEB_IDENTITY_TOKEN_FILE`).
+
+`TF_VAR_*` stays allowed: it is how a sensitive variable gets its value. A credential saved under a reserved name before the rule existed keeps working until it is deleted.
+
 When those turn on AWS workload identity (`OPENPLAN_AWS_PROVIDER_AUTH=true`), the control plane also mints a token for each Terraform command in `SealRunCredentials` (`internal/activities/workload_identity.go`). The token is a JWT signed with openplan's signing key, which is kept in Postgres encrypted with the credential key and never leaves the api. Its `sub` names the stack, the installed template and the phase; it lives the command's Terraform timeout plus a minute. It crosses Temporal sealed with the rest of the run's credentials, and the runner writes it to a file in the sandbox's own `/tmp`, named by `AWS_WEB_IDENTITY_TOKEN_FILE`; the control plane sets `AWS_ROLE_ARN` to the phase's role. The token is redacted from the run's log and errors like any secret. The api publishes the issuer's discovery document and public keys at `/oidc/.well-known/`. See [workload identity](workload-identity.md).
 
 GitHub source access is not modeled as a stack credential. GitHub source access uses the tenant's GitHub App installation.

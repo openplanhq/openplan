@@ -19,6 +19,8 @@ import (
 	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/queue"
+	"github.com/vishu42/openplan/internal/runner"
+	"github.com/vishu42/openplan/internal/workloadidentity"
 )
 
 var (
@@ -2744,9 +2746,13 @@ func validateCreateCredentialCommand(command CreateCredentialCommand) error {
 		return err
 	}
 	var problems []error
-	if !validCredentialName(command.Name) {
+	switch name := strings.TrimSpace(command.Name); {
+	case !validCredentialName(name):
 		problems = append(problems, fieldError(ErrCredentialNameInvalid, IssueInvalidFormat,
 			"name must be an environment variable name: letters, digits and underscores, not starting with a digit", "name"))
+	case reservedCredentialName(name):
+		problems = append(problems, fieldError(ErrCredentialNameInvalid, IssueInvalid,
+			name+" is reserved: a credential can't turn on Terraform's log, add arguments to the commands openplan runs (TF_CLI_ARGS_init excepted) or replace a variable openplan sets itself", "name"))
 	}
 	if command.Value == "" {
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueRequired, "value is required", "value"))
@@ -3135,6 +3141,37 @@ func validCredentialName(name string) bool {
 		return false
 	}
 	return true
+}
+
+// openplanVariables are the variables openplan sets in a run's environment
+// itself: the sandbox's base environment and the egress settings it forwards
+// (sandbox.baseEnvironment), and the role, session and token file workload
+// identity points the AWS SDKs at. TF_WORKSPACE is one too: openplan selects
+// the run's workspace, and tofu refuses to select one while it is set.
+var openplanVariables = append([]string{
+	"PATH", "HOME", "TMPDIR", "TF_IN_AUTOMATION", "TF_WORKSPACE",
+	workloadidentity.AWSRoleVariable, workloadidentity.AWSSessionNameVariable, workloadidentity.AWSTokenFileVariable,
+}, runner.EgressVariables...)
+
+// reservedCredentialName reports whether a credential named name would do
+// more than supply a credential. Credentials go last in a run's environment,
+// where they win, so these are refused: openplanVariables; TF_LOG and
+// TF_LOG_*, whose debug log writes values redaction can't catch, such as STS
+// tokens and request signatures; and TF_CLI_ARGS and TF_CLI_ARGS_<command>,
+// which add arguments to the commands openplan runs. TF_CLI_ARGS_init stays
+// allowed, as the way a stack passes its state backend's -backend-config
+// (docs/workload-identity.md), and so does TF_VAR_*, the only way a sensitive
+// variable gets its value.
+func reservedCredentialName(name string) bool {
+	switch {
+	case name == "TF_LOG" || strings.HasPrefix(name, "TF_LOG_"):
+		return true
+	case name == "TF_CLI_ARGS_init":
+		return false
+	case name == "TF_CLI_ARGS" || strings.HasPrefix(name, "TF_CLI_ARGS_"):
+		return true
+	}
+	return slices.Contains(openplanVariables, name)
 }
 
 type systemClock struct{}
