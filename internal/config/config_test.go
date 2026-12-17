@@ -122,7 +122,7 @@ func TestLoadAPIConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
 	assert.Equal(t, time.Hour, cfg.Security.SessionIdleTTL)
 	assert.Equal(t, "openplan", cfg.Security.OpenFGA.StoreName)
 	assert.Equal(t, config.ArtifactStoreFilesystem, cfg.ArtifactStore.Kind)
-	assert.Equal(t, "/tmp/openplan/artifacts", cfg.ArtifactStore.FilesystemRoot)
+	assert.Equal(t, "/var/lib/openplan/artifacts", cfg.ArtifactStore.FilesystemRoot)
 	assert.False(t, cfg.Debug)
 	assert.False(t, cfg.GitHubApp.Enabled())
 }
@@ -345,7 +345,7 @@ func TestLoadAPIConfigReadsAnS3ArtifactStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, config.ArtifactStoreConfig{
 		Kind:           config.ArtifactStoreS3,
-		FilesystemRoot: "/tmp/openplan/artifacts",
+		FilesystemRoot: "/var/lib/openplan/artifacts",
 		S3: config.S3Config{
 			Bucket:          "openplan-artifacts",
 			Region:          "eu-west-1",
@@ -398,10 +398,10 @@ func TestLoadExecutorConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, config.ExecutorConfig{
 		TemporalAddress: "localhost:7233",
-		RunRoot:         "/tmp/openplan/runs",
+		RunRoot:         "/var/lib/openplan/runs",
 		ArtifactStore: config.ArtifactStoreConfig{
 			Kind:           config.ArtifactStoreFilesystem,
-			FilesystemRoot: "/tmp/openplan/artifacts",
+			FilesystemRoot: "/var/lib/openplan/artifacts",
 		},
 		ValkeyURL:   "redis://executor:executor-local-only@localhost:56379/0",
 		MaxSessions: 20,
