@@ -107,7 +107,7 @@ var overrides = map[string]override{
 	// which nothing sets, and skips while it is empty.
 	"deleteTemplate": {
 		pathVars:   map[string]string{"template_id": deleteTemplateIDVariable},
-		preRequest: skipUnlessDeleteTemplateID,
+		preRequest: skipUnless(deleteTemplateIDVariable),
 		expect:     []int{204, 409},
 		note:       "Skipped unless you set delete_template_id. `409` while a stack has an install of it that isn't destroyed.",
 	},
@@ -187,14 +187,23 @@ var overrides = map[string]override{
 	"searchUsers": {
 		query: map[string]string{"q": "{{user_search}}"},
 		test: "const others = pm.response.json().items.filter((user) => user.sub !== pm.environment.get('my_sub'));\n" +
-			"if (others.length) { pm.environment.set('user_sub', others[0].sub); }",
+			"if (others.length) { pm.environment.set('" + userSubVariable + "', others[0].sub); }",
 		note: "Saves the first match who is not you, for the grant requests.",
 	},
+	// The search saves user_sub only when someone other than the caller has
+	// signed in, which on a fresh install nobody has: without the skip, both
+	// stack grant requests would go to .../grants/ with no person and 404.
 	"assignStackRole": {
-		jsonBody: `{ "role": "viewer" }`,
+		preRequest: skipUnless(userSubVariable),
+		jsonBody:   `{ "role": "viewer" }`,
 		// 201 the first time the person is granted, 200 on every re-run.
 		expect: []int{201, 200},
-		note:   "Grants a role to the person the search saved. Needs a second person who has signed in once; without one there is nobody to grant a role to.",
+		note: "Grants a role to the person the search saved. Skipped until someone other than you has signed in " +
+			"once; on a local install, sign in once as member@openplan.local.",
+	},
+	"revokeStackRole": {
+		preRequest: skipUnless(userSubVariable),
+		note:       "Revokes the role the request before it granted; skipped with it.",
 	},
 	// A stack grant only touches the stack the run created. A platform grant
 	// changes what a person may do everywhere, so a run must never aim one at
@@ -203,7 +212,7 @@ var overrides = map[string]override{
 	// empty.
 	"assignPlatformRole": {
 		pathVars:   map[string]string{userSubVariable: platformGrantSubVariable},
-		preRequest: skipUnlessPlatformGrantSub,
+		preRequest: skipUnless(platformGrantSubVariable),
 		jsonBody:   `{ "role": "viewer" }`,
 		// 201 the first time the person is granted, 200 on every re-run.
 		expect: []int{201, 200},
@@ -211,7 +220,7 @@ var overrides = map[string]override{
 	},
 	"revokePlatformRole": {
 		pathVars:   map[string]string{userSubVariable: platformGrantSubVariable},
-		preRequest: skipUnlessPlatformGrantSub,
+		preRequest: skipUnless(platformGrantSubVariable),
 		note:       "Removes every platform role platform_grant_sub holds: skipped unless you set it.",
 	},
 }
@@ -224,15 +233,16 @@ const (
 	platformGrantSubVariable = "platform_grant_sub"
 )
 
-// skipUnlessPlatformGrantSub keeps a collection run from changing anyone's
-// platform role unless the person running it named who.
-const skipUnlessPlatformGrantSub = "if (!pm.environment.get('" + platformGrantSubVariable + "')) { pm.execution.skipRequest(); }"
-
 // deleteTemplateIDVariable holds the template the delete request may remove,
 // and nothing sets it.
 const deleteTemplateIDVariable = "delete_template_id"
 
-const skipUnlessDeleteTemplateID = "if (!pm.environment.get('" + deleteTemplateIDVariable + "')) { pm.execution.skipRequest(); }"
+// skipUnless skips the request in a collection run while variable is unset:
+// for one that must not act until the person running the collection names
+// its target, or that has none until an earlier request finds one.
+func skipUnless(variable string) string {
+	return "if (!pm.environment.get('" + variable + "')) { pm.execution.skipRequest(); }"
+}
 
 // requestTest asserts the expected status, then runs the override's script.
 func requestTest(expected []int, extra string) string {
@@ -360,8 +370,8 @@ func contractChecks() folder {
 				test: expectProblem(422, "validation-failed") + firstError("parameter", "q"),
 			},
 			{
-				name: "Non-integer max is 400", method: http.MethodGet, path: tenant + "/users/search", query: []queryParam{{key: "q", value: "a"}, {key: "max", value: "ten"}},
-				test: expectProblem(400, "invalid-query") + firstError("parameter", "max"),
+				name: "Non-integer limit is 400", method: http.MethodGet, path: tenant + "/users/search", query: []queryParam{{key: "q", value: "a"}, {key: "limit", value: "ten"}},
+				test: expectProblem(400, "invalid-query") + firstError("parameter", "limit"),
 			},
 			{name: "Unknown run is 404", method: http.MethodGet, path: tenant + "/template-runs/run_does_not_exist", test: expectProblem(404, "")},
 			{
