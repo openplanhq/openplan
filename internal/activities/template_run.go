@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -262,9 +263,6 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	// spend on a slow Valkey cannot time the activity out.
 	stopLive()
 	stopHeartbeat()
-	if closeErr != nil && runErr == nil {
-		return domain.RunTerraformActivityOutput{}, fmt.Errorf("close terraform log: %w", closeErr)
-	}
 	if runErr != nil {
 		var message string
 		// Only the command's own exit is explained by what it printed. A
@@ -273,7 +271,12 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		if exitedNonZero(runErr, input.Command) {
 			message = printedError(spoolPath, start)
 		}
-		return domain.RunTerraformActivityOutput{}, terraformFailure(redactedError(runErr, secrets), message)
+		return domain.RunTerraformActivityOutput{}, terraformFailure(redactedError(runErr, secrets), closeErr, message)
+	}
+	if closeErr != nil {
+		// What the command did stands, an apply's changes included: only its
+		// log is short, and UploadLog uploads what reached the disk (#337).
+		slog.WarnContext(ctx, "close terraform log", "run", input.RunID, "log", input.LogName, "error", closeErr)
 	}
 	var result runTerraformResult
 	if err := json.Unmarshal(data, &result); err != nil {
@@ -315,10 +318,14 @@ func redactedError(err error, secrets []string) error {
 // log is never read whole.
 const commandErrorTail = 1 << 20
 
-// terraformFailure is the error a failed command returns, carrying message,
-// what the command printed, as its detail when there is one.
-func terraformFailure(runErr error, message string) error {
+// terraformFailure is the error a failed command returns: its own error,
+// then closeErr when its log failed to close as well (#337), carrying
+// message, what the command printed, as its detail when there is one.
+func terraformFailure(runErr, closeErr error, message string) error {
 	wrapped := fmt.Errorf("run terraform: %w", runErr)
+	if closeErr != nil {
+		wrapped = fmt.Errorf("%w; close terraform log: %w", wrapped, closeErr)
+	}
 	if message == "" {
 		return wrapped
 	}

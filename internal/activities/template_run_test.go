@@ -51,12 +51,27 @@ func newTerraformRun(t *testing.T, credentials domain.RunCredentials) *terraform
 // plan runs a plan command as plan-1, its sandbox running script on the
 // request the body would get.
 func (r *terraformRun) plan(script func(request terraformRequest, output io.Writer) (json.RawMessage, error)) error {
+	_, err := r.planned(script)
+	return err
+}
+
+// planned is plan, with what the command reported.
+func (r *terraformRun) planned(script func(request terraformRequest, output io.Writer) (json.RawMessage, error)) (domain.RunTerraformActivityOutput, error) {
 	r.sandbox.terraform = script
-	_, err := r.executor.RunTerraform(context.Background(), domain.RunTerraformActivityInput{
+	return r.executor.RunTerraform(context.Background(), domain.RunTerraformActivityInput{
 		TenantID: tenant, RunID: run, TerraformPath: r.prepared.WorkspacePath,
 		Command: domain.TerraformCommandPlan, LogName: "plan-1", SealedEnvironment: r.sealed,
 	})
-	return err
+}
+
+// fullDisk puts plan-1's spool on a disk with no space left, /dev/full,
+// where every write fails.
+func (r *terraformRun) fullDisk() {
+	r.t.Helper()
+	if _, err := os.Stat("/dev/full"); err != nil {
+		r.t.Skip("needs /dev/full, the device whose writes fail with no space left on device")
+	}
+	require.NoError(r.t, os.Symlink("/dev/full", filepath.Join(filepath.Dir(r.prepared.WorkspacePath), "logs", "plan-1.log")))
 }
 
 // log is what plan-1 spooled: the run's logs/ sits beside its workspace.
@@ -317,6 +332,32 @@ func TestRunTerraformFailsWithTheSandboxErrorWhenTheCommandPrintedNone(t *testin
 	require.ErrorContains(t, err, "signal: killed")
 	var applicationErr *temporal.ApplicationError
 	assert.False(t, errors.As(err, &applicationErr))
+}
+
+// A log closes with its last write: the start of a credential the command
+// printed last is held back until then, in case the rest follows. On a full
+// disk that write fails, and so does the close. The command succeeded all
+// the same, and an apply has changed infrastructure by then, so its result
+// stands; only its log is short (#337).
+func TestRunTerraformReportsASucceededCommandWhoseLogFailedToClose(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	r.fullDisk()
+
+	output, err := r.planned(prints("wJalr", `{"HasChanges":true,"Summary":{"add":1}}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.RunTerraformActivityOutput{HasChanges: true, Summary: domain.PlanSummary{Add: 1}}, output)
+}
+
+// A failed command whose log failed to close as well fails with its own
+// error first, and the close's after it rather than instead of it (#337).
+func TestRunTerraformFailsWithTheCommandsErrorBeforeItsLogsClose(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	r.fullDisk()
+
+	err := r.plan(prints("wJalr", ``, errors.New("plan: exit status 1")))
+
+	assert.ErrorContains(t, err, "run terraform: plan: exit status 1; close terraform log: ")
 }
 
 // uploadAndFinish takes plan-1 through UploadLog and FinishPlan, as the
