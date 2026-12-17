@@ -1,0 +1,4 @@
+apiVersion: v2
+name: issuer
+description: One cert-manager ClusterIssuer for Let's Encrypt, solving DNS-01 through Cloudflare.
+version: 0.1.0
