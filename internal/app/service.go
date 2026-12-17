@@ -1255,15 +1255,21 @@ func (service *Service) DeleteCredential(ctx context.Context, command DeleteCred
 		return err
 	}
 	attempt := writeAttempt{Operation: domain.AuditOperationDeleteCredential, TenantID: command.TenantID, TargetID: string(command.CredentialID)}
+	// The scope searched is chosen in the same branch as the guard, so the
+	// object authorized is always the one acted on, whichever fields are set.
+	var scope domain.CredentialScope
+	var ownerID string
 	switch {
 	case command.StackID != "":
 		if _, _, err := service.guardStackWrite(ctx, attempt, command.StackID, authorization.RelationCanManageCredentials); err != nil {
 			return err
 		}
+		scope, ownerID = domain.CredentialScopeStack, string(command.StackID)
 	case command.StackTemplateID != "":
 		if _, _, err := service.guardStackTemplateWrite(ctx, attempt, command.StackTemplateID, authorization.RelationCanManageCredentials); err != nil {
 			return err
 		}
+		scope, ownerID = domain.CredentialScopeStackTemplate, string(command.StackTemplateID)
 	default:
 		return fmt.Errorf("%w: credential scope is required", ErrInvalidCommand)
 	}
@@ -1272,12 +1278,6 @@ func (service *Service) DeleteCredential(ctx context.Context, command DeleteCred
 	}
 	if command.CredentialID == "" {
 		return fmt.Errorf("%w: credential id is required", ErrInvalidCommand)
-	}
-	scope := domain.CredentialScopeStack
-	ownerID := string(command.StackID)
-	if command.StackTemplateID != "" {
-		scope = domain.CredentialScopeStackTemplate
-		ownerID = string(command.StackTemplateID)
 	}
 	credentials, err := service.Credentials.ListCredentials(ctx, command.TenantID, scope, ownerID)
 	if err != nil {

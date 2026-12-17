@@ -148,6 +148,24 @@ func TestDeleteCredential_CredentialOfAnotherScopeIsNotFoundAndKept(t *testing.T
 	assert.Len(t, w.Store.Credentials, 1)
 }
 
+func TestDeleteCredential_CommandNamingAStackAndATemplateActsOnlyOnTheStack(t *testing.T) {
+	// The stack is what authorizes this delete, so the stack's credentials are
+	// all it may reach: olive owns stack-2 and nothing on stack-1, whose
+	// template's credential must stay.
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenStackTemplateCredential("cred-template", "REGION", "eu-west-1", false)
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Ledger", apptest.Now)
+	w.GrantOn(owner, "stack-2", authorization.RelationOwner)
+
+	err := w.Service.DeleteCredential(apptest.As(owner), app.DeleteCredentialCommand{
+		TenantID: apptest.Tenant, StackID: "stack-2", StackTemplateID: apptest.StackTemplateID, CredentialID: "cred-template",
+	})
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Len(t, w.Store.Credentials, 1)
+}
+
 func TestDeleteCredential_RemovesTheScopesCredential(t *testing.T) {
 	w := credentialWorld(t)
 	w.GivenStackCredential(apptest.CredentialID, "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
