@@ -99,3 +99,15 @@ func TestRequestID_SuccessfulResponseCarriesOneToo(t *testing.T) {
 
 	assert.Equal(t, requestID, response.Header().Get(api.RequestIDHeader))
 }
+
+// docs/security-architecture.md: an audit record carries the id of the request
+// that caused it, so it can be found from the response, or a log line, that
+// names it.
+func TestRequestID_AnAuditedWriteRecordsIt(t *testing.T) {
+	h := grantHarness(t)
+
+	h.call("olive", http.MethodPut, patsStackGrant, `{"role":"viewer"}`)
+
+	require.Len(t, h.world.Store.Audit, 1)
+	assert.Equal(t, requestID, h.world.Store.Audit[0].CorrelationID)
+}

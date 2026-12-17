@@ -194,6 +194,19 @@ func TestAssignStackRole_ChangeIsAuditedWithOldAndNewRole(t *testing.T) {
 	}}, w.Store.Audit)
 }
 
+func TestAssignStackRole_IsAuditedWithTheRequestsID(t *testing.T) {
+	// The id the API gave the request, so the row can be found from the
+	// response or a log line that carries it.
+	w := soleOwnerWorld(t)
+	ctx := app.WithRequestID(apptest.As(owner), "req-1")
+
+	_, err := w.Service.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "pat", Role: "operator"})
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, "req-1", w.Store.Audit[0].CorrelationID)
+}
+
 func TestAssignStackRole_PlatformRoleIsNotAStackRole(t *testing.T) {
 	// GrantRelation admits platform roles too; admin on a stack would
 	// otherwise fail only at the write, as a server error.

@@ -407,6 +407,23 @@ func NewService(service Service) *Service {
 	return &service
 }
 
+type requestIDKey struct{}
+
+// WithRequestID returns ctx carrying the id the API gave the request it
+// serves. Every audit event recorded under ctx carries it as its correlation
+// id, so the row can be found from the response or a log line with that id.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
+
+// appendAuditEvent is how the service appends every audit event, inside a
+// transaction or out of one, so none is recorded without the id of the
+// request that caused it.
+func appendAuditEvent(ctx context.Context, repository AuditRepository, event domain.SecurityAuditEvent) error {
+	event.CorrelationID, _ = ctx.Value(requestIDKey{}).(string)
+	return repository.AppendAuditEvent(ctx, event)
+}
+
 // auditWriteTimeout bounds an audit write now that it no longer ends with the
 // request.
 const auditWriteTimeout = 5 * time.Second
@@ -429,7 +446,7 @@ func (service *Service) auditError(ctx context.Context, event domain.SecurityAud
 	event.StackID = domain.StackID(auditField(string(event.StackID)))
 	event.TargetID = auditField(event.TargetID)
 	event.TargetUser = auditField(event.TargetUser)
-	if err := service.Audit.AppendAuditEvent(ctx, event); err != nil {
+	if err := appendAuditEvent(ctx, service.Audit, event); err != nil {
 		log.Printf("security audit write failed: action=%s actor=%s outcome=%s err=%v",
 			event.Action, event.ActorSubject, event.Outcome, err)
 	}
@@ -934,14 +951,13 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 	}
 
 	auditEvent := domain.SecurityAuditEvent{
-		ActorSubject:  string(actor),
-		Action:        domain.AuditActionGrant,
-		TargetUser:    string(actor),
-		TenantID:      command.TenantID,
-		StackID:       stack.ID,
-		NewRole:       authorization.RelationOwner.String(),
-		Outcome:       domain.AuditOutcomeSuccess,
-		CorrelationID: "",
+		ActorSubject: string(actor),
+		Action:       domain.AuditActionGrant,
+		TargetUser:   string(actor),
+		TenantID:     command.TenantID,
+		StackID:      stack.ID,
+		NewRole:      authorization.RelationOwner.String(),
+		Outcome:      domain.AuditOutcomeSuccess,
 	}
 
 	// One transaction: the stack row, the audit event, and the grants that make
@@ -951,7 +967,7 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 		if err := repository.CreateStack(ctx, stack); err != nil {
 			return err
 		}
-		if err := repository.AppendAuditEvent(ctx, auditEvent); err != nil {
+		if err := appendAuditEvent(ctx, repository, auditEvent); err != nil {
 			return err
 		}
 		return service.Authorization.Grant(ctx, owner, parent)
@@ -1106,7 +1122,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 		}
 		run.RunNumber = runNumber
 		if command.AutoApprove {
-			if err := repository.AppendAuditEvent(ctx, approvalGranted(actor, command.TenantID)); err != nil {
+			if err := appendAuditEvent(ctx, repository, approvalGranted(actor, command.TenantID)); err != nil {
 				return err
 			}
 		}
@@ -1941,7 +1957,7 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 			return err
 		}
 
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionGrant,
 			TargetUser:   command.UserSub,
@@ -2024,7 +2040,7 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 			}
 		}
 
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionRevoke,
 			TargetUser:   command.UserSub,
@@ -2141,7 +2157,7 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 		if err != nil {
 			return err
 		}
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionGrant,
 			TargetUser:   command.UserSub,
@@ -2192,7 +2208,7 @@ func (service *Service) RevokePlatformRole(ctx context.Context, command RevokePl
 				return err
 			}
 		}
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionRevoke,
 			TargetUser:   command.UserSub,
@@ -2255,7 +2271,7 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 		if err := repository.ApproveTemplateRun(ctx, approval); err != nil {
 			return err
 		}
-		if err := repository.AppendAuditEvent(ctx, approvalGranted(actor, command.TenantID)); err != nil {
+		if err := appendAuditEvent(ctx, repository, approvalGranted(actor, command.TenantID)); err != nil {
 			return err
 		}
 		return enqueuer.Enqueue(ctx, request)

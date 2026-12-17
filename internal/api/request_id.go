@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"net/http"
 	"regexp"
+
+	"github.com/vishu42/openplan/internal/app"
 )
 
 // RequestIDHeader carries the id that ties a response to the API's log lines.
@@ -19,7 +21,9 @@ const RequestIDHeader = "X-Request-Id"
 var inboundRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // withRequestID assigns the request its id before anything else runs, so the
-// authentication middleware's 401 and the unrouted 404 carry one too.
+// authentication middleware's 401 and the unrouted 404 carry one too. The id
+// goes on the request's context as well, for the audit events the request
+// causes to carry.
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		id := request.Header.Get(RequestIDHeader)
@@ -27,7 +31,7 @@ func withRequestID(next http.Handler) http.Handler {
 			id = newRequestID()
 		}
 		response.Header().Set(RequestIDHeader, id)
-		next.ServeHTTP(response, request)
+		next.ServeHTTP(response, request.WithContext(app.WithRequestID(request.Context(), id)))
 	})
 }
 
