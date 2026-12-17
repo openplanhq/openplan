@@ -78,7 +78,9 @@ func writeOnTx(
 
 // selectForUpdate takes point locks on every row the write touches, which is
 // what makes concurrent writes to the same tuple serialize rather than race.
-// It is also what closes the read-then-write window in the last-owner guard.
+// It locks those rows and no others, so it does not close the last-owner
+// guard's read-then-write window: two transactions removing different owners
+// lock different tuples and never wait on each other (#244, #422).
 func selectForUpdate(ctx context.Context, tx pgx.Tx, store string, keys []sqlcommon.TupleLockKey, existing map[string]*openfgav1.Tuple) error {
 	inExpr, args := sqlcommon.BuildRowConstructorIN(keys)
 	sb := sq.StatementBuilder.PlaceholderFormat(sq.Dollar).
