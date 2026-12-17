@@ -152,3 +152,17 @@ run "outputs_name_the_service_and_secret" {
     error_message = "provisioner_secret is ${output.provisioner_secret}"
   }
 }
+
+run "major_version_pinned" {
+  # A chart bump that changed its default major would upgrade the only copy
+  # of every instance's data in place, with no backup to go back to.
+  assert {
+    condition     = yamldecode(helm_release.cluster.values[0]).version.postgresql == "16"
+    error_message = "Postgres's major version isn't pinned to 16"
+  }
+
+  assert {
+    condition     = kubernetes_job_v1.provisioner_signs_in.spec[0].template[0].spec[0].container[0].image == "ghcr.io/cloudnative-pg/postgresql:16"
+    error_message = "the sign-in check's psql isn't the cluster's major"
+  }
+}

@@ -9,7 +9,11 @@ locals {
   # primary's.
   cluster_name = "postgres"
   role         = "provisioner"
-  host         = "${local.cluster_name}-rw.${kubernetes_namespace_v1.postgres.metadata[0].name}.svc.cluster.local"
+  # Pinned, not the chart's default: a chart bump that moved the default would
+  # upgrade the only copy of every instance's data in place, with no backup.
+  # Changing it is a deliberate major upgrade.
+  postgres_major = "16"
+  host           = "${local.cluster_name}-rw.${kubernetes_namespace_v1.postgres.metadata[0].name}.svc.cluster.local"
 }
 
 resource "kubernetes_namespace_v1" "cnpg_system" {
@@ -69,6 +73,7 @@ resource "helm_release" "cluster" {
 
   values = [yamlencode({
     fullnameOverride = local.cluster_name
+    version          = { postgresql = local.postgres_major }
     cluster = {
       # One instance on one node's volume, with no backups: the owner's call
       # for this cluster.
@@ -124,7 +129,7 @@ resource "kubernetes_job_v1" "provisioner_signs_in" {
           name = "psql"
           # The Cluster's own image (the chart's default), so the pull is
           # often already done and psql matches the server.
-          image   = "ghcr.io/cloudnative-pg/postgresql:16"
+          image   = "ghcr.io/cloudnative-pg/postgresql:${local.postgres_major}"
           command = ["sh", "-c", "until psql -c 'select 1'; do sleep 5; done"]
 
           env {
