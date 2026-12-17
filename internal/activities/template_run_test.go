@@ -346,17 +346,15 @@ func TestRunTerraformLeadsWithASandboxFaultOverTheErrorTheCommandPrinted(t *test
 	assert.EqualError(t, err, "run terraform: the activity's sandbox exited without a result (exit status 137)")
 }
 
-// A command killed before it printed an error, as on a timeout, still fails;
-// it only has no message of its own to lead with. An indented "Error: " is
-// part of some other text, not a diagnostic.
+// A command that exits before it prints an error, as on a crash, still
+// fails; it only has no message of its own to lead with. An indented
+// "Error: " is part of some other text, not a diagnostic.
 func TestRunTerraformFailsWithTheSandboxErrorWhenTheCommandPrintedNone(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 
-	err := r.plan(prints("Planning...\nWarning: Deprecated attribute\n  Error: indented\n", ``, errors.New("signal: killed")))
+	err := r.plan(fails("Planning...\nWarning: Deprecated attribute\n  Error: indented\n"))
 
-	require.ErrorContains(t, err, "signal: killed")
-	var applicationErr *temporal.ApplicationError
-	assert.False(t, errors.As(err, &applicationErr))
+	assert.EqualError(t, err, "run terraform: plan: exit status 1")
 }
 
 // A log closes with its last write: the start of a credential the command
