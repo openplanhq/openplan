@@ -74,7 +74,7 @@ export default function RunDetailScreen() {
   const runQuery = useTemplateRunQuery(tenantID, runId, { poll: true });
   const boundary = useQueryErrorBoundary(lookupError ?? runQuery.error);
   const run = runQuery.data ?? null;
-  const approval = approvalOf(run?.executions);
+  const approval = run ? approvalOf(run) : undefined;
 
   const progressTag = run ? runProgressTag(run) : "";
   const logsQuery = useTemplateRunLogsQuery(tenantID, runId, progressTag);
@@ -337,9 +337,9 @@ export default function RunDetailScreen() {
             <Detail term="Started by">{run.trigger_actor_display_name}</Detail>
             {approval && (
               <Detail term="Approved by">
-                {approval.actor_display_name} ·{" "}
-                <Timestamp at={approval.started_at} event="Approved">
-                  {formatDateTime(approval.started_at)}
+                {approval.actorDisplayName} · {approval.auto && "auto-approved · "}
+                <Timestamp at={approval.at} event="Approved">
+                  {formatDateTime(approval.at)}
                 </Timestamp>
               </Detail>
             )}
