@@ -9,8 +9,19 @@ values=$chart/ci/values.yaml
 helm dependency build "$chart" >/dev/null
 
 render() { helm template openplan-ci "$chart" -n openplan-ci -f "$values" "$@"; }
+# A preview, pr1, with the values its Application passes.
+preview() {
+  helm template openplan-pr1 "$chart" -n openplan-pr1 -f "$values" \
+    --set instance=pr1 --set preview=true --set openplan.s3.bucket=openplan-pr1 \
+    --set openplan.ingress.host=pr1.live.openplan.run \
+    --set openplan.oidc.issuerURL=https://pr1.live.openplan.run/dex "$@"
+}
 fail() { echo "FAIL: $*"; exit 1; }
 has() { printf '%s\n' "$1" | grep -qF -- "$2"; }
+# A whole line, indentation included, so an addition at its end is caught.
+line() { printf '%s\n' "$1" | grep -qxF -- "$2"; }
+# Consecutive lines, as one string: grep -F would OR a pattern's lines.
+block() { printf '%s\n' "$1" | tr '\n' '\001' | grep -qF -- "$(printf '%s' "$2" | tr '\n' '\001')"; }
 
 helm lint --strict "$chart" -f "$values" --namespace openplan-ci >/dev/null
 
@@ -42,9 +53,29 @@ has "$ingress" 'ingressClassName: traefik' || fail "openplan's Ingress isn't Tra
 has "$ingress" '"ci.live.openplan.run"' || fail "openplan's Ingress isn't on the instance's host"
 if has "$ingress" 'secretName'; then fail "openplan's Ingress names a TLS Secret; Traefik's default certificate serves it"; fi
 
+# no_reservations: nothing reserves CPU or memory (owner, 2026-12-17), so
+# prod and previews fit the cluster.
+if render | grep -qE '^ +(cpu|memory): "?2(Gi)?"?$'; then fail "a pod reserves openplan's chart defaults"; fi
+has "$api" 'value: "true"' && has "$api" 'value: "us-east-1"' || fail "S3 isn't path-style in us-east-1"
+
+# image_tag_required: openplan's chart would fall back to an image that
+# doesn't exist.
+if out=$(render --set openplan.image.tag= 2>&1); then fail "an empty image tag rendered"; fi
+has "$out" 'openplan.image.tag is required' || fail "an empty image tag failed without naming it: $out"
+
+# prod_is_never_a_preview: a preview gets a cleanup hook that drops its data.
+if out=$(render --set instance=prod --set preview=true --set openplan.s3.bucket=openplan-prod 2>&1); then fail "prod rendered as a preview"; fi
+has "$out" 'a preview is named pr<N>' || fail "prod as a preview failed without saying why: $out"
+# preview_host_follows_name: two previews on one host would shadow each other.
+if out=$(render --set instance=pr2 --set preview=true --set openplan.s3.bucket=openplan-pr2 2>&1); then fail "a preview on another's host rendered"; fi
+has "$out" "a preview's host starts with pr2." || fail "a preview on another's host failed without saying why: $out"
+
 # instance_name_validated: the name goes into SQL, Secrets and hostnames.
 if out=$(render --set 'instance=a;b' 2>&1); then fail "instance=a;b rendered"; fi
 has "$out" 'instance must be' || fail "instance=a;b failed without naming instance: $out"
+long=a1234567890123456789012345678901
+if out=$(render --set "instance=$long" 2>&1); then fail "a 32-character instance rendered"; fi
+has "$out" 'instance must be' || fail "a 32-character instance failed without naming instance: $out"
 
 # wiring_checked: a host, bucket or namespace that doesn't follow instance
 # would point the instance at another's data.
@@ -58,8 +89,8 @@ has "$out" 'namespace openplan-ci' || fail "the wrong namespace failed without n
 # prod_has_no_namespace / preview_owns_namespace: deleting a preview deletes
 # its namespace; nothing deletes prod's.
 if render | grep -q '^kind: Namespace'; then fail "a non-preview renders its Namespace"; fi
-ns=$(render --set preview=true --show-only templates/namespace.yaml)
-has "$ns" 'name: openplan-ci' || fail "a preview doesn't own its Namespace"
+ns=$(preview --show-only templates/namespace.yaml)
+has "$ns" 'name: openplan-pr1' || fail "a preview doesn't own its Namespace"
 has "$ns" 'argocd.argoproj.io/sync-wave: "-2"' || fail "a preview's Namespace isn't created first"
 
 # temporal_uses_its_databases: the instance's own two, on the shared Postgres,
@@ -70,14 +101,20 @@ for want in 'image: temporalio/auto-setup:1.28.1' 'value: postgres12' 'value: "t
   'key: db-user' 'key: db-password'; do
   has "$temporal" "$want" || fail "Temporal lacks $want"
 done
-has "$temporal" "$(printf 'name: SKIP_DB_CREATE\n              value: "true"')" || fail "Temporal would try to create its databases"
+block "$temporal" "$(printf '            - name: SKIP_DB_CREATE\n              value: "true"')" || fail "Temporal would try to create its databases"
+# One idle Temporal at default pool sizes holds ~43 of the shared Postgres's
+# 100 connections, so prod and two previews would run it out.
+for pool in 'SQL_MAX_CONNS:"5"' 'SQL_MAX_IDLE_CONNS:"2"' 'SQL_VIS_MAX_CONNS:"2"' 'SQL_VIS_MAX_IDLE_CONNS:"1"'; do
+  block "$temporal" "$(printf '            - name: %s\n              value: %s' "${pool%%:*}" "${pool#*:}")" || fail "Temporal's pool lacks $pool"
+done
 
 # valkey_acl_users: compose's two users, so the executor can only append.
 valkey=$(render --show-only templates/valkey.yaml)
 has "$valkey" 'image: valkey/valkey:8.1.10-alpine' || fail "Valkey isn't the pinned image"
 has "$valkey" '--user default off' || fail "Valkey's default user is on"
-has "$valkey" '--user api on ">$VALKEY_API_PASSWORD" "~runlog:*" +ping +xread +xrange +xrevrange +xadd +expire' || fail "Valkey's api user isn't compose's"
-has "$valkey" '--user executor on ">$VALKEY_EXECUTOR_PASSWORD" "~runlog:*" +ping +xadd +expire' || fail "Valkey's executor user isn't compose's"
+line "$valkey" '              --user api on ">$VALKEY_API_PASSWORD" "~runlog:*" +ping +xread +xrange +xrevrange +xadd +expire' || fail "Valkey's api user isn't compose's"
+line "$valkey" '              --user executor on ">$VALKEY_EXECUTOR_PASSWORD" "~runlog:*" +ping +xadd +expire' || fail "Valkey's executor user isn't compose's"
+[ "$(printf '%s\n' "$valkey" | grep -c -- '^ *--user ')" = 3 ] || fail "Valkey has users beyond default, api and executor"
 has "$valkey" 'key: valkey-api-password' || fail "Valkey's api password isn't the instance's"
 has "$valkey" 'key: valkey-executor-password' || fail "Valkey's executor password isn't the instance's"
 
@@ -86,10 +123,14 @@ has "$valkey" 'key: valkey-executor-password' || fail "Valkey's executor passwor
 dex=$(render --show-only templates/dex.yaml)
 for want in 'image: ghcr.io/dexidp/dex:v2.45.1' 'issuer: https://ci.live.openplan.run/dex' \
   'database: dex_ci' '- https://ci.live.openplan.run/v1/auth/callback' 'secretEnv: OIDC_CLIENT_SECRET' \
-  'hash: $DEX_ADMIN_HASH' 'userID: 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47' 'email: admin@openplan.local' \
+  'hashFromEnv: DEX_ADMIN_HASH' 'userID: 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47' 'email: admin@openplan.local' \
   'key: dex-admin-hash' 'key: oidc-client-secret'; do
   has "$dex" "$want" || fail "Dex lacks $want"
 done
+# Dex doesn't expand env in hash: a literal $DEX_ADMIN_HASH stops it starting.
+if has "$dex" 'hash: $'; then fail "Dex's admin hash is an env reference Dex won't expand"; fi
+# nindent leaves the blank line four spaces wide; YAML doesn't care.
+block "$(printf '%s\n' "$dex" | sed 's/ *$//')" "$(printf '        redirectURIs:\n          - https://ci.live.openplan.run/v1/auth/callback\n\n    enablePasswordDB: true')" || fail "Dex's redirects aren't exactly openplan's callback"
 
 # dex_ingress: /dex on the instance's host, through Traefik's default
 # certificate.
@@ -108,5 +149,11 @@ for name in temporal valkey dex; do
 done
 [ "$(printf '%s\n' "$np" | grep -c 'namespaceSelector')" = 1 ] || fail "more than Dex takes another namespace"
 has "$np" 'kubernetes.io/metadata.name: traefik' || fail "Dex doesn't take Traefik"
+if has "$np" 'ipBlock'; then fail "a NetworkPolicy takes an address range"; fi
+for name in temporal valkey dex; do
+  # The policy must select the Deployment's pods, or it guards nothing.
+  block "$np" "$(printf '  podSelector:\n    matchLabels:\n      app.kubernetes.io/name: %s\n      app.kubernetes.io/instance: openplan-ci\n  policyTypes: [Ingress]' "$name")" || fail "the $name policy doesn't select $name's pods"
+  block "$(render --show-only "templates/$name.yaml")" "$(printf '    matchLabels:\n      app.kubernetes.io/name: %s\n      app.kubernetes.io/instance: openplan-ci' "$name")" || fail "$name's Deployment doesn't select what its policy does"
+done
 
 echo "instance chart: ok"

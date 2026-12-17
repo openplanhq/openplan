@@ -47,6 +47,16 @@ spec:
             # both, owned by it.
             - name: SKIP_DB_CREATE
               value: "true"
+            # Small pools: at its defaults one idle Temporal holds ~43 of the
+            # shared Postgres's 100 connections.
+            - name: SQL_MAX_CONNS
+              value: "5"
+            - name: SQL_MAX_IDLE_CONNS
+              value: "2"
+            - name: SQL_VIS_MAX_CONNS
+              value: "2"
+            - name: SQL_VIS_MAX_IDLE_CONNS
+              value: "1"
           ports:
             - name: frontend
               containerPort: 7233
