@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/githubapp"
@@ -30,6 +31,7 @@ type fakeGit struct {
 	// head is what git log prints for the clone's HEAD: its SHA, a newline,
 	// its subject. Empty means headLog.
 	head     string
+	headErr  error
 	cloneErr error
 	clones   int
 }
@@ -41,6 +43,10 @@ var headLog = headSHA + "\nAdd the VPC module\n"
 func (g *fakeGit) Run(_ context.Context, _ string, _ []string, stdout, stderr io.Writer, _ string, args ...string) error {
 	if args[0] != "clone" {
 		// git -C <repo> log -1 --format=%H%n%s
+		if g.headErr != nil {
+			_, _ = fmt.Fprintln(stderr, "fatal: your current branch 'main' does not have any commits yet")
+			return g.headErr
+		}
 		head := g.head
 		if head == "" {
 			head = headLog
@@ -129,6 +135,33 @@ func (f *syncFixture) sync(input domain.TemplateSyncActivityInput) (domain.Templ
 	return activities.SyncTemplate(context.Background(), input)
 }
 
+// SyncTemplate's failures are read the way Temporal reads them when the
+// activity returns: its default failure converter turns the error into the
+// failure it records, and only that failure's outermost layer decides whether
+// it is retried and what type the workflow sees.
+
+// invalidBecause is why the sync is invalid, failing the test unless err is
+// one Temporal never retries and the workflow records as an invalid sync.
+func invalidBecause(t *testing.T, err error) string {
+	t.Helper()
+	require.Error(t, err)
+	failure := temporal.GetDefaultFailureConverter().ErrorToFailure(err)
+	info := failure.GetApplicationFailureInfo()
+	require.Equal(t, domain.InvalidTemplateErrorType, info.GetType(), "not an invalid template: %v", err)
+	require.True(t, info.GetNonRetryable(), "an invalid template would be retried")
+	return failure.GetMessage()
+}
+
+// requireRetried fails the test unless Temporal would retry err, and the
+// workflow, once the retries ran out, record the sync failed.
+func requireRetried(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	info := temporal.GetDefaultFailureConverter().ErrorToFailure(err).GetApplicationFailureInfo()
+	assert.NotEqual(t, domain.InvalidTemplateErrorType, info.GetType())
+	assert.False(t, info.GetNonRetryable())
+}
+
 func TestSyncTemplateCompletesWithTheRevisionTheStoreRecorded(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
 
@@ -136,8 +169,7 @@ func TestSyncTemplateCompletesWithTheRevisionTheStoreRecorded(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, domain.TemplateSyncActivityOutput{
-		Status: domain.TemplateSyncStateCompleted, Recorded: true, TemplateRevisionID: "revision-1",
-		ResolvedCommitSHA: headSHA,
+		Recorded: true, TemplateRevisionID: "revision-1", ResolvedCommitSHA: headSHA,
 	}, output)
 }
 
@@ -174,11 +206,19 @@ func TestSyncTemplateRecordsTheCommitSubjectAsOneCleanLine(t *testing.T) {
 func TestSyncTemplateOfACloneWithNoCommitIsInvalid(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, head: "\nAdd the VPC module\n"})
 
-	output, err := f.sync(syncInput)
+	_, err := f.sync(syncInput)
 
-	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateSyncActivityOutput{Status: domain.TemplateSyncStateInvalid, ErrorSummary: "resolve repository head: empty commit sha"}, output)
+	assert.Equal(t, "resolve repository head: empty commit sha", invalidBecause(t, err))
 	assert.Empty(t, f.store.revisions)
+}
+
+// An empty repository clones, then has no HEAD for git to read.
+func TestSyncTemplateOfACloneGitCannotReadTheHeadOfIsInvalid(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, headErr: errors.New("exit status 128")})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, "resolve repository head: resolve_head: exit status 128: fatal: your current branch 'main' does not have any commits yet", invalidBecause(t, err))
 }
 
 func TestSyncTemplateRecordsTheRootsVariablesSortedByName(t *testing.T) {
@@ -235,11 +275,9 @@ func TestSyncTemplateRefusesARootCommittedAsASymlink(t *testing.T) {
 		links: map[string]string{"modules/vpc": "../real"},
 	})
 
-	output, err := f.sync(syncInput)
+	_, err := f.sync(syncInput)
 
-	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
-	assert.Contains(t, output.ErrorSummary, "is a symbolic link")
+	assert.Equal(t, `root path "modules/vpc": is a symbolic link`, invalidBecause(t, err))
 	assert.Empty(t, f.store.revisions)
 }
 
@@ -250,11 +288,9 @@ func TestSyncTemplateCannotReadAFileLinkedOutsideTheClone(t *testing.T) {
 	require.NoError(t, os.WriteFile(host, []byte(`variable "from_the_host" {}`), 0o600))
 	f := newSyncFixture(t, &fakeGit{links: map[string]string{"modules/vpc/main.tf": host}})
 
-	output, err := f.sync(syncInput)
+	_, err := f.sync(syncInput)
 
-	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
-	assert.NotContains(t, output.ErrorSummary, "from_the_host")
+	assert.NotContains(t, invalidBecause(t, err), "from_the_host")
 	assert.Empty(t, f.store.revisions)
 }
 
@@ -267,11 +303,9 @@ func TestSyncTemplateCannotReadATemplateYAMLLinkedOutsideTheClone(t *testing.T) 
 		links: map[string]string{"modules/vpc/template.yaml": host},
 	})
 
-	output, err := f.sync(syncInput)
+	_, err := f.sync(syncInput)
 
-	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
-	assert.NotContains(t, output.ErrorSummary, "from_the_host")
+	assert.NotContains(t, invalidBecause(t, err), "from_the_host")
 	assert.Empty(t, f.store.revisions)
 }
 
@@ -281,11 +315,9 @@ func TestSyncTemplateRefusesAVariableDeclaredTwice(t *testing.T) {
 		"modules/vpc/b.tf": `variable "region" {}`,
 	}})
 
-	output, err := f.sync(syncInput)
+	_, err := f.sync(syncInput)
 
-	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
-	assert.Contains(t, output.ErrorSummary, `duplicate variable "region"`)
+	assert.Equal(t, `infer template variables: duplicate variable "region"`, invalidBecause(t, err))
 	assert.Empty(t, f.store.revisions)
 }
 
@@ -294,11 +326,61 @@ func TestSyncTemplateWithoutATemplateIsInvalidAndClonesNothing(t *testing.T) {
 	input := syncInput
 	input.TemplateID = ""
 
-	output, err := f.sync(input)
+	_, err := f.sync(input)
 
-	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
+	assert.Equal(t, "sync names no template to write into", invalidBecause(t, err))
 	assert.Zero(t, f.git.clones)
+}
+
+func TestSyncTemplateOfARootOutsideTheRepositoryIsInvalidAndClonesNothing(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{})
+	input := syncInput
+	input.RootPath = "../other"
+
+	_, err := f.sync(input)
+
+	assert.Equal(t, `root path "../other" must stay within the repository`, invalidBecause(t, err))
+	assert.Zero(t, f.git.clones)
+}
+
+func TestSyncTemplateOfARepositoryNameGitHubWouldRefuseIsInvalidAndClonesNothing(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{})
+	input := syncInput
+	input.RepoName = "infra/other"
+
+	_, err := f.sync(input)
+
+	assert.Equal(t, `repository name "infra/other" is not a valid GitHub name`, invalidBecause(t, err))
+	assert.Zero(t, f.git.clones)
+}
+
+// The api's own disk is no fault of the template's: a retry may find room.
+func TestSyncTemplateRetriesWhenItCannotMakeItsWorkspace(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{})
+	f.tempRoot = filepath.Join(t.TempDir(), "missing")
+
+	_, err := f.sync(syncInput)
+
+	requireRetried(t, err)
+}
+
+// git reported a clone it did not leave behind: the api's fault, not the
+// template's.
+func TestSyncTemplateRetriesWhenItCannotOpenTheClone(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{})
+
+	_, err := f.sync(syncInput)
+
+	requireRetried(t, err)
+}
+
+func TestSyncTemplateRetriesWhenTheStoreFails(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
+	f.store.err = errors.New("connection refused")
+
+	_, err := f.sync(syncInput)
+
+	requireRetried(t, err)
 }
 
 // Retrying can only fail the same way, so a deleted template is an outcome.
@@ -306,34 +388,34 @@ func TestSyncTemplateOfADeletedTemplateIsInvalid(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
 	f.store.err = fmt.Errorf("template-1: %w", os.ErrNotExist)
 
-	output, err := f.sync(syncInput)
+	_, err := f.sync(syncInput)
 
-	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateSyncActivityOutput{Status: domain.TemplateSyncStateInvalid, ErrorSummary: "template was deleted"}, output)
+	assert.Equal(t, "template was deleted", invalidBecause(t, err))
 }
 
-// Both the summary and the error are shown to the user; the server's temp
-// directory is no business of theirs.
+// Why a sync is invalid is shown to the user; the server's temp directory is
+// no business of theirs.
 func TestSyncTemplateMessagesNeverCarryTheServersTempPath(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
 
-	output, err := f.sync(syncInput)
+	_, err := f.sync(syncInput)
 
-	require.NoError(t, err)
-	assert.Contains(t, output.ErrorSummary, "could not create work tree dir '.'")
-	assert.NotContains(t, output.ErrorSummary, f.tempRoot)
+	reason := invalidBecause(t, err)
+	assert.Contains(t, reason, "could not create work tree dir '.'")
+	assert.NotContains(t, reason, f.tempRoot)
 }
 
 // A clone that failed while the token lookup was failing too is
-// infrastructure: returned as an error, it spends one of Temporal's retries
-// instead of ending the sync.
-func TestSyncTemplateReturnsAnErrorWhenTheCloneFailsDuringATokenOutage(t *testing.T) {
+// infrastructure: it spends one of Temporal's retries instead of ending the
+// sync.
+func TestSyncTemplateRetriesACloneThatFailedDuringATokenOutage(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
 	f.tokens = tokenSource{err: errors.New("github: 503 Service Unavailable")}
 
 	_, err := f.sync(syncInput)
 
-	require.ErrorContains(t, err, "likely transient, retry")
+	requireRetried(t, err)
+	assert.ErrorContains(t, err, "likely transient, retry")
 	assert.NotContains(t, err.Error(), f.tempRoot)
 }
 
@@ -343,9 +425,7 @@ func TestSyncTemplateIsInvalidWhenTheCloneFailsWithoutTheAppInstalled(t *testing
 	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
 	f.tokens = tokenSource{err: githubapp.ErrAppNotInstalled}
 
-	output, err := f.sync(syncInput)
+	_, err := f.sync(syncInput)
 
-	require.NoError(t, err)
-	assert.Equal(t, domain.TemplateSyncStateInvalid, output.Status)
-	assert.Contains(t, output.ErrorSummary, "ask an organization admin to install the App")
+	assert.Contains(t, invalidBecause(t, err), "ask an organization admin to install the App")
 }

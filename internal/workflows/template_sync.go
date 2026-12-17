@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"errors"
 	"time"
 
 	"github.com/vishu42/openplan/internal/domain"
@@ -8,19 +9,16 @@ import (
 	"go.temporal.io/sdk/workflow"
 )
 
-// syncRetryPolicy is the retry policy for template-sync activities. Git clones
-// and HCL parsing can fail due to transient network errors or GitHub rate
-// limits, but invalid configuration or missing repositories are permanent
-// failures that should not be retried.
+// syncRetryPolicy is the retry policy for template-sync activities. A clone
+// can fail on a network blip or a GitHub rate limit, and the store on an
+// outage, so those are retried. A template no retry can make valid fails
+// with an error that says so itself, a non-retryable
+// domain.InvalidTemplateErrorType, so this policy names no error types.
 var syncRetryPolicy = &temporal.RetryPolicy{
 	InitialInterval:    30 * time.Second,
 	BackoffCoefficient: 2.0,
 	MaximumInterval:    5 * time.Minute,
 	MaximumAttempts:    4,
-	NonRetryableErrorTypes: []string{
-		"InvalidTemplate",
-		"RepositoryNotFound",
-	},
 }
 
 // TemplateSyncWorkflow syncs a template: it clones and parses the template as
@@ -83,8 +81,10 @@ func (r *templateSync) Record(step domain.TemplateSyncStep) error {
 // completed sync produced. A sync that reports no status of its own
 // completed.
 //
-// Any error, including one writing that outcome, marks the sync failed
-// before lifecycle returns it, as recordFailure says.
+// An invalid template is the sync's outcome, so the workflow succeeds: a
+// typo in a root path is not an outage. Any other error, including one
+// writing that outcome, marks the sync failed before lifecycle returns it, as
+// recordFailure says.
 func (r *templateSync) lifecycle(work func() (domain.TemplateSyncActivityOutput, error)) (err error) {
 	setStatus := func(status domain.TemplateSyncStatusActivityInput) error {
 		status.SyncID = r.input.SyncID
@@ -106,12 +106,15 @@ func (r *templateSync) lifecycle(work func() (domain.TemplateSyncActivityOutput,
 		return err
 	}
 	synced, err := work()
+	var invalid *temporal.ApplicationError
+	if errors.As(err, &invalid) && invalid.Type() == domain.InvalidTemplateErrorType {
+		return setStatus(domain.TemplateSyncStatusActivityInput{
+			Status:       domain.TemplateSyncStateInvalid,
+			ErrorSummary: invalid.Message(),
+		})
+	}
 	if err != nil {
 		return err
-	}
-	status := synced.Status
-	if status == "" {
-		status = domain.TemplateSyncStateCompleted
 	}
 	// The sync activity's store call completed the sync in the transaction
 	// that recorded its revision. The decision rides on the activity's result,
@@ -119,6 +122,13 @@ func (r *templateSync) lifecycle(work func() (domain.TemplateSyncActivityOutput,
 	// ran the activity: one from before records no sync and says so.
 	if synced.Recorded {
 		return nil
+	}
+	// A result from an earlier release: one that reported an invalid
+	// template in its status rather than as an error, or one from before
+	// Recorded, whose sync the workflow completes.
+	status := synced.Status
+	if status == "" {
+		status = domain.TemplateSyncStateCompleted
 	}
 	return setStatus(domain.TemplateSyncStatusActivityInput{
 		Status:             status,
