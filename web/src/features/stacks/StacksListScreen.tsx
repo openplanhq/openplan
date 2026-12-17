@@ -1,7 +1,9 @@
 import { ArrowRight, Hourglass, Layers, Plus } from "lucide-react";
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useAttentionQuery, useStacksQuery } from "../../api/queries";
+import { classifyQueryError } from "../../api/problems";
+import { useAttentionQuery, useStackQuery, useStacksQuery } from "../../api/queries";
 import type { AttentionItem, StackListItem } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
@@ -33,9 +35,9 @@ import { cn } from "@/lib/utils";
 // access itself.
 //
 // The selection lives in the URL (?stack=<id>), so a refresh or a shared link
-// keeps it; without one, the first stack is selected. A stack beyond the
-// loaded pages can't be selected from a link yet: issue 404 on
-// openplanhq/openplan.
+// keeps it; without one, the first stack is selected. A link to a stack
+// beyond the loaded pages reads that stack on its own and previews it with no
+// row selected (#404), rather than paging until it turns up.
 //
 // The list comes a page at a time, newest first, with Load more under it. The
 // filter goes to the server as q, so it finds a stack on a page not loaded.
@@ -59,6 +61,17 @@ export default function StacksListScreen() {
   const boundary = useQueryErrorBoundary(error);
   const canCreateStack = useAuth().me?.global_capabilities.can_create_stack === true;
   const [searchParams] = useSearchParams();
+  const linkedID = searchParams.get("stack") ?? "";
+  const listed = stacks?.find((stack) => stack.id === linkedID);
+  // Under a filter the preview keeps to the list, so it never shows a stack
+  // the filter has hidden.
+  const readsLinked = linkedID !== "" && stacks !== undefined && listed === undefined && query === "";
+  const linkedQuery = useStackQuery(tenantID, readsLinked ? linkedID : "");
+  // A stack that isn't there, or that the person may not see, reads as not
+  // found everywhere, so a link to one falls back to the first stack. The
+  // first answer says so; its retries would only answer the same.
+  const linkedAnswer = classifyQueryError(linkedQuery.error ?? linkedQuery.failureReason);
+  const showsLinked = readsLinked && linkedAnswer !== 403 && linkedAnswer !== 404;
 
   // The header and the rail stand while the stacks load and when they fail, so
   // the page keeps its title, its one action and its frame, and only the list
@@ -106,9 +119,8 @@ export default function StacksListScreen() {
   if (stacks === undefined) {
     return null;
   }
-  // Chosen from the filtered list, so the preview never shows a stack the
-  // list has hidden; with nothing left to show, there is no preview.
-  const selected: StackListItem | undefined = stacks.find((stack) => stack.id === searchParams.get("stack")) ?? stacks[0];
+  // With nothing left to show, there is no preview.
+  const selected: StackListItem | undefined = showsLinked ? undefined : (listed ?? stacks[0]);
   const byStack = attentionByStack(attention);
   // While a new filter loads, the last one's stacks stay on screen, so only an
   // empty answer to no filter at all means the tenant has no stacks.
@@ -180,9 +192,29 @@ export default function StacksListScreen() {
       }
       header={header()}
     >
-      {selected && <StackPreview stack={selected} attention={attentionByStackTemplate(attention)} />}
+      {showsLinked ? (
+        <LinkedStackPreview query={linkedQuery} attention={attentionByStackTemplate(attention)} />
+      ) : (
+        selected && <StackPreview stack={selected} attention={attentionByStackTemplate(attention)} />
+      )}
     </SplitView>
   );
+}
+
+// The preview of a stack a link named beyond the loaded pages: its own read
+// stands in for the list row the header comes from.
+function LinkedStackPreview({ query, attention }: { query: ReturnType<typeof useStackQuery>; attention: Map<string, AttentionItem> }): ReactNode {
+  if (query.data) {
+    return <StackPreview stack={query.data.stack} attention={attention} />;
+  }
+  if (query.status === "error") {
+    return (
+      <LoadError live className="px-7 py-6" error={query.error} onRetry={() => void query.refetch()}>
+        Something went wrong while loading this stack.
+      </LoadError>
+    );
+  }
+  return <LoadingLine className="px-7 py-6">Loading stack…</LoadingLine>;
 }
 
 // One line under the title that says what needs a person, linking to the page

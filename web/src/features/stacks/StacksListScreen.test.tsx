@@ -342,6 +342,80 @@ describe("StacksListScreen", () => {
   });
 });
 
+// A link names a stack the list hasn't loaded: the first page holds Payments
+// alone, and Archive is further on (#404).
+describe("StacksListScreen with a link to a stack beyond the loaded pages", () => {
+  const archive = buildStackListItem({ id: "stack-3", name: "Archive" });
+  const ARCHIVE = `${STACKS}/stack-3`;
+  const notFound = (status: number) => problem({ type: "about:blank", title: "Not Found", status }, status);
+
+  function routesBeyond(archiveRead: Response | (() => Response | Promise<Response>) = stackRead(archive)) {
+    return routesWith({ [STACKS]: page([payments], "cursor-2"), [ARCHIVE]: archiveRead });
+  }
+
+  it("previews the stack the URL names", async () => {
+    routesBeyond();
+
+    renderStacks("/stacks?stack=stack-3");
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Archive" })).toBeInTheDocument();
+  });
+
+  it("selects no row in the list", async () => {
+    routesBeyond();
+    renderStacks("/stacks?stack=stack-3");
+
+    await screen.findByRole("heading", { level: 2, name: "Archive" });
+
+    expect(screen.queryByRole("link", { current: true })).not.toBeInTheDocument();
+  });
+
+  it("says it is loading the stack until it arrives", async () => {
+    routesBeyond(() => new Promise<Response>(() => {}));
+    renderStacks("/stacks?stack=stack-3");
+
+    await screen.findByRole("list", { name: "Stacks" });
+
+    expect(screen.getByRole("status")).toHaveTextContent("Loading stack…");
+  });
+
+  it.each([403, 404])("previews the first stack when the one the URL names answers %i", async (status) => {
+    routesBeyond(notFound(status));
+    renderStacks("/stacks?stack=stack-3");
+
+    await screen.findByRole("list", { name: "Stacks" });
+
+    expect(await screen.findByRole("link", { name: /^Payments/, current: true })).toBeInTheDocument();
+  });
+
+  it("says the stack failed to load", async () => {
+    routesBeyond(serverError());
+
+    renderStacks("/stacks?stack=stack-3");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong while loading this stack.");
+  });
+
+  it("reads the stack again on Retry", async () => {
+    routesBeyond(inTurn(serverError(), stackRead(archive)));
+    renderStacks("/stacks?stack=stack-3");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Archive" })).toBeInTheDocument();
+  });
+
+  it("keeps the preview to the stacks a filter matched", async () => {
+    routesWith({ [STACKS]: inTurn(page([payments], "cursor-2"), page([staging])), [ARCHIVE]: stackRead(archive) });
+    renderStacks("/stacks?stack=stack-3");
+    await screen.findByRole("heading", { level: 2, name: "Archive" });
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter stacks" }), { target: { value: "stag" } });
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Staging" })).toBeInTheDocument();
+  });
+});
+
 describe("StacksListScreen's preview", () => {
   function templatesTable() {
     return screen.findByRole("table");
