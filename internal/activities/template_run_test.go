@@ -283,6 +283,18 @@ func TestRunTerraformFailureMessageSkipsTheLineItsWindowStartsIn(t *testing.T) {
 	assert.Equal(t, "Error: the real one", commandMessage(t, err))
 }
 
+// A retried command appends to the spool its earlier attempt wrote, so its
+// message must be read from its own output, not lead with the earlier
+// attempt's error (#537).
+func TestRunTerraformFailsWithTheRetriedAttemptsOwnError(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	require.Error(t, r.plan(fails("Error: attempt one\n")))
+
+	err := r.plan(fails("Error: attempt two\n"))
+
+	assert.Equal(t, "Error: attempt two", commandMessage(t, err))
+}
+
 // A sandbox that fails after the command printed an error, such as one that
 // lost the command's result, failed for its own reason, so the run leads
 // with that, not with what the command said (#538).

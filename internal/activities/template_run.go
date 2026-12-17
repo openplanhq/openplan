@@ -223,6 +223,14 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	if err := os.Remove(changesPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return domain.RunTerraformActivityOutput{}, fmt.Errorf("remove earlier plan changes: %w", err)
 	}
+	// The spool is appended to, so a retried command's output follows the
+	// earlier attempt's: this attempt's starts where the spool ends now
+	// (#537), at 0 for a spool not there yet.
+	spoolPath := filepath.Join(logsDir, logsink.FileName(input.LogName))
+	var start int64
+	if info, err := os.Stat(spoolPath); err == nil {
+		start = info.Size()
+	}
 	file, err := logsink.NewFileSink(logsDir).Open(logsink.FileName(input.LogName))
 	if err != nil {
 		return domain.RunTerraformActivityOutput{}, fmt.Errorf("open terraform log: %w", err)
@@ -234,8 +242,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	// redacted and capped.
 	stopLive := func() {}
 	if activities.live != nil {
-		flusher := logsink.NewFlusher(activities.live, logsink.StreamKey(input.RunID, input.LogName),
-			filepath.Join(logsDir, logsink.FileName(input.LogName)))
+		flusher := logsink.NewFlusher(activities.live, logsink.StreamKey(input.RunID, input.LogName), spoolPath)
 		stopLive = flusher.Start(ctx)
 	}
 
@@ -264,7 +271,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		// sandbox that failed after an error was printed, such as one that
 		// lost the command's result, failed for its own reason (#538).
 		if exitedNonZero(runErr, input.Command) {
-			message = printedError(filepath.Join(logsDir, logsink.FileName(input.LogName)))
+			message = printedError(spoolPath, start)
 		}
 		return domain.RunTerraformActivityOutput{}, terraformFailure(redactedError(runErr, secrets), message)
 	}
@@ -330,12 +337,13 @@ func exitedNonZero(err error, command domain.TerraformCommandType) bool {
 }
 
 // printedError is the error a failed command printed, read back from the end
-// of its spool at path: the spool is already redacted, so redaction stays the
-// one place a credential is taken out. A read that starts inside a line skips
-// to the next: what it holds of that line is no line's start (#538). Anything
-// that stops the read gives "", because a missing message must never hide
-// the failure.
-func printedError(path string) string {
+// of its spool at path, from start at the earliest, where the command's own
+// output begins: the spool is already redacted, so redaction stays the one
+// place a credential is taken out. A read that starts later, inside a line,
+// skips to the next: what it holds of that line is no line's start (#538).
+// Anything that stops the read gives "", because a missing message must never
+// hide the failure.
+func printedError(path string, start int64) string {
 	file, err := os.Open(path) //nolint:gosec // the spool this process just wrote, under the run's logs dir
 	if err != nil {
 		return ""
@@ -345,12 +353,12 @@ func printedError(path string) string {
 	if err != nil {
 		return ""
 	}
-	offset := max(info.Size()-commandErrorTail, 0)
+	offset := max(info.Size()-commandErrorTail, start)
 	tail, err := io.ReadAll(io.NewSectionReader(file, offset, info.Size()-offset))
 	if err != nil {
 		return ""
 	}
-	if offset > 0 {
+	if offset > start {
 		_, tail, _ = bytes.Cut(tail, []byte("\n"))
 	}
 	return commandError(tail)
