@@ -139,6 +139,31 @@ func TestObjectFromIDCountsTheLimitInCharactersNotBytes(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestSubjectFromOIDCSubAcceptsASubjectOfExactly512Bytes(t *testing.T) {
+	// "user:" is 5 bytes, so a 507-byte sub makes OpenFGA's limit of 512
+	// exactly.
+	_, err := authorization.SubjectFromOIDCSub(strings.Repeat("a", 507))
+
+	require.NoError(t, err)
+}
+
+func TestSubjectFromOIDCSubRefusesASubjectOf513Bytes(t *testing.T) {
+	// One past the limit: OpenFGA would answer with an error rather than a
+	// decision, so it is refused here as invalid input instead.
+	_, err := authorization.SubjectFromOIDCSub(strings.Repeat("a", 508))
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestSubjectFromOIDCSubCountsTheLimitInBytesNotCharacters(t *testing.T) {
+	// 5 + 254 = 259 characters, which a check would take, but "é" is two
+	// bytes, so 513 bytes, which a grant's write refuses: a character count
+	// would admit a subject that can be checked and never granted.
+	_, err := authorization.SubjectFromOIDCSub(strings.Repeat("é", 254))
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
 // A struct literal must never pass for a validated identifier.
 func TestZeroValueObjectIsInvalid(t *testing.T) {
 	assert.False(t, authorization.Object{}.Valid())

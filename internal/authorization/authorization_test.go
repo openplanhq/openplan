@@ -2,10 +2,12 @@ package authorization_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/openfga/openfga/pkg/tuple"
@@ -59,6 +61,17 @@ func TestCanRefusesAnUnsafeSubjectAsInvalidInput(t *testing.T) {
 	auth, _ := newAuthorization(t)
 
 	_, err := auth.Can(ctx, "alice#member", authorization.RelationCanView, stackObject(t, "one"))
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestCanRefusesAnOverlongSubjectAsInvalidInput(t *testing.T) {
+	// "user:" and 600 characters is past OpenFGA's 512: a long sub from an
+	// identity provider must read as invalid input, not as OpenFGA failing.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+
+	_, err := auth.Can(ctx, strings.Repeat("a", 600), authorization.RelationCanView, stackObject(t, "one"))
 
 	require.ErrorIs(t, err, authorization.ErrInvalidInput)
 }
@@ -127,15 +140,14 @@ func TestCanAllReturnsAnErrorWhenOneCheckCannotBeAnswered(t *testing.T) {
 }
 
 func TestCanAllReturnsAnErrorWhenOpenFGARejectsTheWholeBatch(t *testing.T) {
-	// OpenFGA caps relation names at 50 characters and validates the request
-	// before answering any of it, so a 51-character name -- well-formed to
-	// NewRelation -- fails the whole BatchCheck rather than one item.
+	// OpenFGA reads the model before it answers any check in a batch, so a
+	// datastore that cannot read it fails the whole BatchCheck rather than
+	// one item. Nothing is granted first: a write would read the model too.
 	ctx := context.Background()
-	auth, _ := newAuthorization(t)
-	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	auth := start(t, modelUnreadable{memory.New()}, "openplan")
 	checks := []authorization.Check{
 		{Relation: authorization.RelationCanView, Object: stackObject(t, "one")},
-		{Relation: relation(t, strings.Repeat("r", 51)), Object: stackObject(t, "one")},
+		{Relation: authorization.RelationCanOperate, Object: stackObject(t, "one")},
 	}
 
 	answers, err := auth.CanAll(ctx, "alice", checks)
@@ -403,10 +415,17 @@ func TestRevokeRefusesAnEmptyMutation(t *testing.T) {
 func newAuthorization(t *testing.T) (*authorization.Authorization, storage.OpenFGADatastore) {
 	t.Helper()
 	datastore := memory.New()
-	auth, err := authorization.NewWithDatastore(context.Background(), datastore, "openplan")
-	require.NoError(t, err)
-	t.Cleanup(auth.Close)
-	return auth, datastore
+	return start(t, datastore, "openplan"), datastore
+}
+
+// modelUnreadable is a datastore that cannot read an authorization model back,
+// the read OpenFGA makes before it answers a question.
+type modelUnreadable struct {
+	storage.OpenFGADatastore
+}
+
+func (modelUnreadable) ReadAuthorizationModel(context.Context, string, string) (*openfgav1.AuthorizationModel, error) {
+	return nil, errors.New("the model cannot be read")
 }
 
 func newGrant(t *testing.T, sub, stackID string, relation authorization.Relation) authorization.Grant {

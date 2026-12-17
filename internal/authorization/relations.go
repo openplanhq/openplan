@@ -1,6 +1,10 @@
 package authorization
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
 
 // grantableRelations is the port's one genuine refusal — the only hazard
 // OpenFGA does not reject on the write path.
@@ -56,16 +60,22 @@ type Relation struct {
 // OpenFGA evaluates whatever relation it is asked about and rejects one that
 // does not exist on the object's type. Use this for CheckRequest.
 //
+// Well-formed is OpenFGA's own rule for a relation name, which is stricter
+// than an identifier's: no "@" and at most 50 characters. A name it would
+// refuse fails the whole request rather than one answer, so it is refused here.
+//
 //	NewRelation("can_view")  → Relation{"can_view"}, nil
 //	NewRelation("owner")     → Relation{"owner"}, nil
 //	NewRelation("parent")    → Relation{"parent"}, nil   (checkable, not grantable)
 //	NewRelation("can view")  → Relation{}, ErrInvalidInput
+//	NewRelation("own@er")    → Relation{}, ErrInvalidInput
 //	NewRelation("")          → Relation{}, ErrInvalidInput
 func NewRelation(name string) (Relation, error) {
-	if !safeTupleToken(name) {
+	relation := Relation{value: name}
+	if !relation.Valid() {
 		return Relation{}, fmt.Errorf("%w: invalid relation name", ErrInvalidInput)
 	}
-	return Relation{value: name}, nil
+	return relation, nil
 }
 
 // GrantRelation admits only relations the grant API may write. It is the write
@@ -103,7 +113,8 @@ func (relation Relation) String() string {
 //	RelationCanView.Valid()  → true
 //	Relation{}.Valid()       → false
 func (relation Relation) Valid() bool {
-	return safeTupleToken(relation.value)
+	name := relation.value
+	return safeTupleToken(name) && !strings.Contains(name, "@") && utf8.RuneCountInString(name) <= maxRelationLength
 }
 
 // Grantable reports whether the grant API may write this relation.
