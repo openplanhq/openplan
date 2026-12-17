@@ -10,10 +10,14 @@ spec:
   {{- with .Values.ingress.className }}
   ingressClassName: {{ . }}
   {{- end }}
+  # Always TLS: production mode refuses plain HTTP. Without a Secret named, the
+  # ingress controller serves the host with its default certificate.
   tls:
     - hosts:
         - {{ $host | quote }}
-      secretName: {{ required "ingress.tlsSecretName is required: production mode refuses plain HTTP" .Values.ingress.tlsSecretName }}
+      {{- with .Values.ingress.tlsSecretName }}
+      secretName: {{ . }}
+      {{- end }}
   # Everything goes to the web server, which proxies /v1 to the api as it does
   # under Compose, so the api has no route of its own.
   rules:

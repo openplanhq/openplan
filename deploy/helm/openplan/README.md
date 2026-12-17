@@ -183,7 +183,7 @@ the key in it.
 | `executor.runRoot.sizeLimit` | `8Gi` | Disk for the workspaces of the runs in flight on one executor. |
 | `ingress.className` | the cluster default | The IngressClass. |
 | `ingress.host` | required | The host openplan is served on. The api's public URL is `https://<host>`. |
-| `ingress.tlsSecretName` | required | The `kubernetes.io/tls` Secret for the host. |
+| `ingress.tlsSecretName` | empty | The `kubernetes.io/tls` Secret for the host. Empty uses the ingress controller's default certificate. |
 
 A required value that is missing fails `helm install` with a message naming
 the key.
