@@ -307,6 +307,14 @@ describe("TemplateRunsTab: notices", () => {
     expect(await screen.findByText("Planned by Grace")).toBeInTheDocument();
   });
 
+  it("offers the planner's whole name on hover, since a long one is cut to keep the line whole", async () => {
+    routesWith({ runs: page([waitingApply]) });
+
+    renderRunsTab();
+
+    expect(await screen.findByText("Planned by Grace")).toHaveAttribute("title", "Planned by Grace");
+  });
+
   it("dates the waiting plan by how long ago it finished planning", async () => {
     // Finished planning 2026-03-15T09:00Z, seen three days on. Only Date is fake.
     vi.useFakeTimers({ toFake: ["Date"] });
