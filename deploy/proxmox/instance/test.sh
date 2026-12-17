@@ -109,4 +109,55 @@ done
 [ "$(printf '%s\n' "$np" | grep -c 'namespaceSelector')" = 1 ] || fail "more than Dex takes another namespace"
 has "$np" 'kubernetes.io/metadata.name: traefik' || fail "Dex doesn't take Traefik"
 
+# setup_is_a_sync_hook: before the workloads, as the service account the
+# provisioning template made, in the namespace holding the admin credentials.
+setup=$(render --show-only templates/setup-job.yaml)
+for want in 'name: openplan-ci-setup' 'namespace: openplan-provisioning' 'argocd.argoproj.io/hook: Sync' \
+  'argocd.argoproj.io/sync-wave: "-1"' 'argocd.argoproj.io/hook-delete-policy: BeforeHookCreation' \
+  'serviceAccountName: openplan-provisioner' 'name: postgres-provisioner' 'name: minio-root'; do
+  has "$setup" "$want" || fail "the setup Job lacks $want"
+done
+
+# prod_has_no_cleanup / preview_cleanup: deleting prod's Application must
+# never drop its data.
+if render | grep -q 'hook: PostDelete'; then fail "a non-preview renders a cleanup hook"; fi
+cleanup=$(render --set preview=true --show-only templates/cleanup-job.yaml)
+for want in 'name: openplan-ci-cleanup' 'namespace: openplan-provisioning' 'argocd.argoproj.io/hook: PostDelete'; do
+  has "$cleanup" "$want" || fail "the cleanup Job lacks $want"
+done
+
+# reuses_existing_secret: a sync reuses every value openplan-instance holds,
+# so nothing rotates; with none, it makes them all; an API error stops it
+# rather than generating values that would overwrite the real ones.
+tmp=$(mktemp -d)
+mkdir -p "$tmp/bin" "$tmp/work"
+cat > "$tmp/bin/kubectl" <<'STUB'
+#!/bin/sh
+case "$STUB" in
+  existing) printf 'db-password %s\nsession-key %s\n' "$(printf oldpassword | base64)" "$(printf oldkey | base64)" ;;
+  none) ;;
+  error) echo "the server is unavailable" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$tmp/bin/kubectl"
+values() { STUB=$1 PATH="$tmp/bin:$PATH" INSTANCE=ci WORK=$2 sh "$chart/files/values.sh"; }
+values existing "$tmp/work"
+[ "$(cat "$tmp/work/db-password")" = oldpassword ] || fail "an existing db-password was replaced"
+[ "$(cat "$tmp/work/session-key")" = oldkey ] || fail "an existing session-key was replaced"
+has "$(cat "$tmp/work/postgres-url")" 'openplan_ci:oldpassword@postgres-rw.postgres.svc.cluster.local:5432/openplan_ci' || fail "postgres-url doesn't follow db-password"
+mkdir "$tmp/fresh"
+values none "$tmp/fresh"
+for k in db-user db-password postgres-url valkey-api-password valkey-executor-password valkey-api-url \
+  valkey-executor-url s3-access-key-id s3-secret-access-key session-key credential-key oidc-client-secret dex-admin-password; do
+  [ -s "$tmp/fresh/$k" ] || fail "a fresh instance has no $k"
+done
+[ "$(wc -c < "$tmp/fresh/session-key")" -eq 64 ] || fail "the session key isn't 32 bytes of hex"
+[ "$(cat "$tmp/fresh/db-user")" = openplan_ci ] || fail "db-user isn't openplan_ci"
+[ "$(cat "$tmp/fresh/s3-access-key-id")" = openplan-ci ] || fail "s3-access-key-id isn't openplan-ci"
+[ "$(cat "$tmp/fresh/db-password")" != "$(cat "$tmp/fresh/valkey-api-password")" ] || fail "two passwords are the same"
+mkdir "$tmp/failed"
+if values error "$tmp/failed" 2>/dev/null; then fail "an API error didn't stop the setup"; fi
+[ ! -e "$tmp/failed/db-password" ] || fail "an API error still generated values"
+rm -rf "$tmp"
+
 echo "instance chart: ok"
