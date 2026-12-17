@@ -18,6 +18,16 @@ data "terraform_remote_state" "cluster" {
     skip_metadata_api_check     = true
     skip_s3_checksum            = true
   }
+
+  # The S3 backend reads a workspace that doesn't exist as an empty state, so
+  # a mistyped or not-yet-applied cluster workspace would otherwise fail on
+  # each output below without naming what to fix.
+  lifecycle {
+    postcondition {
+      condition     = alltrue([for name in ["api_url", "cluster_ca_data", "client_certificate_data", "client_key_data"] : can(self.outputs[name])])
+      error_message = "No cluster connection in workspace \"${var.cluster_workspace}\" of bucket \"${var.state_bucket}\": set cluster_workspace to the cluster template's workspace (its run log names it after \"Switched to workspace\"), and apply that template first."
+    }
+  }
 }
 
 locals {

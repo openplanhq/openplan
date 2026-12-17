@@ -16,7 +16,8 @@ output "client_certificate" {
 
 output "client_key" {
   description = "PEM of the cluster-admin client key."
-  # terraform_remote_state drops the sensitive mark on outputs it reads.
-  value     = sensitive(base64decode(local.cluster.client_key_data))
+  # terraform_remote_state drops the cluster template's sensitive mark; this
+  # puts it back for every caller.
+  value     = base64decode(local.cluster.client_key_data)
   sensitive = true
 }

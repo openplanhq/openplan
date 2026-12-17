@@ -45,3 +45,25 @@ run "reads_the_workspace_given" {
     error_message = "the cluster's state is read from the wrong bucket"
   }
 }
+
+run "client_key_stays_sensitive" {
+  # Every template's plan and apply logs print what isn't marked.
+  assert {
+    condition     = issensitive(output.client_key)
+    error_message = "the client key reaches the caller unmarked"
+  }
+}
+
+run "no_cluster_in_workspace_fails" {
+  # A mistyped or not-yet-applied cluster workspace reads as an empty state.
+  command = plan
+
+  override_data {
+    target = data.terraform_remote_state.cluster
+    values = {
+      outputs = {}
+    }
+  }
+
+  expect_failures = [data.terraform_remote_state.cluster]
+}
