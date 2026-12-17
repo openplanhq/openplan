@@ -1,0 +1,88 @@
+# The instance's own Dex, at https://<host>/dex. Its clients and redirects are
+# fixed in its config, and every preview has a new host, so each instance has
+# one. The api checks the discovered issuer against oidc.issuerURL byte for
+# byte; inside the cluster the same name reaches Traefik (the dns template's
+# CoreDNS rewrite), so there is one string for both.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dex
+  labels:
+    {{- include "instance.labels" . | nindent 4 }}
+    app.kubernetes.io/name: dex
+data:
+  config.yaml: |
+    {{- include "instance.dexConfig" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dex
+  labels:
+    {{- include "instance.labels" . | nindent 4 }}
+    app.kubernetes.io/name: dex
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dex
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "instance.labels" . | nindent 8 }}
+        app.kubernetes.io/name: dex
+      annotations:
+        # A config change has to restart Dex, which reads it once.
+        checksum/config: {{ include "instance.dexConfig" . | sha256sum | trunc 16 }}
+    spec:
+      containers:
+        - name: dex
+          image: ghcr.io/dexidp/dex:v2.45.1
+          command: ["dex", "serve", "/etc/dex/config.yaml"]
+          env:
+            - name: DEX_DB_USER
+              valueFrom:
+                secretKeyRef: {name: openplan-instance, key: db-user}
+            - name: DEX_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: openplan-instance, key: db-password}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: openplan-instance, key: oidc-client-secret}
+            - name: DEX_ADMIN_HASH
+              valueFrom:
+                secretKeyRef: {name: openplan-instance, key: dex-admin-hash}
+          ports:
+            - name: http
+              containerPort: 5556
+            - name: telemetry
+              containerPort: 5558
+          readinessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: telemetry
+          volumeMounts:
+            - name: config
+              mountPath: /etc/dex
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: dex
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dex
+  labels:
+    {{- include "instance.labels" . | nindent 4 }}
+    app.kubernetes.io/name: dex
+spec:
+  selector:
+    app.kubernetes.io/name: dex
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: 5556
+      targetPort: http

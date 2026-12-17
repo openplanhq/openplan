@@ -35,3 +35,53 @@ instance at another's bucket, sign-in or namespace.
 app.kubernetes.io/part-of: openplan
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
+
+{{/*
+Dex's config: in its ConfigMap, and hashed into its pod so an edit restarts it.
+*/}}
+{{- define "instance.dexConfig" -}}
+{{- $i := include "instance.name" . -}}
+{{- $host := include "instance.host" . -}}
+issuer: https://{{ $host }}/dex
+
+storage:
+  type: postgres
+  config:
+    host: postgres-rw.postgres.svc.cluster.local
+    port: 5432
+    database: dex_{{ $i }}
+    user: $DEX_DB_USER
+    password: $DEX_DB_PASSWORD
+    ssl:
+      mode: require
+
+web:
+  http: 0.0.0.0:5556
+
+telemetry:
+  http: 0.0.0.0:5558
+
+oauth2:
+  responseTypes: ["code"]
+  skipApprovalScreen: true
+
+staticClients:
+  - id: openplan-api
+    name: openplan
+    secretEnv: OIDC_CLIENT_SECRET
+    redirectURIs:
+      - https://{{ $host }}/v1/auth/callback
+
+enablePasswordDB: true
+
+# One admin. The userID is compose's, so its OIDC sub is the same
+# constant api.rootSubject in every instance. The hash is bcrypt,
+# base64-encoded so env expansion leaves its "$" alone; the setup Job
+# made it from a random password kept in openplan-instance.
+staticPasswords:
+  - email: admin@openplan.local
+    hash: $DEX_ADMIN_HASH
+    username: admin
+    name: openplan admin
+    userID: 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47
+{{- end -}}

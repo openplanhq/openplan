@@ -62,4 +62,51 @@ ns=$(render --set preview=true --show-only templates/namespace.yaml)
 has "$ns" 'name: openplan-ci' || fail "a preview doesn't own its Namespace"
 has "$ns" 'argocd.argoproj.io/sync-wave: "-2"' || fail "a preview's Namespace isn't created first"
 
+# temporal_uses_its_databases: the instance's own two, on the shared Postgres,
+# which the setup Job made (the role can't create databases).
+temporal=$(render --show-only templates/temporal.yaml)
+for want in 'image: temporalio/auto-setup:1.28.1' 'value: postgres12' 'value: "temporal_ci"' \
+  'value: "temporal_visibility_ci"' 'value: postgres-rw.postgres.svc.cluster.local' \
+  'key: db-user' 'key: db-password'; do
+  has "$temporal" "$want" || fail "Temporal lacks $want"
+done
+has "$temporal" "$(printf 'name: SKIP_DB_CREATE\n              value: "true"')" || fail "Temporal would try to create its databases"
+
+# valkey_acl_users: compose's two users, so the executor can only append.
+valkey=$(render --show-only templates/valkey.yaml)
+has "$valkey" 'image: valkey/valkey:8.1.10-alpine' || fail "Valkey isn't the pinned image"
+has "$valkey" '--user default off' || fail "Valkey's default user is on"
+has "$valkey" '--user api on ">$VALKEY_API_PASSWORD" "~runlog:*" +ping +xread +xrange +xrevrange +xadd +expire' || fail "Valkey's api user isn't compose's"
+has "$valkey" '--user executor on ">$VALKEY_EXECUTOR_PASSWORD" "~runlog:*" +ping +xadd +expire' || fail "Valkey's executor user isn't compose's"
+has "$valkey" 'key: valkey-api-password' || fail "Valkey's api password isn't the instance's"
+has "$valkey" 'key: valkey-executor-password' || fail "Valkey's executor password isn't the instance's"
+
+# dex_config: the issuer the api checks byte for byte, its own database,
+# openplan's client, and the one admin.
+dex=$(render --show-only templates/dex.yaml)
+for want in 'image: ghcr.io/dexidp/dex:v2.45.1' 'issuer: https://ci.live.openplan.run/dex' \
+  'database: dex_ci' '- https://ci.live.openplan.run/v1/auth/callback' 'secretEnv: OIDC_CLIENT_SECRET' \
+  'hash: $DEX_ADMIN_HASH' 'userID: 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47' 'email: admin@openplan.local' \
+  'key: dex-admin-hash' 'key: oidc-client-secret'; do
+  has "$dex" "$want" || fail "Dex lacks $want"
+done
+
+# dex_ingress: /dex on the instance's host, through Traefik's default
+# certificate.
+dexing=$(render --show-only templates/dex-ingress.yaml)
+for want in 'ingressClassName: traefik' '"ci.live.openplan.run"' 'path: /dex' 'pathType: Prefix'; do
+  has "$dexing" "$want" || fail "Dex's Ingress lacks $want"
+done
+if has "$dexing" 'secretName'; then fail "Dex's Ingress names a TLS Secret"; fi
+
+# networkpolicy: Temporal and Valkey have no access control, and a template's
+# sandbox reaches whatever its executor reaches, so only the instance's own
+# pods may connect. Dex also takes Traefik, for the browser.
+np=$(render --show-only templates/networkpolicy.yaml)
+for name in temporal valkey dex; do
+  has "$np" "name: $name" || fail "no NetworkPolicy for $name"
+done
+[ "$(printf '%s\n' "$np" | grep -c 'namespaceSelector')" = 1 ] || fail "more than Dex takes another namespace"
+has "$np" 'kubernetes.io/metadata.name: traefik' || fail "Dex doesn't take Traefik"
+
 echo "instance chart: ok"

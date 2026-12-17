@@ -1,0 +1,27 @@
+{{- $host := include "instance.host" . }}
+# /dex on the instance's own host: the longest path wins in Traefik, so this
+# takes /dex and openplan's Ingress takes everything else. TLS with no
+# Secret: Traefik's default certificate serves it.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dex
+  labels:
+    {{- include "instance.labels" . | nindent 4 }}
+    app.kubernetes.io/name: dex
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /dex
+            pathType: Prefix
+            backend:
+              service:
+                name: dex
+                port:
+                  name: http
