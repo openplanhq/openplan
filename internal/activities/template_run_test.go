@@ -298,6 +298,16 @@ func TestRunTerraformFailureMessageSkipsTheLineItsWindowStartsIn(t *testing.T) {
 	assert.Equal(t, "Error: the real one", commandMessage(t, err))
 }
 
+// The failure's text is what the workflow wraps into the run's error
+// summary, beside the message: it names the command's exit once (#540).
+func TestRunTerraformFailureNamesTheCommandsExitOnce(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: Unsupported argument\n"))
+
+	assert.Equal(t, 1, strings.Count(err.Error(), "run terraform: plan: exit status 1"))
+}
+
 // A retried command appends to the spool its earlier attempt wrote, so its
 // message must be read from its own output, not lead with the earlier
 // attempt's error (#537).

@@ -562,6 +562,20 @@ func TestFailedCommandFailsTheRunWithWhatTheCommandSaid(t *testing.T) {
 	assert.Zero(t, h.attempts(domain.FinishPlanActivityName))
 }
 
+func TestFailedCommandsSummaryNamesItsExitOnce(t *testing.T) {
+	// Shaped as RunTerraform fails: the wrapper, the command's exit as its
+	// cause, and what the command said as its detail (#540).
+	h := newHarness(t)
+	h.failCommand(domain.TerraformCommandPlan, temporal.NewApplicationErrorWithCause("run terraform: plan: exit status 1",
+		domain.TerraformCommandFailedErrorType, errors.New("plan: exit status 1"),
+		domain.TerraformCommandFailure{Message: "Error: Unsupported argument"}))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
+
+	require.Error(t, err)
+	assert.Equal(t, 1, strings.Count(h.statusWrite(domain.TemplateRunFailed).ErrorSummary, "run terraform: plan: exit status 1"))
+}
+
 func TestFailureThatIsNotACommandsLeavesTheCommandErrorEmpty(t *testing.T) {
 	// Only a Terraform command's failure has command output to show. This
 	// failure carries a detail shaped like a command's, so only its error
