@@ -65,8 +65,12 @@ func (cipher *Cipher) Decrypt(encoded string) (string, error) {
 // It is exported so a caller can compare keys as bytes, whatever encoding each
 // one is written in.
 func DecodeKey(raw string) ([]byte, error) {
-	if decoded, err := base64.RawStdEncoding.DecodeString(raw); err == nil && len(decoded) == 32 {
-		return decoded, nil
+	// Padded as `openssl rand -base64 32` prints it, or with the "=" dropped.
+	// Neither form can be mistaken for the other encodings' 64 or 32 characters.
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		if decoded, err := encoding.DecodeString(raw); err == nil && len(decoded) == 32 {
+			return decoded, nil
+		}
 	}
 	if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 32 {
 		return decoded, nil
