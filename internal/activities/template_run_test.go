@@ -77,9 +77,10 @@ func prints(text string, result string, err error) func(terraformRequest, io.Wri
 	}
 }
 
-// fails is a command that prints text and exits 1.
+// fails is a plan that prints text and exits 1, its error worded as the
+// runner words it and carried across the sandbox as text.
 func fails(text string) func(terraformRequest, io.Writer) (json.RawMessage, error) {
-	return prints(text, ``, errors.New("exit status 1"))
+	return prints(text, ``, errors.New("plan: exit status 1"))
 }
 
 // commandMessage is the message a failed command's error carries for the
@@ -264,6 +265,33 @@ func TestRunTerraformFailureMessageCapNeverSplitsARune(t *testing.T) {
 	message := commandMessage(t, err)
 	assert.True(t, utf8.ValidString(message))
 	assert.Len(t, message, 4095)
+}
+
+// The message is read from the spool's last MiB. A window that starts inside
+// a line holds that line's end, which is no line's start even when it reads
+// "Error: ", so it is not taken for an error (#538).
+func TestRunTerraformFailureMessageSkipsTheLineItsWindowStartsIn(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	// The last MiB starts at "Error: inside a line\n" (21 bytes): the filler
+	// line is a MiB less that, less "Error: the real one\n" (20) and its own
+	// newline (1).
+	err := r.plan(fails(strings.Repeat("x", 100) + "Error: inside a line\n" +
+		strings.Repeat("f", 1<<20-42) + "\n" +
+		"Error: the real one\n"))
+
+	assert.Equal(t, "Error: the real one", commandMessage(t, err))
+}
+
+// A sandbox that fails after the command printed an error, such as one that
+// lost the command's result, failed for its own reason, so the run leads
+// with that, not with what the command said (#538).
+func TestRunTerraformLeadsWithASandboxFaultOverTheErrorTheCommandPrinted(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(prints("Error: Unsupported argument\n", ``, errors.New("the activity's sandbox exited without a result (exit status 137)")))
+
+	assert.EqualError(t, err, "run terraform: the activity's sandbox exited without a result (exit status 137)")
 }
 
 // A command killed before it printed an error, as on a timeout, still fails;

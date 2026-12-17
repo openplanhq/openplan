@@ -14,9 +14,10 @@ const commandErrorLimit = 4096
 // commandError is the errors a failed Terraform command printed, as it
 // printed them: from its first "Error: " line on, up to a warning or the end.
 // Errors that follow the first stay: a provider often says what failed first
-// and the cloud's reason next, as AWS does when it refuses a role (#821).
-// Every command runs with -no-color, so diagnostics are plain lines with
-// nothing to strip. It is "" when the output holds no error, as when the
+// and the cloud's reason next, as AWS does when it refuses a role (#821). The
+// end of a spool the cap cut is its marker, which the command never printed
+// (#538). Every command runs with -no-color, so diagnostics are plain lines
+// with nothing to strip. It is "" when the output holds no error, as when the
 // command was killed (issue 522).
 func commandError(log []byte) string {
 	var block []string
@@ -27,7 +28,7 @@ func commandError(log []byte) string {
 			}
 			continue
 		}
-		if strings.HasPrefix(line, "Warning: ") {
+		if strings.HasPrefix(line, "Warning: ") || line == truncatedLine {
 			break
 		}
 		block = append(block, line)

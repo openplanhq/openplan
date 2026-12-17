@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/vishu42/openplan/internal/config"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/logsink"
+	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/runseal"
 	"github.com/vishu42/openplan/internal/sandbox"
 	"github.com/vishu42/openplan/internal/workloadidentity"
@@ -257,7 +259,14 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		return domain.RunTerraformActivityOutput{}, fmt.Errorf("close terraform log: %w", closeErr)
 	}
 	if runErr != nil {
-		return domain.RunTerraformActivityOutput{}, terraformFailure(logsDir, input.LogName, redactedError(runErr, secrets))
+		var message string
+		// Only the command's own exit is explained by what it printed. A
+		// sandbox that failed after an error was printed, such as one that
+		// lost the command's result, failed for its own reason (#538).
+		if exitedNonZero(runErr, input.Command) {
+			message = printedError(filepath.Join(logsDir, logsink.FileName(input.LogName)))
+		}
+		return domain.RunTerraformActivityOutput{}, terraformFailure(redactedError(runErr, secrets), message)
 	}
 	var result runTerraformResult
 	if err := json.Unmarshal(data, &result); err != nil {
@@ -299,19 +308,10 @@ func redactedError(err error, secrets []string) error {
 // log is never read whole.
 const commandErrorTail = 1 << 20
 
-// terraformFailure is the error a failed command returns. When the command
-// printed an error of its own, the error carries it as its detail, read back
-// from the spool: the spool is already redacted, so redaction stays the one
-// place a credential is taken out. Anything that stops the read leaves the
-// error as it would be without it, because a missing message must never hide
-// the failure.
-func terraformFailure(logsDir, logName string, runErr error) error {
+// terraformFailure is the error a failed command returns, carrying message,
+// what the command printed, as its detail when there is one.
+func terraformFailure(runErr error, message string) error {
 	wrapped := fmt.Errorf("run terraform: %w", runErr)
-	tail, err := readTail(filepath.Join(logsDir, logsink.FileName(logName)), commandErrorTail)
-	if err != nil {
-		return wrapped
-	}
-	message := commandError(tail)
 	if message == "" {
 		return wrapped
 	}
@@ -319,19 +319,41 @@ func terraformFailure(logsDir, logName string, runErr error) error {
 		domain.TerraformCommandFailure{Message: message})
 }
 
-// readTail reads at most limit bytes from the end of the file at path.
-func readTail(path string, limit int64) ([]byte, error) {
+// exitedNonZero reports whether err, which crossed the sandbox as text, is
+// command's own non-zero exit: the runner's CommandError around os/exec's
+// "exit status N".
+func exitedNonZero(err error, command domain.TerraformCommandType) bool {
+	exited := (&runner.CommandError{Command: command, Err: errors.New("exit status ")}).Error()
+	code, ok := strings.CutPrefix(err.Error(), exited)
+	_, notCode := strconv.Atoi(code)
+	return ok && notCode == nil
+}
+
+// printedError is the error a failed command printed, read back from the end
+// of its spool at path: the spool is already redacted, so redaction stays the
+// one place a credential is taken out. A read that starts inside a line skips
+// to the next: what it holds of that line is no line's start (#538). Anything
+// that stops the read gives "", because a missing message must never hide
+// the failure.
+func printedError(path string) string {
 	file, err := os.Open(path) //nolint:gosec // the spool this process just wrote, under the run's logs dir
 	if err != nil {
-		return nil, err
+		return ""
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, err
+		return ""
 	}
-	offset := max(info.Size()-limit, 0)
-	return io.ReadAll(io.NewSectionReader(file, offset, info.Size()-offset))
+	offset := max(info.Size()-commandErrorTail, 0)
+	tail, err := io.ReadAll(io.NewSectionReader(file, offset, info.Size()-offset))
+	if err != nil {
+		return ""
+	}
+	if offset > 0 {
+		_, tail, _ = bytes.Cut(tail, []byte("\n"))
+	}
+	return commandError(tail)
 }
 
 // changesFileName is the file a plan command's resource changes wait in, in

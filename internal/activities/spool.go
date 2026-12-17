@@ -6,8 +6,12 @@ import "io"
 // cannot fill the executor's disk, which every run on it shares.
 const spoolLimit = 64 << 20
 
-// truncatedMarker ends a log that hit spoolLimit, once.
-const truncatedMarker = "\n[openplan: output truncated at 64 MiB]\n"
+// truncatedMarker ends a log that hit spoolLimit, once: truncatedLine, on a
+// line of its own.
+const (
+	truncatedLine   = "[openplan: output truncated at 64 MiB]"
+	truncatedMarker = "\n" + truncatedLine + "\n"
+)
 
 // cappedWriter passes writes through until limit bytes, then writes the
 // marker and drops the rest. It reports every write as complete, so the
