@@ -39,7 +39,7 @@ const planChangesList = "template-run-changes"
 // whose plan has not finished, or had no changes, has none; the run itself
 // says whether its list is complete, cut short or unavailable.
 func (service *Service) ListTemplateRunResourceChanges(ctx context.Context, command ListTemplateRunResourceChangesCommand) (Page[domain.PlanResourceChange], error) {
-	if err := validateGetTemplateRunCommand(GetTemplateRunCommand{TenantID: command.TenantID, RunID: command.RunID}); err != nil {
+	if err := validateRunID(command.RunID); err != nil {
 		return Page[domain.PlanResourceChange]{}, err
 	}
 	if err := command.Page.Validate(); err != nil {
