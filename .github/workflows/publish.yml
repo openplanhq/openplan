@@ -403,8 +403,20 @@ jobs:
       # oci://ghcr.io/openplanhq/<chart_repo>/openplan:<chart_version>. GHCR
       # creates each package (charts, charts-develop) private on its first push;
       # the owner makes it public once.
+      #
+      # Now and then GHCR answers the push's final Tag with "not found" for the
+      # manifest it has just accepted (#802), and pushing again passes. Each run
+      # pushes a chart version of its own and the same bytes land on the same
+      # digest, so a retry is safe. Each failed attempt is a warning on the run,
+      # so the flake stays visible when a retry hides it.
       - name: push
         env:
           CHART_VERSION: ${{ needs.plan.outputs.chart_version }}
           CHART_REPO: ${{ needs.plan.outputs.chart_repo }}
-        run: helm push "$RUNNER_TEMP/chart/openplan-$CHART_VERSION.tgz" "oci://$REGISTRY/$OWNER/$CHART_REPO"
+        run: |
+          for attempt in 1 2 3; do
+            helm push "$RUNNER_TEMP/chart/openplan-$CHART_VERSION.tgz" "oci://$REGISTRY/$OWNER/$CHART_REPO" && exit 0
+            echo "::warning::helm push attempt $attempt of 3 failed"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
+          done
+          exit 1
