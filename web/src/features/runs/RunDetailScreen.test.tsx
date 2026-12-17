@@ -305,6 +305,23 @@ describe("RunDetailScreen: a failed run", () => {
     expect(await screen.findByText("tofu plan -out plan.tfplan failed")).toBeInTheDocument();
   });
 
+  it("makes the failure a heading under the run's, so heading navigation reaches it", async () => {
+    serveRun(failedPlan, { logs });
+
+    renderRunPage();
+
+    expect(await screen.findByRole("heading", { level: 4, name: "tofu plan -out plan.tfplan failed" })).toBeInTheDocument();
+  });
+
+  it("says which failure Show details belongs to", async () => {
+    serveRun(failedPlan, { logs });
+    renderRunPage();
+
+    const showDetails = await button("Show details");
+
+    await waitFor(() => expect(showDetails).toHaveAccessibleDescription("tofu plan -out plan.tfplan failed"));
+  });
+
   it("shows what the failed command printed", async () => {
     serveRun(failedPlan, { logs });
 
