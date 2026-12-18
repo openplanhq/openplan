@@ -1600,15 +1600,21 @@ type stackTemplateLifecycleWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// setLastApplied is the set clause that makes template_runs the stack
+// template's last apply. Recording the same run again is a write retried
+// after its acknowledgement was lost, so it keeps when the run went live.
+const setLastApplied = `
+	last_applied_run_id = template_runs.id,
+	last_applied_at = case when stack_templates.last_applied_run_id = template_runs.id
+		then stack_templates.last_applied_at else now() end`
+
 // recordStackTemplateLastApplied makes the run the stack template's live
 // state. runStatus is the status the run must be in, so a run that has
 // already moved on cannot become live.
 func recordStackTemplateLastApplied(ctx context.Context, writer stackTemplateLastAppliedWriter, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID, runID domain.TemplateRunID, runStatus domain.TemplateRunStatus) error {
 	commandTag, err := writer.Exec(ctx, `
 		update stack_templates
-		set
-			last_applied_run_id = template_runs.id,
-			last_applied_at = now()
+		set `+setLastApplied+`
 		from template_runs
 		where stack_templates.tenant_id = $1
 			and stack_templates.id = $2

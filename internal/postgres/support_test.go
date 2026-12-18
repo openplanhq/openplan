@@ -173,6 +173,15 @@ func (f fixture) snapshots(id domain.StackTemplateID) snapshots {
 	return s
 }
 
+// stamp reads one of a stack template's timestamps, column, a constant of
+// the caller's, in UTC.
+func (f fixture) stamp(column string, id domain.StackTemplateID) time.Time {
+	f.t.Helper()
+	var at time.Time
+	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), `select `+column+` from stack_templates where id = $1`, id).Scan(&at))
+	return at.UTC()
+}
+
 func (f fixture) runStatus(id domain.TemplateRunID) string {
 	f.t.Helper()
 	var status string
