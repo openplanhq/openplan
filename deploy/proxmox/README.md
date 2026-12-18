@@ -41,7 +41,9 @@ Argo CD's AppProject must allow two things:
 
 ## What the Application passes
 
-The destination namespace is `openplan-<name>`. The Helm values:
+The destination namespace is `openplan-<name>`. Prod's Application needs no
+`CreateNamespace`: the setup Job creates the namespace before anything is
+put in it. The Helm values:
 
 | Value | prod | a preview, PR 7 |
 |---|---|---|
@@ -72,9 +74,9 @@ every instance. The render fails, naming the value, if:
 
    On a later sync it reuses the Secret's values, so nothing rotates.
    Every step can run again, so a setup that failed halfway finishes on the
-   next sync. Argo CD retries a failed sync only if the Application's
-   `syncPolicy.retry` says so; without it, a failed setup waits for the
-   next commit or a manual sync.
+   next sync. An automated sync retries a failed one: Argo CD v3.5 tried
+   five times with no `syncPolicy.retry` set. After that, a failed setup
+   waits for the next commit or a manual sync.
 3. **Wave 0:** Temporal, Valkey, Dex and openplan.
 
 A preview also gets the PostDelete hook `openplan-<name>-cleanup`. Once
