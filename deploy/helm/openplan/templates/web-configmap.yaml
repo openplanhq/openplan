@@ -49,4 +49,10 @@ data:
         location / {
             try_files $uri $uri/ /index.html;
         }
+
+        # Revalidated on each load, as the image's server does; see
+        # deploy/web/nginx.conf.
+        location = /index.html {
+            expires -1;
+        }
     }
