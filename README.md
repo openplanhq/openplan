@@ -192,6 +192,7 @@ one before it left.
 ## Documentation
 
 - [Local development](docs/development.md)
+- [Running openplan for a team](docs/deployment.md)
 - [Install on Kubernetes with Helm](deploy/helm/openplan/README.md)
 - [Architecture and product model](docs/architecture.md)
 - [Apply run sequence](docs/apply-run-sequence.md)
