@@ -56,12 +56,12 @@ func resource(address, actions, change string) string {
 		address, actions, change)
 }
 
-// readChanges reads a plan that must have a listable format, and holds every
-// list it returns to the limits the control plane checks it against: a list
-// Validate refuses is dropped whole.
-func readChanges(t *testing.T, body []byte) domain.PlanChanges {
+// readChanges reads a plan that must have a listable format, for a run whose
+// secrets are secrets, and holds every list it returns to the limits the
+// control plane checks it against: a list Validate refuses is dropped whole.
+func readChanges(t *testing.T, body []byte, secrets ...string) domain.PlanChanges {
 	t.Helper()
-	_, changes, err := planchanges.Read(body)
+	_, changes, err := planchanges.Read(body, secrets...)
 	require.NoError(t, err)
 	require.NotNil(t, changes)
 	require.NoError(t, changes.Validate())
@@ -69,9 +69,9 @@ func readChanges(t *testing.T, body []byte) domain.PlanChanges {
 }
 
 // onlyRow reads a plan expected to list exactly one change.
-func onlyRow(t *testing.T, body []byte) domain.PlanResourceChange {
+func onlyRow(t *testing.T, body []byte, secrets ...string) domain.PlanResourceChange {
 	t.Helper()
-	changes := readChanges(t, body)
+	changes := readChanges(t, body, secrets...)
 	require.Len(t, changes.Changes, 1)
 	return changes.Changes[0]
 }
@@ -434,6 +434,177 @@ func TestRead_MasksASensitiveValueTooLargeToShowAsSensitive(t *testing.T) {
 			`"after_unknown":{},"before_sensitive":false,"after_sensitive":{"blob":true}`)))
 
 	assert.JSONEq(t, `{"blob":`+sensitive+`}`, string(row.After))
+}
+
+// --- run secrets ---
+
+// redacted is the mask the run's log puts in place of a secret, spelled out
+// like the others. tofu masks only what a template declares sensitive, so the
+// run's own secrets are masked by value as well, wherever they appear (#920).
+const redacted = `"******"`
+
+func TestRead_MasksARunSecretWhereverItAppears(t *testing.T) {
+	cases := []struct {
+		name       string
+		change     string
+		wantBefore string
+		wantAfter  string
+	}{
+		{
+			name:      "a value tofu doesn't mark sensitive",
+			change:    `"before":null,"after":{"password":"` + secret + `"},"after_unknown":{},"before_sensitive":false,"after_sensitive":{}`,
+			wantAfter: `{"password":` + redacted + `}`,
+		},
+		{
+			name: "both sides",
+			change: `"before":{"password":"` + secret + `"},"after":{"password":"` + secret + `"},"after_unknown":{},` +
+				`"before_sensitive":{},"after_sensitive":{}`,
+			wantBefore: `{"password":` + redacted + `}`,
+			wantAfter:  `{"password":` + redacted + `}`,
+		},
+		{
+			name: "inside a longer string",
+			change: `"before":null,"after":{"url":"postgres://admin:` + secret + `@db:5432/app"},"after_unknown":{},` +
+				`"before_sensitive":false,"after_sensitive":{}`,
+			wantAfter: `{"url":"postgres://admin:******@db:5432/app"}`,
+		},
+		{
+			name: "deep in a list of blocks",
+			change: `"before":null,"after":{"ingress":[{"port":443},{"port":22,"note":"` + secret + `"}]},` +
+				`"after_unknown":{},"before_sensitive":false,"after_sensitive":{}`,
+			wantAfter: `{"ingress":[{"port":443},{"port":22,"note":` + redacted + `}]}`,
+		},
+		{
+			name: "a map key",
+			change: `"before":null,"after":{"tags":{"` + secret + `":"owner"}},"after_unknown":{},` +
+				`"before_sensitive":false,"after_sensitive":{}`,
+			wantAfter: `{"tags":{` + redacted + `:"owner"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			changes := readChanges(t, plan(resource("null_resource.x", `["update"]`, tc.change)), secret)
+
+			assertNoSecret(t, changes)
+			require.Len(t, changes.Changes, 1)
+			assertValue(t, tc.wantBefore, changes.Changes[0].Before)
+			assertValue(t, tc.wantAfter, changes.Changes[0].After)
+		})
+	}
+}
+
+// An address carries for_each keys and an import its ID, and either can come
+// from a value that holds a secret.
+func TestRead_MasksARunSecretInEveryTextField(t *testing.T) {
+	row := onlyRow(t, plan(`{"address":"null_resource.x[\"`+secret+`\"]","previous_address":"null_resource.y[\"`+secret+`\"]",`+
+		`"module_address":"module.m[\"`+secret+`\"]","mode":"managed","type":"null_resource","name":"x",`+
+		`"change":{"actions":["update"],"replace_paths":[["tags","`+secret+`"]],"importing":{"id":"`+secret+`"}}}`), secret)
+
+	assert.Equal(t, domain.PlanResourceChange{
+		Address:         `null_resource.x["******"]`,
+		PreviousAddress: `null_resource.y["******"]`,
+		ModuleAddress:   `module.m["******"]`,
+		Mode:            "managed",
+		Type:            "null_resource",
+		Name:            "x",
+		Action:          "update",
+		ImportingID:     "******",
+		ReplacePaths:    json.RawMessage(`[["tags","******"]]`),
+	}, row)
+}
+
+// tofu writes JSON as Go does, escaping &, < and > as &, < and
+// >, so a secret is looked for in the decoded value, never in the text.
+func TestRead_MasksARunSecretTofuWritesEscaped(t *testing.T) {
+	row := onlyRow(t, plan(resource("null_resource.x", `["create"]`,
+		`"before":null,"after":{"password":"p&ss<w>rd"},"after_unknown":{}`)), "p&ss<w>rd")
+
+	assert.JSONEq(t, `{"password":`+redacted+`}`, string(row.After))
+}
+
+// A number variable's value is a JSON number in the plan, and the log shows
+// it as text like any other value, so it is masked the same: as a string,
+// since the mask is no number.
+func TestRead_MasksARunSecretInANumber(t *testing.T) {
+	row := onlyRow(t, plan(resource("null_resource.x", `["create"]`,
+		`"before":null,"after":{"pin":482913,"port":5432},"after_unknown":{}`)), "482913")
+
+	assert.JSONEq(t, `{"pin":`+redacted+`,"port":5432}`, string(row.After))
+}
+
+// A value tofu marks sensitive keeps tofu's mark, whether or not it is also
+// one of the run's secrets.
+func TestRead_KeepsTofusMarkOnASensitiveValueThatIsARunSecret(t *testing.T) {
+	row := onlyRow(t, plan(resource("null_resource.x", `["create"]`,
+		`"before":null,"after":{"password":"`+secret+`"},"after_unknown":{},`+
+			`"before_sensitive":false,"after_sensitive":{"password":true}`)), secret)
+
+	assert.JSONEq(t, `{"password":`+sensitive+`}`, string(row.After))
+}
+
+// tofu's marks are matched to a value by key, so masking comes after them: a
+// key that is a run secret is masked, and the sensitive value under it, no
+// secret itself, still reads as sensitive rather than in the clear.
+func TestRead_KeepsTofusMarkUnderAKeyThatIsARunSecret(t *testing.T) {
+	row := onlyRow(t, plan(resource("null_resource.x", `["create"]`,
+		`"before":null,"after":{"tags":{"`+secret+`":"top-secret-value"}},"after_unknown":{},`+
+			`"before_sensitive":false,"after_sensitive":{"tags":{"`+secret+`":true}}`)), secret)
+
+	assert.JSONEq(t, `{"tags":{`+redacted+`:`+sensitive+`}}`, string(row.After))
+}
+
+// Mode, action and reason are tofu's own words, never a template's value, and
+// the list is sorted, filtered and explained by them, so a short secret that
+// occurs in them, "e" here, leaves them whole.
+func TestRead_LeavesTofusOwnWordsUnmasked(t *testing.T) {
+	row := onlyRow(t, plan(`{"address":"null_resource.x","mode":"managed","type":"null_resource","name":"x",`+
+		`"action_reason":"delete_because_no_resource_config","change":{"actions":["delete"]}}`), "e")
+
+	assert.Equal(t, []string{"managed", "destroy", "delete_because_no_resource_config"},
+		[]string{row.Mode, string(row.Action), row.ActionReason})
+}
+
+// Only a whole secret is masked: text that holds none, or merely starts like
+// one (the secret less its last byte), is listed as tofu wrote it.
+func TestRead_ListsAValueWithoutARunSecretAsItIs(t *testing.T) {
+	row := onlyRow(t, plan(resource("null_resource.x", `["create"]`,
+		`"before":null,"after":{"note":"hunter2-do-not-sho","region":"eu-west-1"},"after_unknown":{}`)), secret)
+
+	assert.JSONEq(t, `{"note":"hunter2-do-not-sho","region":"eu-west-1"}`, string(row.After))
+}
+
+// Secrets are masked in the order given, longest first as the executor lists
+// them, so one that contains another is masked whole, not down to its tail.
+func TestRead_MasksASecretThatContainsAnotherWhole(t *testing.T) {
+	row := onlyRow(t, plan(resource("null_resource.x", `["create"]`,
+		`"before":null,"after":{"v":"s3cr3t-abc s3cr3t"},"after_unknown":{}`)), "s3cr3t-abc", "s3cr3t")
+
+	assert.JSONEq(t, `{"v":"****** ******"}`, string(row.After))
+}
+
+// A secret shorter than its mask grows what it is masked in. Masking comes
+// before the value limit, so a value it grows past the limit reads as too
+// large rather than failing the whole list at the control plane. "abc" 3000
+// times is 9008 bytes as {"v":"..."}; masked, each 3 bytes become 6, which is
+// 18008, over the 16384 limit.
+func TestRead_ShowsAValueMaskingGrowsPastTheValueLimitAsTooLarge(t *testing.T) {
+	row := onlyRow(t, plan(resource("null_resource.x", `["create"]`,
+		`"before":null,"after":{"v":"`+strings.Repeat("abc", 3000)+`"},"after_unknown":{}`)), "abc")
+
+	assert.Equal(t, tooLarge, string(row.After))
+}
+
+// Masking comes before a long text field is cut, so the cut never leaves the
+// start of a secret behind. The address is null_resource.x[" (17 bytes),
+// 2023 bytes of filler, the secret and "]: 2061 bytes, which a cut at 2045
+// would end inside the secret. Masked first it is 17 + 2023 + 6 + 2 = 2048,
+// the limit, so it is kept whole.
+func TestRead_MasksARunSecretBeforeCuttingALongAddress(t *testing.T) {
+	filler := strings.Repeat("a", 2023)
+
+	row := onlyRow(t, plan(resource(`null_resource.x["`+filler+secret+`"]`, `["create"]`, "")), secret)
+
+	assert.Equal(t, `null_resource.x["`+filler+`******"]`, row.Address)
 }
 
 // --- unknown values ---

@@ -315,8 +315,8 @@ password, which Dex holds. What it stores unencrypted:
   variable's value (that comes from a `TF_VAR_<name>` Environment secret
   instead);
 - a plan's change list, in Postgres, which every viewer of the stack can
-  read. It masks only what tofu marks sensitive, so an Environment value a
-  template uses where tofu doesn't mark it shows in the clear (#920);
+  read. It masks what tofu marks sensitive and, wherever they appear in it,
+  the values a run's log masks (#920);
 - finished run logs, and running output in Valkey.
 
 `CREDENTIAL_ENCRYPTION_KEY` is optional at boot: without it there are no
@@ -342,16 +342,19 @@ variable values and sensitive attributes in plaintext, so the executor
 encrypts it before uploading it. Its key reaches the executor sealed like the
 rest, and is dropped when the run ends, so the plan can't be opened again,
 whoever holds the file. The plan changes the UI lists are read inside the
-plan's sandbox, with every value tofu marks sensitive replaced (only those:
-#920); the plan's JSON never leaves it.
+plan's sandbox, with every value tofu marks sensitive, and every value the
+log masks (below), replaced; the plan's JSON never leaves it.
 
 **In a run's log.** Every Environment value not marked plain, and the workload
 identity token, is replaced with `******` as the log is written, in its live
-stream and in the run's error summary. That catches exact values only: a
-template that prints a credential encoded or in pieces gets past it. An entry
-can't take a name that would change openplan's own commands or switch on
-Terraform's debug log, which writes values masking can't catch: see
-"Credentials" in [architecture](architecture.md#credentials) for the list.
+stream, in the run's error summary, and, inside the plan's sandbox, in its
+plan's change list (#920). That catches the run's exact values only: a
+template that prints a credential encoded or in pieces gets past it, and so
+does a rotated credential's earlier value, which a plan shows where a resource
+still holds it. An entry can't take a name that would change openplan's own
+commands or switch on Terraform's debug log, which writes values masking can't
+catch: see "Credentials" in [architecture](architecture.md#credentials) for the
+list.
 
 ## Template code
 

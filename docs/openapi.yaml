@@ -1808,10 +1808,11 @@ paths:
         summary leaves them out.
 
         The executor reads them from `tofu show -json` inside the plan's
-        sandbox and replaces every sensitive value with `(sensitive)` there;
-        the plan JSON itself never leaves the executor. Unknown values read
-        `(known after apply)`, and a value over 16 KiB reads
-        `(too large to show)`.
+        sandbox and replaces every sensitive value with `(sensitive)` there,
+        and every credential value the run's log masks with `******`,
+        wherever it appears; the plan JSON itself never leaves the executor.
+        Unknown values read `(known after apply)`, and a value over 16 KiB
+        reads `(too large to show)`.
 
         The run's `plan_changes` says what this list is: `complete`,
         `truncated` (the first of `total`; the plan log has the rest) or
@@ -3440,8 +3441,10 @@ components:
       description: |
         Whether what is applied matches what is desired. `never` — nothing
         applied yet. `differs` — desired config or revision has moved ahead of
-        what is live. `matches` — live infrastructure reflects the desired
-        state.
+        what is live. `matches` — the last apply, or a plan that found
+        nothing to change, ran with the desired config and revision. It is a
+        claim about what openplan ran, not about the infrastructure: a change
+        made outside openplan since leaves it `matches`.
 
     StackTemplateLifecycle:
       type: string
