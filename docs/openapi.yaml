@@ -3804,12 +3804,13 @@ components:
             Present only when `state` is `lost`. `upload_failed` — the
             command finished but its output couldn't be stored.
             `executor_gone` — the executor stopped answering before the
-            output was stored. `run_terminated` — the run was canceled
-            while the log was still live. `record_failed` — the run
+            output was stored. `run_terminated` — the run was stopped
+            while the log was still live: canceled, or ended by an operator
+            because its workflow was gone. `record_failed` — the run
             completed or failed while the log was still live, so its final
-            record was never written. The last two derive from the run's
-            status, so a run whose workflow was terminated outside openplan,
-            which keeps its status today, reports neither.
+            record was never written. A run whose workflow was terminated
+            outside openplan keeps its status, and its live logs stay live,
+            until an operator ends it.
         content_type:
           type: string
           description: Present only when `state` is `complete`.

@@ -69,7 +69,8 @@ Nothing will ever move this run, so end it:
    optional `{"reason": "..."}` body; see [the API reference](openapi.yaml).
 2. The run ends `failed`. Its summary says an operator ended it and what
    Temporal held of its workflow: "was not found in Temporal", or "had
-   already ended in Temporal (completed)" and so on. Its saved plan, if it
+   already ended in Temporal (completed)" and so on. A log its command was
+   still writing ends lost ("the run was stopped"). Its saved plan, if it
    had one, can no longer be applied, and the template accepts a new run.
 3. **Plan again before trusting the stack.** Ending a run undoes nothing
    it did. If its apply had started, some of the resources may have been

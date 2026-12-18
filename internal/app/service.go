@@ -110,7 +110,8 @@ type TxRepo interface {
 	// not yet claimed by its apply, and reports whether it did.
 	DiscardTemplateRun(ctx context.Context, discard domain.TemplateRunDiscard) (bool, error)
 	// EndTemplateRun ends a queued or running run as failed, by an
-	// operator's hand, and reports whether it did.
+	// operator's hand, and reports whether it did. Its live logs end lost,
+	// with LogLostRunTerminated.
 	EndTemplateRun(ctx context.Context, end domain.TemplateRunEnd) (bool, error)
 }
 
@@ -2672,12 +2673,13 @@ func (service *Service) TemplateRunLogState(ctx context.Context, tenantID domain
 }
 
 // deriveTemplateRunLogState reports a live log of a finished run as lost. Only
-// the workflow moves a row out of live, so a run canceled mid-command, or
-// whose final record never landed, leaves its row live forever; the run's
-// status is what says nobody will finish it, and which of the two it was: a
-// canceled run was cut off, while a completed or failed run ran its commands
-// to the end and reached the record, which then failed. It also fills in the
-// command line, which the row stores only as the command.
+// the workflow moves a row out of live, or EndRun for a run whose workflow is
+// gone, so a run canceled mid-command, or whose final record never landed,
+// leaves its row live forever; the run's status is what says nobody will
+// finish it, and which of the two it was: a canceled run was cut off, while a
+// completed or failed run ran its commands to the end and reached the record,
+// which then failed. It also fills in the command line, which the row stores
+// only as the command.
 func deriveTemplateRunLogState(log domain.TemplateRunLog, status domain.TemplateRunStatus) domain.TemplateRunLog {
 	log.CommandLine = log.Command.CommandLine()
 	if log.State != domain.TemplateRunLogLive || !status.Terminal() {

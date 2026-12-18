@@ -736,7 +736,7 @@ on the control plane only.
 
 **The row.** Postgres holds each log's metadata in `template_run_logs`, never
 its body. A row moves `live -> complete | lost`, and only the run workflow
-moves it:
+moves it, except when an operator ends a run (below):
 
 - It writes `live` before `RunTerraform`, so the run page can open the log
   while the command runs. The page learns of the new command by refetching the
@@ -753,17 +753,20 @@ its output is missing. The row says why:
 - `upload_failed`: `UploadLog` failed every attempt.
 - `executor_gone`: the executor that ran the command died, and its spool with
   it.
-- `run_terminated`: the row is still `live` but its run is `canceled`, so the
-  workflow was stopped before it could record the log.
+- `run_terminated`: the workflow was stopped before it could record the log.
+  Either the row is still `live` but its run is `canceled`, or an operator
+  ended the run (End run) because its workflow was gone.
 - `record_failed`: the row is still `live` but its run is `completed` or
   `failed`: the commands ran to the end, so the workflow reached the log's
   final record and every attempt at it failed.
 
-The last two are not stored: the api derives them from the run's status when
-it reads a `live` row, which needs no reconciler. The stream, if any, expires
-on its own. A run whose workflow is terminated outside openplan (by hand in
-Temporal, or by a workflow timeout) keeps its status today, so its live rows
-read `live` until that is fixed; it is tracked as a follow-up issue.
+The api derives these two from the run's status when it reads a `live` row,
+which needs no reconciler. The one exception is a run ended by hand: it reads
+`failed`, which would derive `record_failed`, so ending it marks its `live`
+rows `lost` with `run_terminated` in the same transaction. The stream, if any,
+expires on its own. A run whose workflow is terminated outside openplan (by
+hand in Temporal, or by a workflow timeout) keeps its status, and its live
+rows read `live`, until an operator ends it.
 
 **Reading.** The viewer picks its source once, when it opens a log, from the
 row's state:

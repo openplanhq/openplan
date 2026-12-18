@@ -111,7 +111,8 @@ type Store struct {
 	Variables map[domain.TemplateRevisionID][]domain.TemplateVariable
 	Users     map[string]app.UserProfile
 	// Logs are the runs' log rows, and LogBodies the uploaded logs by object
-	// key: the workflow writes both, the service only reads them.
+	// key: the workflow writes both, and the service only reads them but for
+	// EndTemplateRun, which loses a run's live logs.
 	Logs      []domain.TemplateRunLog
 	LogBodies map[string][]byte
 	// Changes are each run's plan changes, in position order.
@@ -632,6 +633,11 @@ func (s *Store) EndTemplateRun(_ context.Context, end domain.TemplateRunEnd) (bo
 	}
 	s.Runs[run.ID] = withStatus(run, domain.TemplateRunFailed)
 	s.Ends = append(s.Ends, end)
+	for i, log := range s.Logs {
+		if log.TenantID == end.TenantID && log.RunID == end.RunID && log.State == domain.TemplateRunLogLive {
+			s.Logs[i].State, s.Logs[i].LostReason = domain.TemplateRunLogLost, domain.LogLostRunTerminated
+		}
+	}
 	return true, nil
 }
 
