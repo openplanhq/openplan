@@ -80,6 +80,8 @@ export function buildRun(overrides: Partial<TemplateRun> = {}): TemplateRun {
     created_at: "2026-03-14T05:21:00Z",
     error_summary: "",
     command_error: "",
+    failed_command: "",
+    failed_command_line: "",
     run_number: 1,
     auto_approve: false,
     plan_summary: null,

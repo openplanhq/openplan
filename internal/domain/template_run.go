@@ -292,6 +292,9 @@ type TemplateRun struct {
 	// CommandError is that failed execution's CommandError: what Terraform
 	// said, apart from the workflow's wrapper in ErrorSummary.
 	CommandError string `json:"command_error"`
+	// FailedCommand is that execution's command CommandError came from. Empty
+	// when CommandError is, and for a run that failed before it was recorded.
+	FailedCommand TerraformCommandType `json:"failed_command"`
 	// RunNumber counts runs within one stack template, from 1. It is what
 	// people see and what URLs carry; ID stays the identity everywhere else.
 	RunNumber int `json:"run_number"`

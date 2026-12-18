@@ -187,7 +187,7 @@ func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityI
 		// run approved, or claimed by its apply, fails and rolls back the
 		// writes above: the run is past waiting, and a running apply is not
 		// the plan's to end.
-		ended, err := finishRunningExecution(ctx, tx, input.TenantID, input.RunID, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded, "", "")
+		ended, err := finishRunningExecution(ctx, tx, input.TenantID, input.RunID, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded, executionFailure{})
 		if err != nil {
 			return "", err
 		}
@@ -258,7 +258,7 @@ func (store *Store) BeginTemplateApply(ctx context.Context, tenantID domain.Tena
 		if !claimed {
 			return nil
 		}
-		_, err = insertWorkflowExecution(ctx, tx, tenantID, runID, domain.RunPhaseApply, workflowID, domain.TemplateRunExecutionRunning, "", "")
+		_, err = insertWorkflowExecution(ctx, tx, tenantID, runID, domain.RunPhaseApply, workflowID, domain.TemplateRunExecutionRunning, executionFailure{})
 		return err
 	})
 	return claimed && err == nil, err
@@ -348,7 +348,7 @@ func endTemplateRun(ctx context.Context, exec pgxExecutor, end domain.TemplateRu
 	`, end.TenantID, end.RunID).Scan(&runningPhase)
 	switch {
 	case err == nil:
-		if _, err := finishRunningExecution(ctx, exec, end.TenantID, end.RunID, runningPhase, domain.TemplateRunExecutionFailed, end.Summary, ""); err != nil {
+		if _, err := finishRunningExecution(ctx, exec, end.TenantID, end.RunID, runningPhase, domain.TemplateRunExecutionFailed, executionFailure{summary: end.Summary}); err != nil {
 			return false, err
 		}
 	case errors.Is(err, pgx.ErrNoRows):
@@ -358,7 +358,7 @@ func endTemplateRun(ctx context.Context, exec pgxExecutor, end domain.TemplateRu
 		if autoApprove {
 			phase = domain.RunPhaseApply
 		}
-		if _, err := insertWorkflowExecution(ctx, exec, end.TenantID, end.RunID, phase, end.WorkflowID, domain.TemplateRunExecutionFailed, end.Summary, ""); err != nil {
+		if _, err := insertWorkflowExecution(ctx, exec, end.TenantID, end.RunID, phase, end.WorkflowID, domain.TemplateRunExecutionFailed, executionFailure{summary: end.Summary}); err != nil {
 			return false, err
 		}
 	default:

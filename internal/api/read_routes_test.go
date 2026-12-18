@@ -168,7 +168,7 @@ const (
 	// run7 is run #7 as a list shows it, without executions.
 	run7 = `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",` +
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",` +
-		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,` +
+		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","failed_command":"","failed_command_line":"","run_number":7,"auto_approve":false,` +
 		`"plan_summary":null,"plan_changes":null}`
 	// stack1 is stack-1 as a viewer sees it: they may view and do nothing else.
 	stack1 = `"id":"stack-1","tenant_id":"tenant-1","name":"Payments","slug":"payments","slug_is_derived":true,"status":"ready","tags":{},` +
@@ -399,7 +399,7 @@ func TestGetRunByNumber_ViewerGetsTheRunWithItsExecutions(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
-		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
+		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","failed_command":"","failed_command_line":"","run_number":7,"auto_approve":false,`+
 		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
 }
 
