@@ -27,6 +27,13 @@ func NewTokenSource(client *Client) *TokenSource {
 	return &TokenSource{client: client, tokens: make(map[string]Token)}
 }
 
+// String and GoString keep the cached tokens out of any log that formats a
+// source. Token's own methods can't: fmt never calls a method on a value it
+// reaches through an unexported field, so it would print the map's tokens raw.
+func (*TokenSource) String() string { return redacted }
+
+func (*TokenSource) GoString() string { return redacted }
+
 // Token returns an installation token that can read owner/repo, or an empty
 // string when no GitHub App is configured.
 //

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -352,6 +353,33 @@ func checkTemplateRoot(repo *os.Root, rootPath string) error {
 	return nil
 }
 
+// The api reads a template's files into its own memory, and git packs a file
+// of one repeated byte to almost nothing at any size, so a repository can
+// check out more than the api has. Real templates are kilobytes; these caps
+// are generous. The .tf files share one budget because the parser keeps them
+// all until the sync ends.
+const (
+	maxTemplateMetadataBytes = 1 << 20
+	maxTemplateSourceBytes   = 10 << 20
+)
+
+var errTemplateFileTooLarge = errors.New("template file is too large")
+
+// readTemplateFile reads name from the clone, refusing it with
+// errTemplateFileTooLarge once it passes limit bytes rather than reading on.
+func readTemplateFile(clone fs.FS, name string, limit int) ([]byte, error) {
+	file, err := clone.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err == nil && len(body) > limit {
+		return nil, errTemplateFileTooLarge
+	}
+	return body, err
+}
+
 type parsedTemplateMetadata struct {
 	Name        string
 	Description string
@@ -360,11 +388,13 @@ type parsedTemplateMetadata struct {
 
 func readTemplateMetadata(clone fs.FS, rootPath string, repoName string) (parsedTemplateMetadata, error) {
 	metadata := parsedTemplateMetadata{Name: domain.FallbackTemplateName(repoName, rootPath)}
-	body, err := fs.ReadFile(clone, path.Join(rootPath, "template.yaml"))
-	if errors.Is(err, fs.ErrNotExist) {
+	body, err := readTemplateFile(clone, path.Join(rootPath, "template.yaml"), maxTemplateMetadataBytes)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return metadata, nil
-	}
-	if err != nil {
+	case errors.Is(err, errTemplateFileTooLarge):
+		return parsedTemplateMetadata{}, fmt.Errorf("template.yaml is over %d MiB", maxTemplateMetadataBytes>>20)
+	case err != nil:
 		return parsedTemplateMetadata{}, err
 	}
 
@@ -409,15 +439,20 @@ func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVari
 
 	parser := hclparse.NewParser()
 	variablesByName := map[string]domain.TemplateVariable{}
+	budget := maxTemplateSourceBytes
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".tf" {
 			continue
 		}
 		name := path.Join(rootPath, entry.Name())
-		source, err := fs.ReadFile(clone, name)
+		source, err := readTemplateFile(clone, name, budget)
+		if errors.Is(err, errTemplateFileTooLarge) {
+			return nil, fmt.Errorf("the .tf files are over %d MiB together", maxTemplateSourceBytes>>20)
+		}
 		if err != nil {
 			return nil, err
 		}
+		budget -= len(source)
 		file, diags := parser.ParseHCL(source, name)
 		if diags.HasErrors() {
 			return nil, fmt.Errorf("%s: %s", entry.Name(), diags.Error())

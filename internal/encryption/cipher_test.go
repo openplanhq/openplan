@@ -11,11 +11,13 @@ import (
 )
 
 // The same 32 key bytes, 0x00 through 0x1f, in each encoding DecodeKey
-// accepts. hexKey is the bytes written out; base64Key is
-// `printf '\x00...\x1f' | base64` with its trailing "=" dropped.
+// accepts. hexKey is the bytes written out; paddedBase64Key is
+// `printf '\x00...\x1f' | base64`, the form `openssl rand -base64 32` prints,
+// and base64Key is it with its trailing "=" dropped.
 const (
-	hexKey    = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-	base64Key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	hexKey          = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	base64Key       = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	paddedBase64Key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 	// 32 characters that are neither hex nor 32-byte base64.
 	rawKey = "openplan-test-key-32-bytes-long!"
 	// A valid key that is not hexKey.
@@ -170,6 +172,7 @@ func TestDecodeKey_AcceptsEachSupportedEncoding(t *testing.T) {
 	}{
 		{"hex", hexKey, keyBytes},
 		{"unpadded base64", base64Key, keyBytes},
+		{"padded base64", paddedBase64Key, keyBytes},
 		{"raw 32 characters", rawKey, []byte("openplan-test-key-32-bytes-long!")},
 	}
 	for _, tc := range cases {

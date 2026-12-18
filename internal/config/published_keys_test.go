@@ -11,17 +11,18 @@ import (
 
 // The example keys .env.example and both compose files ship, as they ship
 // them (hex), and the same 32 bytes in the other encodings a key is accepted
-// in. The base64 forms are those 32 bytes in standard base64 with the
-// trailing "=" dropped: padded base64 is refused for every key (issue #691),
-// so it is not a way past the check today and is not pinned here.
+// in. The padded base64 forms are those 32 bytes in standard base64, as
+// `xxd -r -p | base64` prints them; the base64 forms drop the trailing "=".
 const (
-	publishedCredentialKeyHex      = "717cb4d0fd1db07a30442806c2987599580f6d7c6e63b9bddf509bc183a086d3"
-	publishedCredentialKeyUpperHex = "717CB4D0FD1DB07A30442806C2987599580F6D7C6E63B9BDDF509BC183A086D3"
-	publishedCredentialKeyBase64   = "cXy00P0dsHowRCgGwph1mVgPbXxuY7m931CbwYOghtM"
+	publishedCredentialKeyHex          = "717cb4d0fd1db07a30442806c2987599580f6d7c6e63b9bddf509bc183a086d3"
+	publishedCredentialKeyUpperHex     = "717CB4D0FD1DB07A30442806C2987599580F6D7C6E63B9BDDF509BC183A086D3"
+	publishedCredentialKeyBase64       = "cXy00P0dsHowRCgGwph1mVgPbXxuY7m931CbwYOghtM"
+	publishedCredentialKeyPaddedBase64 = "cXy00P0dsHowRCgGwph1mVgPbXxuY7m931CbwYOghtM="
 
-	publishedSessionKeyHex      = "b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0"
-	publishedSessionKeyUpperHex = "B6F1D2C4A8E0937516243B8C5D7E9F0A1B2C3D4E5F60718293A4B5C6D7E8F9A0"
-	publishedSessionKeyBase64   = "tvHSxKjgk3UWJDuMXX6fChssPU5fYHGCk6S1xtfo+aA"
+	publishedSessionKeyHex          = "b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0"
+	publishedSessionKeyUpperHex     = "B6F1D2C4A8E0937516243B8C5D7E9F0A1B2C3D4E5F60718293A4B5C6D7E8F9A0"
+	publishedSessionKeyBase64       = "tvHSxKjgk3UWJDuMXX6fChssPU5fYHGCk6S1xtfo+aA"
+	publishedSessionKeyPaddedBase64 = "tvHSxKjgk3UWJDuMXX6fChssPU5fYHGCk6S1xtfo+aA="
 )
 
 // Anyone can read the published keys, so in production they seal nothing.
@@ -34,10 +35,12 @@ func TestLoadAPIConfigInProductionRefusesAPublishedEncryptionKey(t *testing.T) {
 		{"session key as shipped", "SESSION_ENCRYPTION_KEY", publishedSessionKeyHex},
 		{"session key in upper-case hex", "SESSION_ENCRYPTION_KEY", publishedSessionKeyUpperHex},
 		{"session key in base64", "SESSION_ENCRYPTION_KEY", publishedSessionKeyBase64},
+		{"session key in padded base64", "SESSION_ENCRYPTION_KEY", publishedSessionKeyPaddedBase64},
 		{"credential key as the session key", "SESSION_ENCRYPTION_KEY", publishedCredentialKeyHex},
 		{"credential key as shipped", "CREDENTIAL_ENCRYPTION_KEY", publishedCredentialKeyHex},
 		{"credential key in upper-case hex", "CREDENTIAL_ENCRYPTION_KEY", publishedCredentialKeyUpperHex},
 		{"credential key in base64", "CREDENTIAL_ENCRYPTION_KEY", publishedCredentialKeyBase64},
+		{"credential key in padded base64", "CREDENTIAL_ENCRYPTION_KEY", publishedCredentialKeyPaddedBase64},
 		{"session key as the credential key", "CREDENTIAL_ENCRYPTION_KEY", publishedSessionKeyBase64},
 	}
 	for _, tc := range cases {

@@ -66,11 +66,14 @@ type OpenFGAConfig struct {
 	StoreName string
 }
 
+// Secret is a configuration value that never formats: String and GoString
+// print [REDACTED], so a config logged with %v or %#v keeps it out. Only
+// where fmt can call them: behind an unexported field it prints the value.
 type Secret struct {
 	value string
 }
 
-func newSecret(value string) Secret {
+func NewSecret(value string) Secret {
 	return Secret{value: value}
 }
 
@@ -251,7 +254,7 @@ func loadOIDCConfig(getenv func(string) string) (OIDCConfig, error) {
 
 	rawIssuer := strings.TrimSpace(getenv("OIDC_ISSUER_URL"))
 	clientID := strings.TrimSpace(getenv("OIDC_CLIENT_ID"))
-	clientSecret := newSecret(strings.TrimSpace(getenv("OIDC_CLIENT_SECRET")))
+	clientSecret := NewSecret(strings.TrimSpace(getenv("OIDC_CLIENT_SECRET")))
 
 	issuerURL, err := parseConfigURL("OIDC_ISSUER_URL", rawIssuer)
 	if err != nil {
