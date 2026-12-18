@@ -310,9 +310,9 @@ func discardTemplateRun(ctx context.Context, exec pgxExecutor, discard domain.Te
 // with the summary, whatever phase they are, or a run no workflow ever
 // claimed gets a failed execution of the phase that should have carried it;
 // its live logs are lost, the run terminated under them; the run's saved
-// plan is released; a destroy that had begun destroying
-// leaves its stack template failed. Who ended it and when go in the same
-// columns a discard writes.
+// plan is released; a destroy that had begun destroying leaves its stack
+// template failed. Who ended it and when go in the same columns a discard
+// writes.
 //
 // It reports whether it ended the run; false means the run is not queued or
 // running, so it is someone else's to end (discard) or already over. The

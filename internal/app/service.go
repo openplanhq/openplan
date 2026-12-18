@@ -2678,8 +2678,9 @@ func (service *Service) TemplateRunLogState(ctx context.Context, tenantID domain
 // leaves its row live forever; the run's status is what says nobody will
 // finish it, and which of the two it was: a canceled run was cut off, while a
 // completed or failed run ran its commands to the end and reached the record,
-// which then failed. It also fills in the command line, which the row stores
-// only as the command.
+// which then failed. A run whose workflow was terminated in Temporal keeps
+// its status, so its rows read live until an operator ends it. It also fills
+// in the command line, which the row stores only as the command.
 func deriveTemplateRunLogState(log domain.TemplateRunLog, status domain.TemplateRunStatus) domain.TemplateRunLog {
 	log.CommandLine = log.Command.CommandLine()
 	if log.State != domain.TemplateRunLogLive || !status.Terminal() {
