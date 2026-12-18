@@ -165,6 +165,11 @@ for want in 'name: openplan-ci-setup' 'namespace: openplan-provisioning' 'argocd
   has "$setup" "$want" || fail "the setup Job lacks $want"
 done
 
+# signs_in_to_its_own_database: CloudNativePG revokes PUBLIC's CONNECT on
+# postgres, so the provisioner signs in to the database it owns.
+db=$(printf '            - name: PGDATABASE\n              value: provisioner')
+block "$setup" "$db" || fail "the setup Job doesn't sign in to the provisioner's database"
+
 # prod_has_no_cleanup / preview_cleanup: deleting prod's Application must
 # never drop its data.
 if render | grep -q 'hook: PostDelete'; then fail "a non-preview renders a cleanup hook"; fi
@@ -172,6 +177,7 @@ cleanup=$(preview --show-only templates/cleanup-job.yaml)
 for want in 'name: openplan-pr1-cleanup' 'namespace: openplan-provisioning' 'argocd.argoproj.io/hook: PostDelete'; do
   has "$cleanup" "$want" || fail "the cleanup Job lacks $want"
 done
+block "$cleanup" "$db" || fail "the cleanup Job doesn't sign in to the provisioner's database"
 
 # each_container_runs_its_script: a swapped or misnamed file would run the
 # cleanup's DROPs on every sync, or an empty script that "succeeds".
