@@ -2920,6 +2920,11 @@ func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVari
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	_ = decoder.Decode(&values) // raw has just decoded as an object
+	// Refused alone, before any value is type-checked: that is the cost it bounds.
+	if countValues(values) > maxConfigValues {
+		return nil, fieldError(ErrStackTemplateConfigInvalid, IssueTooLong,
+			fmt.Sprintf("config can hold at most %d values, counting every element of its lists and maps", maxConfigValues), "config")
+	}
 
 	known := make(map[string]domain.TemplateVariable, len(variables))
 	for _, variable := range variables {

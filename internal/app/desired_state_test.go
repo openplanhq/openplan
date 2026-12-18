@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -232,6 +233,77 @@ func TestChangeStackTemplateRevision_NULIsRefusedUnderTheVariableHoldingIt(t *te
 	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
 	assert.Equal(t, []fieldProblem{{Path: []string{"config", "size"}, Issue: app.IssueInvalid}}, fieldProblems(err))
 	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
+}
+
+// A config holds at most 10,000 values, every element and member at any
+// depth counted, because type-checking a list or map takes time quadratic in
+// its length (#736). The count doesn't depend on a variable's type, so the
+// tests at the bound use untyped ones, which type-check fast either way.
+
+// repeated is a JSON array of n copies of element.
+func repeated(element string, n int) string {
+	return "[" + strings.TrimSuffix(strings.Repeat(element+",", n), ",") + "]"
+}
+
+// configBoundWorld is the idle template, its revision declaring ports, a
+// list(number) as in #736, and two untyped variables.
+func configBoundWorld(t *testing.T) *apptest.World {
+	t.Helper()
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision(apptest.RevisionID,
+		domain.TemplateVariable{Name: "ports", TypeExpression: "list(number)"},
+		domain.TemplateVariable{Name: "items"},
+		domain.TemplateVariable{Name: "more"},
+	)
+	w.GrantStack(operator, authorization.RelationOperator)
+	return w
+}
+
+func updateConfig(w *apptest.World, config string) error {
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(config),
+	})
+	return err
+}
+
+func TestUpdateStackTemplateConfig_ConfigOfMoreThan10000ValuesIsRefused(t *testing.T) {
+	w := configBoundWorld(t)
+
+	// ports and its 10,000 elements are 10,001 values.
+	err := updateConfig(w, `{"ports":`+repeated("0", 10_000)+`}`)
+
+	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
+	assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueTooLong}}, fieldProblems(err))
+	assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
+}
+
+func TestUpdateStackTemplateConfig_ConfigOf10000ValuesIsStored(t *testing.T) {
+	w := configBoundWorld(t)
+
+	// items and its 9,999 elements are 10,000 values.
+	err := updateConfig(w, `{"items":`+repeated("0", 9_999)+`}`)
+
+	require.NoError(t, err)
+}
+
+func TestUpdateStackTemplateConfig_ValuesAreCountedAcrossVariables(t *testing.T) {
+	w := configBoundWorld(t)
+
+	// Two variables and their 5,000 and 4,999 elements are 10,001 values,
+	// though neither holds 10,000 on its own.
+	err := updateConfig(w, `{"items":`+repeated("0", 5_000)+`,"more":`+repeated("0", 4_999)+`}`)
+
+	assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueTooLong}}, fieldProblems(err))
+}
+
+func TestUpdateStackTemplateConfig_MembersOfNestedObjectsAreCounted(t *testing.T) {
+	w := configBoundWorld(t)
+
+	// items, its 3,334 objects and their 6,668 members are 10,003 values.
+	err := updateConfig(w, `{"items":`+repeated(`{"a":0,"b":0}`, 3_334)+`}`)
+
+	assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueTooLong}}, fieldProblems(err))
 }
 
 func TestChangeStackTemplateRevision_CarriesOnlyValuesTheTargetStillTakesInTheClear(t *testing.T) {
