@@ -390,11 +390,13 @@ func TestStartingARunOnAnotherTenantsStackTemplateFindsNoStackTemplate(t *testin
 	assert.Equal(t, 0, f.count(`select count(*) from template_runs`))
 }
 
-// The race in #904: a destroy's end moves st-web to destroyed and, held open,
-// keeps its row, as a run starts. The start waits on the row for the
-// lifecycle, reads destroyed once the destroy commits, and is refused, its
-// run rolled back. Reading the lifecycle without waiting, it would read
-// active and start a run on a stack template that is gone.
+// A lifecycle write held open on st-web's row, moving it to destroyed, as a
+// run starts. The start waits on the row, reads destroyed once the write
+// commits, and is refused, its run rolled back; reading without waiting, it
+// would read active and start a run on a stack template that is gone. No
+// writer does this today: a destroy moves the lifecycle while its own run is
+// in flight, which keeps any start out already. This keeps the gate from
+// leaning on that.
 func TestARunStartedAsItsStackTemplateIsDestroyedIsRefusedOnceTheDestroyCommits(t *testing.T) {
 	t.Parallel()
 	f := inLifecycle(t, domain.StackTemplateActive)
@@ -407,6 +409,26 @@ func TestARunStartedAsItsStackTemplateIsDestroyedIsRefusedOnceTheDestroyCommits(
 
 	require.ErrorIs(t, err, app.ErrStackTemplateNotRunnable)
 	assert.Equal(t, 0, f.count(`select count(*) from template_runs`))
+}
+
+// A credential being added to st-web holds its row as a foreign key does,
+// key share. The start locks the row as an update does, which doesn't wait
+// on that; the lock a delete takes would, holding up a start behind every
+// write that references its stack template. The deadline only bounds a
+// failure: a start that doesn't wait returns at once.
+func TestARunStartsWithoutWaitingOnACredentialBeingAddedToItsStackTemplate(t *testing.T) {
+	t.Parallel()
+	f := inLifecycle(t, domain.StackTemplateActive)
+	credential := f.begin()
+	f.execIn(credential, `insert into scoped_credentials (id, tenant_id, stack_template_id, name, ciphertext, created_at)
+		values ('cred-1', $1, $2, 'TOKEN', 'sealed', now())`, tenantA, webTemplate)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	number, err := f.store.CreateTemplateRun(ctx, queuedRun("run-new"))
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, number)
 }
 
 // The run before ends as a run starts. Its end writes its own row, which the

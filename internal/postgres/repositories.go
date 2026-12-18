@@ -1090,9 +1090,13 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 	}
 
 	// The gate on the stack template's lifecycle, which StartTemplateRun
-	// checked on a read a destroy can end after (#904). The row is locked,
-	// the lock an update takes, so a lifecycle write in flight is waited for
-	// and read as it commits, and none lands before this run commits.
+	// checked on a read a destroy can end after (#904). Read after the
+	// insert, which waits out the run before, it sees any destroy that has
+	// ended. The row is locked too, the lock an update takes, so a lifecycle
+	// write still in flight is waited for and none lands before this run
+	// commits: today's writers move the lifecycle only while their own run
+	// is in flight, which keeps this one out anyway, but the gate doesn't
+	// lean on that.
 	//
 	// It comes after the insert, not in it: the insert can wait on the run
 	// before, whose end then writes this row, so holding the row while
