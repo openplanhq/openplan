@@ -331,7 +331,11 @@ a request and would slide the very bound it is checking, so the SPA only
 re-checks when it has made some *other* request since the snapshot. A tab
 nobody is using makes none, so it makes no noise at its expiry either and the
 idle bound is reached — the alternative is a browser that renews itself once an
-hour forever and an idle bound that can never fire.
+hour forever and an idle bound that can never fire. An open live-log stream is
+not activity either: opening it is a request like any other, but its checks
+every 20 seconds that the session is still live
+(`authentication.Reauthenticate`) never slide the bound, and the stream ends
+once the session does.
 `OPENPLAN_SESSION_IDLE_TTL` must not exceed `OPENPLAN_SESSION_ABSOLUTE_TTL` — the
 API refuses to start otherwise, since an unreachable idle bound is a
 configuration mistake, not a permissive setting. Revocation (`RevokedAt`) is
@@ -369,13 +373,15 @@ bound says, and the absolute TTL is therefore the cap on how long any dead row
 can linger. Several API replicas sweeping at once is harmless — a `DELETE`
 over a closed range is idempotent — so there is no leader election.
 
-Rotating `SESSION_ENCRYPTION_KEY` therefore breaks every stored session, not
-only an in-flight login: `SessionByHash` decrypts the stored ID token on every
-lookup, so a session created under the old key fails that decrypt. The
-middleware can't tell that failure from a database it couldn't read, so it
-answers `503`, not `401`: the browser shows a retryable error rather than the
-sign-in page, until the cookie goes with the browser session or the reaper
-deletes the row once its absolute bound has passed. See "Rotating secrets" in
+Rotating `SESSION_ENCRYPTION_KEY` therefore invalidates every stored session,
+not only an in-flight login: `SessionByHash` decrypts the stored ID token on
+every lookup, and a session created under the old key fails that decrypt. A
+row that won't open under the current key can never become valid again, so
+it is treated as no session: the request gets `401` and the browser goes to
+sign-in, and the row is deleted then rather than at its absolute bound. Only
+a store that can't be read at all is a `503`. Every replica has to change
+the key together: one still on the old key deletes the sessions the others
+create. See "Rotating secrets" in
 [operations.md](operations.md#rotating-secrets).
 
 There is still no refresh token — that part of the design is unchanged.

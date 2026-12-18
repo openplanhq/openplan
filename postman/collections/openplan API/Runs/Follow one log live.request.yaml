@@ -30,6 +30,12 @@ description: |-
   `log_end` straight away. While the command prints nothing, the
   stream carries no event, only a comment line every 20 seconds.
 
+  Every 20 seconds the stream also checks its viewer again. Once the
+  session has ended or the caller may no longer view the run, or when
+  the check can't be made at all, it ends with `log_end` `live`, and
+  the reconnect gets what any request would: `401`, `404`, `503`, or
+  the stream again.
+
   In a collection run the plan has finished, so the stream is one `log_end` and closes.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/template-runs/{{run_id}}/logs/{{name}}/events'

@@ -132,8 +132,10 @@ Every grant is an OpenFGA tuple, and the model in
 `internal/authorization/authorization-model.fga` derives every permission.
 Nothing caches a decision: OpenFGA's caches are off, so each request is checked
 against the tuples as they stand, and a revoked role stops working on the next
-request. A live-log stream already open is the exception: it was authorized
-when it opened, and keeps flowing until its command ends (#921).
+request. A live-log stream already open checks again every 20 seconds that
+its viewer's session is still live and that they may still view the stack,
+and ends when either fails, so a revocation or a logout reaches it within
+20 seconds.
 
 ### Platform roles
 
@@ -263,15 +265,15 @@ Audit events are rows in `security_audit_log`, in Postgres. Each records when,
 the actor's subject, the action, the person it targeted, the tenant, the
 stack, the old and new role, the outcome, and the id of the request that
 caused it: the same id as the response's `X-Request-Id` and its error body's
-`request_id`, so an event can be found from either. A caller can choose that
-id (any `X-Request-Id` of up to 128 letters, digits, `.`, `_` and `-`), so it
-can be set or repeated on purpose (#923). A failure also records the
-operation attempted, a stable reason and the id it targeted.
+`request_id`, so an event can be found from either. The api mints that id
+for every request; an `X-Request-Id` the request arrives with is only logged
+beside it, as `inbound_request_id`, and never recorded. A failure also
+records the operation attempted, a stable reason and the id it targeted.
 
 | Event | When | Written |
 |---|---|---|
 | `grant`, `revoke` | A stack is created and its creator becomes owner; a stack or platform role is granted, changed or revoked | In the change's transaction: the change doesn't commit without it |
-| `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, tenant, outcome and request id, not the stack or the run (#923) | In the approval's transaction |
+| `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, the stack, the run (as the id it targeted), the tenant, the outcome and the request id | In the approval's transaction |
 | `failed_access_attempt` | A permission check refuses a write (reason `forbidden` or `not_found`) | After the refusal, outside any transaction |
 | `grant` or `revoke`, failed | The last-owner guard refuses a change (`last_owner`) | The same |
 | `approval_rejected` | An approval of a run that isn't waiting (`run_not_approvable`), or whose plan is stale (`plan_stale`) | The same |
@@ -321,8 +323,8 @@ password, which Dex holds. What it stores unencrypted:
 Environment entries and no workload identity, and a run can't save its plan.
 Once set, it can't change (#324): with another key the api won't start,
 because the workload identity signing key won't open. Changing
-`SESSION_ENCRYPTION_KEY` breaks every session: an old cookie gets `503` until
-its session's absolute bound passes. A ciphertext isn't bound to the column
+`SESSION_ENCRYPTION_KEY` ends every session: an old cookie gets `401` and
+goes to sign-in, and its row is deleted. A ciphertext isn't bound to the column
 it was written to (#810).
 
 In production the api won't start with a key or password this repository's
@@ -385,7 +387,7 @@ What isn't mitigated yet is in [SECURITY.md](../SECURITY.md).
 | Actor spoofing: an `actor` or `approved_by` field | Unknown fields are refused; every actor is the session's subject |
 | Tenant swapping | `404` before the handler; a stack is found in the request's tenant before it is authorized |
 | Privilege escalation | Only direct roles are grantable; no role comes from a token |
-| Stale access after a revocation | No decision cache. A run already accepted carries on, and so does an open live-log stream (#921) |
+| Stale access after a revocation | No decision cache. A run already accepted carries on; an open live-log stream checks its viewer's session and access again every 20 seconds |
 | Confused deputy: a child's id used on another stack | Every child resolves to its stack in the request's tenant, and the stack is authorized |
 | Enumeration | The same `404` for hidden and missing; filtered lists; `401` for every path without a session |
 | Authorization outage read as allow or deny | A failure is a `500`, never a decision |

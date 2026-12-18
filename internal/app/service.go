@@ -1135,7 +1135,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 		}
 		run.RunNumber = runNumber
 		if command.AutoApprove {
-			if err := appendAuditEvent(ctx, repository, approvalGranted(actor, command.TenantID)); err != nil {
+			if err := appendAuditEvent(ctx, repository, approvalGranted(actor, stackTemplate.StackID, run)); err != nil {
 				return err
 			}
 		}
@@ -2278,7 +2278,7 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 		if err := repository.ApproveTemplateRun(ctx, approval); err != nil {
 			return err
 		}
-		if err := appendAuditEvent(ctx, repository, approvalGranted(actor, command.TenantID)); err != nil {
+		if err := appendAuditEvent(ctx, repository, approvalGranted(actor, stackTemplate.StackID, run)); err != nil {
 			return err
 		}
 		return enqueuer.Enqueue(ctx, request)
@@ -2298,13 +2298,16 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 }
 
 // approvalGranted is the audit event for an approval: an explicit one, or
-// the one a run started with auto-approve gives itself.
-func approvalGranted(actor domain.UserID, tenantID domain.TenantID) domain.SecurityAuditEvent {
+// the one a run started with auto-approve gives itself. It names the run
+// approved and its stack, so the log says what was approved.
+func approvalGranted(actor domain.UserID, stackID domain.StackID, run domain.TemplateRun) domain.SecurityAuditEvent {
 	return domain.SecurityAuditEvent{
 		ActorSubject: string(actor),
 		Action:       domain.AuditActionApprovalGranted,
-		TenantID:     tenantID,
+		TenantID:     run.TenantID,
+		StackID:      stackID,
 		Outcome:      domain.AuditOutcomeSuccess,
+		TargetID:     string(run.ID),
 	}
 }
 
@@ -2663,23 +2666,6 @@ func (service *Service) GetTemplateRunLogMetadata(ctx context.Context, command G
 		return domain.TemplateRunLog{}, fmt.Errorf("get template run log metadata: %w", err)
 	}
 	return deriveTemplateRunLogState(log, run.Status), nil
-}
-
-// TemplateRunLogState is a log's state as GetTemplateRunLogMetadata derives
-// it, without the authorization check. It is for a live log stream re-checking
-// whether its log has ended, after GetTemplateRunLogMetadata authorized the
-// viewer when the stream opened: the stream shares one re-check among every
-// viewer of the log, so the check must not depend on who is asking.
-func (service *Service) TemplateRunLogState(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID, name string) (domain.TemplateRunLogState, error) {
-	run, err := service.TemplateRuns.GetTemplateRun(ctx, tenantID, runID)
-	if err != nil {
-		return "", fmt.Errorf("get template run: %w", err)
-	}
-	log, err := service.TemplateRunLogMetadata.GetTemplateRunLog(ctx, tenantID, runID, name)
-	if err != nil {
-		return "", fmt.Errorf("get template run log metadata: %w", err)
-	}
-	return deriveTemplateRunLogState(log, run.Status).State, nil
 }
 
 // deriveTemplateRunLogState reports a live log of a finished run as lost. Only

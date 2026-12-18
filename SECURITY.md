@@ -80,10 +80,10 @@ What a production install relies on. The
   next sync records.
 - **Concurrent role changes** can leave a stack with no owner, or a person
   with two roles (#244, #422).
-- **Revocation.** An open live-log stream keeps flowing after access is
-  revoked or the session ends, until its command finishes (#921). Nothing at
-  Dex reaches openplan after sign-in: a person disabled there keeps their
-  session until its bound, and their grants until someone revokes them.
+- **Revocation.** An open live-log stream goes on for up to 20 seconds after
+  access is revoked or the session ends. Nothing at Dex reaches openplan
+  after sign-in: a person disabled there keeps their session until its
+  bound, and their grants until someone revokes them.
 - **Root.** Changing `OPENPLAN_ROOT_SUBJECT` leaves the previous root as
   root, and the grant API can't see or revoke it (#922). Writing root records
   no audit event.
@@ -93,8 +93,7 @@ What a production install relies on. The
   encrypted value isn't bound to the column it was written to (#810).
 - **The audit trail** has no reader but SQL (#327) and isn't append-only in
   the database itself. Besides access changes and approvals it records only
-  refusals; an approval's event names no stack or run, and a caller can
-  choose its request id (#923).
+  refusals.
 - **TLS to Postgres and Valkey** isn't required. Postgres's default tries TLS
   without checking the certificate and falls back to plaintext; Valkey uses
   TLS only with a `rediss://` URL.

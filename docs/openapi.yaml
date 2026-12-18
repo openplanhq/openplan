@@ -103,9 +103,12 @@ info:
 
     Every response carries an `X-Request-Id` header. A `500` says nothing
     about its cause; the API logs the cause under that id, so quote it when
-    reporting one. An id a proxy in front of the API already set is kept when
-    it is plain (letters, digits, `.`, `_` and `-`, at most 128 characters),
-    so both logs share it; any other is replaced.
+    reporting one. The API always gives the request that id itself: an
+    `X-Request-Id` the request arrives with, from a proxy in front of the
+    API, is never reused, since a caller could choose or repeat it. When it
+    is plain (letters, digits, `.`, `_` and `-`, at most 128 characters), the
+    API's log lines carry it beside their own, as `inbound_request_id`, so
+    the proxy's logs and the API's can be joined.
 
     ## Lists
 
@@ -1953,6 +1956,12 @@ paths:
         A log that is not `live` when the request arrives gets its
         `log_end` straight away. While the command prints nothing, the
         stream carries no event, only a comment line every 20 seconds.
+
+        Every 20 seconds the stream also checks its viewer again. Once the
+        session has ended or the caller may no longer view the run, or when
+        the check can't be made at all, it ends with `log_end` `live`, and
+        the reconnect gets what any request would: `401`, `404`, `503`, or
+        the stream again.
       operationId: streamTemplateRunLog
       responses:
         "200":
