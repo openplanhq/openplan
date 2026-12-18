@@ -6,8 +6,9 @@ metadata:
   labels:
     {{- include "openplan.labels" $component | nindent 4 }}
 spec:
-  # One api until #318 makes several safe; Recreate keeps an upgrade from
-  # running the old and the new one side by side.
+  # Several api replicas of one release are safe (#318); the chart runs one.
+  # Recreate keeps an upgrade from running the old and the new one side by
+  # side.
   replicas: 1
   strategy:
     type: Recreate

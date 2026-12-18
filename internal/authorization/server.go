@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openfga/openfga/pkg/server"
 	"github.com/openfga/openfga/pkg/storage"
+
+	"github.com/vishu42/openplan/internal/migrationlock"
 )
 
 // defaultStoreName is the OpenFGA store this application adopts when none is
@@ -41,9 +43,17 @@ type Authorization struct {
 // and leaves the pool to whoever created it, because the application is still
 // using it for everything else.
 //
+// Replicas starting together would each find no store, or no model matching
+// this release's, and each create one. Two stores split the tuples between
+// the replicas, and either duplicate makes every later start refuse to choose
+// (bootstrap). So the store and model are resolved under the schema's
+// migration lock, and the replicas take turns: the first creates, the rest
+// adopt.
+//
 //	pool, "openplan" → *Authorization with a resolved store and model
 //	nil pool       → nil, error
-//	a second call against the same database adopts the same store and model
+//	a second call against the same database adopts the same store and model,
+//	whether it starts after the first or alongside it
 func New(ctx context.Context, pool *pgxpool.Pool, storeName string) (*Authorization, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("authorization: pool is required")
@@ -55,7 +65,15 @@ func New(ctx context.Context, pool *pgxpool.Pool, storeName string) (*Authorizat
 	if err != nil {
 		return nil, err
 	}
-	return NewWithDatastore(ctx, datastore, storeName)
+	var auth *Authorization
+	err = migrationlock.Hold(ctx, pool.Config().ConnConfig, func() error {
+		auth, err = NewWithDatastore(ctx, datastore, storeName)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return auth, nil
 }
 
 // NewWithDatastore builds an Authorization over any OpenFGA datastore.
