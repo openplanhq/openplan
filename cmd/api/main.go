@@ -454,6 +454,17 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 		return fmt.Errorf("seed root: %w", err)
 	}
 
+	// Before the handler, which reports on it at /readyz; closed after the
+	// control plane stops using it, since defers run last-in first-out.
+	temporalClient, err := deps.dialTemporal(ctx, temporal.Config{
+		Address:   cfg.TemporalAddress,
+		Namespace: cfg.TemporalNamespace,
+	})
+	if err != nil {
+		return fmt.Errorf("dial temporal: %w", err)
+	}
+	defer temporalClient.Close()
+
 	handler := api.NewAuthenticatedServer(service, cfg.Security.TenantID, cfg.Debug,
 		api.WithQueueReader(store),
 		api.WithLiveLogs(deps.newLiveLogSubscriber(liveLogReaders)),
@@ -469,6 +480,19 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 			SessionIdleTTL:      cfg.Security.SessionIdleTTL,
 		}),
 		api.WithWorkloadIdentity(workloadIssuer),
+		api.WithReadiness(readinessTimeout,
+			// Every request reads its session from Postgres, and authorization
+			// answers from it too: without it the api can serve nothing.
+			api.Dependency{Name: "postgres", Check: pool.Ping, Essential: true},
+			// Without Temporal no run or sync starts or moves on, but every
+			// page still loads.
+			api.Dependency{Name: "temporal", Check: func(ctx context.Context) error {
+				_, err := temporalClient.CheckHealth(ctx, &client.CheckHealthRequest{})
+				return err
+			}},
+			// Without Valkey a running command's output stops streaming.
+			api.Dependency{Name: "valkey", Check: func(ctx context.Context) error { return liveLogs.Ping(ctx).Err() }},
+		),
 	)
 	// Expired rows are swept alongside serving rather than by a separate job:
 	// the API is the only process that writes sessions, and a row nobody
@@ -482,7 +506,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 	// plan's executor uploaded of its resource changes; the var _ assertion
 	// under the imports keeps that true at compile time.
 	planChanges, _ := logReader.(activities.PlanChangesReader)
-	stopControlPlane, err := startControlPlane(ctx, cfg, deps, store, liveLogs, planChanges, workloadIssuer)
+	stopControlPlane, err := startControlPlane(ctx, cfg, deps, temporalClient, store, liveLogs, planChanges, workloadIssuer)
 	if err != nil {
 		return err
 	}
@@ -508,9 +532,9 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 //
 // It lives in the API because every piece of it needs the database and the
 // keys, and the process that runs tenant Terraform must hold neither. The
-// returned function stops the queue loop, then the worker, then closes the
-// Temporal client.
-func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) (func(), error) {
+// returned function stops the queue loop, then the worker; the caller owns
+// the Temporal client and closes it after.
+func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, temporalClient client.Client, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) (func(), error) {
 	control, err := requiredPort[controlStore](store)
 	if err != nil {
 		return nil, fmt.Errorf("wire control plane store: %w", err)
@@ -527,14 +551,6 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 		gitHubTokens = githubapp.NewTokenSource(githubapp.NewClient(cfg.GitHubApp.AppID, privateKey))
 	}
 
-	temporalClient, err := deps.dialTemporal(ctx, temporal.Config{
-		Address:   cfg.TemporalAddress,
-		Namespace: cfg.TemporalNamespace,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("dial temporal: %w", err)
-	}
-
 	// TODO: no session worker here?
 	worker := deps.newWorker(temporalClient, domain.ControlTaskQueue, temporalworker.Options{})
 	deps.registerControl(worker, control, gitHubTokens, live, planChanges, identity)
@@ -542,11 +558,9 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 		TerraformTimeout: cfg.TerraformTimeout,
 	}))
 	if err != nil {
-		temporalClient.Close()
 		return nil, fmt.Errorf("build queue controller: %w", err)
 	}
 	if err := worker.Start(); err != nil {
-		temporalClient.Close()
 		return nil, fmt.Errorf("start control worker: %w", err)
 	}
 
@@ -561,9 +575,14 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 		cancelController()
 		<-controllerDone
 		worker.Stop()
-		temporalClient.Close()
 	}, nil
 }
+
+// readinessTimeout bounds /readyz: long enough for a busy dependency to
+// answer, and well inside the 5 second timeout the Helm chart's and the
+// release compose file's probes give it, so a slow inessential check can't
+// fail the probe by making it late.
+const readinessTimeout = 2 * time.Second
 
 func listenAndServe(ctx context.Context, address string, handler http.Handler) error {
 	var listenConfig net.ListenConfig

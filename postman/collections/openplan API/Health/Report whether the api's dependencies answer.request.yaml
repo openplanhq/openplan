@@ -1,0 +1,29 @@
+$kind: http-request
+description: |-
+  Readiness, for a Kubernetes readiness probe or a load balancer. It
+  checks Postgres, Temporal and Valkey at once, and gives up on any of
+  them after 2 seconds.
+
+  Only Postgres decides the status. The api reads every session and
+  every authorization answer from it, so without it no request can be
+  served and this answers `503`. Without Temporal no run or sync starts
+  or moves on, and without Valkey a running command's output stops
+  streaming, but every page still loads: this answers `200` with
+  `status` `degraded`, and the api stays in service.
+
+  The body is the same shape at either status, and is not a problem
+  document. It says whether each dependency is `up` or `down` and
+  nothing else, never an address or an error: the api logs why a check
+  failed.
+
+  The api serves it, but the web server doesn't proxy it, so it can't be
+  reached through openplan's public address. `/healthz` is the liveness
+  probe: it checks nothing, so a database outage never restarts the api.
+method: GET
+url: '{{base_url}}/readyz'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+examples: ./.resources/Report whether the api's dependencies answer.resources/examples
+order: 2000

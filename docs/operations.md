@@ -5,6 +5,44 @@ recognise the case, what is and isn't at risk, and the steps that recover
 from it. Sections are added as the cases get an answer in the product
 (openplanhq/openplan#320 tracks the rest).
 
+## Is openplan healthy?
+
+The api answers two probes, and neither needs a session:
+
+- `GET /healthz` is liveness. It answers `200` while the process is up and
+  checks nothing else, so a database outage never restarts the api.
+- `GET /readyz` is readiness. It checks Postgres, Temporal and Valkey at
+  once, gives each 2 seconds, and says which ones answered:
+
+  ```json
+  {"status": "degraded", "dependencies": {"postgres": "up", "temporal": "down", "valkey": "up"}}
+  ```
+
+  | `status` | HTTP | What it means |
+  | --- | --- | --- |
+  | `ok` | `200` | Everything answers. |
+  | `degraded` | `200` | Postgres answers, so every page loads, but Temporal or Valkey doesn't. Without Temporal no run or template sync starts or moves on; without Valkey a running command's output stops streaming. The api stays in service. |
+  | `unavailable` | `503` | Postgres doesn't answer, so the api can't serve any request, and a load balancer takes it out of service until it does. |
+
+  The body never says why a check failed. The api's log does, on a line
+  that starts with `readiness:`.
+
+The web server doesn't proxy `/readyz`, so it can't be reached through
+openplan's public address; ask the api itself.
+
+- **Kubernetes.** The chart's readiness probe is `/readyz` and its
+  liveness probe `/healthz`, so `kubectl -n openplan get pods` shows the
+  api `0/1` ready while Postgres is unreachable, and
+  `kubectl -n openplan describe pod` shows the failing probe. For the body,
+  `kubectl -n openplan port-forward deployment/openplan-api 8081` (the
+  deployment is `<release>-api`), then `curl -s localhost:8081/readyz`.
+- **Compose.** The release compose file's api health check is `/readyz`, so
+  `docker compose ps` shows the api `unhealthy` while Postgres is
+  unreachable. For the body,
+  `docker compose exec api wget -qO- http://127.0.0.1:8081/readyz`. The
+  image's `wget` prints no body for a `503`, only
+  `server returned error: HTTP/1.1 503`, which means Postgres is down.
+
 ## A run stuck in progress
 
 A run that says `queued` or `running` and never moves. Its page shows the

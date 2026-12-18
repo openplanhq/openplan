@@ -217,6 +217,15 @@ services:
       # dex.yaml strands every grant.
       OPENPLAN_ROOT_SUBJECT: CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
     restart: on-failure
+    # Healthy while the api can reach Postgres. Temporal or Valkey down is in
+    # /readyz's body, not in this status; see docs/operations.md.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      # Migrations run before the api listens.
+      start_period: 30s
     # No published port. The browser reaches the api only through the web
     # server, which proxies /v1 and /healthz over the compose network, and Dex
     # posts back-channel logout to api:8081 on that network too. Publishing

@@ -75,10 +75,15 @@ spec:
             - name: SSL_CERT_DIR
               value: /etc/openplan/trusted-ca
             {{- end }}
+          # Ready while Postgres answers; Temporal or Valkey down shows in
+          # /readyz's body without taking the UI out of service. Its checks
+          # take up to 2s, so the default 1s timeout would fail it on a slow
+          # one. Liveness checks nothing: a restart brings back no database.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
+            timeoutSeconds: 5
           livenessProbe:
             httpGet:
               path: /healthz

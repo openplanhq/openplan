@@ -28,8 +28,8 @@ multi-tenant realm design remain outside this sprint.
 
 The following invariants apply to every implementation ticket:
 
-1. Only `GET /healthz` is public. Every `/v1` route requires a valid Keycloak
-   access token.
+1. Only the health probes, `GET /healthz` and `GET /readyz`, are public.
+   Every `/v1` route requires a valid Keycloak access token.
 2. The API identifies a caller only by the validated token's immutable `sub`
    claim. Mutable names and email addresses are display data, not security keys.
 3. Browser request data never selects the actor. Actor-like fields are rejected
@@ -384,9 +384,11 @@ token contents. Authorization denials, dependency failures, reconciliation
 backlog age, and dead-lettered relationship intents have metrics suitable for
 alerting.
 
-Health endpoints report process liveness only and remain public. Dependency
-readiness belongs on separately configured internal probes and does not expose
-Keycloak, OpenFGA, or database details to unauthenticated callers.
+Health endpoints remain public. `/healthz` reports process liveness only.
+`/readyz` reports each dependency as `up` or `down` and nothing more: no
+address, version or error, which the api logs instead. The web server proxies
+`/healthz` but not `/readyz`, so readiness is reachable from the cluster or
+the Compose network, where the probes run, and not from the public address.
 
 ## Verification Obligations
 
