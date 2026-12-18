@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/vishu42/openplan/internal/domain"
 )
 
 // Every growing list pages by cursor (keyset), never by offset. The deciding
@@ -102,6 +104,12 @@ func DecodeCursor[K any, PK interface {
 	}
 	var key K
 	if err := strictUnmarshal(envelope.Key, &key); err != nil || !PK(&key).Valid() {
+		return nil, invalid
+	}
+	// A key is made from a row, which can't hold a NUL, so one with a NUL
+	// was forged, and the store would fail on it with an encoding error.
+	var values any
+	if json.Unmarshal(envelope.Key, &values) != nil || domain.HoldsNUL(values) {
 		return nil, invalid
 	}
 	return &key, nil

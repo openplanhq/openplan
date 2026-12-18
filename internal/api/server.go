@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -387,14 +390,35 @@ const tenantPrefix = "/v1/tenants/{tenant_id}"
 // a path ID Postgres text can't hold (%00 or %ff decoded): no row has one, and
 // the store would fail on it with an encoding error, a 500, rather than find
 // nothing. The decoded path holds every ID in it, so one check covers them all.
+// A query parameter Postgres can't hold is a query that can't be read, a 400,
+// for the same reason: a search would fail on it in the store. Every
+// parameter is checked, read by the route or not, so no list of them is kept.
 func (server *Server) handleTenantRoute(method, path string, handler http.HandlerFunc) {
 	server.mux.HandleFunc(method+" "+tenantPrefix+path, func(response http.ResponseWriter, request *http.Request) {
 		if domain.TenantID(request.PathValue("tenant_id")) != server.tenantID || !strval.StorableText(request.URL.Path) {
 			writeProblem(response, blankProblem(http.StatusNotFound, notFoundDetail))
 			return
 		}
+		if unstorable := unstorableParameters(request.URL.Query()); len(unstorable) > 0 {
+			writeProblem(response, invalidQueryProblem(unstorable))
+			return
+		}
 		handler(response, request)
 	})
+}
+
+// unstorableParameters is an entry, in name order, for each query parameter
+// with a value Postgres text can't hold.
+func unstorableParameters(query url.Values) []problemFieldError {
+	var entries []problemFieldError
+	for _, name := range slices.Sorted(maps.Keys(query)) {
+		if slices.ContainsFunc(query[name], func(value string) bool { return !strval.StorableText(value) }) {
+			entries = append(entries, problemFieldError{
+				Parameter: name, Issue: app.IssueInvalidFormat, Detail: name + " can't hold a NUL character or invalid UTF-8",
+			})
+		}
+	}
+	return entries
 }
 
 func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Request) {
@@ -441,12 +465,54 @@ func decodeRequestBody(response http.ResponseWriter, request *http.Request, dest
 		}
 		return false
 	}
+	if holdsNUL(reflect.ValueOf(destination)) {
+		writeMalformedBody(response, nulInString)
+		return false
+	}
 	return true
+}
+
+// holdsNUL reports whether a string a body decoded into holds a NUL. Postgres
+// text can't store one, so the store would fail on it with an encoding error,
+// a 500, and tofu can't be handed one in an environment variable either.
+// Invalid UTF-8 needs no check: decoding made it U+FFFD. A json.RawMessage is
+// left to its own validation; config's refuses a NUL under the variable that
+// holds it, where a form can show it.
+func holdsNUL(value reflect.Value) bool {
+	switch value.Kind() { //nolint:exhaustive // the other kinds hold no string
+	case reflect.String:
+		return strings.ContainsRune(value.String(), 0)
+	case reflect.Pointer:
+		return !value.IsNil() && holdsNUL(value.Elem())
+	case reflect.Struct:
+		for _, field := range value.Fields() {
+			if holdsNUL(field) {
+				return true
+			}
+		}
+	case reflect.Slice:
+		if value.Type() == reflect.TypeFor[json.RawMessage]() {
+			return false
+		}
+		for i := range value.Len() {
+			if holdsNUL(value.Index(i)) {
+				return true
+			}
+		}
+	case reflect.Map:
+		for key, item := range value.Seq2() {
+			if holdsNUL(key) || holdsNUL(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 const (
 	schemaMismatch = "The request body doesn't match the expected schema: a field is unknown or has the wrong type."
 	notOneObject   = "The request body must be exactly one JSON object."
+	nulInString    = "A string in the request body holds a NUL character, which openplan can't store."
 	notFoundDetail = "The resource doesn't exist, or you can't see it."
 )
 

@@ -57,6 +57,12 @@ info:
     A JSON request body may be at most 1 MiB; a larger one is rejected with
     `413` before any of it is acted on.
 
+    No string can hold a NUL character (`\u0000`), which openplan can't
+    store: a body with one is rejected with `400 malformed-body`, except in
+    a template's `config`, where it is a field error on the variable that
+    holds it (see `StackTemplateConfig`). Likewise a query parameter holding
+    a NUL or invalid UTF-8 is `400 invalid-query`.
+
     ## Errors
 
     Every error from `/v1` and `/healthz` is an RFC 9457 problem document,
@@ -2346,8 +2352,9 @@ components:
     BadRequest:
       description: |
         The body can't be parsed (`malformed-body`): it isn't one JSON object,
-        has an unknown field or a wrong type, or has trailing data. A client
-        shouldn't send one; treat it as a bug.
+        has an unknown field or a wrong type, has trailing data, or has a
+        string holding a NUL character. A client shouldn't send one; treat it
+        as a bug.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
@@ -2360,7 +2367,8 @@ components:
     InvalidQuery:
       description: |
         A query parameter can't be read (`invalid-query`): a `limit` that
-        isn't an integer, or a `cursor` this list never gave out. One `errors`
+        isn't an integer, a `cursor` this list never gave out, or any
+        parameter holding a NUL character or invalid UTF-8. One `errors`
         entry per parameter.
       content:
         application/problem+json:
