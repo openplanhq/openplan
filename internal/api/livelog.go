@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,7 +35,8 @@ const liveLogInterval = 20 * time.Second
 // liveLogDrainGrace is how long a stream whose row has ended keeps sending
 // what is still on its way before it ends. The row is written before the end
 // entry is appended, so a re-check can see the end while a slow client's
-// last pieces are still queued behind it. A variable so tests can shorten it.
+// last pieces are still queued behind it. A variable so tests can do without
+// it.
 var liveLogDrainGrace = 2 * time.Second
 
 // liveLogRetryMillis is the reconnection delay a stream that could not follow
@@ -218,7 +220,9 @@ func (server *Server) endClosedStream(ctx context.Context, stream eventStream, c
 // could open it again: their session still authenticates them, and the
 // row's authorized read still lets them view it. Either failing, for any
 // reason, ends the stream as live, so the browser reconnects and meets
-// what a fresh request gets: 401 and sign-in, 404, or the stream again.
+// what a fresh request gets: 401 and sign-in, 404, 503, or the stream
+// again. A check that couldn't be made, rather than one that said no, is
+// logged: it ends streams of viewers who may well still be allowed.
 //
 // The read also notices a row that ended while its end entry never landed
 // (the row is written before the entry is appended), which would otherwise
@@ -233,6 +237,9 @@ func (server *Server) recheck(request *http.Request, stream eventStream, command
 	}
 	if err != nil {
 		if ctx.Err() == nil {
+			if !refused(err) {
+				slog.WarnContext(ctx, "api: live log stream: re-check", "log", command.Name, "error", err)
+			}
 			_ = stream.end(domain.TemplateRunLogLive)
 		}
 		return "", false
@@ -241,6 +248,14 @@ func (server *Server) recheck(request *http.Request, stream eventStream, command
 		return "", false
 	}
 	return runLog.State, true
+}
+
+// refused reports whether a re-check's error is its answer, no, rather than
+// a failure to give one: the session has ended, or the viewer may no longer
+// see the run.
+func refused(err error) bool {
+	return slices.ContainsFunc([]error{authentication.ErrNoSession, app.ErrUnauthenticated, app.ErrNotFound, app.ErrForbidden},
+		func(refusal error) bool { return errors.Is(err, refusal) })
 }
 
 type logEventData struct {

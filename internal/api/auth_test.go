@@ -30,6 +30,8 @@ type sessions struct {
 	rows map[string]authentication.Session
 	// failRevoke, when set, fails every revoke, as a database outage would.
 	failRevoke error
+	// failLookup, when set, fails every read, as a database outage would.
+	failLookup error
 }
 
 func (s *sessions) CreateSession(_ context.Context, session authentication.Session) error {
@@ -38,6 +40,9 @@ func (s *sessions) CreateSession(_ context.Context, session authentication.Sessi
 }
 
 func (s *sessions) SessionByHash(_ context.Context, idHash string) (authentication.Session, error) {
+	if s.failLookup != nil {
+		return authentication.Session{}, s.failLookup
+	}
 	session, ok := s.rows[idHash]
 	if !ok {
 		return authentication.Session{}, authentication.ErrSessionNotFound

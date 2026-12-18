@@ -285,18 +285,21 @@ func TestReauthenticateRefusesASessionThatHasEnded(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			err := reauthenticate(test.sessions)
 
-			assert.Error(t, err)
+			assert.ErrorIs(t, err, authentication.ErrNoSession)
 		})
 	}
 }
 
-func TestReauthenticateRefusesASessionItCannotRead(t *testing.T) {
+// A session it can't read is refused too, but as the store's failure, not
+// as no session: the caller tells an outage from a refusal by it.
+func TestReauthenticateRefusesASessionItCannotReadWithTheStoresError(t *testing.T) {
+	failure := errors.New("connection refused")
 	sessions := storeHolding(signedInSession(requestTime))
-	sessions.lookup = errors.New("connection refused")
+	sessions.lookup = failure
 
 	err := reauthenticate(sessions)
 
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, failure)
 }
 
 // An open stream is not someone using openplan, so it must not keep their

@@ -328,8 +328,15 @@ func liveViewing(t *testing.T, stream *liveStream, ticks chan time.Time) *authHa
 	return h
 }
 
-func (h *authHarness) followAsUma() *httptest.ResponseRecorder {
-	return h.send(newRequest(http.MethodGet, plan1Events, ""), &http.Cookie{Name: authentication.SessionCookieName, Value: "cookie-1"})
+// followAsUma opens the stream with uma's cookie and returns once it ends.
+// One that doesn't end within ten seconds is cut off, so a stream that
+// fails to stop fails its test's assertion instead of hanging it.
+func (h *authHarness) followAsUma(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	request := newRequest(http.MethodGet, plan1Events, "").WithContext(ctx)
+	return h.send(request, &http.Cookie{Name: authentication.SessionCookieName, Value: "cookie-1"})
 }
 
 // oneTick is an interval that has already ticked once, and won't again.
@@ -375,7 +382,7 @@ func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewersRoleIsRevoked(t *testin
 		require.NoError(t, h.world.Auth.Revoke(context.Background(), grant))
 	}
 
-	response := h.followAsUma()
+	response := h.followAsUma(t)
 
 	assert.Equal(t, endedLive, response.Body.String())
 }
@@ -387,7 +394,7 @@ func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewerLogsOut(t *testing.T) {
 		require.NoError(t, h.sessions.RevokeSession(context.Background(), authentication.HashSessionID("cookie-1"), apptest.Now))
 	}
 
-	response := h.followAsUma()
+	response := h.followAsUma(t)
 
 	assert.Equal(t, endedLive, response.Body.String())
 }
@@ -399,9 +406,62 @@ func TestLogEvents_StreamEndsAtTheNextCheckOnceTheSessionIdlesOut(t *testing.T) 
 	h := liveViewing(t, stream, oneTick())
 	stream.whileFollowed = func() { h.world.Service.Clock = clockAt(apptest.Now.Add(time.Hour)) }
 
-	response := h.followAsUma()
+	response := h.followAsUma(t)
 
 	assert.Equal(t, endedLive, response.Body.String())
+}
+
+// A check that can't be made is no answer, but the stream can't vouch for
+// its viewer either, so it ends; the reconnect meets 503 while the outage
+// lasts.
+func TestLogEvents_StreamEndsAtTheNextCheckWhenTheSessionCannotBeRead(t *testing.T) {
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() { h.sessions.failLookup = errors.New("connection refused") }
+
+	response := h.followAsUma(t)
+
+	assert.Equal(t, endedLive, response.Body.String())
+}
+
+// docs/operations.md, "Logs": an outage that ends streams says so.
+func TestLogEvents_CheckThatCannotBeMadeIsLogged(t *testing.T) {
+	logs := captureLogs(t)
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() { h.sessions.failLookup = errors.New("connection refused") }
+
+	h.followAsUma(t)
+
+	assert.Subset(t, logLine(t, logs, "api: live log stream: re-check"), map[string]any{"log": "plan-1", "error": "connection refused"})
+}
+
+// A viewer whose access ended is the check working, not a fault.
+func TestLogEvents_CheckThatRefusesTheViewerIsNotLogged(t *testing.T) {
+	logs := captureLogs(t)
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() {
+		require.NoError(t, h.sessions.RevokeSession(context.Background(), authentication.HashSessionID("cookie-1"), apptest.Now))
+	}
+
+	h.followAsUma(t)
+
+	assert.NotContains(t, logs.String(), "api: live log stream: re-check")
+}
+
+// The row is written before the end entry is appended, so a check can find
+// the command finished while its end entry never comes: the stream ends
+// with the row's state all the same, once what was queued has gone out.
+func TestLogEvents_StreamWhoseRowEndedEndsWithItsStateAtTheNextCheck(t *testing.T) {
+	api.WithoutLiveLogDrainGrace(t)
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() { h.world.Store.Logs[0].State = domain.TemplateRunLogComplete }
+
+	response := h.followAsUma(t)
+
+	assert.Equal(t, ":\n\n"+endedComplete, response.Body.String())
 }
 
 // clockAt is a clock stopped at a moment.
