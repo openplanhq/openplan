@@ -1,6 +1,8 @@
 # One instance, ci, as Argo CD would pass it; nothing here is real.
 instance: ci
 openplan:
+  image:
+    tag: sha-ci
   s3:
     bucket: openplan-ci
   oidc:

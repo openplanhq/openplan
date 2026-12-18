@@ -17,6 +17,17 @@ instance at another's bucket, sign-in or namespace.
 {{- define "instance.host" -}}
 {{- $i := include "instance.name" . -}}
 {{- $host := required "openplan.ingress.host is required: the instance's host" .Values.openplan.ingress.host -}}
+{{- $_ := required "openplan.image.tag is required: the commit's image tag" .Values.openplan.image.tag -}}
+{{- if .Values.preview -}}
+{{- /* A preview's cleanup hook drops its data, so prod must never be one. */ -}}
+{{- if not (regexMatch "^pr[0-9]+$" $i) -}}
+{{- fail (printf "a preview is named pr<N> (got %q)" $i) -}}
+{{- end -}}
+{{- /* Two previews on one host would shadow each other's sign-in. */ -}}
+{{- if not (hasPrefix (printf "%s." $i) $host) -}}
+{{- fail (printf "a preview's host starts with %s. (got %q)" $i $host) -}}
+{{- end -}}
+{{- end -}}
 {{- $bucket := printf "openplan-%s" $i -}}
 {{- if ne .Values.openplan.s3.bucket $bucket -}}
 {{- fail (printf "openplan.s3.bucket must be %s (got %q)" $bucket .Values.openplan.s3.bucket) -}}
@@ -75,12 +86,12 @@ staticClients:
 enablePasswordDB: true
 
 # One admin. The userID is compose's, so its OIDC sub is the same
-# constant api.rootSubject in every instance. The hash is bcrypt,
-# base64-encoded so env expansion leaves its "$" alone; the setup Job
-# made it from a random password kept in openplan-instance.
+# constant api.rootSubject in every instance. Dex doesn't expand env in
+# hash, so the bcrypt hash comes through hashFromEnv; the setup Job made
+# it from a random password kept in openplan-instance.
 staticPasswords:
   - email: admin@openplan.local
-    hash: $DEX_ADMIN_HASH
+    hashFromEnv: DEX_ADMIN_HASH
     username: admin
     name: openplan admin
     userID: 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47
