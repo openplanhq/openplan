@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Route, Routes, useParams } from "react-router-dom";
+import { Route, Routes, useParams } from "react-router";
 import { useStackQuery } from "../../api/queries";
 import { describe, expect, it, vi } from "vitest";
 import type { Template, TemplateVariable } from "../../api/types";

@@ -83,13 +83,13 @@ step "helm (lint, template)"
 docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint sh "$helm_image" scripts/helm-check.sh
 
 step "site (build)"
-in_node site 'npm ci && npm run build'
+in_node site 'npm ci && npm run build && npm audit --omit=dev --audit-level=high'
 
 step "api docs (lint)"
 in_node . 'npm_config_yes=true make api-docs-lint'
 
 step "web (build, test)"
-in_node web 'npm ci && npm run build && npm test'
+in_node web 'npm ci && npm run build && npm test && npm audit --omit=dev --audit-level=high'
 
 step "backend (go build, vet, test)"
 until docker exec "$run-pg" pg_isready -U openplan -d openplan_test >/dev/null 2>&1; do sleep 1; done

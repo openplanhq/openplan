@@ -198,6 +198,14 @@ jobs:
       - name: test
         run: npm test
 
+      # A high or critical advisory in what ships to the browser fails the job
+      # (#322). --omit=dev leaves out the build and test tooling, which reaches
+      # no browser; its advisories are left to the lockfile refresh. Like
+      # govulncheck, an advisory published tomorrow turns this red on a branch
+      # that changed nothing. `make check` runs the same command.
+      - name: audit
+        run: npm audit --omit=dev --audit-level=high
+
   site:
     name: site (build)
     runs-on: ubuntu-latest
@@ -221,6 +229,11 @@ jobs:
 
       - name: build
         run: npm run build
+
+      # The web job's audit. The site lists every package as a devDependency
+      # today, so this checks nothing until it adds a runtime one.
+      - name: audit
+        run: npm audit --omit=dev --audit-level=high
 
   # The spec is the API's reference and the Postman collection's source, and
   # a description cut at a comma once sat in it unnoticed (#450), because

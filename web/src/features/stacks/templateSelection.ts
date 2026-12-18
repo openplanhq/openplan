@@ -1,4 +1,4 @@
-import { matchPath } from "react-router-dom";
+import { matchPath } from "react-router";
 import type { StackTemplate } from "../../api/types";
 
 /** The tabs of a template's panel, each its own route below the template. */

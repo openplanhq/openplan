@@ -1,4 +1,4 @@
-import { matchPath } from "react-router-dom";
+import { matchPath } from "react-router";
 
 /** The tabs of a template's panel, each its own route below the template. */
 type TemplateTab = "variables" | "revisions";

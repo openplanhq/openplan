@@ -1,5 +1,5 @@
 import { ArrowRight, ArrowUpRight } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { useStackQuery } from "../../api/queries";
 import type { AttentionItem, Stack, StackTemplate } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";

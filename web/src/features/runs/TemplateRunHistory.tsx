@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { useTemplateRunsQuery } from "../../api/queries";
 import type { TemplateRun } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";

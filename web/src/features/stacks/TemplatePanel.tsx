@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Check } from "lucide-react";
-import { Outlet, useParams } from "react-router-dom";
+import { Outlet, useParams } from "react-router";
 import { useAttentionQuery, useStackQuery } from "../../api/queries";
 import type { StackTemplate } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";

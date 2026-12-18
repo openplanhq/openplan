@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import type { TemplateVariable } from "../../api/types";
 import Field from "../../shared/Field";
 import { inputClass, textareaClass } from "../../shared/fieldClass";

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { isTerminalRunStatus } from "../../api/polling";
 import { apiErrorMessage, isProblem } from "../../api/problems";
 import { queryKeys } from "../../api/queryKeys";
