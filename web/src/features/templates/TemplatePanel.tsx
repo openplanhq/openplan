@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { BookMarked, Folder, GitBranch, GitCommitHorizontal, Trash2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Outlet, useLocation, useNavigate, useParams } from "react-router";
 import { apiErrorMessage, classifyQueryError, isProblem } from "../../api/problems";
 import { queryKeys } from "../../api/queryKeys";
 import { useDeleteTemplateMutation, useTemplateRevisionsQuery, useTemplatesQuery } from "../../api/queries";

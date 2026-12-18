@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useParams } from "react-router";
 import { AuthContext } from "../auth/AuthContext";
 import type { Me } from "../auth/types";
 import TemplatePanel from "../features/stacks/TemplatePanel";
@@ -27,7 +27,7 @@ interface RenderOptions {
     client, and inside a loaded session unless me is null. */
 export function renderPage(ui: ReactElement, { url = "/", path = "*", me = buildMe(), queryClient = testQueryClient() }: RenderOptions = {}) {
   const routed = (
-    <MemoryRouter initialEntries={[url]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter initialEntries={[url]}>
       <Routes>
         <Route path={path} element={ui} />
       </Routes>

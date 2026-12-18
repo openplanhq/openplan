@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { RouterProvider, createMemoryRouter } from "react-router-dom";
+import { RouterProvider, createMemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { AuthContext } from "../auth/AuthContext";
 import type { Me } from "../auth/types";
@@ -22,12 +22,12 @@ function renderShell(url: string, me: Me = buildMe(), logout = () => {}) {
         ]
       }
     ],
-    { initialEntries: [url], future: { v7_relativeSplatPath: true, v7_fetcherPersist: true, v7_normalizeFormMethod: true, v7_partialHydration: true, v7_skipActionErrorRevalidation: true } }
+    { initialEntries: [url] }
   );
   return render(
     <QueryClientProvider client={testQueryClient()}>
       <AuthContext.Provider value={{ me, status: "authenticated", login: () => {}, logout }}>
-        <RouterProvider router={router} future={{ v7_startTransition: true }} />
+        <RouterProvider router={router} />
       </AuthContext.Provider>
     </QueryClientProvider>
   );

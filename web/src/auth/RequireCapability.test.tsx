@@ -1,5 +1,5 @@
 import { screen } from "@testing-library/react";
-import { Outlet, Route, Routes, useOutletContext } from "react-router-dom";
+import { Outlet, Route, Routes, useOutletContext } from "react-router";
 import { describe, expect, it } from "vitest";
 import { buildMe, buildStackView } from "../test/builders";
 import { json, problem, stubFetch } from "../test/fetch";

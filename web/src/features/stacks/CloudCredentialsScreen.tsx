@@ -1,6 +1,6 @@
 import { Cloud, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { useAwsConnectionQuery, useCredentials, useStackQuery, useStackTemplateAwsConnectionsQuery, useStackTemplateCredentialsQuery } from "../../api/queries";
 import type { AWSConnection, CredentialMetadata, StackTemplate } from "../../api/types";

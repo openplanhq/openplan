@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMe } from "../api/client";
 import { buildMe } from "../test/builders";
@@ -21,7 +21,7 @@ function stubLocation() {
 function renderSession() {
   return render(
     <QueryClientProvider client={testQueryClient()}>
-      <MemoryRouter initialEntries={["/stacks"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter initialEntries={["/stacks"]}>
         <Routes>
           <Route element={<SessionProvider />}>
             <Route path="*" element={<p>the app</p>} />

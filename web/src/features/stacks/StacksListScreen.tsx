@@ -1,7 +1,7 @@
 import { ArrowRight, Hourglass, Layers, Plus } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router";
 import { classifyQueryError } from "../../api/problems";
 import { useAttentionQuery, useStackQuery, useStacksQuery } from "../../api/queries";
 import type { AttentionItem, StackListItem } from "../../api/types";

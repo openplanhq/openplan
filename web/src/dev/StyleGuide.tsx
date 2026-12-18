@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { MemoryRouter, useInRouterContext } from "react-router-dom";
+import { MemoryRouter, useInRouterContext } from "react-router";
 import RouteMessage from "../app/RouteMessage";
 import Breadcrumb from "../shared/Breadcrumb";
 import { LogPhase, LogStep, logStepTime } from "../shared/LogSteps";
@@ -138,7 +138,7 @@ function Specimen({
 // Breadcrumb links need a router. The app mounts this page inside its own
 // router, and a second one there would throw; the standalone test has none.
 function WithRouter({ children }: { children: ReactNode }) {
-  return useInRouterContext() ? <>{children}</> : <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>{children}</MemoryRouter>;
+  return useInRouterContext() ? <>{children}</> : <MemoryRouter>{children}</MemoryRouter>;
 }
 
 function LogStepsSpecimen() {

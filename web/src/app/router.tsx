@@ -1,5 +1,5 @@
-import { createBrowserRouter, Navigate, redirect } from "react-router-dom";
-import type { RouteObject } from "react-router-dom";
+import { createBrowserRouter, Navigate, redirect } from "react-router";
+import type { RouteObject } from "react-router";
 import AppShell from "./AppShell";
 import type { RouteHandle } from "./AppShell";
 import NotFound from "./NotFound";
@@ -189,4 +189,4 @@ const routeConfig: RouteObject[] = [
   }
 ];
 
-export const router = createBrowserRouter(routeConfig, { future: { v7_relativeSplatPath: true, v7_fetcherPersist: true, v7_normalizeFormMethod: true, v7_partialHydration: true, v7_skipActionErrorRevalidation: true } });
+export const router = createBrowserRouter(routeConfig);

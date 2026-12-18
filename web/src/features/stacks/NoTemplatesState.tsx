@@ -1,5 +1,5 @@
 import { Plus } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import RequireCapability from "../../auth/RequireCapability";
 import { buttonClass } from "../../shared/buttonClass";
 import EmptyState from "../../shared/EmptyState";

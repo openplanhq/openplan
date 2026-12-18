@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
-import { RouterProvider } from "react-router-dom";
+import { RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { buildMe, buildStackTemplate, buildStackView } from "../test/builders";
 import { json, stubRoutes } from "../test/fetch";
@@ -24,7 +24,7 @@ async function openApp(url: string, me = buildMe(), more: Record<string, Respons
   await act(() => router.navigate(url));
   render(
     <QueryClientProvider client={testQueryClient()}>
-      <RouterProvider router={router} future={{ v7_startTransition: true }} />
+      <RouterProvider router={router} />
     </QueryClientProvider>
   );
   return requests;

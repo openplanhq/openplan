@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
-import { RouterProvider, createMemoryRouter } from "react-router-dom";
+import { RouterProvider, createMemoryRouter } from "react-router";
 import { AuthContext } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
 import type { Me } from "../../auth/types";
@@ -58,12 +58,12 @@ export function renderTemplatesPage(url: string, me: Me = viewer) {
         ]
       }
     ],
-    { initialEntries: [url], future: { v7_relativeSplatPath: true, v7_fetcherPersist: true, v7_normalizeFormMethod: true, v7_partialHydration: true, v7_skipActionErrorRevalidation: true } }
+    { initialEntries: [url] }
   );
   render(
     <QueryClientProvider client={testQueryClient()}>
       <AuthContext.Provider value={{ me, status: "authenticated", login: () => {}, logout: () => {} }}>
-        <RouterProvider router={router} future={{ v7_startTransition: true }} />
+        <RouterProvider router={router} />
       </AuthContext.Provider>
     </QueryClientProvider>
   );
