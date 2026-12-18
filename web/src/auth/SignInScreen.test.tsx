@@ -32,6 +32,11 @@ describe("SignInScreen", () => {
     expect(signInReturningTo("/stacks/payments?tab=runs")).toBe("/v1/auth/login?return_to=%2Fstacks%2Fpayments%3Ftab%3Druns");
   });
 
+  // encodeURIComponent of /stacks/a%20b: "/" is %2F and "%" is %25.
+  it("returns to a percent-encoded page outside the API as written", () => {
+    expect(signInReturningTo("/stacks/a%20b")).toBe("/v1/auth/login?return_to=%2Fstacks%2Fa%2520b");
+  });
+
   it("returns to the app's root when no page was asked for", () => {
     expect(signInReturningTo(null)).toBe("/v1/auth/login?return_to=%2F");
   });
@@ -63,6 +68,11 @@ describe("SignInScreen", () => {
     ["an API path, which would restart sign-in", "/v1/auth/login"],
     ["a traversal into the API", "/stacks/../v1/auth/login"],
     ["an encoded traversal into the API", "/stacks/%2e%2e/v1/auth/login"],
+    // The server matches the decoded path: %76 is "v", %31 is "1", %2f is "/".
+    ["an API path with v percent-encoded", "/%761/auth/login"],
+    ["an API path with 1 percent-encoded", "/v%31/stacks"],
+    ["a traversal whose slash is encoded", "/stacks/..%2fv1/auth/login"],
+    ["an escape that doesn't decode", "/stacks/%zz"],
     ["a dot segment", "/./stacks"]
   ])("refuses %s as return_to", (_, returnTo) => {
     expect(signInReturningTo(returnTo)).toBe("/v1/auth/login?return_to=%2F");
