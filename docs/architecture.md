@@ -403,15 +403,18 @@ A `StackTemplate` is one installed template inside one stack.
 ```text
 StackTemplate
   stack_id
+  key
   template_id
-  source_ref
+  desired_template_revision_id
+  desired_config_json
+  installed_config_json
   workspace_name
-  config_json
-  last_applied_run_id
-  last_applied_ref
-  last_applied_at
-  lifecycle state
+  pending_plan_run_id, pending_plan_at
+  last_applied_run_id, last_applied_at
+  lifecycle
 ```
+
+"StackTemplate State" below says what these mean together.
 
 The `StackTemplate` is the Terraform state boundary.
 
@@ -436,6 +439,83 @@ The workspace name is:
 - injected into every Terraform run
 
 MVP requires workspace-compatible templates. The runner fails early if it cannot select or create the assigned Terraform workspace.
+
+## StackTemplate State
+
+What an installed template reports about itself is derived in one place,
+`internal/domain/stack_template.go`, from its own row and the runs it points
+at. People decide to apply from it, so it fails closed: anything it can't
+verify reads as work still to do.
+
+### Lifecycle
+
+Whether the template can run at all (`StackTemplateLifecycle.CanRun`):
+
+| Lifecycle | Runs it allows | Written by |
+|---|---|---|
+| `active` | any | the install |
+| `destroying` | none | a destroy run's `destroying` event |
+| `destroyed` | none; it lets go of its template, which can then be deleted | the `destroyed` event |
+| `failed` | a destroy, which plans what is left (#576, #901) | a destroy run that fails after `destroying` |
+| `orphaned` | none | nothing yet: the value is allowed, not written |
+
+The app checks `CanRun` before it starts a run, and the store checks it again
+in the transaction that inserts the run, with the template's row locked, so
+no run is stored on a template a destroy has just ended (#907). At most one
+unfinished run exists per template: the unique index
+`template_runs_in_flight_idx` (migration 0021) refuses a second.
+
+### Snapshots
+
+Every state is the distance between two of three `(revision, config)` pairs:
+
+- **desired**: `desired_template_revision_id` and `desired_config_json` on the
+  row, what the next run will use;
+- **the pending plan**: the run `pending_plan_run_id` names, an apply or
+  destroy run whose plan has changes and waits for approval. `FinishPlan`
+  sets it; any way that run ends clears it, along with the saved plan's key
+  (`releaseRunPlan`). A plan run never becomes the pending plan;
+- **the last apply**: the run `last_applied_run_id` names. An apply run's
+  `applied` event sets it, and so does a plan or apply run whose plan found
+  nothing to change, since what is live already matches it. A destroy never
+  does.
+
+The pending plan's and the last apply's revision and config are their runs'
+own, read by primary key (migration 0055, #825), and both pointers are
+foreign keys that keep the run from being deleted (0054). Each write is
+idempotent: a control activity retried after a lost acknowledgement (#902)
+keeps when the plan became pending or the run went live.
+
+### Plan state and live state
+
+Every stack template the API returns carries both:
+
+- **`plan_state`**, the gate on apply: `none` with no pending plan, `matches`
+  while the pending plan's revision and config equal desired, `stale` once
+  either has moved. Approving refuses anything but `matches`
+  (`409 plan-stale`). Configs compare the way jsonb compares them: by key,
+  with numbers by exact value (#693).
+- **`live_state`**: `never` with no last apply, `matches` while the last
+  apply's revision and config equal desired, `differs` once either has
+  moved. It gates nothing.
+
+### Known limits
+
+What the states deliberately don't say. None is a bug; each is a boundary to
+know before building on them (from #187).
+
+1. **They don't say whether a run is in flight.** Nothing the states read
+   looks at a run's status. The web client gets that from the runs query, and
+   the in-flight index keeps anything from starting on top of a running run,
+   but something that reads only the states, such as a scheduler, sees
+   `live: matches` while an apply is running.
+2. **`live: matches` is a claim about intent, not about the
+   infrastructure.** It means the last apply, or a plan that found nothing to
+   change, ran with the desired revision and config. A change made outside
+   openplan, in a cloud console say, moves no snapshot. Even a plan run that
+   shows such a change leaves `live_state` as it was: it records its counts
+   and nothing else. Knowing what is really there takes a refresh and
+   somewhere to record it, which is the drift work (#150, #139, #140).
 
 ## Terraform Backend
 
@@ -652,7 +732,7 @@ A run in flight cannot be stopped. A plan waiting for approval can be
 discarded, which ends the run `canceled` in one write and drops the saved
 plan's key; nothing is running at that point, so there is nothing to unwind.
 
-The workflow should acquire a product-level lock before running Terraform so only one active run can target a `StackTemplate` at a time.
+Only one unfinished run can target a `StackTemplate` at a time: the unique index `template_runs_in_flight_idx` refuses a second.
 
 ## Approval
 
@@ -1059,18 +1139,15 @@ Future design should answer:
 
 ### StackTemplate Lifecycle States
 
-`StackTemplate` has a lifecycle state, but the full lifecycle state machine is deferred.
+The lifecycle's states, and the runs each allows, are in
+[StackTemplate State](#stacktemplate-state). Future design should answer:
 
-Future design should answer:
-
-- which states exist for active, destroying, destroyed, failed, and orphaned templates
 - whether destroyed templates retain workspace names and history
 - how deletion differs from infrastructure destroy
-- how lifecycle state affects allowed plan, apply, and destroy operations
 
 ### Drift And Refresh Behavior
 
-The MVP supports user-triggered plan, apply, and destroy. Dedicated drift detection and refresh behavior are deferred.
+The MVP supports user-triggered plan, apply, and destroy. Dedicated drift detection and refresh behavior are deferred (#150, #139, #140). What the state model can't say about drift is under "Known limits" in [StackTemplate State](#stacktemplate-state).
 
 Future design should answer:
 
