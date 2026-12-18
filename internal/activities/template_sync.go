@@ -326,8 +326,10 @@ func withoutRepoPath(repoPath string, err error) error {
 	}
 }
 
-// repoRelativeError keeps the cause unwrappable while showing the rewritten
-// message.
+// repoRelativeError shows the rewritten message while keeping the cause
+// unwrappable, so Temporal still finds context.Canceled behind it. Temporal
+// records that cause, clone path and all, under the message, which is why the
+// workflow tells the sync's readers the message alone.
 type repoRelativeError struct {
 	message string
 	err     error

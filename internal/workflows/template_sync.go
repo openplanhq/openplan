@@ -95,7 +95,7 @@ func (r *templateSync) lifecycle(work func() (domain.TemplateSyncActivityOutput,
 		err = recordFailure(err, func() error {
 			return setStatus(domain.TemplateSyncStatusActivityInput{
 				Status:       domain.TemplateSyncStateFailed,
-				ErrorSummary: err.Error(),
+				ErrorSummary: failureReason(err),
 			})
 		})
 	}()
@@ -136,4 +136,19 @@ func (r *templateSync) lifecycle(work func() (domain.TemplateSyncActivityOutput,
 		ResolvedCommitSHA:  synced.ResolvedCommitSHA,
 		ErrorSummary:       synced.ErrorSummary,
 	})
+}
+
+// failureReason is what the sync's readers are told failed it: the failed
+// activity's own message, without Temporal's framing of it (the activity's
+// name and event IDs, the worker's identity) or the causes Temporal records
+// under it. Those causes are for Temporal, which looks for context.Canceled
+// among them; the sync activity's is its message as first written, before
+// the activity made it fit to show, naming the api's temporary clone (#889).
+func failureReason(err error) string {
+	if activityErr, ok := errors.AsType[*temporal.ActivityError](err); ok {
+		if failure, ok := activityErr.Unwrap().(interface{ Message() string }); ok {
+			return failure.Message()
+		}
+	}
+	return err.Error()
 }

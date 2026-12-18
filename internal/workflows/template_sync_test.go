@@ -132,6 +132,8 @@ func TestSyncWhoseActivityFromAnEarlierReleaseReportedItInvalidRecordsWhyAndSucc
 }
 
 func TestSyncWhoseActivityFailsIsMarkedFailedWithTheReason(t *testing.T) {
+	// The reason is the activity's own message: Temporal's framing of it,
+	// which names the worker's host, is no business of the reader's.
 	h := newHarness(t)
 	h.syncAnswers(domain.TemplateSyncActivityOutput{}, errors.New("persist synced template revision: connection refused"))
 
@@ -139,7 +141,7 @@ func TestSyncWhoseActivityFailsIsMarkedFailedWithTheReason(t *testing.T) {
 
 	require.ErrorContains(t, err, "connection refused")
 	failed := h.syncStatusWrite(domain.TemplateSyncStateFailed)
-	assert.Contains(t, failed.ErrorSummary, "connection refused")
+	assert.Equal(t, "persist synced template revision: connection refused", failed.ErrorSummary)
 }
 
 func TestSyncRetriesATransientFailureUpToFourAttempts(t *testing.T) {
