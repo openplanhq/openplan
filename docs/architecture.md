@@ -197,7 +197,7 @@ What it does not cover:
 - Disk: a workspace has no quota.
 - Escaping gVisor: code that escapes lands as root in the executor container, which runs with `SYS_ADMIN` and with Docker's seccomp and AppArmor profiles off.
 
-`SECURITY.md` (#321) should list these gaps once it exists.
+[SECURITY.md](../SECURITY.md) lists these gaps with openplan's others.
 
 MVP executor deployments should use the following guardrails:
 
