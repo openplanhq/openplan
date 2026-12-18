@@ -45,6 +45,8 @@ func (lifecycle StackTemplateLifecycle) CanRun(operation OperationType) bool {
 		return true
 	case StackTemplateFailed:
 		return operation == OperationDestroy
+	case StackTemplateDestroying, StackTemplateDestroyed, StackTemplateOrphaned:
+		return false
 	default:
 		return false
 	}
