@@ -160,8 +160,10 @@ docker compose --profile debug up -d   # Temporal UI on http://localhost:8080
 ### Upgrading
 
 Upgrade in place, on the same volumes. Stacks, runs, credentials, grants and
-sessions carry over: the api migrates the database when it starts, and runs in
-flight carry on under the new release.
+sessions carry over: the api migrates the database when it starts, and a run
+waiting for approval carries on under the new release. A plan or apply running
+on an executor that is replaced fails, so upgrade with nothing running; the
+[runbook](docs/operations.md#upgrading) says what an upgrade does.
 
 Without a checkout, download the new release's three files over the old ones,
 with the new version in the URLs, and start again. Your `.env` beside them is

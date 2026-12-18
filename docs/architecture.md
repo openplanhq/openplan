@@ -578,13 +578,13 @@ Selected refs are resolved to immutable commit SHAs during template sync and eve
 
 ## Reliable Template Run Dispatch
 
-Starting a template run uses a transactional outbox instead of an API-side Postgres/Temporal dual write:
+Starting a template run uses a transactional outbox, the `work_queue` table (`internal/queue`), instead of an API-side Postgres/Temporal dual write. Approving a plan and syncing a template start their workflows the same way:
 
 ```text
 API request
   -> Postgres transaction
        -> insert queued template_runs row
-       -> insert workflow_outbox row
+       -> insert work_queue row
   -> commit and return
 
 API queue loop
@@ -593,17 +593,18 @@ API queue loop
   -> mark the row processed, or schedule a retry
 ```
 
-The outbox ID and Temporal workflow ID are both deterministic:
+The queue row's key and the Temporal workflow ID are both deterministic:
 
 ```text
-template-run/{tenant_id}/{run_id}
+run:{tenant_id}/{run_id}              queue key
+template-run/{tenant_id}/{run_id}     workflow ID (/apply appended for the apply)
 ```
 
 Temporal is configured to use an existing running execution and reject a duplicate completed execution. Consequently, dispatch is at least once but workflow creation is idempotent: the queue loop can safely retry after a timeout, crash, or successful Temporal start followed by a failed Postgres completion update.
 
 Dispatchers poll Postgres for eligible rows, claim with `FOR UPDATE SKIP LOCKED`, and store a short lease before calling Temporal. The claim transaction ends before the network call. A failed start clears the lease and defers the next attempt; an abandoned lease becomes claimable after it expires. This lets multiple API replicas drain the same table without a separate message broker or a long-running database transaction.
 
-Migration `0007_workflow_outbox.sql` also backfills existing queued template runs. Replaying a run that was already submitted to Temporal is safe because it targets the same deterministic workflow ID.
+A failed start is retried forever with capped backoff; the [operations runbook](operations.md#work-waiting-in-the-queue) says how to see what is waiting. Replaying a run that was already submitted to Temporal is safe because it targets the same deterministic workflow ID.
 
 ## TemplatePlanWorkflow
 
