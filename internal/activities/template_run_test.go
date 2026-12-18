@@ -30,6 +30,9 @@ type terraformRun struct {
 	prepared domain.PrepareWorkspaceActivityOutput
 	sealed   []byte
 	store    artifacts.PlanChangesStore
+	// artifactRoot is the filesystem store's root, shared with the control
+	// plane.
+	artifactRoot string
 }
 
 // newTerraformRun prepares a run whose commands get credentials, sealed to
@@ -44,7 +47,8 @@ func newTerraformRun(t *testing.T, credentials domain.RunCredentials) *terraform
 	require.NoError(t, err)
 	return &terraformRun{
 		t: t, sandbox: sandbox, executor: executor, prepared: prepared, sealed: sealed,
-		store: artifacts.NewPlanChangesStore(artifacts.NewFilesystemStore(store.FilesystemRoot)),
+		store:        artifacts.NewPlanChangesStore(artifacts.NewFilesystemStore(store.FilesystemRoot)),
+		artifactRoot: store.FilesystemRoot,
 	}
 }
 
@@ -436,4 +440,54 @@ func TestRunTerraformDropsAnEarlierAttemptsChangesBeforeRunning(t *testing.T) {
 	changes := r.uploadAndFinish()
 
 	assert.Nil(t, changes)
+}
+
+// UploadLog: a log that cannot be uploaded on any attempt fails for good,
+// rather than hold the run back through every retry before its log is
+// recorded lost.
+
+func (r *terraformRun) uploadLog(name string) error {
+	_, err := r.executor.UploadLog(context.Background(), domain.UploadLogActivityInput{TenantID: tenant, RunID: run, LogName: name})
+	return err
+}
+
+// retried reports whether Temporal would retry err under the activity's
+// retry policy: anything but a non-retryable application error.
+func retried(err error) bool {
+	var applicationErr *temporal.ApplicationError
+	return !errors.As(err, &applicationErr) || !applicationErr.NonRetryable()
+}
+
+func TestUploadLogOfACommandThatSpooledNothingIsNotRetried(t *testing.T) {
+	// The command failed before it opened its spool, so no attempt will
+	// find one.
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.uploadLog("plan-1")
+
+	require.Error(t, err)
+	assert.False(t, retried(err))
+}
+
+func TestUploadLogOfANameTheWorkflowCouldNotHaveGivenIsNotRetried(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.uploadLog("../plan-1")
+
+	require.Error(t, err)
+	assert.False(t, retried(err))
+}
+
+func TestUploadLogTheStoreRefusesIsRetried(t *testing.T) {
+	// The store may be back on the next attempt. A file where its root
+	// should be refuses every write, whoever the test runs as.
+	r := newTerraformRun(t, awsCredentials)
+	require.NoError(t, r.plan(prints("Plan: 1 to add.\n", `{}`, nil)))
+	require.NoError(t, os.RemoveAll(r.artifactRoot))
+	require.NoError(t, os.WriteFile(r.artifactRoot, nil, 0o600))
+
+	err := r.uploadLog("plan-1")
+
+	require.Error(t, err)
+	assert.True(t, retried(err))
 }

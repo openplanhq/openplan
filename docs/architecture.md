@@ -750,7 +750,8 @@ moves it, except when an operator ends a run (below):
 A lost log does not fail the run: the command's own result stands, and only
 its output is missing. The row says why:
 
-- `upload_failed`: `UploadLog` failed every attempt.
+- `upload_failed`: `UploadLog` failed every attempt, or found no spool, which
+  no retry would find either.
 - `executor_gone`: the executor that ran the command died, and its spool with
   it.
 - `run_terminated`: the workflow was stopped before it could record the log.
