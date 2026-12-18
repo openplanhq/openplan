@@ -1,0 +1,15 @@
+{{- /* Checked on every render, whatever else renders. */ -}}
+{{- $host := include "instance.host" . -}}
+{{- if .Values.preview }}
+# A preview owns its namespace, so deleting the preview deletes everything in
+# it. Prod's comes from its Application (CreateNamespace), which a delete
+# never removes.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    {{- include "instance.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+{{- end }}

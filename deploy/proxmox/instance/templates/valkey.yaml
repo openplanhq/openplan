@@ -1,0 +1,70 @@
+# The instance's own Valkey, for live run output. openplan's stream keys carry
+# no instance in their name, so a shared Valkey would let one instance's api
+# read another's. The users are compose's: the executor may only append.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: valkey
+  labels:
+    {{- include "instance.labels" . | nindent 4 }}
+    app.kubernetes.io/name: valkey
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "instance.labels" . | nindent 8 }}
+        app.kubernetes.io/name: valkey
+    spec:
+      containers:
+        - name: valkey
+          image: valkey/valkey:8.1.10-alpine
+          # Nothing stored is rebuilt from it, so it keeps nothing on disk;
+          # noeviction, because an evicted stream reads as a log that never
+          # ends. The passwords come from the environment, so a shell builds
+          # the command.
+          command:
+            - sh
+            - -c
+            - >-
+              exec valkey-server --maxmemory 256mb --maxmemory-policy noeviction
+              --save "" --appendonly no
+              --user default off
+              --user api on ">$VALKEY_API_PASSWORD" "~runlog:*" +ping +xread +xrange +xrevrange +xadd +expire
+              --user executor on ">$VALKEY_EXECUTOR_PASSWORD" "~runlog:*" +ping +xadd +expire
+          env:
+            - name: VALKEY_API_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: openplan-instance, key: valkey-api-password}
+            - name: VALKEY_EXECUTOR_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: openplan-instance, key: valkey-executor-password}
+          ports:
+            - name: valkey
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "valkey-cli --no-auth-warning --user api --pass \"$VALKEY_API_PASSWORD\" ping"]
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey
+  labels:
+    {{- include "instance.labels" . | nindent 4 }}
+    app.kubernetes.io/name: valkey
+spec:
+  selector:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: valkey
+      port: 6379
+      targetPort: valkey
