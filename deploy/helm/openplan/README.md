@@ -262,15 +262,23 @@ executor pod, and every run on it fails.
 
 ## What has been tested, and what hasn't
 
-The chart is tested only on Docker Desktop's Kubernetes (cri-dockerd, cgroup
-v2, arm64). A pass there does not prove:
+The chart has run on two clusters:
+
+- Docker Desktop's Kubernetes (cri-dockerd, cgroup v2, arm64), where it is
+  tested.
+- A two-node k3s cluster of 4 vCPU / 6 GiB VMs, with the executor alone on
+  one node, for the executor load test (#776): chart `0.0.0-develop.238`
+  held up to 16 plans at once on one executor pod, with no failures, no OOM
+  kills and no executor restarts.
+
+Neither proves:
 
 - containerd's handling of the cgroup namespace on managed clusters
 - AppArmor or SELinux enforcement (GKE's Container-Optimized OS,
   Bottlerocket). The chart sets `appArmorProfile: Unconfined` on the
   executor; Docker Desktop's kernel has no AppArmor, so whether a node
   honours that field is unproven.
-- scheduling and storage across several nodes
+- storage across several nodes, or clusters of more than two
 - amd64 nodes
 - real DNS and TLS
 

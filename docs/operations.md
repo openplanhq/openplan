@@ -2,8 +2,7 @@
 
 What an operator does when something goes wrong. Each section says how to
 recognise the case, what is and isn't at risk, and the steps that recover
-from it. Sections are added as the cases get an answer in the product
-(openplanhq/openplan#320 tracks the rest).
+from it. Setting openplan up for a team is in [deployment.md](deployment.md).
 
 ## Is openplan healthy?
 
@@ -147,3 +146,130 @@ Nothing will ever move this run, so end it:
 If End run answers `503 workflows-unavailable`, openplan could not ask
 Temporal and changed nothing. Check that the api can reach Temporal
 (`TEMPORAL_ADDRESS`) and try again.
+
+## Work waiting in the queue
+
+Starting a run, approving a plan and syncing a template each write a row to
+the `work_queue` table, in the same transaction as the run or sync itself.
+The api's queue loop then starts the Temporal workflow that carries it
+(`internal/queue`). A row's `kind` is `start_template_plan`,
+`start_template_apply` or `start_template_sync`, and its `resource_key` names
+what it starts: `run:<tenant id>/<run id>` or `sync:<tenant id>/<sync id>`.
+
+A start that fails is tried again, after a wait that doubles from a second
+up to five minutes, and never given up: the row stays pending, with its
+`attempts` and its `last_error`. Until the start goes through, its run
+stays `queued` (`approved`, for an approved plan's apply), and its sync
+`syncing`, then `stalled` after 30 minutes. Starting is idempotent on the
+workflow id, so a start that is repeated finds the workflow it started.
+Delivered rows are deleted a day after delivery.
+
+To see what is waiting:
+
+- **Anyone** sees the work they queued, with each item's state, attempts
+  and last error, at `GET /v1/tenants/default/queue`
+  ([API reference](openapi.yaml)).
+- **An operator** sees all of it in Postgres. Under the release compose,
+  `docker compose exec postgres psql -U openplan -d openplan`; on
+  Kubernetes, the database in `postgres.urlSecret`:
+
+  ```sql
+  select id, kind, resource_key, attempts, last_error, created_at, available_at
+  from work_queue
+  where processed_at is null
+  order by created_at;
+  ```
+
+openplan doesn't log a failed start; `last_error` is the record of it. It
+usually says the api can't reach Temporal: check `temporal` in `/readyz`
+([Is openplan healthy?](#is-openplan-healthy)). Once Temporal answers, the
+next try starts the workflow, within five minutes.
+
+Before you end a `queued` run as one whose workflow is gone (above), look
+for its row here: a run whose start is still pending has no workflow yet,
+and gets one when the start goes through. Don't delete a pending row to
+clear it: nothing else would start its run or sync.
+
+## Upgrading
+
+The steps are in the README ("Upgrading", for Compose) and the chart's
+README ("Running it"). What one release promises the next is in
+CONTRIBUTING.md ("Keeping upgrades working"). What happens during one:
+
+- **The api migrates before it serves.** It applies the application's new
+  migrations (`internal/postgres/migrations`, each in a transaction of its
+  own), then OpenFGA's, then resolves OpenFGA's store and model, and seeds
+  root. The migrations and the store and model each wait for a Postgres
+  advisory lock for the schema (`internal/migrationlock`), so api replicas
+  that start together take turns and the later ones find the work done
+  (#906). The chart still runs one api and replaces it rather than rolling
+  it, so the UI is down while the new one starts and migrates.
+- **A migration that fails stops the start.** The api logs
+  `openplan API failed` with `migrate postgres: apply migration <version>: ...`
+  and exits, and Compose or Kubernetes restarts it into the same failure.
+  The failing migration rolled back, and the ones before it stay applied;
+  `select version, applied_at from schema_migrations order by version` lists
+  them. Fix what the error names, such as rows a migration refuses to carry
+  over, and the next start carries on from there. Migrations only go
+  forward: there are none that undo, and nothing promises that the previous
+  release reads a schema a later one migrated.
+- **Workflows in flight carry on.** The new api's control worker picks up
+  every running workflow where it stopped; CI's `workflow-replay` job checks
+  each change against the last release's workflow histories. Work queued
+  under the old release is started by the new one.
+- **Replacing an executor fails the runs running on it.** A run's workspace
+  and sandbox live in its executor (a tmpfs under Compose, the pod on
+  Kubernetes), and Temporal doesn't move them to another one, so the plan or
+  apply that was running fails. An apply stopped part way can leave its
+  Terraform state locked. A run waiting for approval holds no executor: its
+  plan is in the artifact store, and approving it starts the apply on any
+  executor. To upgrade with nothing running, check that this finds nothing:
+
+  ```sql
+  select id, stack_template_id, run_number, operation, status
+  from template_runs
+  where status in ('queued', 'running', 'approved')
+  order by created_at;
+  ```
+
+Upgrade one release at a time.
+
+## Rotating secrets
+
+What each key protects is under "Secrets" in
+[security-architecture.md](security-architecture.md#secrets). What changing
+each one does today:
+
+| Secret | To change it |
+| --- | --- |
+| `CREDENTIAL_ENCRYPTION_KEY` | Not possible yet (#324). Nothing re-encrypts under a new key, and with one the api refuses to start: the workload identity signing key it made on its first start no longer opens (`decrypt workload identity key (has CREDENTIAL_ENCRYPTION_KEY changed since it was stored?)`). Every stored credential and waiting plan is unreadable with it too. Put the old key back. |
+| `SESSION_ENCRYPTION_KEY` | Set the new key and restart the api. Everyone signs in again: every session from before stops working, and a sign-in in progress fails. A browser still holding an old session's cookie gets `503` and "Service unavailable", not the sign-in page, until the cookie goes: it lasts as long as the browser session, and the api deletes the session within 15 minutes of its absolute bound (8 hours by default), after which the browser is sent to sign in. |
+| The workload identity signing key | Not possible: the api makes one, the first time it starts with a credential key, and nothing adds or retires another. It is as sensitive as the credential key ([workload-identity.md](workload-identity.md)). |
+| `GITHUB_APP_PRIVATE_KEY` | Generate a new key in the GitHub App's settings, set it (`api.githubApp.privateKeySecret` in the chart), and restart the api; then delete the old key in GitHub. openplan stores nothing made with it: the installation tokens it mints stay in memory and expire within the hour. |
+| `OIDC_CLIENT_SECRET` | Change it at Dex and the api together, and restart both; under the release compose both read it from `.env`. Sessions survive: the secret is used only to exchange a sign-in's code. |
+| Postgres and Valkey passwords (release compose) | Change them in `.env`. A database password reaches Postgres only when its volume is created, so change the role's password in Postgres as well. Valkey's users are defined from the same variables as the URLs, so `docker compose up -d` changes both sides. It recreates Valkey, which holds running commands' output in memory only, and a new executor password recreates the executors, so do it with nothing running (see [Upgrading](#upgrading)). |
+
+## Nobody can administer openplan
+
+Root is a Dex user plus a tuple the api writes for `OPENPLAN_ROOT_SUBJECT`
+at every start when it is missing ([authentication.md](authentication.md)).
+openplan holds no root password, so recovery goes through Dex:
+
+- **Root's password is lost.** Reset it where that user lives: a Dex
+  password user's hash in Dex's config (`staticPasswords`, bcrypt, written
+  base64-encoded in openplan's shipped configs), or the upstream provider
+  for someone who signs in through a connector. openplan's database is not
+  involved.
+- **Root's identity is gone**: the person left, or their connector or Dex
+  user ID changed, which changes their `sub`. Make someone else root. Have
+  them sign in, open `https://<host>/v1/me` and copy its `sub`. Set
+  `OPENPLAN_ROOT_SUBJECT` to it (`api.rootSubject` in the chart; in the
+  release compose file it is written into the api's environment, not read
+  from `.env`) and restart the api. It makes that `sub` root as it starts.
+  The previous root stays root: seeding only adds, and the grant API can't
+  see or revoke root (#922).
+
+## Backup and restore
+
+Not covered yet. Documenting and rehearsing it is #315, deferred until
+after 1.0.
