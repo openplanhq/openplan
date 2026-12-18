@@ -24,7 +24,7 @@ async function openApp(url: string, me = buildMe(), more: Record<string, Respons
   await act(() => router.navigate(url));
   render(
     <QueryClientProvider client={testQueryClient()}>
-      <RouterProvider router={router} />
+      <RouterProvider router={router} future={{ v7_startTransition: true }} />
     </QueryClientProvider>
   );
   return requests;

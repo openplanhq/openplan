@@ -21,7 +21,7 @@ function stubLocation() {
 function renderSession() {
   return render(
     <QueryClientProvider client={testQueryClient()}>
-      <MemoryRouter initialEntries={["/stacks"]}>
+      <MemoryRouter initialEntries={["/stacks"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Routes>
           <Route element={<SessionProvider />}>
             <Route path="*" element={<p>the app</p>} />

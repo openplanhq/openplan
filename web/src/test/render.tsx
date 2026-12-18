@@ -27,7 +27,7 @@ interface RenderOptions {
     client, and inside a loaded session unless me is null. */
 export function renderPage(ui: ReactElement, { url = "/", path = "*", me = buildMe(), queryClient = testQueryClient() }: RenderOptions = {}) {
   const routed = (
-    <MemoryRouter initialEntries={[url]}>
+    <MemoryRouter initialEntries={[url]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Routes>
         <Route path={path} element={ui} />
       </Routes>
