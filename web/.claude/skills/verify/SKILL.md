@@ -6,38 +6,60 @@ description: Build, launch, and drive the openplan web frontend to observe a cha
 # Verifying web/ changes at runtime
 
 The frontend is a Vite SPA (`npm run dev` in `web/`, port 5173) that proxies
-`/v1` and `/healthz` to a backend on `http://localhost:8081` (see
-`vite.config.ts`). The tenant is always `default`, read from
-`GET /v1/me`, and auth comes from `MockAuthProvider` (default role
-"operator"; override with `VITE_OPENPLAN_MOCK_USER_ROLE`).
+`/v1`, `/oidc/` and `/healthz` to the api on `http://localhost:8081` (see
+`vite.config.ts`). There is no mock sign-in: every screen needs a real
+session, which only Dex gives. The API's JSON is snake_case
+(`effective_capabilities`, `global_capabilities`): `web/src/api/types.ts` is
+the shape the screens read.
 
-The Go backend does not yet return `effectiveCapabilities` on stack responses
-(AUTH-013/017 not landed), so capability-gated routes hang in a blank
-"loading" state against the real API. To drive gated screens, run a stub
-backend on 8081 that returns the AUTH-017 contract shape — a stack object
-with `effectiveCapabilities: { canView, canOperate, canApprove,
-canManageAccess }`. Endpoints the stack screens hit:
+## First: the unit tests
 
-- `GET /v1/tenants/default/stacks` → `[stack]`
-- `GET /v1/tenants/default/stacks/:id` → `{ stack, templates: [] }`
-- `GET /v1/tenants/default/templates` → `[]`
+Most changes are proved here, without a backend: `npm test` (Vitest,
+Node 22). Screens are rendered through the router and query client with
+`fetch`, the clock and `EventSource` faked; the helpers are in `web/src/test/`
+(`builders.ts` for API objects, `fetch.ts`'s `stubRoutes` keyed by
+`"METHOD /path"`, `render.tsx`, `runPage.tsx`, `eventSource.ts`). jsdom
+computes no CSS, so layout, focus rings and truncation need a browser.
 
-Recipe that works:
+## Against the Compose stack
 
-```bash
-node stub-api.mjs &            # tiny http server on 127.0.0.1:8081, JSON above
-(cd web && npm run dev) &      # vite on 127.0.0.1:5173
-# drive with headless Chrome (installed at the standard macOS path):
-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  --headless=new --disable-gpu --virtual-time-budget=6000 \
-  --dump-dom http://127.0.0.1:5173/stacks/stack_1        # or --screenshot=out.png --window-size=1100,700
+1. Start the stack as README.md says (`docker compose up -d`, api on 8081),
+   then `npm run dev` in `web/`. It must be `localhost:5173`: the OIDC client
+   registers only that redirect URI.
+2. Sign in as Dex's static `admin@openplan.local` (root). `member@openplan.local`
+   has no role, for trying grants on someone else. Their passwords are in
+   the comment above `staticPasswords` in `deploy/dex/config.yaml`.
+3. Drive it with `scripts/drive-web.mjs`, which signs in through Dex in
+   headless Chrome and then clicks, navigates, probes and screenshots. Its
+   header lists the flags. `--respond <glob>=<json>` and
+   `--fail <glob>=<status>` answer chosen API calls, which is how to see
+   empty, error and edge states the real data doesn't have.
+
+## Against the Docker Desktop install (https://openplan.localhost)
+
+Sign in on `https://openplan.localhost` once, then serve your working tree
+through a throwaway Vite config (keep it outside the repo), so the session
+cookie carries over:
+
+```ts
+// web/vite.local.config.ts: don't commit
+import base from "./vite.config";
+export default {
+  ...base,
+  server: {
+    allowedHosts: ["openplan.localhost"],
+    proxy: { "/v1": { target: "https://openplan.localhost", changeOrigin: true, secure: false } }
+  }
+};
 ```
 
-Gotchas:
+Run `npx vite --config vite.local.config.ts --port 5174` and open
+`http://openplan.localhost:5174`.
 
-- `--virtual-time-budget=6000` is required; without it Chrome dumps the DOM
-  before React renders.
-- Vite's SPA history fallback serves deep links (`/stacks/stack_1/runs`)
-  directly — no extra config needed.
-- To test denied-capability states, restart the stub with different booleans;
-  the frontend never computes permissions client-side.
+## Headless Chrome
+
+`/usr/bin/chromium` on Linux, `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`
+on a Mac. For a one-off look, `--headless=new --screenshot=out.png
+--window-size=1280,800` with `--virtual-time-budget=6000`, or Chrome dumps
+the page before React renders. Check desktop widths only: 1280 is the
+reference and 1024 the narrowest.
