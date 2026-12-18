@@ -135,24 +135,28 @@ api:
 # nothing else: no database, no keys, no OIDC secret.
 executor:
   replicas: 1
-  # Every sandbox's memory is counted in this pod, so memory must be at least
-  # maxSessions times sandbox.memoryMiB plus 512Mi for the executor itself;
-  # the default fits the chart's one 1536 MiB session.
+  # Every sandbox's memory and every run's workspace, a tmpfs, are counted in
+  # this pod, so memory must be at least maxSessions times sandbox.memoryMiB
+  # plus workspaceMiB, plus 512Mi for the executor itself; the default fits
+  # the chart's one session. The executor refuses to start unless
+  # maxSessions workspaces fit in it.
   # requests equal limits, so the pod is Guaranteed and never uses more than
   # the node reserved for it. Override requests and limits together: Helm
-  # merges maps, so setting only limits.memory keeps the 2Gi request and the
+  # merges maps, so setting only limits.memory keeps the 4Gi request and the
   # pod drops to Burstable.
   resources:
     requests:
       cpu: "2"
-      memory: 2Gi
+      memory: 4Gi
     limits:
       cpu: "2"
-      memory: 2Gi
-  # The runs, each in its own sandbox, one executor holds at once. One fits
-  # the default 2Gi pod; the executor's own default (20 sessions of 2048 MiB)
-  # would need 40 GiB. More runs at once come from replicas.
+      memory: 4Gi
+  # The runs, each in its own sandboxes, one executor holds at once: one, as
+  # the executor's own default. More runs at once come from replicas.
   maxSessions: 1
+  # MiB of each run's workspace, a tmpfs of its own: a run that fills it
+  # fails, and no other run notices. The AWS provider alone takes 777 MiB.
+  workspaceMiB: 2048
   # Each sandbox's limits. Empty means the executor's default.
   sandbox:
     # MiB of memory.
@@ -164,7 +168,8 @@ executor:
     # cluster's pod or service CIDR. Empty means 10.237.0.0/24.
     subnet: ""
   runRoot:
-    # Disk for the workspaces of the runs in flight on one executor. The
+    # Disk for the logs of the runs in flight on one executor, each command's
+    # capped at 64 MiB; their workspaces are in memory (workspaceMiB). The
     # kubelet evicts the pod, and every run on it, when they outgrow it.
     sizeLimit: 8Gi
 

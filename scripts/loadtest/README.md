@@ -16,6 +16,13 @@ measured.
 > The k6 script, the samplers, the summary and the template still hold;
 > re-pointing the setup and `values.yaml` at the new services is what is left
 > of #586, and it needs the cluster. The #776 series ran on the old layout.
+>
+> **And before #505.** Each run's workspace is now a tmpfs, held in the pod's
+> memory rather than on its disk, where the #776 series found the providers'
+> files as reclaimable cache; the executor refuses to start unless
+> `maxSessions` workspaces (`executor.workspaceMiB`, 2048 MiB by default) fit
+> in its memory limit. `values.yaml`'s 16 sessions on a 4608Mi pod no longer
+> start, and an AWS run now holds about 777 MiB of memory for its provider.
 
 ## What's here
 

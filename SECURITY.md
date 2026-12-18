@@ -19,7 +19,8 @@ What a production install relies on. The
   provisioners, `local-exec` and the `external` data source run anything.
   Every executor activity that touches a template runs in a gVisor sandbox of
   its own, with its own network namespace, memory, CPU and process limits, an
-  environment built from scratch, and only the run's own cloud credentials;
+  environment built from scratch, and only the run's own cloud credentials,
+  and each run's workspace has a size limit of its own;
   see "Runner Security" in
   [architecture](docs/architecture.md#runner-security). Only platform editors
   and up can register templates, which limits who can attack, not what an
@@ -70,7 +71,6 @@ What a production install relies on. The
 - **A plan's change list** masks only what tofu marks sensitive, so an
   Environment secret a template uses where tofu doesn't mark it shows there
   in the clear (#920).
-- **Disk.** A run's workspace has no quota (#505).
 - **Escaping gVisor.** Code that escapes lands as root in the executor
   container, which runs with `SYS_ADMIN` and no seccomp or AppArmor profile,
   and reaches every stack's run output through the executor's S3 key and

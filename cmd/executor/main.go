@@ -62,7 +62,7 @@ type executorDependencies struct {
 	interruptCh func() <-chan any
 	// newSandbox readies the executor to start sandboxes, and fails when it
 	// can't: there is no way to run an activity outside one.
-	newSandbox func(cfg config.SandboxConfig, runRoot string) (sandbox.Runner, error)
+	newSandbox func(cfg config.ExecutorConfig) (sandbox.Runner, error)
 }
 
 func main() {
@@ -96,20 +96,24 @@ func defaultExecutorDependencies() executorDependencies {
 		registerActivities: registerActivities,
 		newPlanStore:       activities.OpenPlanStore,
 		interruptCh:        temporalworker.InterruptCh,
-		newSandbox: func(cfg config.SandboxConfig, runRoot string) (sandbox.Runner, error) {
-			if err := (sandbox.Workspaces{Root: runRoot}).Check(); err != nil {
+		newSandbox: func(cfg config.ExecutorConfig) (sandbox.Runner, error) {
+			memory, err := sandbox.MemoryMiB(cgroupFS)
+			if err != nil {
+				return nil, err
+			}
+			if err := cfg.CheckWorkspacesFit(memory); err != nil {
 				return nil, err
 			}
 			cgroups, err := sandbox.DelegateCgroups(cgroupFS)
 			if err != nil {
 				return nil, err
 			}
-			network, err := sandbox.SetupNetwork(cfg.Root, cfg.Subnet)
+			network, err := sandbox.SetupNetwork(cfg.Sandbox.Root, cfg.Sandbox.Subnet)
 			if err != nil {
 				return nil, err
 			}
-			return sandbox.NewRuntime(cfg.Runsc, cfg.Root, guestRoot, cgroupFS, cgroups, sandbox.Limits{
-				MemoryMiB: cfg.MemoryMiB, CPUs: cfg.CPUs, Pids: cfg.Pids,
+			return sandbox.NewRuntime(cfg.Sandbox.Runsc, cfg.Sandbox.Root, guestRoot, cgroupFS, cgroups, sandbox.Limits{
+				MemoryMiB: cfg.Sandbox.MemoryMiB, CPUs: cfg.Sandbox.CPUs, Pids: cfg.Sandbox.Pids,
 			}, network)
 		},
 	}
@@ -146,7 +150,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps e
 		return fmt.Errorf("load executor config: %w", err)
 	}
 	// Before Temporal: an executor that cannot sandbox must never take work.
-	runner, err := deps.newSandbox(cfg.Sandbox, cfg.RunRoot)
+	runner, err := deps.newSandbox(cfg)
 	if err != nil {
 		return fmt.Errorf("sandbox: %w", err)
 	}
@@ -175,7 +179,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps e
 	})
 	if err := deps.registerActivities(worker, execution{
 		plans: plans, keys: runseal.NewKeyRing(), runner: runner,
-		workspaces: sandbox.Workspaces{Root: cfg.RunRoot}, store: cfg.ArtifactStore, live: liveLogs,
+		workspaces: sandbox.Workspaces{Root: cfg.RunRoot, SizeMiB: cfg.WorkspaceMiB}, store: cfg.ArtifactStore, live: liveLogs,
 	}); err != nil {
 		return err
 	}

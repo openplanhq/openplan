@@ -7,6 +7,7 @@ package sandboxtest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -37,6 +38,11 @@ const (
 	state     = "/var/lib/openplan/sandboxes"
 	guestRoot = "/opt/openplan/guest"
 	runsc     = "/usr/local/bin/runsc"
+	// workspaceMiB is every test run's workspace: room for the random
+	// provider TestASandboxReachesTheInternet installs, and small enough to
+	// fill well inside a sandbox's memory, which a workspace's writes count
+	// against.
+	workspaceMiB = 128
 )
 
 var (
@@ -86,7 +92,7 @@ type run struct {
 
 func newRun(t *testing.T, runner sandbox.Runner, store config.ArtifactStoreConfig) *run {
 	t.Helper()
-	a := activities.NewTemplateRunActivities(runner, sandbox.Workspaces{Root: runRoot}, store, nil, runseal.NewKeyRing())
+	a := activities.NewTemplateRunActivities(runner, sandbox.Workspaces{Root: runRoot, SizeMiB: workspaceMiB}, store, nil, runseal.NewKeyRing())
 	// Numbered: a test with two runs must not give both one run directory.
 	id := fmt.Sprintf("%s_%d", strings.ReplaceAll(t.Name(), "/", "_"), runs.Add(1))
 	out, err := a.PrepareWorkspace(context.Background(), domain.PrepareWorkspaceActivityInput{TenantID: "tenant", RunID: domain.TemplateRunID(id)})
@@ -300,6 +306,53 @@ func TestAMemoryHogFailsOnlyItsOwnActivity(t *testing.T) {
 	wg.Wait()
 	if err == nil || !strings.Contains(err.Error(), "ran out of memory") {
 		t.Fatalf("hog error = %v, want out of memory", err)
+	}
+}
+
+// #505: the hog writes twice its workspace and fails, in words, on ENOSPC,
+// while its neighbour writes half of its own and finishes. Both stay well
+// inside their sandboxes' memory, so only the quota can stop the hog.
+func TestARunThatFillsItsWorkspaceFailsAlone(t *testing.T) {
+	runtime := newRuntime(t, 512)
+	hog := newRun(t, runtime, config.ArtifactStoreConfig{})
+	hog.template(t, fmt.Sprintf(`dd if=/dev/zero of=fill bs=1M count=%d`, 2*workspaceMiB))
+	neighbour := newRun(t, runtime, config.ArtifactStoreConfig{})
+	// Then long enough for the hog to have filled its workspace.
+	neighbour.template(t, fmt.Sprintf(`dd if=/dev/zero of=fill bs=1M count=%d && sleep 5`, workspaceMiB/2))
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := neighbour.apply(context.Background(), t, nil); err != nil {
+			t.Errorf("neighbour: %v\n%s", err, neighbour.log(t, "apply-2.log"))
+		}
+	})
+	err := hog.apply(context.Background(), t, nil)
+	wg.Wait()
+
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the run's workspace ran out of space (limit %d MiB)", workspaceMiB)) {
+		t.Fatalf("hog error = %v, want its workspace out of space", err)
+	}
+	if log := hog.log(t, "apply-2.log"); !strings.Contains(log, "No space left on device") {
+		t.Fatalf("the hog's write never met ENOSPC:\n%s", log)
+	}
+}
+
+// Tenant code owns its workspace, so it can take away the access deleting
+// its files needs, at every level. Cleanup removes the run all the same.
+func TestCleanupRemovesAWorkspaceTenantCodeLockedItselfOutOf(t *testing.T) {
+	r := newRun(t, newRuntime(t, 512), config.ArtifactStoreConfig{})
+	r.template(t, `mkdir -p locked/deeper && echo provider > locked/deeper/file && chmod 000 locked/deeper locked`)
+	if err := r.apply(context.Background(), t, nil); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	err := r.activities.CleanupWorkspace(context.Background(), domain.CleanupWorkspaceActivityInput{TenantID: "tenant", RunID: domain.TemplateRunID(r.id)})
+
+	if err != nil {
+		t.Fatalf("CleanupWorkspace: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(r.workspace)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the run's directory is still there: %v", err)
 	}
 }
 

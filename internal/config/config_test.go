@@ -425,12 +425,13 @@ func TestLoadExecutorConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) 
 	assert.Equal(t, config.ExecutorConfig{
 		TemporalAddress: "localhost:7233",
 		RunRoot:         "/var/lib/openplan/runs",
+		WorkspaceMiB:    2048,
 		ArtifactStore: config.ArtifactStoreConfig{
 			Kind:           config.ArtifactStoreFilesystem,
 			FilesystemRoot: "/var/lib/openplan/artifacts",
 		},
 		ValkeyURL:   "redis://executor:executor-local-only@localhost:56379/0",
-		MaxSessions: 20,
+		MaxSessions: 1,
 		Sandbox: config.SandboxConfig{
 			Runsc:     "/usr/local/bin/runsc",
 			Root:      "/var/lib/openplan/sandboxes",
@@ -501,6 +502,13 @@ func TestLoadExecutorConfigReadsTheSandboxLimits(t *testing.T) {
 	assert.Equal(t, int64(512), cfg.Sandbox.Pids)
 }
 
+func TestLoadExecutorConfigReadsTheWorkspaceSize(t *testing.T) {
+	cfg, err := config.LoadExecutorConfig(executorEnv().with("EXECUTOR_WORKSPACE_MIB", "4096").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(4096), cfg.WorkspaceMiB)
+}
+
 // Each count must be a whole number of at least one; the refusal quotes the
 // value so the operator sees what was read.
 // The full set of values runs against one setting; each other count gets one
@@ -516,6 +524,7 @@ func TestLoadExecutorConfigRefusesACountThatIsNotAPositiveInteger(t *testing.T) 
 		{"EXECUTOR_SANDBOX_MEMORY_MIB", "0"},
 		{"EXECUTOR_SANDBOX_CPUS", "0"},
 		{"EXECUTOR_SANDBOX_PIDS", "0"},
+		{"EXECUTOR_WORKSPACE_MIB", "0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
@@ -575,8 +584,6 @@ func TestLoadExecutorConfigRefusesASubnetTooSmallForMaxSessions(t *testing.T) {
 	}{
 		{"10.237.0.0/29", "6", "EXECUTOR_SANDBOX_SUBNET 10.237.0.0/29 holds 5 sandbox addresses, fewer than EXECUTOR_MAX_SESSIONS (6)"},
 		{"10.237.0.0/24", "254", "EXECUTOR_SANDBOX_SUBNET 10.237.0.0/24 holds 253 sandbox addresses, fewer than EXECUTOR_MAX_SESSIONS (254)"},
-		// The default 20 sessions do not fit a /28 (16 - 3 = 13).
-		{"10.237.0.0/28", "", "EXECUTOR_SANDBOX_SUBNET 10.237.0.0/28 holds 13 sandbox addresses, fewer than EXECUTOR_MAX_SESSIONS (20)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.subnet+" for "+tc.maxSessions, func(t *testing.T) {
@@ -587,4 +594,23 @@ func TestLoadExecutorConfigRefusesASubnetTooSmallForMaxSessions(t *testing.T) {
 			assertRefused(t, err, tc.message)
 		})
 	}
+}
+
+// Two workspaces of 2048 MiB need 4096 MiB: they fit in 4096, exactly.
+func TestEveryWorkspaceFullAtOnceFitsInTheExecutorsMemory(t *testing.T) {
+	cfg := config.ExecutorConfig{MaxSessions: 2, WorkspaceMiB: 2048}
+
+	err := cfg.CheckWorkspacesFit(4096)
+
+	assert.NoError(t, err)
+}
+
+// One MiB short: a workspace is held in memory, so the runs filling theirs
+// at once would run the executor out of memory before any reached its quota.
+func TestWorkspacesThatOutgrowTheExecutorsMemoryAreRefused(t *testing.T) {
+	cfg := config.ExecutorConfig{MaxSessions: 2, WorkspaceMiB: 2048}
+
+	err := cfg.CheckWorkspacesFit(4095)
+
+	assertRefused(t, err, "EXECUTOR_MAX_SESSIONS (2) workspaces of EXECUTOR_WORKSPACE_MIB (2048 MiB) don't fit in the 4095 MiB of memory this executor has")
 }

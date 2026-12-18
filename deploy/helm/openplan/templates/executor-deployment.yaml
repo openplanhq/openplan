@@ -58,6 +58,7 @@ spec:
             {{- include "openplan.s3Env" . | nindent 12 }}
             {{- range $name, $value := dict
                   "EXECUTOR_MAX_SESSIONS" .Values.executor.maxSessions
+                  "EXECUTOR_WORKSPACE_MIB" .Values.executor.workspaceMiB
                   "EXECUTOR_SANDBOX_MEMORY_MIB" .Values.executor.sandbox.memoryMiB
                   "EXECUTOR_SANDBOX_CPUS" .Values.executor.sandbox.cpus
                   "EXECUTOR_SANDBOX_PIDS" .Values.executor.sandbox.pids
@@ -96,8 +97,8 @@ spec:
             - name: sandboxes
               mountPath: /var/lib/openplan/sandboxes
       # Both ephemeral, so a restarted executor starts with no runs and no
-      # sandboxes. The run root is disk-backed and mounted exec: providers
-      # are programs in the run's workspace.
+      # sandboxes. The run root is disk-backed and holds the runs' logs; the
+      # executor mounts each run's workspace on a tmpfs of its own inside it.
       volumes:
         - name: runs
           emptyDir:

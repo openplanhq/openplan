@@ -278,10 +278,12 @@ services:
     # The sandboxes' cgroups live under this container's own.
     cgroup: private
     # Ephemeral, so an executor that restarts starts with no runs and no
-    # sandboxes. exec: providers are programs in the run's workspace, and
-    # Docker mounts a tmpfs noexec by default.
+    # sandboxes. The run root holds the runs' logs: the executor mounts each
+    # run's workspace on a tmpfs of its own inside it, EXECUTOR_WORKSPACE_MIB
+    # in size (#505), and refuses to start unless EXECUTOR_MAX_SESSIONS of
+    # them fit in the memory it sees.
     tmpfs:
-      - /var/lib/openplan/runs:size=8g,exec
+      - /var/lib/openplan/runs:size=8g
       - /var/lib/openplan/sandboxes:size=64m
     volumes:
       - artifacts:/var/lib/openplan/artifacts

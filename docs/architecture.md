@@ -185,6 +185,7 @@ Every executor activity that touches tenant content runs in a gVisor sandbox of 
 | An environment built from scratch | The executor's own environment reaching a sandbox | `env.go` |
 | A network namespace per sandbox, wired to the executor's network through a bridge and NAT; its port on the bridge isolated, and traffic between sandboxes dropped; DNS through a relay in the executor | A run reaching another run's sandbox over the network; a sandbox taking the executor's own address, which runsc would do in the executor's namespace | `network.go`, `dns.go` |
 | Memory (with no swap), CPU and process limits per sandbox, or no sandbox | One run starving the others | `bundle.go`, `cgroup.go` |
+| Each run's workspace on a tmpfs of its own, `EXECUTOR_WORKSPACE_MIB` in size with inodes in proportion; the executor refuses to start unless `EXECUTOR_MAX_SESSIONS` of them fit in its memory | One run filling the disk, or the inodes, for the others; a run that fills its own failing with a bare I/O error | `workspace.go`, `internal/config` |
 | The worker never opens a path a sandbox wrote, and our code inside a sandbox reads tofu's files as regular files only, without following links out | A planted symlink turning the worker, or a storage sandbox, against its own secrets | `frame.go`, `files.go` |
 | The log spool outside the workspace, capped at 64 MiB per command | tofu editing its own log; one run filling the disk through its output | `internal/activities/spool.go` |
 | Sandbox user 70000, no capabilities, `no_new_privs` | Template code holding any privilege inside its sandbox | `bundle.go` |
@@ -194,14 +195,13 @@ What it does not cover:
 - Egress: a sandbox reaches whatever the executor reaches, through NAT. tofu reaches Temporal, the api, Postgres, Valkey and the cloud metadata address. Block the metadata address outside openplan (on AWS, require IMDSv2 with a PUT response hop limit of 1, since a hop limit alone doesn't block IMDSv1; a NetworkPolicy on Kubernetes).
 - Temporal has no access control yet (#246).
 - The run's own cloud credentials: tofu needs them, so a template's author can use or copy the credentials of whoever runs it. With [workload identity](workload-identity.md) those are a token that lives one command's budget and a role per phase, so plan, which runs before approval, can be given a role limited to reading (and writing its own state).
-- Disk: a workspace has no quota.
 - Escaping gVisor: code that escapes lands as root in the executor container, which runs with `SYS_ADMIN` and with Docker's seccomp and AppArmor profiles off.
 
 [SECURITY.md](../SECURITY.md) lists these gaps with openplan's others.
 
 MVP executor deployments should use the following guardrails:
 
-- Run the executor as `docker-compose.yaml` does: root with `cap_drop: [ALL]`, `cap_add: [SYS_ADMIN, SETUID, SETGID, SETFCAP, CHOWN, NET_ADMIN, NET_RAW]`, `no-new-privileges`, `seccomp=unconfined`, `apparmor=unconfined`, `net.ipv4.ip_forward=1`, a private cgroup namespace, and the run root (mounted `exec`, since providers run from it) and sandbox state on tmpfs. On Kubernetes that takes the Pod Security level "privileged" and an allowed `net.ipv4.ip_forward` sysctl. The executor refuses to start without any of these.
+- Run the executor as `docker-compose.yaml` does: root with `cap_drop: [ALL]`, `cap_add: [SYS_ADMIN, SETUID, SETGID, SETFCAP, CHOWN, NET_ADMIN, NET_RAW]`, `no-new-privileges`, `seccomp=unconfined`, `apparmor=unconfined`, `net.ipv4.ip_forward=1`, a private cgroup namespace, and the run root and sandbox state on tmpfs. The executor mounts each run's workspace on a tmpfs of its own in the run root, so the run root needn't be mounted `exec`, and the memory it may use (its container's limit, or the machine's) must hold `EXECUTOR_MAX_SESSIONS` workspaces of `EXECUTOR_WORKSPACE_MIB`. On Kubernetes that takes the Pod Security level "privileged" and an allowed `net.ipv4.ip_forward` sysctl. The executor refuses to start without any of these.
 - Keep the sandboxes' subnet (`EXECUTOR_SANDBOX_SUBNET`, default `10.237.0.0/24`) clear of every network tofu must reach: addresses inside it route to the sandboxes' bridge.
 - Avoid host mounts and shared writable volumes beyond the artifacts volume.
 - Inject only the credential sets required for the target stack or template run, and prefer short-lived credentials: on AWS, [workload identity](workload-identity.md) instead of a static key.
