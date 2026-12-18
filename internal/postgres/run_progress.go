@@ -83,7 +83,9 @@ var templateRunEventOperations = map[domain.TemplateRunEvent]domain.OperationTyp
 // RecordTemplateRunEvent records something a running run did to its stack
 // template, together with any counts the event carries, in one transaction
 // with the run row locked. A run that is not running, or is not this stack
-// template's run of this operation, is not found.
+// template's run of this operation, is not found. Recording the same event
+// again, a write retried after its acknowledgement was lost, leaves the same
+// rows.
 func (store *Store) RecordTemplateRunEvent(ctx context.Context, input domain.TemplateRunEventActivityInput) error {
 	operation, ok := templateRunEventOperations[input.Event]
 	if !ok {

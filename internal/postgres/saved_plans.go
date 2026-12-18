@@ -96,6 +96,10 @@ func (store *Store) PlanKey(ctx context.Context, tenantID domain.TenantID, runID
 //
 // Either way a plan with changes stores its resource changes with its counts;
 // nil changes records them as unavailable.
+//
+// Finishing the same plan again is this write retried after its
+// acknowledgement was lost: it answers the same and leaves the same rows,
+// down to when the plan became pending or the run went live.
 func (store *Store) FinishTemplatePlan(ctx context.Context, input domain.FinishPlanActivityInput, changes *domain.PlanChanges) (domain.PlanOutcome, error) {
 	var outcome domain.PlanOutcome
 	err := store.withTx(ctx, "finish plan", func(tx pgx.Tx) error {
@@ -131,9 +135,7 @@ func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityI
 		if input.Operation != domain.OperationDestroy {
 			if _, err := tx.Exec(ctx, `
 				update stack_templates
-				set
-					last_applied_run_id = template_runs.id,
-					last_applied_at = now()
+				set `+setLastApplied+`
 				from template_runs
 				where template_runs.tenant_id = $1
 					and template_runs.id = $2
@@ -163,7 +165,8 @@ func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityI
 			update stack_templates
 			set
 				pending_plan_run_id = template_runs.id,
-				pending_plan_at = now()
+				pending_plan_at = case when stack_templates.pending_plan_run_id = template_runs.id
+					then stack_templates.pending_plan_at else now() end
 			from template_runs
 			where template_runs.tenant_id = $1
 				and template_runs.id = $2

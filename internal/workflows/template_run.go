@@ -28,12 +28,28 @@ const (
 	sessionCreationTimeout = 10 * time.Minute
 )
 
-// defaultRunRetryPolicy is the retry policy applied to activities in the
-// template-run workflow when no activity-specific override is set.
-// MaximumAttempts is temporarily pinned to 1 (no automatic retries) — in
-// Temporal, 0 means unlimited attempts, not zero retries, so 1 is the value
-// that disables retries.
-var defaultRunRetryPolicy = &temporal.RetryPolicy{
+// controlRetryPolicy is every control-plane activity's. Each is idempotent,
+// so retrying it is safe: run twice with the same input, it answers the same
+// and leaves the same rows, since it writes nothing (the seals) or finds what
+// its first attempt wrote and keeps it (every record, the plan key, the
+// apply's claim). Without retries, one dropped connection after a successful
+// apply fails a run whose infrastructure changed, and skips its stack
+// template's last-applied snapshot. The waits between five attempts add up to
+// about fifteen seconds, which rides out a dropped connection or a database
+// restart, though not a long failover. Past them a failure is handled as it
+// was without retries: a log row's is logged, any other fails the run.
+var controlRetryPolicy = &temporal.RetryPolicy{
+	InitialInterval:    time.Second,
+	BackoffCoefficient: 2.0,
+	MaximumAttempts:    5,
+}
+
+// executorRetryPolicy is every executor activity's but the two that set their
+// own, RunTerraform and UploadLog. MaximumAttempts is temporarily pinned to 1
+// (no automatic retries) — in Temporal, 0 means unlimited attempts, not zero
+// retries, so 1 is the value that disables retries. Only the control plane's
+// activities have been shown safe to repeat.
+var executorRetryPolicy = &temporal.RetryPolicy{
 	InitialInterval:    30 * time.Second,
 	BackoffCoefficient: 2.0,
 	MaximumInterval:    5 * time.Minute,
@@ -53,7 +69,7 @@ var terraformRetryPolicy = &temporal.RetryPolicy{
 	MaximumAttempts:    1,
 }
 
-// uploadLogRetryPolicy retries UploadLog where defaultRunRetryPolicy would
+// uploadLogRetryPolicy retries UploadLog where executorRetryPolicy would
 // not: an upload is idempotent (the same spool to the same key), so retrying
 // it is safe, and without retries one blip in the object store loses a log
 // whose command already ran. Five attempts span about half a minute, which
@@ -64,17 +80,6 @@ var uploadLogRetryPolicy = &temporal.RetryPolicy{
 	BackoffCoefficient: 2.0,
 	MaximumInterval:    30 * time.Second,
 	MaximumAttempts:    5,
-}
-
-// recordLogRetryPolicy retries every RecordTemplateRunLog the workflow makes,
-// where defaultRunRetryPolicy would not: the record is an upsert on the log's
-// run, phase and number, so a retry rewrites the same row. It is short because
-// every command waits on its live row before starting, and a row that still
-// cannot be written is logged and the run goes on without it.
-var recordLogRetryPolicy = &temporal.RetryPolicy{
-	InitialInterval:    time.Second,
-	BackoffCoefficient: 2.0,
-	MaximumAttempts:    3,
 }
 
 // planWorkflow is TemplatePlanWorkflow as it carries a run, and applyWorkflow
@@ -237,7 +242,7 @@ func newRun(ctx workflow.Context, input domain.TemplateRunWorkflowInput, phase d
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:           domain.ControlTaskQueue,
 		StartToCloseTimeout: time.Minute,
-		RetryPolicy:         defaultRunRetryPolicy,
+		RetryPolicy:         controlRetryPolicy,
 	})
 	return &run{ctx: ctx, input: input, phase: phase, workflowID: workflow.GetInfo(ctx).WorkflowExecution.ID}
 }
@@ -438,9 +443,12 @@ type session struct {
 //
 // CreateSession takes its base queue from the context's activity options, so
 // naming the execution queue here is what places the session, and every
-// activity scheduled on its context, on an executor host.
+// activity scheduled on its context, on an executor host. Those activities
+// inherit the rest of the control queue's options too, so the retry policy is
+// named here as well.
 func newSession(r *run, creationTimeout time.Duration) (*session, error) {
-	ctx, err := workflow.CreateSession(workflow.WithTaskQueue(r.ctx, domain.ExecutionTaskQueue), &workflow.SessionOptions{
+	base := workflow.WithRetryPolicy(workflow.WithTaskQueue(r.ctx, domain.ExecutionTaskQueue), *executorRetryPolicy)
+	ctx, err := workflow.CreateSession(base, &workflow.SessionOptions{
 		CreationTimeout:  creationTimeout,
 		ExecutionTimeout: 24 * time.Hour,
 	})
@@ -820,9 +828,11 @@ func (r *run) event(event domain.TemplateRunEvent, summary *domain.PlanSummary) 
 }
 
 // log hands a log's row, in whatever state it is in, to the control plane,
-// which owns the database. Every call retries under recordLogRetryPolicy,
-// within a short budget of its own: a row write is quick, and the run waits on
-// it before its command starts.
+// which owns the database. Every call retries under controlRetryPolicy, as
+// any control-plane write does: the row write is an upsert on the log's run,
+// phase and number. It gets a short budget of its own: a row write is quick,
+// and the run waits on it before its command starts; a row that still cannot
+// be written is logged and the run goes on without it.
 //
 // The identity is taken from the workflow's own input, never from the returned
 // metadata. UploadLog runs on the data plane, so everything it returns is
@@ -840,6 +850,5 @@ func (r *run) log(name string, log domain.TemplateRunLog) error {
 	log.RunID = r.input.RunID
 	log.Name = name
 	ctx := workflow.WithStartToCloseTimeout(r.ctx, 30*time.Second)
-	ctx = workflow.WithRetryPolicy(ctx, *recordLogRetryPolicy)
 	return execute(ctx, domain.RecordTemplateRunLogActivityName, log, nil)
 }
