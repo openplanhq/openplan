@@ -85,6 +85,9 @@ docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint sh "$helm_image" scripts/
 step "site (build)"
 in_node site 'npm ci && npm run build'
 
+step "api docs (lint)"
+in_node . 'npm_config_yes=true make api-docs-lint'
+
 step "web (build, test)"
 in_node web 'npm ci && npm run build && npm test'
 
