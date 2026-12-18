@@ -59,3 +59,14 @@ func TestCappedWriterReportsAFailedWrite(t *testing.T) {
 
 	require.ErrorContains(t, err, "no space left on device")
 }
+
+// A spool cut inside an error ends with the cap's marker, which is ours, not
+// what the command said (#538).
+func TestCommandErrorEndsBeforeTheTruncationMarker(t *testing.T) {
+	log := &logBuffer{}
+	writer := newCappedWriter(log, 20)
+	_, err := writer.Write([]byte("Error: quota exceeded for the account\n"))
+	require.NoError(t, err)
+
+	assert.Equal(t, "Error: quota exceede", commandError(log.Bytes()))
+}

@@ -206,6 +206,36 @@ func TestAPlanFailingLateAfterTheApplyClaimedTheRunChangesNothing(t *testing.T) 
 	assert.Equal(t, "running", f.runStatus(webRun))
 }
 
+// failApply records the claimed apply failing in a command that said
+// commandError.
+func failApply(f fixture, commandError string) error {
+	return f.store.RecordTemplateRunStatus(f.t.Context(), domain.TemplateRunStatusActivityInput{
+		RunID: webRun, TenantID: tenantA, StackTemplateID: webTemplate, Operation: domain.OperationApply,
+		Status: domain.TemplateRunFailed, Phase: domain.RunPhaseApply, WorkflowID: "workflow-apply",
+		ErrorSummary: "template run activity failed", CommandError: commandError,
+	})
+}
+
+func TestAFailureWrittenAgainKeepsTheCommandErrorStoredFirst(t *testing.T) {
+	t.Parallel()
+	// A failed write arriving after the run failed, retried after its lost
+	// acknowledgement or from a workflow failing late, changes nothing,
+	// whatever command error it carries (#540).
+	f := runIn(t, domain.TemplateRunWaitingApproval)
+	require.NoError(t, approve(f))
+	_, err := claim(f)
+	require.NoError(t, err)
+	require.NoError(t, failApply(f, "Error: quota exceeded"))
+
+	err = failApply(f, "Error: something else")
+	require.NoError(t, err)
+
+	executions, err := f.store.ListTemplateRunExecutions(f.t.Context(), tenantA, webRun)
+	require.NoError(t, err)
+	// The plan's execution, then the apply's.
+	assert.Equal(t, "Error: quota exceeded", executions[1].CommandError)
+}
+
 func TestRecordingTheStatusOfAnUnknownRunIsNotFound(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
