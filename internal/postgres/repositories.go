@@ -1646,6 +1646,10 @@ func recordStackTemplateLifecycle(ctx context.Context, writer stackTemplateLastA
 	return nil
 }
 
+// recordInterruptedDestroyLifecycle leaves an install failed when its destroy
+// run ends failed after it began destroying. One that fails before leaves the
+// lifecycle as it was: active for a first destroy, which destroyed nothing,
+// and failed for a destroy after a failed one, whose damage is still there.
 func recordInterruptedDestroyLifecycle(ctx context.Context, writer stackTemplateLifecycleWriter, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) error {
 	var lifecycle domain.StackTemplateLifecycle
 	err := writer.QueryRow(ctx, `

@@ -231,8 +231,8 @@ func runFailedItems(
 }
 
 // failedDestroyItems returns one item per visible template whose destroy
-// failed, each carrying that template's most recent destroy run when it has
-// one.
+// failed, each carrying that template's most recent failed destroy when it
+// has one.
 func (service *Service) failedDestroyItems(
 	ctx context.Context,
 	tenantID domain.TenantID,
@@ -249,18 +249,14 @@ func (service *Service) failedDestroyItems(
 			Stack:         stacks[stackTemplate.StackID],
 			StackTemplate: StackTemplateView{StackTemplate: stackTemplate},
 		}
-		destroy, err := service.latestDestroyRun(ctx, tenantID, stackTemplate.ID)
+		destroy, err := service.latestFailedDestroy(ctx, tenantID, stackTemplate.ID)
 		if err != nil {
 			return nil, err
 		}
 		if destroy != nil {
 			item.Run = destroy
-			// A destroy that never completed has no completion time; the
-			// run's creation is the closest thing to when it needs attention.
+			// A failed run always has a completion time (migration 0056).
 			item.At = destroy.CompletedAt
-			if item.At.IsZero() {
-				item.At = destroy.CreatedAt
-			}
 		}
 		items = append(items, item)
 	}
@@ -322,15 +318,18 @@ func (service *Service) visibleStackTemplates(ctx context.Context, tenantID doma
 	return visible, templates, nil
 }
 
-// latestDestroyRun returns the stack template's most recent destroy run, or
-// nil when it has none.
-func (service *Service) latestDestroyRun(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) (*domain.TemplateRun, error) {
+// latestFailedDestroy returns the stack template's most recent destroy run
+// that failed, or nil when it has none. Not its most recent destroy: a
+// template whose destroy failed can be destroyed again (#576), and while that
+// destroy is in flight, or once it is discarded, the failure is still the
+// one before it.
+func (service *Service) latestFailedDestroy(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) (*domain.TemplateRun, error) {
 	runs, err := service.TemplateRuns.ListTemplateRuns(ctx, tenantID, stackTemplateID)
 	if err != nil {
 		return nil, fmt.Errorf("list runs of %s: %w", stackTemplateID, err)
 	}
 	for i := range runs {
-		if runs[i].Operation == domain.OperationDestroy {
+		if runs[i].Operation == domain.OperationDestroy && runs[i].Status == domain.TemplateRunFailed {
 			return &runs[i], nil
 		}
 	}

@@ -640,8 +640,12 @@ What a run does to its stack template is recorded as an event, not a status:
 
 If a destroy run fails after recording `destroying`, its associated
 `StackTemplate` lifecycle transitions from `destroying` to `failed`. This does
-not roll back infrastructure changes; the template is treated as unsafe to run
-again until an explicit recovery or reconciliation flow exists.
+not roll back infrastructure changes, and what the destroy didn't reach is
+still up, so a failed template can run one thing: another destroy, which plans
+what is left and, once approved, removes it (#576). It moves the template
+through `destroying` to `destroyed` as a first destroy does, or back to
+`failed`; one that fails before it begins destroying leaves it `failed`. Plan
+and apply stay refused until it is destroyed.
 
 A run in flight cannot be stopped. A plan waiting for approval can be
 discarded, which ends the run `canceled` in one write and drops the saved

@@ -466,19 +466,58 @@ func TestAddTemplateToStack_RevisionThatIsNotActiveIsRefused(t *testing.T) {
 	assert.Empty(t, w.Store.StackTemplates)
 }
 
-func TestStartTemplateRun_TemplateThatIsNotActiveIsNotRunnable(t *testing.T) {
-	w := apptest.NewWorld(t)
+// givenIdleStackTemplateIn is the fixture's idle stack template in lifecycle,
+// which operator can run.
+func givenIdleStackTemplateIn(w *apptest.World, lifecycle domain.StackTemplateLifecycle) {
 	w.GivenIdleStackTemplate()
 	stackTemplate := w.Store.StackTemplates[apptest.StackTemplateID]
-	stackTemplate.Lifecycle = domain.StackTemplateDestroyed
+	stackTemplate.Lifecycle = lifecycle
 	w.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
 	w.GrantStack(operator, authorization.RelationOperator)
+}
 
-	_, err := w.Service.StartTemplateRun(apptest.As(operator), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
+func startRun(w *apptest.World, operation domain.OperationType) (domain.TemplateRun, error) {
+	return w.Service.StartTemplateRun(apptest.As(operator), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: operation})
+}
+
+func TestStartTemplateRun_TemplateThatIsNotActiveIsNotRunnable(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenIdleStackTemplateIn(w, domain.StackTemplateDestroyed)
+
+	_, err := startRun(w, domain.OperationPlan)
 
 	require.ErrorIs(t, err, app.ErrStackTemplateNotRunnable)
 	assert.Empty(t, w.Store.Runs)
 	assert.Empty(t, w.Store.Enqueued)
+}
+
+// What a destroy that failed part way didn't reach is still up, and a second
+// destroy, planned like the first, is how it comes down (#576).
+func TestStartTemplateRun_TemplateWhoseDestroyFailedStartsADestroyPlan(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenIdleStackTemplateIn(w, domain.StackTemplateFailed)
+
+	started, err := startRun(w, domain.OperationDestroy)
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Enqueued, 1)
+	assert.Equal(t, app.KindStartTemplatePlan, w.Store.Enqueued[0].Kind)
+	assert.Equal(t, started.ID, decodeRunID(t, w.Store.Enqueued[0]))
+}
+
+func TestStartTemplateRun_TemplateWhoseDestroyFailedRunsNothingButADestroy(t *testing.T) {
+	for _, operation := range []domain.OperationType{domain.OperationPlan, domain.OperationApply} {
+		t.Run(string(operation), func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenIdleStackTemplateIn(w, domain.StackTemplateFailed)
+
+			_, err := startRun(w, operation)
+
+			require.ErrorIs(t, err, app.ErrStackTemplateNotRunnable)
+			assert.Empty(t, w.Store.Runs)
+			assert.Empty(t, w.Store.Enqueued)
+		})
+	}
 }
 
 func decodeRunID(t *testing.T, request queue.Request) domain.TemplateRunID {

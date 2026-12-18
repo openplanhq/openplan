@@ -33,6 +33,23 @@ func (lifecycle StackTemplateLifecycle) Valid() bool {
 	}
 }
 
+// CanRun reports whether a run of operation may start on an install in this
+// lifecycle. Failed is a destroy that stopped part way, with whatever it
+// didn't reach still up: destroying again is how that comes down (#576), and
+// nothing else may run until it has, since a plan or apply would build on a
+// half-torn-down install. Every other lifecycle but active is being torn down
+// or is gone.
+func (lifecycle StackTemplateLifecycle) CanRun(operation OperationType) bool {
+	switch lifecycle {
+	case StackTemplateActive:
+		return true
+	case StackTemplateFailed:
+		return operation == OperationDestroy
+	default:
+		return false
+	}
+}
+
 // StackTemplate is one long-lived install of a template revision in a stack.
 type StackTemplate struct {
 	// ID uniquely identifies this install.
