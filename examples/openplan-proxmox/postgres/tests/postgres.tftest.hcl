@@ -79,8 +79,8 @@ run "cluster_through_helm" {
 }
 
 run "provisioner_has_its_own_database" {
-  # CloudNativePG revokes PUBLIC's CONNECT on the postgres database, so the
-  # role can sign in only to a database it owns.
+  # CloudNativePG revokes PUBLIC's CONNECT on postgres and template1, so the
+  # role needs a database of its own to sign in to.
   assert {
     condition     = yamldecode(helm_release.cluster.values[0]).databases == [{ name = "provisioner", owner = "provisioner" }]
     error_message = "the chart doesn't declare the database provisioner, owned by the role"

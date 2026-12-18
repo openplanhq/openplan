@@ -149,6 +149,7 @@ resource "kubernetes_job_v1" "provisioner_signs_in" {
             value = local.role
           }
 
+          # The role's own database, declared in the cluster's values.
           env {
             name  = "PGDATABASE"
             value = local.role
