@@ -165,6 +165,45 @@ func TestEndingAQueuedRunNoWorkflowClaimedRecordsItsFailedPlan(t *testing.T) {
 		where run_id = $1 and phase = 'plan' and status = 'failed' and error_summary = 'workflow lost'`, webRun))
 }
 
+// applyingWithLog arranges st-web's run applying, with its apply's first log
+// in state; a complete one has its object.
+func applyingWithLog(t *testing.T, state domain.TemplateRunLogState) fixture {
+	t.Helper()
+	f := runIn(t, domain.TemplateRunRunning)
+	f.execution(tenantA, webRun, domain.RunPhaseApply, domain.TemplateRunExecutionRunning)
+	log := domain.TemplateRunLog{TenantID: tenantA, RunID: webRun, RunPhase: domain.RunPhaseApply, Seq: 1, Command: "apply", State: state}
+	if state == domain.TemplateRunLogComplete {
+		log.ObjectKey, log.ContentType, log.SizeBytes, log.UploadedAt = "logs/run-web/apply-1", "text/plain", 42, createdEarlier
+	}
+	require.NoError(t, f.store.RecordTemplateRunLog(t.Context(), log))
+	return f
+}
+
+func TestEndingARunMarksItsLiveLogsLostBecauseTheRunWasTerminated(t *testing.T) {
+	t.Parallel()
+	// The run's workflow is gone mid-command, so nothing will record the
+	// log. Read as live on a failed run, it would claim the workflow ran
+	// to the end and failed to record it (#407).
+	f := applyingWithLog(t, domain.TemplateRunLogLive)
+
+	_, err := end(f)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, f.count(`select count(*) from template_run_logs
+		where name = 'apply-1' and state = 'lost' and lost_reason = 'run_terminated'`))
+}
+
+func TestEndingARunKeepsItsCompleteLogs(t *testing.T) {
+	t.Parallel()
+	f := applyingWithLog(t, domain.TemplateRunLogComplete)
+
+	_, err := end(f)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, f.count(`select count(*) from template_run_logs
+		where name = 'apply-1' and state = 'complete' and object_key = 'logs/run-web/apply-1'`))
+}
+
 func recordStatus(f fixture, status domain.TemplateRunStatus, phase domain.RunPhase) error {
 	return f.store.RecordTemplateRunStatus(f.t.Context(), domain.TemplateRunStatusActivityInput{
 		RunID: webRun, TenantID: tenantA, StackTemplateID: webTemplate, Operation: domain.OperationApply,

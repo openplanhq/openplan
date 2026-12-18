@@ -135,3 +135,44 @@ func TestLoadAPIConfigInProductionNamesEveryPublishedValueAtOnce(t *testing.T) {
 	assertRefused(t, err, "CREDENTIAL_ENCRYPTION_KEY is an example key")
 	assert.ErrorContains(t, err, "OIDC_CLIENT_SECRET is an example password")
 }
+
+// productionExecutorEnv is the executor of a production install that passes
+// every production check: no password from the repository. Its artifacts
+// are in S3, which the chart requires.
+func productionExecutorEnv() env {
+	return executorEnv().
+		with("OPENPLAN_ENVIRONMENT", "production").
+		with("VALKEY_URL", "rediss://executor:a-fresh-password@valkey.example.com:6379/0").
+		with("ARTIFACT_STORE_KIND", "s3").
+		with("S3_BUCKET", "openplan-artifacts").
+		with("S3_REGION", "eu-west-1").
+		with("S3_ACCESS_KEY_ID", "AKIAEXAMPLE").
+		with("S3_SECRET_ACCESS_KEY", "a-fresh-secret-key")
+}
+
+// The executor holds two of the published passwords' settings: its Valkey
+// user's, which the api never sees, and the S3 secret key. Production refuses
+// them there as it does on the api, without quoting the value.
+func TestLoadExecutorConfigInProductionRefusesAPublishedPassword(t *testing.T) {
+	cases := []struct {
+		claim, name, value, message string
+	}{
+		{"Valkey executor password", "VALKEY_URL", "rediss://executor:executor-local-only@valkey.example.com:6379/0", "VALKEY_URL signs in with"},
+		{"Valkey api password", "VALKEY_URL", "rediss://executor:api-local-only@valkey.example.com:6379/0", "VALKEY_URL signs in with"},
+		{"MinIO root password", "S3_SECRET_ACCESS_KEY", "openplan-secret", "S3_SECRET_ACCESS_KEY is"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.claim, func(t *testing.T) {
+			_, err := config.LoadExecutorConfig(productionExecutorEnv().with(tc.name, tc.value).getenv)
+
+			assertRefused(t, err, tc.message+" an example password published in the openplan repository")
+			assert.NotContains(t, err.Error(), tc.value)
+		})
+	}
+}
+
+func TestLoadExecutorConfigInProductionAcceptsFreshPasswords(t *testing.T) {
+	_, err := config.LoadExecutorConfig(productionExecutorEnv().getenv)
+
+	require.NoError(t, err)
+}

@@ -384,10 +384,18 @@ func changesFileName(logName string) string {
 
 // UploadLog uploads the log RunTerraform spooled for a command, from a
 // sandbox that sees only the spool and the artifact store.
+//
+// A log with a name the workflow could not have given, or with no spool (its
+// command failed before opening one), fails for good: no attempt will find
+// it, and retrying would only hold the run back before the log is recorded
+// lost.
 func (activities *TemplateRunActivities) UploadLog(ctx context.Context, input domain.UploadLogActivityInput) (domain.TemplateRunLog, error) {
 	logsDir, err := activities.logsDir(input.TenantID, input.RunID, input.LogName)
 	if err != nil {
-		return domain.TemplateRunLog{}, err
+		return domain.TemplateRunLog{}, temporal.NewNonRetryableApplicationError(err.Error(), "NoLogToUpload", err)
+	}
+	if _, err := os.Lstat(filepath.Join(logsDir, logsink.FileName(input.LogName))); errors.Is(err, os.ErrNotExist) {
+		return domain.TemplateRunLog{}, temporal.NewNonRetryableApplicationError("no log "+input.LogName, "NoLogToUpload", err)
 	}
 	mounts, groups := activities.storeAccess()
 	data, err := activities.sandbox.Run(ctx, sandbox.Job{

@@ -243,6 +243,10 @@ func LoadAPIConfig(getenv func(string) string) (APIConfig, error) {
 }
 
 func LoadExecutorConfig(getenv func(string) string) (ExecutorConfig, error) {
+	environment, err := parseEnvironment(getenv("OPENPLAN_ENVIRONMENT"))
+	if err != nil {
+		return ExecutorConfig{}, err
+	}
 	artifactStore, err := loadArtifactStoreConfig(getenv)
 	if err != nil {
 		return ExecutorConfig{}, err
@@ -294,6 +298,11 @@ func LoadExecutorConfig(getenv func(string) string) (ExecutorConfig, error) {
 	}
 	if err := requireAll(setting{"TEMPORAL_ADDRESS", cfg.TemporalAddress}, setting{"VALKEY_URL", cfg.ValkeyURL}); err != nil {
 		return ExecutorConfig{}, err
+	}
+	if environment == EnvironmentProduction {
+		if err := refusePublishedExecutor(cfg); err != nil {
+			return ExecutorConfig{}, err
+		}
 	}
 
 	return cfg, nil
