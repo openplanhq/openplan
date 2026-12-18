@@ -1,15 +1,25 @@
-# openplan, self-contained. One file, no .env, no build, no source checkout:
+# openplan from a release. Three files and one command, with no build and no
+# source checkout:
 #
-#   curl -O https://raw.githubusercontent.com/openplanhq/openplan/v0.4.0/docker-compose.release.yaml
+#   url=https://github.com/openplanhq/openplan/releases/download/v0.5.0
+#   curl -LO $url/docker-compose.release.yaml
+#   curl -LO $url/dex.yaml
+#   curl -LO $url/init-databases.sh
 #   docker compose -f docker-compose.release.yaml up -d
 #   open http://localhost:5173 and sign in as
 #   admin@openplan.local / admin-local-only
 #
-# This is the release-pinned form of the project's docker-compose.yaml. Same
-# stack, same defaults, but every image tag is written out and the two files it
-# used to bind-mount from the repository are inlined, so nothing beside this
-# file is needed. It exists because "clone a repo and read the setup section" is
-# a worse first impression than "run this one command".
+# This is the release-pinned form of the project's docker-compose.yaml: the same
+# stack and defaults, with every image tag written out. It bind-mounts the other
+# two files, Dex's config and the script that creates the databases, from
+# beside it, so the three go in one directory; in the repository they are in
+# deploy/release/. deploy/release/compose_test.go checks that what must agree
+# with the project's stack does. It exists because "clone a repo and read the
+# setup section" is a worse first impression than "run this one command".
+#
+# Each release attaches its own copy of the three files, with this one's images
+# pinned to that release. Run one of those: the copy in the repository follows
+# develop, and can need images no release has yet.
 #
 # Every password and key defaults to a throwaway that matches the project's
 # .env.example, published for anyone to read: fine for a local evaluation
@@ -30,14 +40,12 @@
 # take effect when the Postgres volume is created; on an existing volume,
 # change the role's password in Postgres as well.
 #
-# Written against v0.4.0. `latest` moves as releases land, so pin the tag to keep
-# a stack reproducible.
+# Written against v0.5.0.
 name: openplan
 
 services:
   # One Postgres for the lot: the application database, Dex's, and Temporal's
-  # two. The api-init service below creates the databases, so this file needs no
-  # host-side script.
+  # two. The postgres-init service below creates them.
   postgres:
     image: postgres:16-alpine
     environment:
@@ -52,9 +60,9 @@ services:
       timeout: 5s
       retries: 10
 
-  # Creates the per-component database and role. Inlined because the repository
-  # version of this file is a bind-mount from ./deploy/postgres/init.sh, and a
-  # standalone file has no repository to mount from.
+  # Creates each component's database and role with init-databases.sh, which
+  # reaches Postgres over the network: the project's deploy/postgres/init.sh
+  # runs inside the postgres container instead, on its first start only.
   postgres-init:
     image: postgres:16-alpine
     depends_on:
@@ -71,8 +79,8 @@ services:
     entrypoint: ["/bin/sh", "/init-databases.sh"]
     restart: "no"
 
-  # The identity provider, and the only sign-in path. Config inlined for the
-  # same reason as the init script.
+  # The identity provider, and the only sign-in path, configured by dex.yaml
+  # beside this file.
   dex:
     image: ghcr.io/dexidp/dex:v2.45.1
     command: ["dex", "serve", "/etc/dex/config.yaml"]
@@ -130,8 +138,7 @@ services:
   # log that never ends.
   #
   # Each process signs in as its own user, defined here rather than in an ACL
-  # file so this file needs nothing beside it and the passwords come from the
-  # same variables as the URLs below. The executor's user can only append, and
+  # file so the passwords come from the same variables as the URLs below. The executor's user can only append, and
   # beyond signing in neither user may run more than PING of @connection; the
   # default user is off. A password must avoid spaces, being one word of a
   # rule, and the URL-reserved characters @ / : % #, being part of a URL.
@@ -176,7 +183,7 @@ services:
       retries: 10
 
   api:
-    image: ghcr.io/openplanhq/openplan-api:v0.4.0
+    image: ghcr.io/openplanhq/openplan-api:v0.5.0
     pull_policy: missing
     depends_on:
       postgres:
@@ -227,7 +234,7 @@ services:
   # and sealing key stay on one executor through a Temporal session, so the
   # run root is a tmpfs of that container's own.
   executor:
-    image: ghcr.io/openplanhq/openplan-executor:v0.4.0
+    image: ghcr.io/openplanhq/openplan-executor:v0.5.0
     pull_policy: missing
     deploy:
       replicas: 2
@@ -271,7 +278,7 @@ services:
       - artifacts:/var/lib/openplan/artifacts
 
   web:
-    image: ghcr.io/openplanhq/openplan-web:v0.4.0
+    image: ghcr.io/openplanhq/openplan-web:v0.5.0
     pull_policy: missing
     depends_on:
       - api
