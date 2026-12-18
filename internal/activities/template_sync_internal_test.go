@@ -251,6 +251,65 @@ variable "cidr" {
 	}, f.store.variables[0])
 }
 
+// Every kind of variable a root module can declare in JSON syntax. tofu 1.12
+// read the same file as: region, token and untyped required; cidrs,
+// zone_count (a null default) and tags optional; token sensitive. A type is
+// a string holding a native type expression, so it reads as that text.
+func TestSyncTemplateRecordsTheVariablesATfJSONFileDeclares(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/variables.tf.json": `{
+  "//": "JSON syntax: every kind of variable",
+  "variable": {
+    "region": {"type": "string", "description": "Where the VPC lives"},
+    "untyped": {},
+    "cidrs": {
+      "type": "list(object({ name = string, cidr = string }))",
+      "default": [{"name": "a", "cidr": "10.0.0.0/24"}]
+    },
+    "token": {"type": " string ", "sensitive": true},
+    "zone_count": {
+      "type": "number",
+      "default": null,
+      "validation": [{"condition": "${var.zone_count == null || var.zone_count > 0}", "error_message": "Must be positive."}]
+    },
+    "tags": {
+      "type": "map(string)",
+      "default": {},
+      "validation": {"condition": "${length(var.tags) < 10}", "error_message": "Too many tags."}
+    }
+  },
+  "output": {"region": {"value": "${var.region}"}}
+}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "cidrs", TypeExpression: "list(object({ name = string, cidr = string }))", HasDefault: true},
+		{Name: "region", TypeExpression: "string", Description: "Where the VPC lives", Required: true},
+		{Name: "tags", TypeExpression: "map(string)", HasDefault: true, HasValidation: true},
+		{Name: "token", TypeExpression: "string", Required: true, Sensitive: true},
+		{Name: "untyped", Required: true},
+		{Name: "zone_count", TypeExpression: "number", HasDefault: true, HasValidation: true},
+	}, f.store.variables[0])
+}
+
+// tofu refuses a type that is not a string in JSON syntax ("Invalid type
+// specification"), so the sync does too, rather than record one nothing
+// could read.
+func TestSyncTemplateRefusesATfJSONVariableWhoseTypeIsNotAString(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf.json": `{"variable": {"subnets": {"type": ["list", "string"]}}}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, `infer template variables: main.tf.json variable "subnets": type: must be a string, got tuple`, invalidBecause(t, err))
+	assert.Empty(t, f.store.revisions)
+}
+
 func TestSyncTemplateReadsNameDescriptionAndTagsFromTemplateYAML(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{
 		"modules/vpc/main.tf": ``,
@@ -340,17 +399,18 @@ func TestSyncTemplateReadsATemplateYAMLOfExactlyOneMiB(t *testing.T) {
 	assert.Equal(t, "Network", f.store.revisions[0].Name)
 }
 
-func TestSyncTemplateRefusesTfFilesOverTenMiBTogether(t *testing.T) {
-	// Two HCL comments of 5 MiB and a byte each: 2 bytes past 10 MiB.
-	comment := "#" + strings.Repeat("x", 5<<20)
+func TestSyncTemplateRefusesTfAndTfJSONFilesOverTenMiBTogether(t *testing.T) {
+	// An HCL comment of 5 MiB and a byte, and a JSON comment of 5 MiB and the
+	// 9 bytes of {"//":""}: 10 bytes past 10 MiB.
+	filler := strings.Repeat("x", 5<<20)
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{
-		"modules/vpc/a.tf": comment,
-		"modules/vpc/b.tf": comment,
+		"modules/vpc/a.tf":      "#" + filler,
+		"modules/vpc/b.tf.json": `{"//":"` + filler + `"}`,
 	}})
 
 	_, err := f.sync(syncInput)
 
-	assert.Equal(t, "infer template variables: the .tf files are over 10 MiB together", invalidBecause(t, err))
+	assert.Equal(t, "infer template variables: the .tf and .tf.json files are over 10 MiB together", invalidBecause(t, err))
 	assert.Empty(t, f.store.revisions)
 }
 
