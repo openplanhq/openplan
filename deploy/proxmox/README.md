@@ -72,13 +72,17 @@ every instance. The render fails, naming the value, if:
 
    On a later sync it reuses the Secret's values, so nothing rotates.
    Every step can run again, so a setup that failed halfway finishes on the
-   next sync.
+   next sync. Argo CD retries a failed sync only if the Application's
+   `syncPolicy.retry` says so; without it, a failed setup waits for the
+   next commit or a manual sync.
 3. **Wave 0:** Temporal, Valkey, Dex and openplan.
 
 A preview also gets the PostDelete hook `openplan-<name>-cleanup`. Once
 Argo CD has deleted the Application, it drops the databases, the role, the
-bucket, the MinIO user and its policy. Prod has no cleanup: deleting prod's
-Application leaves its namespace, its Secret and its data.
+bucket, the MinIO user and its policy. An error from Postgres or MinIO
+fails the Job, which stays in `openplan-provisioning` to be looked at,
+instead of leaving the data behind unseen. Prod has no cleanup: deleting
+prod's Application leaves its namespace, its Secret and its data.
 
 ## Signing in
 
