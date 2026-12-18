@@ -41,10 +41,10 @@ reachable from outside openplan's own network:
 | What | Why |
 | --- | --- |
 | Postgres | It holds everything: stacks, runs, grants (OpenFGA's tables), sessions and the encrypted credentials. |
-| Temporal | openplan's clients present no credentials, so the frontend can't require any: whoever reaches it can start, signal and terminate openplan's workflows and read their histories. |
+| Temporal | openplan's clients present no credentials, so the frontend can't require any: whoever reaches it can drive any run ([SECURITY.md](../SECURITY.md)). |
 | Valkey | It carries every running command's output. The api's user reads every stream. |
 | The api's own port, 8081 | The browser reaches the api only through the web server, behind whatever TLS and headers sit in front of it. `/readyz` isn't proxied: its body says which dependency is down, and only probes need it. |
-| The executor | It serves nothing beyond its own sandboxes' bridge: it connects out to Temporal, Valkey and the artifact store. It also runs every template's code, and a run's network isn't filtered yet (#504), so a template reaches whatever the executor's network reaches. See the chart README's "Security" and [security-architecture.md](security-architecture.md). |
+| The executor | It serves nothing beyond its own sandboxes' bridge: it connects out to Temporal, Valkey and the artifact store. It also runs every template's code, and a run's network isn't filtered yet (#504), so a template reaches whatever the executor's network reaches: see "What isn't protected yet" in [SECURITY.md](../SECURITY.md). |
 
 How each install keeps them private:
 
