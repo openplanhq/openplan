@@ -12,10 +12,11 @@ import { cn } from "@/lib/utils";
 // mono under the headline: a second box inside the first read as clutter
 // (owner, 2026-10-21).
 //
-// Today the server only sends its raw error, so callers pass a generic
-// headline and the raw text as details, shown open. Once failures carry a
-// cause and a next step (issue 455), the details move behind "Show details"
-// with detailsCollapsed, and the headline and next step say it in words.
+// A failure whose cause the server names, such as a sync's error_code, is
+// said in words: the cause as the headline, the next step under it, and the
+// details behind "Show details" (detailsCollapsed). Any other gets a generic
+// headline with the raw text as details, shown open, since nothing else says
+// what went wrong.
 //
 // It is announced (role="alert") when it appears, as anything that just
 // happened is; live={false} leaves out the announcement for a record, such as

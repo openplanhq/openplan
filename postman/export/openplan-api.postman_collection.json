@@ -8,7 +8,7 @@
   "item": [
     {
       "name": "Health",
-      "description": "Liveness, for probes and smoke checks.",
+      "description": "Liveness and readiness, for probes and smoke checks.",
       "item": [
         {
           "name": "Report process liveness",
@@ -36,6 +36,114 @@
               ]
             }
           }
+        },
+        {
+          "name": "Report whether the api's dependencies answer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/readyz",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "readyz"
+              ]
+            },
+            "description": "Readiness, for a Kubernetes readiness probe or a load balancer. It\nchecks Postgres, Temporal and Valkey at once, and gives up on any of\nthem after 2 seconds.\n\nOnly Postgres decides the status. The api reads every session and\nevery authorization answer from it, so without it no request can be\nserved and this answers `503`. Without Temporal no run or sync starts\nor moves on, and without Valkey a running command's output stops\nstreaming, but every page still loads: this answers `200` with\n`status` `degraded`, and the api stays in service.\n\nThe body is the same shape at either status, and is not a problem\ndocument. It says whether each dependency is `up` or `down` and\nnothing else, never an address or an error: the api logs why a check\nfailed.\n\nThe api serves it, but the web server doesn't proxy it, so it can't be\nreached through openplan's public address. `/healthz` is the liveness\nprobe: it checks nothing, so a database outage never restarts the api."
+          },
+          "response": [
+            {
+              "name": "200 ok",
+              "originalRequest": {
+                "header": [],
+                "method": "GET",
+                "url": {
+                  "raw": "{{base_url}}/readyz",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "readyz"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"status\": \"ok\",\n  \"dependencies\": {\n    \"postgres\": \"up\",\n    \"temporal\": \"up\",\n    \"valkey\": \"up\"\n  }\n}"
+            },
+            {
+              "name": "200 degraded",
+              "originalRequest": {
+                "header": [],
+                "method": "GET",
+                "url": {
+                  "raw": "{{base_url}}/readyz",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "readyz"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"status\": \"degraded\",\n  \"dependencies\": {\n    \"postgres\": \"up\",\n    \"temporal\": \"down\",\n    \"valkey\": \"up\"\n  }\n}"
+            },
+            {
+              "name": "503 Service Unavailable",
+              "originalRequest": {
+                "header": [],
+                "method": "GET",
+                "url": {
+                  "raw": "{{base_url}}/readyz",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "readyz"
+                  ]
+                }
+              },
+              "status": "Service Unavailable",
+              "code": 503,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"status\": \"unavailable\",\n  \"dependencies\": {\n    \"postgres\": \"down\",\n    \"temporal\": \"up\",\n    \"valkey\": \"up\"\n  }\n}"
+            }
+          ]
         }
       ]
     },

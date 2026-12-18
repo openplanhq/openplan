@@ -119,6 +119,30 @@ func (step TemplateSyncStep) Valid() bool {
 	return slices.Contains(AllTemplateSyncSteps, step)
 }
 
+// TemplateSyncErrorCode says why a sync was invalid when the cause is one a
+// person commonly hits and can fix, so a client can word it as a headline and
+// a next step, with the error summary as the details (#455). The values are
+// API contract: never renamed or reused. The error code check constraint in
+// the migrations lists the same values. The zero value is no code: a sync that
+// did not fail, or failed for any other reason.
+type TemplateSyncErrorCode string
+
+const (
+	// TemplateSyncRefNotFound is a ref the repository has no branch or tag of.
+	TemplateSyncRefNotFound TemplateSyncErrorCode = "ref_not_found"
+	// TemplateSyncRepoNotFound is a repository GitHub would not show openplan:
+	// it does not exist, or it is private and openplan's GitHub App is not
+	// installed on it. GitHub answers both alike.
+	TemplateSyncRepoNotFound TemplateSyncErrorCode = "repo_not_found"
+	// TemplateSyncRootPathNotFound is a root path that is no directory at the
+	// commit the ref points at.
+	TemplateSyncRootPathNotFound TemplateSyncErrorCode = "root_path_not_found"
+	// TemplateSyncModuleInvalid is a module whose variables can't be read: a
+	// file that does not parse, a variable declared wrongly or twice, or files
+	// over the size cap.
+	TemplateSyncModuleInvalid TemplateSyncErrorCode = "module_invalid"
+)
+
 // Template is the stable logical identity tracked by template revisions.
 // It exists from registration on, before any sync has produced a revision.
 type Template struct {
@@ -169,8 +193,10 @@ type LatestTemplateSync struct {
 	Status TemplateSyncState
 	// SourceRef is the ref synced: the template's own, or another ref of
 	// its path a register named, whose commit never becomes latest (#747).
-	SourceRef         string
-	ErrorSummary      string
+	SourceRef    string
+	ErrorSummary string
+	// ErrorCode is an invalid sync's common cause, when it has one.
+	ErrorCode         TemplateSyncErrorCode
 	ResolvedCommitSHA string
 	RequestedAt       time.Time
 	// CompletedAt is zero until the sync ends.

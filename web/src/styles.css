@@ -4,3 +4,13 @@
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 @import "./styles/theme.css";
+
+/* What Base UI would inject as an inline <style>, which main.tsx turns off
+   for the Content-Security-Policy: scroll areas and selects hide their native
+   scrollbar with this class. */
+.base-ui-disable-scrollbar {
+  scrollbar-width: none;
+}
+.base-ui-disable-scrollbar::-webkit-scrollbar {
+  display: none;
+}

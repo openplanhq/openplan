@@ -241,6 +241,7 @@ func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.T
 			template_revision_id = nullif($2, ''),
 			resolved_commit_sha = $3,
 			error_summary = $4,
+			error_code = $8,
 			completed_at = case when $7 then coalesce(completed_at, now()) else completed_at end
 		where tenant_id = $5
 			and id = $6
@@ -253,6 +254,7 @@ func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.T
 		input.TenantID,
 		input.SyncID,
 		terminalTemplateSyncState(input.Status),
+		input.ErrorCode,
 	)
 	if err != nil {
 		return fmt.Errorf("record template sync status: %w", err)
@@ -591,6 +593,7 @@ const selectTemplatesSQL = `
 		ls.status,
 		ls.source_ref,
 		ls.error_summary,
+		ls.error_code,
 		ls.resolved_commit_sha,
 		ls.requested_at,
 		ls.completed_at,
@@ -604,6 +607,7 @@ const selectTemplatesSQL = `
 			r.status,
 			r.source_ref,
 			r.error_summary,
+			r.error_code,
 			r.resolved_commit_sha,
 			r.requested_at,
 			r.completed_at,
@@ -637,6 +641,7 @@ func scanTemplate(row pgx.Row) (domain.Template, error) {
 		&sync.status,
 		&sync.sourceRef,
 		&sync.errorSummary,
+		&sync.errorCode,
 		&sync.resolvedCommitSHA,
 		&sync.requestedAt,
 		&sync.completedAt,
@@ -663,6 +668,7 @@ type latestTemplateSyncColumns struct {
 	status            sql.NullString
 	sourceRef         sql.NullString
 	errorSummary      sql.NullString
+	errorCode         sql.NullString
 	resolvedCommitSHA sql.NullString
 	requestedAt       sql.NullTime
 	completedAt       sql.NullTime
@@ -677,6 +683,7 @@ func (columns latestTemplateSyncColumns) latestSync() *domain.LatestTemplateSync
 		Status:            domain.TemplateSyncState(columns.status.String),
 		SourceRef:         columns.sourceRef.String,
 		ErrorSummary:      columns.errorSummary.String,
+		ErrorCode:         domain.TemplateSyncErrorCode(columns.errorCode.String),
 		ResolvedCommitSHA: columns.resolvedCommitSHA.String,
 		RequestedAt:       columns.requestedAt.Time,
 		CompletedAt:       columns.completedAt.Time,

@@ -51,6 +51,17 @@ func TestAuthenticatedServer_HealthProbeNeedsNoSession(t *testing.T) {
 	assert.JSONEq(t, `{"status":"ok"}`, response.Body.String())
 }
 
+// A kubelet or a load balancer probes without signing in. With no
+// dependencies to check, the api is ready.
+func TestAuthenticatedServer_ReadinessProbeNeedsNoSession(t *testing.T) {
+	server := authenticatedServer(t)
+
+	response := serve(server, anonymous, newRequest(http.MethodGet, "/readyz", ""))
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"status":"ok","dependencies":{}}`, response.Body.String())
+}
+
 // internal/authentication writes the middleware's 401 itself; the handlers'
 // own 401 goes through writeAppError. A client must not be able to tell them
 // apart, so both answer unauthorizedBody (the middleware's is asserted above).

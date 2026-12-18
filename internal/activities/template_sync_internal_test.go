@@ -37,10 +37,14 @@ type fakeGit struct {
 	links map[string]string // path in the clone -> symlink target
 	// head is what git log prints for the clone's HEAD: its SHA, a newline,
 	// its subject. Empty means headLog.
-	head     string
-	headErr  error
-	cloneErr error
-	clones   int
+	head    string
+	headErr error
+	// cloneErr fails the clone, with cloneOutput printed as git prints it:
+	// %s is the clone's destination. Empty means a work tree git could not
+	// create.
+	cloneErr    error
+	cloneOutput string
+	clones      int
 }
 
 const headSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -64,7 +68,11 @@ func (g *fakeGit) Run(_ context.Context, _ string, _ []string, stdout, stderr io
 	g.clones++
 	dest := args[len(args)-1]
 	if g.cloneErr != nil {
-		_, _ = fmt.Fprintf(stderr, "fatal: could not create work tree dir '%s': Permission denied\n", dest)
+		output := g.cloneOutput
+		if output == "" {
+			output = "fatal: could not create work tree dir '%s': Permission denied\n"
+		}
+		_, _ = fmt.Fprintf(stderr, output, dest)
 		return g.cloneErr
 	}
 	for name, content := range g.files {
@@ -116,10 +124,13 @@ func (s *syncStore) RecordSyncedTemplateRevision(_ context.Context, _ domain.Tem
 	return revision, nil
 }
 
-// tokenSource answers every lookup with err.
-type tokenSource struct{ err error }
+// tokenSource answers every lookup with token, or with err.
+type tokenSource struct {
+	token string
+	err   error
+}
 
-func (s tokenSource) Token(context.Context, string, string) (string, error) { return "", s.err }
+func (s tokenSource) Token(context.Context, string, string) (string, error) { return s.token, s.err }
 
 type syncFixture struct {
 	git      *fakeGit
@@ -149,11 +160,11 @@ func (f *syncFixture) sync(input domain.TemplateSyncActivityInput) (domain.Templ
 	return f.activities().SyncTemplate(context.Background(), input)
 }
 
-// syncThroughWorkflow runs syncInput's sync to its end through the sync
+// syncThroughWorkflow runs input's sync to its end through the sync
 // workflow, on Temporal's test environment with the sync's activities
 // registered as the api registers them, so every error the activity returns
 // crosses Temporal's failure converter and retry policy as in production.
-func (f *syncFixture) syncThroughWorkflow(t *testing.T) {
+func (f *syncFixture) syncThroughWorkflow(t *testing.T, input domain.TemplateSyncActivityInput) {
 	t.Helper()
 	var suite testsuite.WorkflowTestSuite
 	suite.SetLogger(log.NewStructuredLogger(slog.New(slog.DiscardHandler)))
@@ -164,7 +175,7 @@ func (f *syncFixture) syncThroughWorkflow(t *testing.T) {
 	env.RegisterActivityWithOptions(activities.RecordTemplateSyncStep, activity.RegisterOptions{Name: domain.RecordTemplateSyncStepActivityName})
 	env.RegisterActivityWithOptions(activities.SyncTemplate, activity.RegisterOptions{Name: domain.SyncTemplateActivityName})
 
-	env.ExecuteWorkflow(domain.TemplateSyncWorkflowName, domain.TemplateSyncWorkflowInput(syncInput))
+	env.ExecuteWorkflow(domain.TemplateSyncWorkflowName, domain.TemplateSyncWorkflowInput(input))
 
 	require.True(t, env.IsWorkflowCompleted())
 }
@@ -184,6 +195,20 @@ func invalidBecause(t *testing.T, err error) string {
 	require.Equal(t, domain.InvalidTemplateErrorType, info.GetType(), "not an invalid template: %v", err)
 	require.True(t, info.GetNonRetryable(), "an invalid template would be retried")
 	return failure.GetMessage()
+}
+
+// invalidCode is the code err gives the invalid sync, as the workflow reads
+// it once Temporal has recorded the failure; it fails the test unless err is
+// an invalid template.
+func invalidCode(t *testing.T, err error) domain.TemplateSyncErrorCode {
+	t.Helper()
+	invalidBecause(t, err)
+	converter := temporal.GetDefaultFailureConverter()
+	var invalid *temporal.ApplicationError
+	require.ErrorAs(t, converter.FailureToError(converter.ErrorToFailure(err)), &invalid)
+	var code domain.TemplateSyncErrorCode
+	require.NoError(t, invalid.Details(&code))
+	return code
 }
 
 // requireRetried fails the test unless Temporal would retry err, and the
@@ -248,7 +273,7 @@ func TestSyncTemplateOfACloneWithNoCommitIsInvalid(t *testing.T) {
 
 // An empty repository clones, then has no HEAD for git to read.
 func TestSyncTemplateOfACloneGitCannotReadTheHeadOfIsInvalid(t *testing.T) {
-	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, headErr: errors.New("exit status 128")})
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, headErr: errExit128})
 
 	_, err := f.sync(syncInput)
 
@@ -502,6 +527,17 @@ func TestSyncTemplateRetriesWhenItCannotMakeItsWorkspace(t *testing.T) {
 	requireRetried(t, err)
 }
 
+// The api host's paths are no business of the person reading why the sync
+// failed: ENOENT's words alone, not the temp directory it could not make.
+func TestSyncTemplateThatCannotMakeItsWorkspaceNamesNoServerPath(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{})
+	f.tempRoot = filepath.Join(t.TempDir(), "missing")
+
+	_, err := f.sync(syncInput)
+
+	assert.EqualError(t, err, "create template sync workspace: no such file or directory")
+}
+
 // git reported a clone it did not leave behind: the api's fault, not the
 // template's.
 func TestSyncTemplateRetriesWhenItCannotOpenTheClone(t *testing.T) {
@@ -534,7 +570,7 @@ func TestSyncTemplateOfADeletedTemplateIsInvalid(t *testing.T) {
 // Why a sync is invalid is shown to the user; the server's temp directory is
 // no business of theirs.
 func TestSyncTemplateMessagesNeverCarryTheServersTempPath(t *testing.T) {
-	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128})
 
 	_, err := f.sync(syncInput)
 
@@ -547,7 +583,7 @@ func TestSyncTemplateMessagesNeverCarryTheServersTempPath(t *testing.T) {
 // infrastructure: it spends one of Temporal's retries instead of ending the
 // sync.
 func TestSyncTemplateRetriesACloneThatFailedDuringATokenOutage(t *testing.T) {
-	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128})
 	f.tokens = tokenSource{err: errors.New("github: 503 Service Unavailable")}
 
 	_, err := f.sync(syncInput)
@@ -562,10 +598,10 @@ func TestSyncTemplateRetriesACloneThatFailedDuringATokenOutage(t *testing.T) {
 // context.Canceled there; the person reading why the sync failed gets the
 // message alone, never the cause naming the api's temporary clone (#889).
 func TestASyncThatFailsAfterItsRetriesRecordsTheActivitysMessageAlone(t *testing.T) {
-	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128})
 	f.tokens = tokenSource{err: errors.New("github: 503 Service Unavailable")}
 
-	f.syncThroughWorkflow(t)
+	f.syncThroughWorkflow(t, syncInput)
 
 	require.NotEmpty(t, f.store.statuses)
 	assert.Equal(t, domain.TemplateSyncStatusActivityInput{
@@ -580,10 +616,174 @@ func TestASyncThatFailsAfterItsRetriesRecordsTheActivitysMessageAlone(t *testing
 // An uninstalled App is a standing condition no retry changes, so the sync
 // ends, telling the user who can fix it.
 func TestSyncTemplateIsInvalidWhenTheCloneFailsWithoutTheAppInstalled(t *testing.T) {
-	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRepoNotFoundUnauthenticated})
 	f.tokens = tokenSource{err: githubapp.ErrAppNotInstalled}
 
 	_, err := f.sync(syncInput)
 
 	assert.Contains(t, invalidBecause(t, err), "ask an organization admin to install the App")
+}
+
+// What git 2.47.3 prints when a clone fails, captured from the api image's
+// git (Alpine 3.21), run with the environment gitEnvironment sets; the
+// golang image's git (Debian) printed the same. The clone's destination is
+// %s, and the repository is renamed acme/infra.
+const (
+	// git clone --depth 1 --branch mian, of a repository with no branch or
+	// tag mian: alike from GitHub and from a local bare repository.
+	gitRefNotFound = "Cloning into '%s'...\n" +
+		"warning: Could not find remote branch mian to clone.\n" +
+		"fatal: Remote branch mian not found in upstream origin\n"
+	// From GitHub without a credential, of a repository that does not
+	// exist; GitHub answers a private one alike.
+	gitRepoNotFoundUnauthenticated = "Cloning into '%s'...\n" +
+		"remote: Repository not found.\n" +
+		"fatal: Authentication failed for 'https://github.com/acme/infra.git/'\n"
+	// From a server answering 404, as GitHub answers a token that cannot see
+	// the repository.
+	gitRepoNotFound = "Cloning into '%s'...\n" +
+		"fatal: repository 'https://github.com/acme/infra.git/' not found\n"
+	// From GitHub, sent a token it does not accept.
+	gitTokenRefused = "Cloning into '%s'...\n" +
+		"remote: Invalid username or token. Password authentication is not supported for Git operations.\n" +
+		"fatal: Authentication failed for 'https://github.com/acme/infra.git/'\n"
+)
+
+var errExit128 = errors.New("exit status 128")
+
+// syncOfMian is syncInput at a ref its repository lacks.
+var syncOfMian = func() domain.TemplateSyncActivityInput {
+	input := syncInput
+	input.SourceRef = "mian"
+	return input
+}()
+
+// The failures a person commonly causes, and can fix, carry a code a client
+// words as a headline and a next step (#455). A clone's is read from what git
+// printed.
+
+func TestSyncTemplateOfARefTheRepositoryLacksIsRefNotFound(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRefNotFound})
+
+	_, err := f.sync(syncOfMian)
+
+	assert.Equal(t, domain.TemplateSyncRefNotFound, invalidCode(t, err))
+}
+
+// The cause comes from the step that failed: a branch missing from a public
+// repository is no reason to send anyone to install the App (#455).
+func TestSyncTemplateOfAMissingRefSaysWhatGitSaidAndNothingOfTheApp(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRefNotFound})
+	f.tokens = tokenSource{err: githubapp.ErrAppNotInstalled}
+
+	_, err := f.sync(syncOfMian)
+
+	assert.Equal(t, `clone repository acme/infra at "mian": clone: exit status 128: Cloning into '.'...`+"\n"+
+		"warning: Could not find remote branch mian to clone.\n"+
+		"fatal: Remote branch mian not found in upstream origin", invalidBecause(t, err))
+}
+
+// The repository answered, so a token lookup failing at the same time is
+// beside the point: no retry brings the ref into being.
+func TestSyncTemplateOfAMissingRefIsRefNotFoundEvenDuringATokenOutage(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRefNotFound})
+	f.tokens = tokenSource{err: errors.New("github: 503 Service Unavailable")}
+
+	_, err := f.sync(syncOfMian)
+
+	assert.Equal(t, domain.TemplateSyncRefNotFound, invalidCode(t, err))
+}
+
+func TestSyncTemplateOfARepositoryGitHubWontShowWithoutACredentialIsRepoNotFound(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRepoNotFoundUnauthenticated})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, domain.TemplateSyncRepoNotFound, invalidCode(t, err))
+}
+
+func TestSyncTemplateOfARepositoryTheAppsTokenCannotSeeIsRepoNotFound(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRepoNotFound})
+	f.tokens = tokenSource{token: "ghs_installationtoken"}
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, domain.TemplateSyncRepoNotFound, invalidCode(t, err))
+}
+
+// Sent with a token, an authentication failure is the token's, which says
+// nothing about the repository.
+func TestSyncTemplateWhoseTokenGitHubRefusesHasNoCode(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitTokenRefused})
+	f.tokens = tokenSource{token: "ghs_installationtoken"}
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, domain.TemplateSyncErrorCode(""), invalidCode(t, err))
+}
+
+// The App is named only where it can be the cause: a repository GitHub would
+// not show.
+func TestSyncTemplateWithoutTheAppInstalledLeavesItOutOfACloneThatFailedForAnotherReason(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128})
+	f.tokens = tokenSource{err: githubapp.ErrAppNotInstalled}
+
+	_, err := f.sync(syncInput)
+
+	assert.NotContains(t, invalidBecause(t, err), "GitHub App")
+}
+
+func TestSyncTemplateOfARootPathTheCommitLacksIsRootPathNotFound(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/network/main.tf": ``}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, domain.TemplateSyncRootPathNotFound, invalidCode(t, err))
+}
+
+// A file is no directory to read a module from either.
+func TestSyncTemplateOfARootPathNamingAFileIsRootPathNotFound(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc": `variable "x" {}`}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, domain.TemplateSyncRootPathNotFound, invalidCode(t, err))
+}
+
+func TestSyncTemplateOfAModuleThatDoesNotParseIsModuleInvalid(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": `variable "region" {`}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, domain.TemplateSyncModuleInvalid, invalidCode(t, err))
+}
+
+// template.yaml is openplan's, not the module's, and not among the common
+// failures: the reason alone says what is wrong with it.
+func TestSyncTemplateOfATemplateYAMLThatDoesNotParseHasNoCode(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":       ``,
+		"modules/vpc/template.yaml": "name: [",
+	}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, domain.TemplateSyncErrorCode(""), invalidCode(t, err))
+}
+
+// The code crosses Temporal with the invalid template's error, and the
+// workflow records it beside the reason.
+func TestAnInvalidSyncRecordsItsCodeWithItsReason(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRefNotFound})
+
+	f.syncThroughWorkflow(t, syncOfMian)
+
+	require.NotEmpty(t, f.store.statuses)
+	assert.Equal(t, domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: "tenant-1", Status: domain.TemplateSyncStateInvalid,
+		ErrorSummary: `clone repository acme/infra at "mian": clone: exit status 128: Cloning into '.'...` + "\n" +
+			"warning: Could not find remote branch mian to clone.\n" +
+			"fatal: Remote branch mian not found in upstream origin",
+		ErrorCode: domain.TemplateSyncRefNotFound,
+	}, f.store.statuses[len(f.store.statuses)-1])
 }

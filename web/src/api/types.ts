@@ -115,11 +115,17 @@ export interface TemplateLatestSync {
   // The ref synced: the template's own, or another ref of its path a
   // register named, whose commit never becomes latest.
   source_ref: string;
+  // Why an invalid sync was rejected, when the cause is a common one; "" for
+  // any other sync. More codes may come: one not in TemplateSyncErrorCode
+  // reads as "".
+  error_code: string;
   error_summary: string;
   resolved_commit_sha: string;
   requested_at: string;
   completed_at?: string;
 }
+
+export type TemplateSyncErrorCode = "ref_not_found" | "repo_not_found" | "root_path_not_found" | "module_invalid";
 
 // A registered source: one repository and root path, following one ref. Name, description
 // and tags are its latest revision's; before a sync records one, the name is
