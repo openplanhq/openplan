@@ -137,7 +137,10 @@ compose files ship: the example `SESSION_ENCRYPTION_KEY` and
 not only the one it ships in, and the startup error names every setting at
 fault without quoting a value. The example user names and S3 access key ID are
 identifiers, not secrets, and are accepted. Unknown modes and unsafe URLs or
-identifiers stop startup.
+identifiers stop startup. The executor reads `OPENPLAN_ENVIRONMENT` too, and in
+production refuses the example passwords in the two of these settings it
+holds, its own `VALKEY_URL` and `S3_SECRET_ACCESS_KEY`; the Helm chart runs it
+in production.
 
 There is nothing to record for OpenFGA. It runs inside the API process, creates
 its tables in the application database, and resolves the store and the
