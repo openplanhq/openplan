@@ -3433,8 +3433,10 @@ components:
       description: |
         Whether what is applied matches what is desired. `never` — nothing
         applied yet. `differs` — desired config or revision has moved ahead of
-        what is live. `matches` — live infrastructure reflects the desired
-        state.
+        what is live. `matches` — the last apply, or a plan that found
+        nothing to change, ran with the desired config and revision. It is a
+        claim about what openplan ran, not about the infrastructure: a change
+        made outside openplan since leaves it `matches`.
 
     StackTemplateLifecycle:
       type: string
