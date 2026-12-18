@@ -81,6 +81,10 @@ docker compose -f docker-compose.release.yaml up -d
 
 Keep the three files in the same directory. It takes a minute or two.
 
+Every password and key in the stack defaults to a published throwaway. To
+keep the install, put fresh ones in a `.env` beside the three files before
+the first run; the compose file's header has a command that writes it.
+
 Every release carries its own copy of these three files, pinned to that release.
 `latest` gets the newest one; for another, use
 `releases/download/<version>` in place of `releases/latest/download`.
@@ -160,7 +164,9 @@ sessions carry over: the api migrates the database when it starts, and runs in
 flight carry on under the new release.
 
 Without a checkout, download the new release's three files over the old ones,
-with the new version in the URLs, and start again:
+with the new version in the URLs, and start again. Your `.env` beside them is
+left as it is; if you changed a password or key in the compose file itself,
+move it to `.env` first, or the new file puts the published one back:
 
 ```bash
 docker compose -f docker-compose.release.yaml up -d

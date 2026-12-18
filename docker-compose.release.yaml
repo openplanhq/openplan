@@ -11,16 +11,24 @@
 # file is needed. It exists because "clone a repo and read the setup section" is
 # a worse first impression than "run this one command".
 #
-# Every credential and key here is a throwaway that matches the project's
-# .env.example, including the encryption keys. That is fine for a local
-# evaluation stack and is not a deployment. To keep an openplan install of your
-# own, replace CREDENTIAL_ENCRYPTION_KEY and SESSION_ENCRYPTION_KEY with fresh
-# values before the first run: `openssl rand -hex 32`, and keep them, because
-# losing the credential key makes every stored Terraform credential unreadable.
-# With OPENPLAN_ENVIRONMENT=production the api refuses to start on these.
-# Valkey's two passwords are throwaways too, refused the same way; set
-# VALKEY_API_PASSWORD and VALKEY_EXECUTOR_PASSWORD in the environment to
-# replace them.
+# Every password and key defaults to a throwaway that matches the project's
+# .env.example, published for anyone to read: fine for a local evaluation
+# stack, and refused by the api's production mode. To keep an install of your
+# own, give each a fresh value in a .env file beside this one before the first
+# run, rather than editing this file, so a new release's files can be
+# downloaded over the old ones:
+#
+#   [ -e .env ] || for name in CREDENTIAL_ENCRYPTION_KEY SESSION_ENCRYPTION_KEY \
+#       OIDC_CLIENT_SECRET OPENPLAN_DB_PASSWORD DEX_DB_PASSWORD \
+#       TEMPORAL_DB_PASSWORD VALKEY_API_PASSWORD VALKEY_EXECUTOR_PASSWORD; do
+#     echo "$name=$(openssl rand -hex 32)"
+#   done > .env
+#
+# Keep that file: losing the credential key makes every stored Terraform
+# credential unreadable. A password of your own goes into a URL or a Valkey
+# rule as it is, so it must avoid spaces and @ / : % #. The database passwords
+# take effect when the Postgres volume is created; on an existing volume,
+# change the role's password in Postgres as well.
 #
 # Written against v0.4.0. `latest` moves as releases land, so pin the tag to keep
 # a stack reproducible.
@@ -34,7 +42,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: openplan
-      POSTGRES_PASSWORD: openplan
+      POSTGRES_PASSWORD: ${OPENPLAN_DB_PASSWORD:-openplan}
       POSTGRES_DB: postgres
     volumes:
       - postgres-data:/var/lib/postgresql/data
@@ -53,9 +61,10 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      PGPASSWORD: openplan
-    # Runs once per volume, not on every `up`: the empty data directory is what
-    # triggers it, which is Postgres's own entrypoint behaviour.
+      PGPASSWORD: ${OPENPLAN_DB_PASSWORD:-openplan}
+      DEX_DB_PASSWORD: ${DEX_DB_PASSWORD:-dex-local-only}
+      TEMPORAL_DB_PASSWORD: ${TEMPORAL_DB_PASSWORD:-temporal}
+    # Runs on every `up`; the script skips what exists already.
     volumes:
       - postgres-data:/var/lib/postgresql/data:ro
       - ./init-databases.sh:/init-databases.sh:ro
@@ -72,8 +81,8 @@ services:
         condition: service_completed_successfully
     environment:
       DEX_DB_USER: dex
-      DEX_DB_PASSWORD: dex-local-only
-      OIDC_CLIENT_SECRET: openplan-api-local-only
+      DEX_DB_PASSWORD: ${DEX_DB_PASSWORD:-dex-local-only}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-openplan-api-local-only}
     volumes:
       - ./dex.yaml:/etc/dex/config.yaml:ro
     ports:
@@ -103,7 +112,7 @@ services:
       DB_PORT: 5432
       POSTGRES_SEEDS: postgres
       POSTGRES_USER: temporal
-      POSTGRES_PWD: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-temporal}
       # temporal and temporal_visibility are created by postgres-init above with
       # the temporal role as owner. That role deliberately has no CREATEDB
       # privilege, so auto-setup must not attempt its own CREATE DATABASE.
@@ -182,17 +191,16 @@ services:
         condition: service_healthy
     environment:
       HTTP_ADDRESS: ":8081"
-      POSTGRES_URL: postgres://openplan:openplan@postgres:5432/openplan?sslmode=disable
+      POSTGRES_URL: postgres://openplan:${OPENPLAN_DB_PASSWORD:-openplan}@postgres:5432/openplan?sslmode=disable
       VALKEY_URL: redis://api:${VALKEY_API_PASSWORD:-api-local-only}@valkey:6379/0
       TEMPORAL_ADDRESS: temporal:7233
       OPENPLAN_ENVIRONMENT: development
-      # Local evaluation defaults, duplicated from .env.example. Replace before
-      # keeping anything here.
-      CREDENTIAL_ENCRYPTION_KEY: 717cb4d0fd1db07a30442806c2987599580f6d7c6e63b9bddf509bc183a086d3
-      SESSION_ENCRYPTION_KEY: b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0
+      # Published defaults, the same as .env.example's; see the header.
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-717cb4d0fd1db07a30442806c2987599580f6d7c6e63b9bddf509bc183a086d3}
+      SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:-b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0}
       OIDC_ISSUER_URL: http://dex.localhost:5556/dex
       OIDC_CLIENT_ID: openplan-api
-      OIDC_CLIENT_SECRET: openplan-api-local-only
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-openplan-api-local-only}
       OPENPLAN_PUBLIC_URL: http://localhost:5173
       ARTIFACT_STORE_KIND: filesystem
       ARTIFACT_STORE_FILESYSTEM_ROOT: /var/lib/openplan/artifacts
