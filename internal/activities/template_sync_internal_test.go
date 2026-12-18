@@ -816,16 +816,16 @@ func TestSyncTemplateOfADeletedTemplateIsInvalid(t *testing.T) {
 	assert.Equal(t, "template was deleted", invalidBecause(t, err))
 }
 
-// Why a sync is invalid is shown to the user; the server's temp directory is
-// no business of theirs.
+// Why a sync failed is shown to the user; the server's temp directory is no
+// business of theirs.
 func TestSyncTemplateMessagesNeverCarryTheServersTempPath(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128})
 
 	_, err := f.sync(syncInput)
 
-	reason := invalidBecause(t, err)
-	assert.Contains(t, reason, "could not create work tree dir '.'")
-	assert.NotContains(t, reason, f.tempRoot)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not create work tree dir '.'")
+	assert.NotContains(t, err.Error(), f.tempRoot)
 }
 
 // A clone that failed while the token lookup was failing too is
@@ -896,6 +896,9 @@ const (
 	gitTokenRefused = "Cloning into '%s'...\n" +
 		"remote: Invalid username or token. Password authentication is not supported for Git operations.\n" +
 		"fatal: Authentication failed for 'https://github.com/acme/infra.git/'\n"
+	// With github.com pointed at a port nothing listens on, as in an outage.
+	gitConnectionRefused = "Cloning into '%s'...\n" +
+		"fatal: unable to access 'https://github.com/acme/infra.git/': Failed to connect to github.com port 443 after 0 ms: Could not connect to server\n"
 )
 
 var errExit128 = errors.New("exit status 128")
@@ -961,14 +964,24 @@ func TestSyncTemplateOfARepositoryTheAppsTokenCannotSeeIsRepoNotFound(t *testing
 }
 
 // Sent with a token, an authentication failure is the token's, which says
-// nothing about the repository.
-func TestSyncTemplateWhoseTokenGitHubRefusesHasNoCode(t *testing.T) {
+// nothing about the repository: the next attempt asks for a new token.
+func TestSyncTemplateRetriesACloneWhoseTokenGitHubRefused(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitTokenRefused})
 	f.tokens = tokenSource{token: "ghs_installationtoken"}
 
 	_, err := f.sync(syncInput)
 
-	assert.Equal(t, domain.TemplateSyncErrorCode(""), invalidCode(t, err))
+	requireRetried(t, err)
+}
+
+// A clone failing for a cause the sync does not know, such as GitHub out of
+// reach, says nothing about the template and may clear by itself (#916).
+func TestSyncTemplateRetriesACloneThatCouldNotReachGitHub(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitConnectionRefused})
+
+	_, err := f.sync(syncInput)
+
+	requireRetried(t, err)
 }
 
 // The App is named only where it can be the cause: a repository GitHub would
@@ -979,7 +992,8 @@ func TestSyncTemplateWithoutTheAppInstalledLeavesItOutOfACloneThatFailedForAnoth
 
 	_, err := f.sync(syncInput)
 
-	assert.NotContains(t, invalidBecause(t, err), "GitHub App")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "GitHub App")
 }
 
 func TestSyncTemplateOfARootPathTheCommitLacksIsRootPathNotFound(t *testing.T) {

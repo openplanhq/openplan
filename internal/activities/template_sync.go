@@ -282,7 +282,10 @@ func cloneFailure(input domain.TemplateSyncActivityInput, err error, authenticat
 	case code == domain.TemplateSyncRepoNotFound:
 		return invalidTemplate(code, "%s: %v%s", clone, err, unauthenticatedFetchHint(credentialErr, input.RepoOwner, input.RepoName))
 	}
-	return invalidTemplate("", "%s: %v", clone, err)
+	// A cause git's lines don't name, such as the network, a GitHub outage or
+	// a timeout, says nothing about the sync and may clear by itself, so
+	// Temporal retries it too (#916).
+	return fmt.Errorf("%s: %w", clone, err)
 }
 
 // cloneFailureCode reads a failed clone's cause from git's own lines, which
