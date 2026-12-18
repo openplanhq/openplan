@@ -359,7 +359,7 @@ func checkTemplateRoot(repo *os.Root, rootPath string) error {
 // The api reads a template's files into its own memory, and git packs a file
 // of one repeated byte to almost nothing at any size, so a repository can
 // check out more than the api has. Real templates are kilobytes; these caps
-// are generous. The .tf and .tf.json files share one budget because the parser
+// are generous. The configuration files share one budget because the parser
 // keeps them all until the sync ends.
 const (
 	maxTemplateMetadataBytes = 1 << 20
@@ -434,6 +434,9 @@ func cleanTags(tags []string) []string {
 	return cleaned
 }
 
+// inferTemplateVariables reads the root module's variables the way tofu does:
+// each override file's blocks merged, in order, into the variables the primary
+// files declare.
 func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVariable, error) {
 	entries, err := fs.ReadDir(clone, rootPath)
 	if err != nil {
@@ -443,38 +446,46 @@ func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVari
 	parser := hclparse.NewParser()
 	variablesByName := map[string]domain.TemplateVariable{}
 	budget := maxTemplateSourceBytes
-	for _, entry := range entries {
-		parse := configFileParser(parser, entry.Name())
-		if entry.IsDir() || parse == nil {
-			continue
-		}
-		name := path.Join(rootPath, entry.Name())
+	for _, file := range configFiles(entries) {
+		name := path.Join(rootPath, file.name)
 		source, err := readTemplateFile(clone, name, budget)
 		if errors.Is(err, errTemplateFileTooLarge) {
-			return nil, fmt.Errorf("the .tf and .tf.json files are over %d MiB together", maxTemplateSourceBytes>>20)
+			return nil, fmt.Errorf("the .tf, .tf.json, .tofu and .tofu.json files are over %d MiB together", maxTemplateSourceBytes>>20)
 		}
 		if err != nil {
 			return nil, err
 		}
 		budget -= len(source)
-		file, diags := parse(source, name)
+		// tofu reads any .json file in JSON syntax, any other in native syntax.
+		parse := parser.ParseHCL
+		if strings.HasSuffix(file.name, ".json") {
+			parse = parser.ParseJSON
+		}
+		parsed, diags := parse(source, name)
 		if diags.HasErrors() {
-			return nil, fmt.Errorf("%s: %s", entry.Name(), diags.Error())
+			return nil, fmt.Errorf("%s: %s", file.name, diags.Error())
 		}
 
-		content, _, diags := file.Body.PartialContent(variableFileSchema())
+		content, _, diags := parsed.Body.PartialContent(variableFileSchema())
 		if diags.HasErrors() {
-			return nil, fmt.Errorf("%s: %s", entry.Name(), diags.Error())
+			return nil, fmt.Errorf("%s: %s", file.name, diags.Error())
 		}
 		for _, block := range content.Blocks {
-			variable, err := parseVariableBlock(block, source)
+			variableName := block.Labels[0]
+			variable, declared := variablesByName[variableName]
+			switch {
+			case declared && !file.override:
+				return nil, fmt.Errorf("duplicate variable %q", variableName)
+			case !declared && file.override:
+				return nil, fmt.Errorf("%s variable %q: no primary file declares it, so there is nothing to override", file.name, variableName)
+			case !declared:
+				variable = domain.TemplateVariable{Name: variableName, Required: true}
+			}
+			variable, err = applyVariableBlock(variable, block, source, file.override)
 			if err != nil {
-				return nil, fmt.Errorf("%s variable %q: %w", entry.Name(), block.Labels[0], err)
+				return nil, fmt.Errorf("%s variable %q: %w", file.name, variableName, err)
 			}
-			if _, exists := variablesByName[variable.Name]; exists {
-				return nil, fmt.Errorf("duplicate variable %q", variable.Name)
-			}
-			variablesByName[variable.Name] = variable
+			variablesByName[variableName] = variable
 		}
 	}
 
@@ -488,17 +499,58 @@ func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVari
 	return variables, nil
 }
 
-// configFileParser is how tofu reads a root module's file of this name: .tf in
-// HCL's native syntax, .tf.json in its JSON syntax. It is nil for any other
-// file, which tofu does not read as configuration.
-func configFileParser(parser *hclparse.Parser, name string) func([]byte, string) (*hcl.File, hcl.Diagnostics) {
-	switch {
-	case strings.HasSuffix(name, ".tf"):
-		return parser.ParseHCL
-	case strings.HasSuffix(name, ".tf.json"):
-		return parser.ParseJSON
+// configFile is a file of the root module that tofu reads as configuration.
+type configFile struct {
+	name     string
+	override bool
+}
+
+// tofuForms maps each extension tofu shares with Terraform to tofu's own form
+// of it. tofu reads a file in its own form instead of the file of the same base
+// name in the shared one, so a template can carry one for each tool.
+var tofuForms = map[string]string{".tf": ".tofu", ".tf.json": ".tofu.json"}
+
+// configFiles picks the configuration files from a root module's directory
+// entries as tofu 1.12 does (configs.Parser.dirFiles), in the order it merges
+// them: the primary files, then the override files (override.tf and
+// *_override.tf in any of the four forms), each in name order. It skips hidden
+// files, and a .tf or .tf.json file whose .tofu or .tofu.json namesake is
+// there. tofu also skips editor backups (a trailing ~, emacs's #name#), but
+// no such name can end in a configuration extension.
+func configFiles(entries []fs.DirEntry) []configFile {
+	isFile := map[string]bool{}
+	for _, entry := range entries {
+		isFile[entry.Name()] = !entry.IsDir()
 	}
-	return nil
+	var primary, override []configFile
+	for _, entry := range entries {
+		name := entry.Name()
+		extension := configExtension(name)
+		base := strings.TrimSuffix(name, extension)
+		tofuForm, shared := tofuForms[extension]
+		switch {
+		case entry.IsDir(), extension == "", strings.HasPrefix(name, "."):
+			continue
+		case shared && isFile[base+tofuForm]:
+			continue
+		case base == "override", strings.HasSuffix(base, "_override"):
+			override = append(override, configFile{name: name, override: true})
+		default:
+			primary = append(primary, configFile{name: name})
+		}
+	}
+	return append(primary, override...)
+}
+
+// configExtension is the extension tofu reads name's configuration by, or ""
+// when tofu does not read it as configuration.
+func configExtension(name string) string {
+	for _, extension := range []string{".tf", ".tf.json", ".tofu", ".tofu.json"} {
+		if strings.HasSuffix(name, extension) {
+			return extension
+		}
+	}
+	return ""
 }
 
 func variableFileSchema() *hcl.BodySchema {
@@ -523,17 +575,16 @@ func variableBlockSchema() *hcl.BodySchema {
 	}
 }
 
-func parseVariableBlock(block *hcl.Block, source []byte) (domain.TemplateVariable, error) {
-	name := block.Labels[0]
+// applyVariableBlock lays block over variable the way tofu merges a variable:
+// each attribute block sets replaces variable's, and a default, even null,
+// makes it optional. A primary file's block is laid over a new required
+// variable; an override file's over the variable as merged so far.
+func applyVariableBlock(variable domain.TemplateVariable, block *hcl.Block, source []byte, override bool) (domain.TemplateVariable, error) {
 	content, _, diags := block.Body.PartialContent(variableBlockSchema())
 	if diags.HasErrors() {
 		return domain.TemplateVariable{}, errors.New(diags.Error())
 	}
 
-	variable := domain.TemplateVariable{
-		Name:     name,
-		Required: true,
-	}
 	if attr, ok := content.Attributes["type"]; ok {
 		typeExpression, err := typeExpressionSource(attr, source)
 		if err != nil {
@@ -559,11 +610,13 @@ func parseVariableBlock(block *hcl.Block, source []byte) (domain.TemplateVariabl
 		}
 		variable.Sensitive = sensitive
 	}
-	for _, nested := range content.Blocks {
-		if nested.Type == "validation" {
-			variable.HasValidation = true
-			break
+	// The schema's only blocks are validation blocks, which tofu refuses to
+	// merge: an override file holding one fails instead.
+	if len(content.Blocks) > 0 {
+		if override {
+			return domain.TemplateVariable{}, errors.New(`override files cannot override "validation" blocks`)
 		}
+		variable.HasValidation = true
 	}
 	return variable, nil
 }
