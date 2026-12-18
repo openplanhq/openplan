@@ -78,6 +78,15 @@ run "cluster_through_helm" {
   }
 }
 
+run "provisioner_has_its_own_database" {
+  # CloudNativePG revokes PUBLIC's CONNECT on postgres and template1, so the
+  # role needs a database of its own to sign in to.
+  assert {
+    condition     = yamldecode(helm_release.cluster.values[0]).databases == [{ name = "provisioner", owner = "provisioner" }]
+    error_message = "the chart doesn't declare the database provisioner, owned by the role"
+  }
+}
+
 run "no_superuser_access" {
   # Instances make their roles and databases as provisioner; nothing signs in
   # as postgres.
@@ -126,9 +135,9 @@ run "apply_waits_for_the_provisioner_to_sign_in" {
       } == {
       PGHOST     = "postgres-rw.postgres.svc.cluster.local"
       PGUSER     = "provisioner"
-      PGDATABASE = "postgres"
+      PGDATABASE = "provisioner"
     }
-    error_message = "the Job doesn't sign in to postgres-rw as provisioner"
+    error_message = "the Job doesn't sign in to postgres-rw as provisioner, to its own database"
   }
 
   assert {
