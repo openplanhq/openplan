@@ -1,12 +1,17 @@
 package postgres_test
 
 import (
+	"context"
+	"crypto/rand"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/domain"
@@ -199,4 +204,45 @@ func requireRefused(t *testing.T, err error, sqlState string) {
 	var pgErr *pgconn.PgError
 	require.True(t, errors.As(err, &pgErr), "want SQLSTATE %s, got %v", sqlState, err)
 	require.Equal(t, sqlState, pgErr.Code)
+}
+
+// The helpers below race writers against each other: hold the row they
+// write, start them on a named store, wait until each is queued on the row,
+// then let go.
+
+// namedStore is a store on f's schema, built with options, whose connections
+// carry a name of their own, returned, so pg_stat_activity can pick them out.
+func (f fixture) namedStore(options ...postgres.Option) (*postgres.Store, string) {
+	f.t.Helper()
+	name := "racing-" + rand.Text()
+	config := f.pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = name
+	return postgres.NewStore(poolOnSchema(f.t, config), options...), name
+}
+
+// holdRow locks tenant A's row id in table for no key update, the lock an
+// update takes, until the returned release. The test's end releases it too,
+// so a failed wait does not hold the row.
+func (f fixture) holdRow(table, id string) func() {
+	f.t.Helper()
+	tx, err := f.pool.Begin(f.t.Context())
+	require.NoError(f.t, err)
+	release := sync.OnceFunc(func() { _ = tx.Rollback(context.Background()) })
+	f.t.Cleanup(release)
+	_, err = tx.Exec(f.t.Context(), `select 1 from `+table+` where tenant_id = $1 and id = $2 for no key update`, tenantA, id)
+	require.NoError(f.t, err)
+	return release
+}
+
+// waitForLockWaiters holds the test until n of the connections named name
+// wait on a lock.
+func (f fixture) waitForLockWaiters(name string, n int) {
+	f.t.Helper()
+	require.EventuallyWithT(f.t, func(c *assert.CollectT) {
+		var waiting int
+		require.NoError(c, f.pool.QueryRow(f.t.Context(), `
+			select count(*) from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'
+		`, name).Scan(&waiting))
+		assert.Equal(c, n, waiting)
+	}, 10*time.Second, 10*time.Millisecond, "the racing writers never all waited on a lock")
 }

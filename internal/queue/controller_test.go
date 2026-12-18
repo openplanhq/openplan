@@ -82,19 +82,25 @@ type backend struct {
 	claimErr    error
 	superseded  bool // Complete reports that a newer intent arrived
 	completeErr error
-	// drained runs when Claim finds no batch left, so a Run test can stop
-	// the loop at the moment the backlog is empty.
+	// claimed runs on every Claim, so a Run test can move a fake clock on
+	// as each batch is taken. drained runs when Claim finds no batch left,
+	// so a Run test can stop the loop at the moment the backlog is empty.
+	claimed func()
 	drained func()
 
 	claims      []claim
 	completions []completion
 	reschedules []rescheduling
+	prunes      []time.Duration
 }
 
 func (b *backend) Claim(_ context.Context, lease time.Duration, limit int, kinds []queue.Kind) ([]queue.Item, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.claims = append(b.claims, claim{Lease: lease, Limit: limit, Kinds: kinds})
+	if b.claimed != nil {
+		b.claimed()
+	}
 	if b.claimErr != nil {
 		return nil, b.claimErr
 	}
@@ -132,7 +138,12 @@ func (b *backend) Reschedule(ctx context.Context, id int64, delay time.Duration,
 	return nil
 }
 
-func (b *backend) Prune(context.Context, time.Duration) (int64, error) { return 0, nil }
+func (b *backend) Prune(_ context.Context, olderThan time.Duration) (int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.prunes = append(b.prunes, olderThan)
+	return 0, nil
+}
 
 func (b *backend) claimCount() int {
 	b.mu.Lock()
@@ -173,6 +184,12 @@ func newController(t *testing.T, b *backend, e queue.Enqueuer, options queue.Opt
 	require.NoError(t, err)
 	return queue.NewController(b, registry, e, options)
 }
+
+// noJitter and mostJitter stand in for math/rand's Int63n, which draws from
+// [0, n): one always draws the smallest jitter, none, and the other the
+// largest, n-1. Between them they pin both ends of a jittered range exactly.
+func noJitter(int64) int64     { return 0 }
+func mostJitter(n int64) int64 { return n - 1 }
 
 func item(id int64, kind queue.Kind) queue.Item {
 	return queue.Item{ID: id, Kind: kind, Key: "stack/network", Payload: json.RawMessage(`{"name":"network"}`), Revision: 1, Attempts: 1}
@@ -464,57 +481,44 @@ func TestFollowUpWorkWithoutAnEnqueuerRetriesTheItem(t *testing.T) {
 	assert.Empty(t, b.completions)
 }
 
-// The backoff tests below assert ranges, not points: the controller adds a
-// random jitter of up to a quarter of the delay, and these ranges hold for
-// every value it can draw. Where the delay is capped the result is exact.
-
-func TestFirstRetryWaitsTheBaseBackoffPlusUpToAQuarter(t *testing.T) {
-	// Attempt 1: 100ms × 2^0 = 100ms, plus jitter in [0, 25ms].
+// retryDelay fails one item on its given attempt, with a 100ms base backoff
+// and jitter drawn from int63n, and returns the delay it was rescheduled with.
+func retryDelay(t *testing.T, attempts int, int63n func(int64) int64) time.Duration {
+	t.Helper()
 	failing := item(7, "stack.apply")
-	failing.Attempts = 1
+	failing.Attempts = attempts
 	b := &backend{batches: [][]queue.Item{{failing}}}
 	controller := newController(t, b, nil, queue.Options{BaseBackoff: 100 * time.Millisecond, MaxBackoff: time.Hour},
 		handlerFor("stack.apply", failWith(errors.New("target unavailable"))))
+	queue.SetRandom(controller, int63n)
 
 	_, err := controller.DispatchOnce(context.Background())
 
 	require.NoError(t, err)
 	require.Len(t, b.reschedules, 1)
-	assert.GreaterOrEqual(t, b.reschedules[0].Delay, 100*time.Millisecond)
-	assert.LessOrEqual(t, b.reschedules[0].Delay, 125*time.Millisecond)
+	return b.reschedules[0].Delay
+}
+
+func TestFirstRetryWaitsTheBaseBackoff(t *testing.T) {
+	// Attempt 1: 100ms × 2^0 = 100ms.
+	assert.Equal(t, 100*time.Millisecond, retryDelay(t, 1, noJitter))
 }
 
 func TestBackoffDoublesWithEachAttempt(t *testing.T) {
-	// Attempt 4: 100ms × 2^3 = 800ms, plus jitter in [0, 200ms].
-	failing := item(7, "stack.apply")
-	failing.Attempts = 4
-	b := &backend{batches: [][]queue.Item{{failing}}}
-	controller := newController(t, b, nil, queue.Options{BaseBackoff: 100 * time.Millisecond, MaxBackoff: time.Hour},
-		handlerFor("stack.apply", failWith(errors.New("target unavailable"))))
-
-	_, err := controller.DispatchOnce(context.Background())
-
-	require.NoError(t, err)
-	require.Len(t, b.reschedules, 1)
-	assert.GreaterOrEqual(t, b.reschedules[0].Delay, 800*time.Millisecond)
-	assert.LessOrEqual(t, b.reschedules[0].Delay, time.Second)
+	// Attempt 4: 100ms × 2^3 = 800ms.
+	assert.Equal(t, 800*time.Millisecond, retryDelay(t, 4, noJitter))
 }
 
 func TestItemWithNoRecordedAttemptBacksOffLikeAFirstAttempt(t *testing.T) {
-	// Attempts 0 is treated as 1: 100ms, plus jitter in [0, 25ms], never half
-	// the base.
-	failing := item(7, "stack.apply")
-	failing.Attempts = 0
-	b := &backend{batches: [][]queue.Item{{failing}}}
-	controller := newController(t, b, nil, queue.Options{BaseBackoff: 100 * time.Millisecond, MaxBackoff: time.Hour},
-		handlerFor("stack.apply", failWith(errors.New("target unavailable"))))
+	// Attempts 0 is treated as 1: 100ms, never half the base.
+	assert.Equal(t, 100*time.Millisecond, retryDelay(t, 0, noJitter))
+}
 
-	_, err := controller.DispatchOnce(context.Background())
-
-	require.NoError(t, err)
-	require.Len(t, b.reschedules, 1)
-	assert.GreaterOrEqual(t, b.reschedules[0].Delay, 100*time.Millisecond)
-	assert.LessOrEqual(t, b.reschedules[0].Delay, 125*time.Millisecond)
+func TestRetryJitterAddsAtMostAQuarterOfTheDelay(t *testing.T) {
+	// Attempt 4's 800ms delay draws its jitter from [0, 200ms], so the
+	// largest draw adds 200ms: 1s. Spreading the retries of every item stuck
+	// behind one outage is what the jitter is for, and a quarter is its cap.
+	assert.Equal(t, time.Second, retryDelay(t, 4, mostJitter))
 }
 
 func TestBackoffNeverExceedsMaxBackoff(t *testing.T) {
@@ -659,6 +663,49 @@ func TestRunDrainsABacklogWithoutWaitingForThePollInterval(t *testing.T) {
 		}
 	}, waitFor, time.Millisecond)
 	assert.Equal(t, []int64{1, 2, 3}, b.completedIDs())
+}
+
+func TestIdleRunWaitsThePollIntervalPlusAtMostATenth(t *testing.T) {
+	// A 1s interval draws its jitter from [0, 100ms), so the largest draw
+	// waits 1.1s less 1ns. The fake timer stops Run at its first wait.
+	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+	defer cancel()
+	controller := newController(t, &backend{}, nil, queue.Options{PollInterval: time.Second}, handlerFor("stack.apply", succeed))
+	queue.SetRandom(controller, mostJitter)
+	var waits []time.Duration
+	queue.SetTimer(controller, func(wait time.Duration) <-chan time.Time {
+		waits = append(waits, wait)
+		cancel()
+		return nil
+	})
+
+	controller.Run(ctx)
+
+	assert.Equal(t, []time.Duration{1100*time.Millisecond - time.Nanosecond}, waits)
+}
+
+func TestRunPrunesOncePerPruneIntervalEvenUnderABacklog(t *testing.T) {
+	// Each claim moves the fake clock on six minutes and the backlog never
+	// lets Run idle, so it checks at 0, 6, 12 and 18 minutes. The interval
+	// is 10 minutes plus at most a tenth, so the check at 12 prunes and the
+	// next prune is due at 22 at the earliest, after the backlog has run out.
+	// Pruning on every pass would prune four times, and a backlog starving
+	// it, never.
+	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+	defer cancel()
+	clock := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	b := &backend{
+		batches: [][]queue.Item{{item(1, "stack.apply")}, {item(2, "stack.apply")}, {item(3, "stack.apply")}},
+		claimed: func() { clock = clock.Add(6 * time.Minute) },
+		drained: cancel,
+	}
+	options := queue.Options{PollInterval: time.Hour, PruneInterval: 10 * time.Minute, PruneAfter: 2 * time.Hour}
+	controller := newController(t, b, nil, options, handlerFor("stack.apply", succeed))
+	queue.SetClock(controller, func() time.Time { return clock })
+
+	controller.Run(ctx)
+
+	assert.Equal(t, []time.Duration{2 * time.Hour}, b.prunes)
 }
 
 func TestRunReturnsWhenItsContextIsCancelledWhileIdle(t *testing.T) {
