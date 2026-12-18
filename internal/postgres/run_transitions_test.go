@@ -340,6 +340,158 @@ func TestARunStoredWithoutACreationTimeIsGivenOne(t *testing.T) {
 	assert.False(t, got.CreatedAt.IsZero())
 }
 
+// A run is stored only while its stack template's lifecycle lets it start,
+// as domain.StackTemplateLifecycle.CanRun has it. The app checks that first,
+// on a read made before the run is stored, so the store checks it again as
+// it stores the run (#904).
+
+// inLifecycle arranges st-web in lifecycle, with no run yet.
+func inLifecycle(t *testing.T, lifecycle domain.StackTemplateLifecycle) fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.exec(`update stack_templates set lifecycle = $2 where id = $1`, webTemplate, lifecycle)
+	return f
+}
+
+func startOf(f fixture, operation domain.OperationType) (int, error) {
+	run := queuedRun("run-new")
+	run.Operation = operation
+	return f.store.CreateTemplateRun(f.t.Context(), run)
+}
+
+func TestStartingAnyRunOnAnActiveStackTemplateStartsIt(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []domain.OperationType{domain.OperationPlan, domain.OperationApply, domain.OperationDestroy} {
+		t.Run(string(operation), func(t *testing.T) {
+			t.Parallel()
+			f := inLifecycle(t, domain.StackTemplateActive)
+
+			number, err := startOf(f, operation)
+
+			require.NoError(t, err)
+			assert.Equal(t, 1, number)
+		})
+	}
+}
+
+func TestStartingADestroyOnAStackTemplateWhoseDestroyFailedStartsIt(t *testing.T) {
+	t.Parallel()
+	f := inLifecycle(t, domain.StackTemplateFailed)
+
+	number, err := startOf(f, domain.OperationDestroy)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, number)
+}
+
+func TestStartingAnythingButADestroyOnAStackTemplateWhoseDestroyFailedIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []domain.OperationType{domain.OperationPlan, domain.OperationApply} {
+		t.Run(string(operation), func(t *testing.T) {
+			t.Parallel()
+			f := inLifecycle(t, domain.StackTemplateFailed)
+
+			_, err := startOf(f, operation)
+
+			require.ErrorIs(t, err, app.ErrStackTemplateNotRunnable)
+			assert.Equal(t, 0, f.count(`select count(*) from template_runs`))
+		})
+	}
+}
+
+func TestStartingARunOnAStackTemplateBeingTornDownOrGoneIsRefused(t *testing.T) {
+	t.Parallel()
+	// Started as a destroy, the one run a failed stack template still takes,
+	// so only the lifecycle can refuse it.
+	for _, lifecycle := range []domain.StackTemplateLifecycle{domain.StackTemplateDestroying, domain.StackTemplateDestroyed, domain.StackTemplateOrphaned} {
+		t.Run(string(lifecycle), func(t *testing.T) {
+			t.Parallel()
+			f := inLifecycle(t, lifecycle)
+
+			_, err := startOf(f, domain.OperationDestroy)
+
+			require.ErrorIs(t, err, app.ErrStackTemplateNotRunnable)
+			assert.Equal(t, 0, f.count(`select count(*) from template_runs`))
+		})
+	}
+}
+
+func TestStartingARunOnAnotherTenantsStackTemplateFindsNoStackTemplate(t *testing.T) {
+	t.Parallel()
+	f := inLifecycle(t, domain.StackTemplateActive)
+	run := queuedRun("run-new")
+	run.TenantID = tenantB
+
+	_, err := f.store.CreateTemplateRun(t.Context(), run)
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, 0, f.count(`select count(*) from template_runs`))
+}
+
+// A lifecycle write held open on st-web's row, moving it to destroyed, as a
+// run starts. The start waits on the row, reads destroyed once the write
+// commits, and is refused, its run rolled back; reading without waiting, it
+// would read active and start a run on a stack template that is gone. No
+// writer does this today: a destroy moves the lifecycle while its own run is
+// in flight, which keeps any start out already. This keeps the gate from
+// leaning on that.
+func TestARunStartedAsItsStackTemplateIsDestroyedIsRefusedOnceTheDestroyCommits(t *testing.T) {
+	t.Parallel()
+	f := inLifecycle(t, domain.StackTemplateActive)
+	destroy := f.begin()
+	f.execIn(destroy, `update stack_templates set lifecycle = $2, template_id = null where id = $1`, webTemplate, domain.StackTemplateDestroyed)
+	started := f.racingStart(queuedRun("run-new"))
+
+	require.NoError(t, destroy.Commit(t.Context()))
+	_, err := started()
+
+	require.ErrorIs(t, err, app.ErrStackTemplateNotRunnable)
+	assert.Equal(t, 0, f.count(`select count(*) from template_runs`))
+}
+
+// A credential being added to st-web holds its row as a foreign key does,
+// key share. The start locks the row as an update does, which doesn't wait
+// on that; the lock a delete takes would, holding up a start behind every
+// write that references its stack template. The deadline only bounds a
+// failure: a start that doesn't wait returns at once.
+func TestARunStartsWithoutWaitingOnACredentialBeingAddedToItsStackTemplate(t *testing.T) {
+	t.Parallel()
+	f := inLifecycle(t, domain.StackTemplateActive)
+	credential := f.begin()
+	f.execIn(credential, `insert into scoped_credentials (id, tenant_id, stack_template_id, name, ciphertext, created_at)
+		values ('cred-1', $1, $2, 'TOKEN', 'sealed', now())`, tenantA, webTemplate)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	number, err := f.store.CreateTemplateRun(ctx, queuedRun("run-new"))
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, number)
+}
+
+// The run before ends as a run starts. Its end writes its own row, which the
+// start's insert waits on to learn whether that run is still in flight, and
+// then st-web's, as its plan stops being pending. Were the start to hold
+// st-web's row while its insert waited, each would wait on the other, and
+// Postgres would fail one of them as deadlocked.
+func TestARunStartedAsTheRunBeforeItEndsStartsOnceThatEndCommits(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunRunning)
+	f.pendingPlan(webTemplate, webRun)
+	end := f.begin()
+	f.execIn(end, `update template_runs set status = $2, completed_at = now() where id = $1`, webRun, domain.TemplateRunCompleted)
+	started := f.racingStart(queuedRun("run-second"))
+
+	f.execIn(end, `update stack_templates set pending_plan_run_id = null, pending_plan_at = null where id = $1`, webTemplate)
+	require.NoError(t, end.Commit(t.Context()))
+	number, err := started()
+
+	// The run that ended is number 1.
+	require.NoError(t, err)
+	assert.Equal(t, 2, number)
+}
+
 // history arranges st-web with three finished runs created an hour apart in
 // the order run-b, run-a, run-c, and numbered that way, so newest first by
 // creation is neither their id order nor its reverse.

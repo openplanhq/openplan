@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
@@ -229,18 +230,47 @@ func (f fixture) namedStore(options ...postgres.Option) (*postgres.Store, string
 	return postgres.NewStore(poolOnSchema(f.t, config), options...), name
 }
 
-// holdRow locks tenant A's row id in table for no key update, the lock an
-// update takes, until the returned release. The test's end releases it too,
-// so a failed wait does not hold the row.
-func (f fixture) holdRow(table, id string) func() {
+// begin opens a transaction for the test to write in while racing writers
+// wait on it. The test's end rolls it back unless the test committed it, so a
+// failed wait does not hold what it wrote.
+func (f fixture) begin() pgx.Tx {
 	f.t.Helper()
 	tx, err := f.pool.Begin(f.t.Context())
 	require.NoError(f.t, err)
-	release := sync.OnceFunc(func() { _ = tx.Rollback(context.Background()) })
-	f.t.Cleanup(release)
-	_, err = tx.Exec(f.t.Context(), `select 1 from `+table+` where tenant_id = $1 and id = $2 for no key update`, tenantA, id)
+	f.t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+// execIn makes a write of the caller's in tx.
+func (f fixture) execIn(tx pgx.Tx, sql string, args ...any) {
+	f.t.Helper()
+	_, err := tx.Exec(f.t.Context(), sql, args...)
 	require.NoError(f.t, err)
-	return release
+}
+
+// holdRow locks tenant A's row id in table for no key update, the lock an
+// update takes, until the returned release.
+func (f fixture) holdRow(table, id string) func() {
+	f.t.Helper()
+	tx := f.begin()
+	f.execIn(tx, `select 1 from `+table+` where tenant_id = $1 and id = $2 for no key update`, tenantA, id)
+	return func() { _ = tx.Rollback(context.Background()) }
+}
+
+// racingStart starts run on a store of its own and returns once the start
+// waits on a lock, with a wait for what the start returns.
+func (f fixture) racingStart(run domain.TemplateRun) func() (int, error) {
+	f.t.Helper()
+	store, name := f.namedStore()
+	var number int
+	var err error
+	var wg sync.WaitGroup
+	wg.Go(func() { number, err = store.CreateTemplateRun(f.t.Context(), run) })
+	f.waitForLockWaiters(name, 1)
+	return func() (int, error) {
+		wg.Wait()
+		return number, err
+	}
 }
 
 // waitForLockWaiters holds the test until n of the connections named name

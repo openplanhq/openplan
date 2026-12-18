@@ -1021,7 +1021,9 @@ func (store *Store) CreateTemplateRun(ctx context.Context, run domain.TemplateRu
 // number is max + 1 within the stack template, computed by the insert itself;
 // see migration 0022 for why that needs no counter. A new run has not
 // finished, so it is stored without a completion time, and one with no
-// creation time is given the time it is stored.
+// creation time is given the time it is stored. It is refused while another
+// run is in flight, and when the stack template's lifecycle, as of the
+// commit, doesn't let the run's operation start.
 func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.TemplateRun) (int, error) {
 	var runNumber int
 	err := exec.QueryRow(ctx, `
@@ -1087,6 +1089,36 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 		return 0, fmt.Errorf("create template run: %w", err)
 	}
 
+	// The gate on the stack template's lifecycle, which StartTemplateRun
+	// checked on a read a destroy can end after (#904). Read after the
+	// insert, which waits out the run before, it sees any destroy that has
+	// ended. The row is locked too, the lock an update takes, so a lifecycle
+	// write still in flight is waited for and none lands before this run
+	// commits: today's writers move the lifecycle only while their own run
+	// is in flight, which keeps this one out anyway, but the gate doesn't
+	// lean on that.
+	//
+	// It comes after the insert, not in it: the insert can wait on the run
+	// before, whose end then writes this row, so holding the row while
+	// waiting would deadlock with that end. A refusal leaves the run
+	// inserted for the caller's rollback to take back.
+	var lifecycle domain.StackTemplateLifecycle
+	err = exec.QueryRow(ctx, `
+		select lifecycle
+		from stack_templates
+		where tenant_id = $1
+			and id = $2
+		for no key update
+	`, run.TenantID, run.StackTemplateID).Scan(&lifecycle)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, app.ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read stack template lifecycle: %w", err)
+	}
+	if !lifecycle.CanRun(run.Operation) {
+		return 0, fmt.Errorf("%w: lifecycle is %q", app.ErrStackTemplateNotRunnable, lifecycle)
+	}
 	return runNumber, nil
 }
 
