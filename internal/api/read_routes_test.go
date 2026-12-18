@@ -196,6 +196,33 @@ func TestGetTemplate_PlatformViewerGetsTheTemplate(t *testing.T) {
 	assert.JSONEq(t, template1, response.Body.String())
 }
 
+// A latest sync that was invalid for a common cause gives its code beside its
+// reason: a client words the code, and shows the reason as the details
+// (#455). It was requested an hour before the fixed clock's noon and ended
+// a minute later.
+func TestGetTemplate_AnInvalidLatestSyncGivesItsCodeAndItsReason(t *testing.T) {
+	h := readHarness(t)
+	h.world.GrantPlatform("vera", authorization.RelationViewer)
+	template := h.world.Store.Templates[apptest.TemplateID]
+	template.LatestSync = &domain.LatestTemplateSync{
+		Status: domain.TemplateSyncStateInvalid, SourceRef: "mian", ErrorCode: domain.TemplateSyncRefNotFound,
+		ErrorSummary: "fatal: Remote branch mian not found in upstream origin",
+		RequestedAt:  apptest.Now.Add(-time.Hour), CompletedAt: apptest.Now.Add(-59 * time.Minute),
+	}
+	h.world.Store.Templates[apptest.TemplateID] = template
+
+	response := h.call("vera", http.MethodGet, tenantRoot+"/templates/tpl-1", "")
+
+	require.Equal(t, http.StatusOK, response.Code)
+	var body struct {
+		LatestSync json.RawMessage `json:"latest_sync"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.JSONEq(t, `{"status":"invalid","source_ref":"mian","error_code":"ref_not_found",`+
+		`"error_summary":"fatal: Remote branch mian not found in upstream origin","resolved_commit_sha":"",`+
+		`"requested_at":"2026-11-29T11:00:00Z","completed_at":"2026-11-29T11:01:00Z"}`, string(body.LatestSync))
+}
+
 func TestListTemplateRevisions_PlatformViewerGetsTheRevisions(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantPlatform("vera", authorization.RelationViewer)

@@ -14,6 +14,7 @@ import ErrorPanel from "../../shared/ErrorPanel";
 import StatusLabel from "../../shared/StatusLabel";
 import TimeSince from "../../shared/TimeSince";
 import BusyIcon from "../../shared/BusyIcon";
+import { syncFailureWords } from "./syncFailure";
 import { shortCommitSHA } from "./templateWorkflow";
 
 // Sync asks the server to read the template's ref again, so a branch it
@@ -24,8 +25,9 @@ import { shortCommitSHA } from "./templateWorkflow";
 // template current, but the header is about the template. Once pressed, it
 // follows the template's latest_sync until it settles, then says what
 // happened under them: the commit it synced, that nothing was new, or, in an
-// ErrorPanel, that it failed. The server tells a new commit from a known one
-// (synced or up_to_date).
+// ErrorPanel, that it failed: headed by its cause and followed by the next
+// step where the sync named one, the server's words behind Show details. The
+// server tells a new commit from a known one (synced or up_to_date).
 //
 // Until Sync is pressed, the panel shows the template's latest sync from the
 // list, whoever started it: an outcome as it stands, and a sync still running
@@ -103,6 +105,7 @@ export default function TemplateSync({
   // A poll that fails says nothing about the sync itself, which may still
   // finish.
   const unchecked = requestError === "" && pollError !== "";
+  const words = failed && !unchecked && requestError === "" && sync ? syncFailureWords(template, sync, "sync") : null;
   // A refused request or a lost poll has no sync to date.
   const when = requestError !== "" || pollError !== "" ? null : syncTime(sync);
 
@@ -225,16 +228,20 @@ export default function TemplateSync({
               "Could not check on this sync"
             ) : (
               <>
-                {/* Another branch's sync names it, so it never reads as the template's own. */}
-                {otherRef ? `Sync of ${otherRef} ${stalled ? "stalled" : "failed"}` : stalled ? "Sync stalled" : "Sync failed"}
+                {/* Another branch's sync names it, so it never reads as the
+                    template's own; a cause names the ref itself. */}
+                {words ? words.cause : otherRef ? `Sync of ${otherRef} ${stalled ? "stalled" : "failed"}` : stalled ? "Sync stalled" : "Sync failed"}
                 <When at={when} />
               </>
             )
           }
           details={errorMessage}
+          detailsCollapsed={words !== null}
         >
           {unchecked ? (
             "It may still finish. Reload the page to see what it registered."
+          ) : words ? (
+            words.next
           ) : stalled || (unsynced && failed) ? (
             // What the failure leaves behind; for a stall, also the way on:
             // nothing broke that a person must fix first, so syncing again is

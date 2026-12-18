@@ -39,6 +39,19 @@ func TestOnlyTheChartWebServerSendsHSTS(t *testing.T) {
 	assert.Contains(t, addHeaders(t, chartConfig), hsts)
 }
 
+// Both servers have the browser revalidate the page every route falls back
+// to, so an upgrade never leaves it naming assets the new image lacks.
+func TestBothWebServersRevalidateIndexHTML(t *testing.T) {
+	for _, path := range []string{imageConfig, chartConfig} {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+
+		assert.Regexp(t, revalidateIndex, string(raw), path)
+	}
+}
+
+var revalidateIndex = regexp.MustCompile(`location = /index\.html \{\s*expires -1;\s*\}`)
+
 var addHeader = regexp.MustCompile(`(?m)^\s*add_header\s+(\S+)\s+(.+);$`)
 
 // addHeaders is each add_header in the file at path, by header name.

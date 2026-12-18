@@ -52,12 +52,13 @@ export default function TemplateList({ templates, selectedId }: { templates: Tem
 // most half the line so the repository stays readable, and both are whole in
 // the title.
 //
-// A template whose latest sync failed (invalid counts: the panel words it
-// the same) or stalled carries a Chip at the end of its name's line, where
+// A template whose latest sync failed (invalid counts too) or stalled
+// carries a Chip at the end of its name's line, where
 // "no revision" sits, so every mark in the list lines up and cuts the name at
 // one place, and the repository line keeps its full width. Like a stack's
 // template whose destroy failed, it waits on a platform engineer, who should
-// spot it without opening every template. The words are the panel's headline.
+// spot it without opening every template. The words are the panel's generic
+// headline; the panel says the cause, where the sync named one.
 // Syncing gets no mark: it needs no one and settles by itself, and with the
 // list polling while it runs, a mark would come and go under the reader.
 //
