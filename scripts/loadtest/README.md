@@ -9,6 +9,14 @@ Only plans are measured. A plan with refresh covers `init`, provider loading,
 refresh and planning, which is where the memory goes. Apply-time memory isn't
 measured.
 
+> **Written against the cluster as it was before 2026-12-17.** The setup below
+> and `values.yaml` use the `examples/openplan-proxmox` `dependencies`
+> template, which the Proxmox rework retired (#875) in favour of per-instance
+> Temporal, Valkey and Dex and the shared CloudNativePG Postgres and MinIO.
+> The k6 script, the samplers, the summary and the template still hold;
+> re-pointing the setup and `values.yaml` at the new services is what is left
+> of #586, and it needs the cluster. The #776 series ran on the old layout.
+
 ## What's here
 
 | File | What it does |
