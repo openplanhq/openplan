@@ -65,19 +65,34 @@ var publishedPasswords = []string{
 // copied from the examples learns all of them in one start. No error quotes a
 // value.
 func refusePublished(cfg APIConfig) error {
-	refusals := []error{
+	return errors.Join(
 		refusePublishedKey("SESSION_ENCRYPTION_KEY", cfg.Security.SessionEncryptionKey),
 		refusePublishedKey("CREDENTIAL_ENCRYPTION_KEY", cfg.CredentialEncryptionKey),
 		refusePublishedPassword("OIDC_CLIENT_SECRET", cfg.Security.OIDC.ClientSecret),
 		refusePublishedURLPassword("POSTGRES_URL", cfg.PostgresURL),
 		refusePublishedURLPassword("VALKEY_URL", cfg.ValkeyURL),
+		refusePublishedS3Key(cfg.ArtifactStore),
+	)
+}
+
+// refusePublishedExecutor is refusePublished for the executor, which holds
+// no key and two of the passwords: its own Valkey user's, which the api never
+// sees, and the S3 secret key.
+func refusePublishedExecutor(cfg ExecutorConfig) error {
+	return errors.Join(
+		refusePublishedURLPassword("VALKEY_URL", cfg.ValkeyURL),
+		refusePublishedS3Key(cfg.ArtifactStore),
+	)
+}
+
+// refusePublishedS3Key refuses a published S3 secret key on the S3 store
+// only: the filesystem store never signs in to S3, so a leftover S3 key
+// protects nothing and is no reason to stop the install.
+func refusePublishedS3Key(store ArtifactStoreConfig) error {
+	if store.Kind != ArtifactStoreS3 {
+		return nil
 	}
-	// The filesystem store never signs in to S3, so a leftover S3 key protects
-	// nothing and is no reason to stop the install.
-	if cfg.ArtifactStore.Kind == ArtifactStoreS3 {
-		refusals = append(refusals, refusePublishedPassword("S3_SECRET_ACCESS_KEY", cfg.ArtifactStore.S3.SecretAccessKey))
-	}
-	return errors.Join(refusals...)
+	return refusePublishedPassword("S3_SECRET_ACCESS_KEY", store.S3.SecretAccessKey)
 }
 
 func refusePublishedPassword(name string, secret Secret) error {

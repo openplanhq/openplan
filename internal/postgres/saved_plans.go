@@ -309,9 +309,10 @@ func discardTemplateRun(ctx context.Context, exec pgxExecutor, discard domain.Te
 // from outside the workflow: the running execution and its step end failed
 // with the summary, whatever phase they are, or a run no workflow ever
 // claimed gets a failed execution of the phase that should have carried it;
-// the run's saved plan is released; a destroy that had begun destroying
-// leaves its stack template failed. Who ended it and when go in the same
-// columns a discard writes.
+// its live logs are lost, the run terminated under them; the run's saved
+// plan is released; a destroy that had begun destroying leaves its stack
+// template failed. Who ended it and when go in the same columns a discard
+// writes.
 //
 // It reports whether it ended the run; false means the run is not queued or
 // running, so it is someone else's to end (discard) or already over. The
@@ -375,6 +376,16 @@ func endTemplateRun(ctx context.Context, exec pgxExecutor, end domain.TemplateRu
 		where tenant_id = $5 and id = $6
 	`, domain.TemplateRunFailed, end.EndedBy, end.Reason, end.EndedAt, end.TenantID, end.RunID); err != nil {
 		return false, fmt.Errorf("end run: %w", err)
+	}
+	// The workflow that would have recorded these logs is gone, so they were
+	// cut off. Left live, the failed run would have them read as a final
+	// record that failed, which needs a workflow that ran to the end.
+	if _, err := exec.Exec(ctx, `
+		update template_run_logs
+		set state = $1, lost_reason = $2
+		where tenant_id = $3 and run_id = $4 and state = $5
+	`, domain.TemplateRunLogLost, domain.LogLostRunTerminated, end.TenantID, end.RunID, domain.TemplateRunLogLive); err != nil {
+		return false, fmt.Errorf("end run's live logs: %w", err)
 	}
 	if operation == domain.OperationDestroy {
 		if err := recordInterruptedDestroyLifecycle(ctx, exec, end.TenantID, stackTemplateID); err != nil {

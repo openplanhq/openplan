@@ -354,8 +354,9 @@ const (
 	// LogLostExecutorGone is a command whose executor stopped answering
 	// before its output was uploaded.
 	LogLostExecutorGone TemplateRunLogLostReason = "executor_gone"
-	// LogLostRunTerminated is a log still live after its run was canceled:
-	// the workflow was stopped mid-command, so nothing recorded the log.
+	// LogLostRunTerminated is a log whose run's workflow was stopped
+	// mid-command, so nothing recorded the log: the run was canceled, or an
+	// operator ended it because its workflow was gone.
 	LogLostRunTerminated TemplateRunLogLostReason = "run_terminated"
 	// LogLostRecordFailed is a log still live after its run completed or
 	// failed: the run's commands ran to the end, so the workflow reached the

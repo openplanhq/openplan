@@ -455,6 +455,14 @@ func TestLoadExecutorConfigRefusesAMissingRequiredSetting(t *testing.T) {
 	}
 }
 
+// As on the api: falling back to development on a typo would switch off the
+// production checks.
+func TestLoadExecutorConfigRefusesAnUnknownEnvironment(t *testing.T) {
+	_, err := config.LoadExecutorConfig(executorEnv().with("OPENPLAN_ENVIRONMENT", "prod").getenv)
+
+	assertRefused(t, err, "OPENPLAN_ENVIRONMENT must be development or production")
+}
+
 func TestLoadExecutorConfigRefusesAnUnknownArtifactStoreKind(t *testing.T) {
 	_, err := config.LoadExecutorConfig(executorEnv().with("ARTIFACT_STORE_KIND", "gcs").getenv)
 
