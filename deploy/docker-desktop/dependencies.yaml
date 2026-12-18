@@ -109,9 +109,9 @@ metadata:
   labels:
     app.kubernetes.io/part-of: openplan
 data:
-  # deploy/release/init-databases.sh, with the role passwords read from the
-  # environment instead of written in: production mode needs fresh ones.
-  # Idempotent, so the Job can run again against a populated database.
+  # deploy/release/init-databases.sh, but waiting for Postgres, which a Job
+  # isn't ordered after. Idempotent, so the Job can run again against a
+  # populated database.
   init-databases.sh: |
     set -eu
     until pg_isready -q; do sleep 2; done

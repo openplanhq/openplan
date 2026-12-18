@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	neturl "net/url"
 	"slices"
 
@@ -39,28 +40,64 @@ func isPublishedKey(raw []byte) bool {
 	return false
 }
 
-// publishedValkeyPasswords are the Valkey passwords both compose files and
-// .env.example default to. Like the encryption keys, anyone can read them.
-var publishedValkeyPasswords = []string{"api-local-only", "executor-local-only"}
+// publishedPasswords are the passwords the examples ship: in .env.example, both
+// compose files and deploy/release/init-databases.sh. Each is refused in any
+// setting that holds a password, not only the one it was published for: Dex's
+// database password is as public in openplan's database URL, and the
+// executor's Valkey password as public on the api.
+//
+// Identifiers are not here. The user names and MinIO's root user, openplan's
+// S3 access key ID, are public but protect nothing, and deploy/docker-desktop
+// and examples/openplan-proxmox, which run in production, keep them with fresh
+// passwords.
+var publishedPasswords = []string{
+	"openplan",                // the application database's
+	"dex-local-only",          // Dex's database
+	"temporal",                // Temporal's database
+	"api-local-only",          // Valkey's api user
+	"executor-local-only",     // Valkey's executor user
+	"openplan-api-local-only", // the OIDC client secret Dex registers
+	"openplan-secret",         // MinIO's root password, the example S3 secret key
+}
 
-// refusePublishedValkeyPassword fails when the URL in the variable name signs
-// in with one of publishedValkeyPasswords. Either is refused: the executor's
-// on the api would be as public as the api's own. The error never quotes the
-// URL, which carries the password.
-func refusePublishedValkeyPassword(name, rawURL string) error {
-	parsed, err := neturl.Parse(rawURL)
-	// A URL that does not parse has no password to judge; dialing it
-	// reports the problem.
-	if err == nil && isPublishedValkeyPassword(parsed.User) {
-		return configError("%s signs in with an example password published in the openplan repository and cannot be used in production; set the Valkey user's password to a fresh one, such as `openssl rand -hex 32`", name)
+// refusePublished fails a production config holding any key or password
+// published in this repository, and names every one it holds, so an install
+// copied from the examples learns all of them in one start. No error quotes a
+// value.
+func refusePublished(cfg APIConfig) error {
+	refusals := []error{
+		refusePublishedKey("SESSION_ENCRYPTION_KEY", cfg.Security.SessionEncryptionKey),
+		refusePublishedKey("CREDENTIAL_ENCRYPTION_KEY", cfg.CredentialEncryptionKey),
+		refusePublishedPassword("OIDC_CLIENT_SECRET", cfg.Security.OIDC.ClientSecret),
+		refusePublishedURLPassword("POSTGRES_URL", cfg.PostgresURL),
+		refusePublishedURLPassword("VALKEY_URL", cfg.ValkeyURL),
+	}
+	// The filesystem store never signs in to S3, so a leftover S3 key protects
+	// nothing and is no reason to stop the install.
+	if cfg.ArtifactStore.Kind == ArtifactStoreS3 {
+		refusals = append(refusals, refusePublishedPassword("S3_SECRET_ACCESS_KEY", cfg.ArtifactStore.S3.SecretAccessKey))
+	}
+	return errors.Join(refusals...)
+}
+
+func refusePublishedPassword(name string, secret Secret) error {
+	if slices.Contains(publishedPasswords, secret.Value()) {
+		return configError("%s is an example password published in the openplan repository and cannot be used in production; replace it with a fresh one, such as `openssl rand -hex 32`", name)
 	}
 	return nil
 }
 
-func isPublishedValkeyPassword(user *neturl.Userinfo) bool {
-	if user == nil {
-		return false
+// refusePublishedURLPassword fails when the URL in the variable name signs in
+// with one of publishedPasswords. The error never quotes the URL, which
+// carries the password.
+func refusePublishedURLPassword(name, rawURL string) error {
+	// A URL that does not parse has no password to judge; dialing it
+	// reports the problem. No example ships a keyword/value connection
+	// string, so only the URL form is read.
+	if parsed, err := neturl.Parse(rawURL); err == nil && parsed.User != nil {
+		if password, _ := parsed.User.Password(); slices.Contains(publishedPasswords, password) {
+			return configError("%s signs in with an example password published in the openplan repository and cannot be used in production; change that user's password to a fresh one, such as `openssl rand -hex 32`", name)
+		}
 	}
-	password, ok := user.Password()
-	return ok && slices.Contains(publishedValkeyPasswords, password)
+	return nil
 }

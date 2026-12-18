@@ -56,7 +56,8 @@ const (
 )
 
 // productionAPIEnv is a production install that passes every production
-// check: HTTPS URLs, and no key or password from the repository.
+// check: HTTPS URLs, and no key or password from the repository. Its
+// artifacts are in S3, which the chart requires.
 func productionAPIEnv() env {
 	return developmentAPIEnv().
 		with("OPENPLAN_ENVIRONMENT", "production").
@@ -66,7 +67,12 @@ func productionAPIEnv() env {
 		with("OPENPLAN_PUBLIC_URL", "https://openplan.example.com").
 		with("SESSION_ENCRYPTION_KEY", freshSessionKey).
 		with("CREDENTIAL_ENCRYPTION_KEY", freshCredentialKey).
-		with("VALKEY_URL", "rediss://api:a-fresh-password@valkey.example.com:6379/0")
+		with("VALKEY_URL", "rediss://api:a-fresh-password@valkey.example.com:6379/0").
+		with("ARTIFACT_STORE_KIND", "s3").
+		with("S3_BUCKET", "openplan-artifacts").
+		with("S3_REGION", "eu-west-1").
+		with("S3_ACCESS_KEY_ID", "AKIAEXAMPLE").
+		with("S3_SECRET_ACCESS_KEY", "a-fresh-secret-key")
 }
 
 // executorEnv is the least an executor starts with.
