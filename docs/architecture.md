@@ -101,7 +101,7 @@ The API does not execute Terraform and does not communicate directly with the ex
 
 ### Temporal
 
-Temporal is the execution coordinator. It owns workflow durability, task queues, retries, timers, cancellation, and approval waits.
+Temporal is the execution coordinator. It owns workflow durability, task queues, retries and timers. It doesn't hold approval waits: a plan waiting for approval is a database row, and no workflow runs while it waits.
 
 Work is split across two task queues, named by constants in `internal/domain`:
 
@@ -116,17 +116,25 @@ Operation type is represented in run metadata:
 plan | apply | destroy
 ```
 
-Every executor replica enables Temporal Session Workers. A `TemplateRun` creates
-one session for its filesystem-dependent work, so workspace preparation, source
-checkout, and Terraform activities stay on the same executor replica. The session
-also remains owned by that replica while an apply or destroy workflow waits for
-approval before continuing. The session has a 10-minute creation timeout and a
-24-hour execution timeout; the execution timeout bounds the entire session,
-including any approval wait. Status activities can run independently. Run
-metadata and status are persisted in Postgres, while completed logs and
-artifacts are uploaded to the configured S3-compatible artifact store. The
-live workspace and phase-log spool remain executor-local until the activity
-completes, so an executor crash can lose in-flight local output.
+Every executor replica enables Temporal Session Workers. A `TemplateRun` is
+carried by up to two workflows, `TemplatePlanWorkflow` and
+`TemplateApplyWorkflow` (`internal/workflows/template_run.go`), and each opens
+a session of its own for its filesystem-dependent work, so workspace
+preparation, source checkout, and Terraform activities stay on the same
+executor replica within that phase. The plan's session ends with the plan: an
+apply or destroy run's plan with changes is saved, encrypted, to the artifact
+store, and the plan workflow ends there, releasing its executor while the run
+waits for approval. Approving starts the apply workflow, whose session usually
+lands on a different executor: it fetches the same commit again, restores the
+saved plan and its lock file, runs init, and applies that plan. An
+auto-approved apply has only the apply workflow, which plans and applies in
+one session. Each session has a 10-minute creation timeout, which is how long
+a phase waits for a free executor, and a 24-hour execution timeout, which
+bounds that phase. Status activities can run independently. Run metadata and
+status are persisted in Postgres, while completed logs and saved plans are
+uploaded to the configured artifact store. The live workspace and phase-log
+spool remain executor-local until the activity completes, so an executor crash
+can lose in-flight local output.
 
 Each Terraform command inside that session is bounded separately by
 `OPENPLAN_TERRAFORM_TIMEOUT` (default 45 minutes), read by the API and stamped
@@ -736,19 +744,30 @@ Only one unfinished run can target a `StackTemplate` at a time: the unique index
 
 ## Approval
 
-MVP approval is intentionally simple.
+An apply or destroy run applies exactly the plan someone approved.
 
-- Apply runs perform a plan first.
-- Workflow enters `waiting_approval`.
-- UI shows plan logs and summary.
-- Any mock authenticated user in the tenant can approve.
-- API records the approval actor and timestamp.
-- API sends an approval signal to Temporal.
-- Workflow resumes and runs apply.
+- The plan workflow runs `tofu plan -out=tfplan`. A plan with changes is saved:
+  the plan file and the dependency lock file are packed and encrypted
+  (`internal/planbundle`) under a key of the run's own, stored encrypted in
+  Postgres, and uploaded to the artifact store. The run moves to
+  `waiting_approval` as its template's pending plan, and the workflow ends.
+- The UI shows the plan's log and the resources it changes.
+- Approving takes `can_approve` on the stack. The API refuses it with `409`
+  unless the run is waiting for approval, is its template's pending plan, and
+  that plan still matches the template's desired configuration and revision.
+  The approval, its audit event and the queued start of
+  `TemplateApplyWorkflow` commit in one transaction.
+- The apply workflow claims the run, fetches the same resolved commit, restores
+  the saved plan and its lock file, runs init, and runs
+  `tofu apply ... tfplan` (`internal/runner/terraform.go`). Nothing is planned
+  again: what was approved is what runs, and tofu refuses the saved plan if the
+  state has moved since it was written. The run's end drops its plan key, so
+  the uploaded plan can't be opened again.
 
-Apply may re-run planning after approval. MVP does not persist binary `tfplan` files for exact approved-plan apply.
-
-The UI should communicate that approval is based on the displayed plan, but apply will re-evaluate before execution. The re-evaluation must use the same resolved commit SHA as the approved plan.
+An auto-approved apply has no approval step: its apply workflow plans, records
+the plan's changes, and applies that plan in one session. A destroy is never
+auto-approved. [security-architecture.md](security-architecture.md#approval)
+has the rules an approval follows.
 
 A plan's resource changes are what a reviewer reads before approving (#420). The plan's sandbox reads `tofu show -json` with `internal/planchanges` (on HashiCorp's `terraform-json`, which reads OpenTofu's plans too), replaces every value the plan marks sensitive with `(sensitive)`, sorts the changes removals first, and cuts them to `domain.MaxPlanResourceChanges` and `MaxPlanChangesBytes`. Only that list leaves the sandbox, in its result frame; the JSON, with its variable values and prior state, never does. RunTerraform's worker writes it beside the command's log, `UploadLog`'s storage sandbox puts it in the artifact store with the log, and `FinishPlan` checks it again (it came from the sandbox that ran the template's code) and stores it in `template_run_resource_changes` in the transaction that records the plan's counts. Nothing passes through Temporal's history, and the workflow's commands are unchanged. A list that can't be read, such as a plan format major version other than 1, is recorded as unavailable and never fails the plan: the plan log still has every change. `GET .../template-runs/{run_id}/changes` serves the list; the run's `plan_changes` says whether it is complete, truncated or unavailable.
 
@@ -1001,27 +1020,18 @@ Postgres remains the product source of truth for the UI.
 
 Executors scale horizontally as Kubernetes deployments.
 
-Each executor pod has local concurrency limits, for example:
+A run's phase holds one session on one executor, and each executor caps the
+sessions it holds at once with `MaxConcurrentSessionExecutionSize`, set from
+`EXECUTOR_MAX_SESSIONS` (default 20; the Helm chart's `executor.maxSessions`,
+default 1). Total execution capacity is:
 
 ```text
-max concurrent Terraform activities per pod = 2
+executor replicas * EXECUTOR_MAX_SESSIONS
 ```
 
-Total execution capacity is:
-
-```text
-executor replicas * per-pod Terraform concurrency
-```
-
-If all executors are busy, new tasks remain queued in Temporal until an executor has capacity.
-
-Session affinity makes these capacity settings distinct. The ordinary Terraform
-activity concurrency shown above controls activity execution; it is not the
-session limit. Temporal Session Workers have separate session execution
-capacity. This implementation enables session workers but does not set
-`MaxConcurrentSessionExecutionSize`, so that capacity remains at the Temporal Go
-SDK default. An apply or destroy run waiting for approval continues to occupy
-its session until it completes or the 24-hour session execution timeout expires.
+A plan or apply phase that finds every session taken shows "waiting for
+executor" and waits up to the 10-minute session creation timeout for a free
+one; past that, the run fails. A run waiting for approval holds no session.
 Separate workflow runs may be assigned to different replicas while all replicas
 continue polling the shared `execution` task queue. No shared filesystem is
 required for the session's executor-private `EXECUTOR_RUN_ROOT` live workspace while
