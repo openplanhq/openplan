@@ -313,6 +313,19 @@ func TestRunTerraformFailureMessageSkipsTheLineItsWindowStartsIn(t *testing.T) {
 	assert.Equal(t, "Error: the real one", commandMessage(t, err))
 }
 
+// A window that starts exactly on a line keeps that line: only a part of a
+// line is skipped.
+func TestRunTerraformFailureMessageKeepsTheLineItsWindowStartsOn(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	// The last MiB starts at "Error: the only error\n" (22 bytes): its detail
+	// line is a MiB less that and the detail's own newline (1).
+	err := r.plan(fails(strings.Repeat("x", 100) + "\n" + "Error: the only error\n" +
+		"  " + strings.Repeat("f", 1<<20-25) + "\n"))
+
+	assert.True(t, strings.HasPrefix(commandMessage(t, err), "Error: the only error\n  fff"), "the message starts at the window's first line")
+}
+
 // The failure's text is what the workflow wraps into the run's error
 // summary, beside the message: it names the command's exit once (#540).
 func TestRunTerraformFailureNamesTheCommandsExitOnce(t *testing.T) {

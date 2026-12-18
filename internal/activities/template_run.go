@@ -346,8 +346,9 @@ func exitedNonZero(err error, command domain.TerraformCommandType) bool {
 // printedError is the error a failed command printed, read back from the end
 // of its spool at path, from start at the earliest, where the command's own
 // output begins: the spool is already redacted, so redaction stays the one
-// place a credential is taken out. A read that starts later, inside a line,
-// skips to the next: what it holds of that line is no line's start (#538).
+// place a credential is taken out. A read that starts later skips to the
+// next line, since what it holds of a cut line is no line's start (#538); it
+// reads from one byte earlier, so a window that starts on a line keeps it.
 // Anything that stops the read gives "", because a missing message must never
 // hide the failure.
 func printedError(path string, start int64) string {
@@ -361,11 +362,15 @@ func printedError(path string, start int64) string {
 		return ""
 	}
 	offset := max(info.Size()-commandErrorTail, start)
+	cut := offset > start
+	if cut {
+		offset--
+	}
 	tail, err := io.ReadAll(io.NewSectionReader(file, offset, info.Size()-offset))
 	if err != nil {
 		return ""
 	}
-	if offset > start {
+	if cut {
 		_, tail, _ = bytes.Cut(tail, []byte("\n"))
 	}
 	return commandError(tail)
