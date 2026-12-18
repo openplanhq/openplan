@@ -1,0 +1,22 @@
+$kind: http-example
+request:
+  url: '{{base_url}}/readyz'
+  method: GET
+response:
+  statusCode: 503
+  statusText: Service Unavailable
+  headers:
+    - key: Content-Type
+      value: application/json
+  body:
+    type: json
+    content: |-
+      {
+        "status": "unavailable",
+        "dependencies": {
+          "postgres": "down",
+          "temporal": "up",
+          "valkey": "up"
+        }
+      }
+order: 3000

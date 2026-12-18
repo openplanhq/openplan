@@ -17,6 +17,16 @@ data:
         root /usr/share/nginx/html;
         index index.html;
 
+        # The image's security headers, for the reasons deploy/web/nginx.conf
+        # gives (deploy/web/nginx_test.go checks they agree), and HSTS: the
+        # ingress always terminates TLS, since ingress.tlsSecretName is
+        # required, and a browser ignores HSTS on a plain HTTP response, such
+        # as a port-forward's.
+        add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy same-origin always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+
         location /v1 {
             proxy_pass http://{{ include "openplan.fullname" . }}-api:8081;
             proxy_set_header Host $host;

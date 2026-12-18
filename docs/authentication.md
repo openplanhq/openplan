@@ -205,7 +205,8 @@ A non-browser caller therefore wants a credential openplan issues and can revoke
 — personal access tokens, the device authorization flow, or service accounts —
 not a re-used ID token. None of those exist yet.
 
-`/healthz`, the four `/v1/auth/*` routes below and the workload identity
+The two health probes (`/healthz` and `/readyz`; see
+[operations.md](operations.md)), the four `/v1/auth/*` routes below and the workload identity
 issuer's two documents (`/oidc/.well-known/openid-configuration` and
 `/oidc/.well-known/jwks.json`, which a cloud fetches to check a run's token)
 remain public, and they are the only paths that do: every other path needs a session, inside `/v1` or not,

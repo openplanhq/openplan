@@ -46,6 +46,9 @@ type Server struct {
 	mux                *http.ServeMux
 	handler            http.Handler
 	debug              bool
+	// What /readyz checks, and how long it may take; see WithReadiness.
+	dependencies     []Dependency
+	readinessTimeout time.Duration
 }
 
 // ServerOption configures optional server dependencies.
@@ -175,6 +178,8 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	// Health routes.
 	// Reports process liveness for probes and local smoke checks.
 	server.mux.HandleFunc("GET /healthz", server.handleHealth)
+	// Reports whether the api's dependencies answer, for readiness probes.
+	server.mux.HandleFunc("GET /readyz", server.handleReady)
 
 	// Workload identity routes.
 	// The issuer's discovery document and signing keys, which a cloud fetches
@@ -344,7 +349,7 @@ func (response *unroutedResponse) Write(body []byte) (int, error) { return len(b
 func (response *unroutedResponse) WriteHeader(status int)         { response.status = status }
 
 // NewAuthenticatedServer requires a session on every route except the health
-// probe, the sign-in routes and the workload identity issuer's documents.
+// probes, the sign-in routes and the workload identity issuer's documents.
 func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debug bool, options ...ServerOption) *Server {
 	server := NewServer(service, tenantID, options...)
 	server.debug = debug
@@ -358,9 +363,9 @@ func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debu
 		server.auth.SessionIdleTTL,
 		// One clock for the whole server: sessions age by the time handlers stamp.
 		server.service.Clock.Now,
-		// Sign-in has to be reachable before there is a session, and a cloud
-		// checking a run's token has none.
-		"/healthz", "/v1/auth/login", "/v1/auth/callback", "/v1/auth/logout", "/v1/auth/backchannel-logout",
+		// Sign-in has to be reachable before there is a session, and neither
+		// a probe nor a cloud checking a run's token has one.
+		"/healthz", "/readyz", "/v1/auth/login", "/v1/auth/callback", "/v1/auth/logout", "/v1/auth/backchannel-logout",
 		workloadIdentityDiscoveryPath, workloadIdentityJWKSPath,
 	)(server.handler)
 	return server
@@ -549,10 +554,6 @@ func writeRequestTooLarge(response http.ResponseWriter, err error) bool {
 	}
 	writeProblem(response, blankProblem(http.StatusRequestEntityTooLarge, "The request body must not exceed 1 MiB."))
 	return true
-}
-
-func (server *Server) handleHealth(response http.ResponseWriter, request *http.Request) {
-	writeJSON(response, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // The issuer's documents are served at a fixed path: the default issuer is
