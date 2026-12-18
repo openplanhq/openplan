@@ -1,8 +1,7 @@
 # openplan Architecture
 
-The authentication and authorization trust boundaries, identity propagation,
-role semantics, failure contracts, and threat model are defined in the
-[Authentication and Authorization Security Architecture](security-architecture.md).
+openplan's trust boundaries, roles, failure contracts, audit trail, secrets
+and threat model are in the [security architecture](security-architecture.md).
 
 This document describes openplan's current MVP product model, system architecture, execution workflows, persistence boundaries, security posture, and deferred design topics. For setup and local development, see the [project README](../README.md).
 
@@ -198,7 +197,7 @@ What it does not cover:
 - Disk: a workspace has no quota.
 - Escaping gVisor: code that escapes lands as root in the executor container, which runs with `SYS_ADMIN` and with Docker's seccomp and AppArmor profiles off.
 
-`SECURITY.md` (#321) should list these gaps once it exists.
+[SECURITY.md](../SECURITY.md) lists these gaps with openplan's others.
 
 MVP executor deployments should use the following guardrails:
 
