@@ -1,0 +1,70 @@
+{{- $i := include "instance.name" . }}
+# Sets the instance up before its workloads start (sync wave -1): its role and
+# databases on the shared Postgres, its user and bucket on MinIO, and the
+# Secret openplan-instance with every value it generated. A rerun reuses that
+# Secret, so it never rotates anything, and every step can run again, so a
+# setup that failed halfway finishes on the next sync.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openplan-{{ $i }}-setup
+  namespace: openplan-provisioning
+  labels:
+    {{- include "instance.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "instance.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: openplan-provisioner
+      restartPolicy: Never
+      initContainers:
+        {{- include "instance.mcCopy" . | nindent 8 }}
+        - name: values
+          image: alpine/k8s:1.33.5
+          command: ["sh", "-c", {{ .Files.Get "files/values.sh" | quote }}]
+          env:
+            {{- include "instance.jobEnv" . | nindent 12 }}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+        - name: hash
+          image: httpd:2.4-alpine
+          command: ["sh", "-c", {{ .Files.Get "files/hash.sh" | quote }}]
+          env:
+            {{- include "instance.jobEnv" . | nindent 12 }}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+        - name: postgres
+          image: ghcr.io/cloudnative-pg/postgresql:16
+          command: ["sh", "-c", {{ .Files.Get "files/postgres-setup.sh" | quote }}]
+          env:
+            {{- include "instance.jobEnv" . | nindent 12 }}
+            {{- include "instance.postgresEnv" . | nindent 12 }}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+        - name: minio
+          image: alpine/k8s:1.33.5
+          command: ["sh", "-c", {{ .Files.Get "files/minio-setup.sh" | quote }}]
+          env:
+            {{- include "instance.jobEnv" . | nindent 12 }}
+            {{- include "instance.minioEnv" . | nindent 12 }}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+      containers:
+        - name: secret
+          image: alpine/k8s:1.33.5
+          command: ["sh", "-c", {{ .Files.Get "files/write.sh" | quote }}]
+          env:
+            {{- include "instance.jobEnv" . | nindent 12 }}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+      volumes:
+        - name: work
+          emptyDir: {}

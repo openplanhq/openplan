@@ -96,3 +96,58 @@ staticPasswords:
     name: openplan admin
     userID: 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47
 {{- end -}}
+
+{{/*
+What the setup and cleanup Jobs share: they run in openplan-provisioning,
+where the provisioning template keeps the shared Postgres's and MinIO's admin
+credentials and the service account that may write each instance's Secret.
+Every step works in one emptyDir, /work.
+*/}}
+{{- define "instance.jobEnv" -}}
+- name: INSTANCE
+  value: {{ include "instance.name" . | quote }}
+- name: WORK
+  value: /work
+{{- end -}}
+
+{{- define "instance.postgresEnv" -}}
+- name: PGHOST
+  valueFrom:
+    secretKeyRef: {name: postgres-provisioner, key: host}
+- name: PGUSER
+  valueFrom:
+    secretKeyRef: {name: postgres-provisioner, key: username}
+- name: PGPASSWORD
+  valueFrom:
+    secretKeyRef: {name: postgres-provisioner, key: password}
+# The provisioner's own database: CloudNativePG lets no other role connect
+# to postgres.
+- name: PGDATABASE
+  value: provisioner
+- name: PGSSLMODE
+  value: require
+{{- end -}}
+
+{{- define "instance.minioEnv" -}}
+- name: MINIO_USER
+  valueFrom:
+    secretKeyRef: {name: minio-root, key: user}
+- name: MINIO_PASSWORD
+  valueFrom:
+    secretKeyRef: {name: minio-root, key: password}
+- name: MINIO_ENDPOINT
+  valueFrom:
+    secretKeyRef: {name: minio-root, key: endpoint}
+{{- end -}}
+
+{{/*
+mc's image has no shell, so it copies its own binary into /work for the
+steps that need one.
+*/}}
+{{- define "instance.mcCopy" -}}
+- name: mc
+  image: cgr.dev/chainguard/minio-client@sha256:72f9978d415ea8294d78051fb3aee2fd258d449237633f77f100b5367bb5225d
+  args: ["cp", "--preserve", "/usr/bin/mc", "/work/mc"]
+  volumeMounts:
+    - {name: work, mountPath: /work}
+{{- end -}}
