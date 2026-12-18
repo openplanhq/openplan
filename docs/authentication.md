@@ -213,8 +213,11 @@ remain public, and they are the only paths that do: every other path needs a ses
 so a route added under a new prefix is protected by default. A missing,
 unknown, expired, or revoked cookie receives `401` as the API's RFC 9457
 problem document (`application/problem+json`, `"type": "about:blank"`,
-`"status": 401`); tokens,
-claims, and verifier details are never written to logs or responses. When
+`"status": 401`); no response carries a token, a claim or a verifier
+detail, and every failed sign-in gets the same page. The api's log line for a
+failed sign-in (`auth callback`) does say why: which check failed, the
+verifier's verdict, the IdP's error, or the token endpoint's error response.
+No log line holds a token. When
 the session can't be read at all, because Postgres is down or the lookup
 fails, the request gets `503` in the same shape instead. It still fails
 closed, but the browser shows a retryable error rather than sending every
@@ -366,10 +369,14 @@ bound says, and the absolute TTL is therefore the cap on how long any dead row
 can linger. Several API replicas sweeping at once is harmless — a `DELETE`
 over a closed range is idempotent — so there is no leader election.
 
-Rotating `SESSION_ENCRYPTION_KEY` therefore invalidates every stored session,
-not only an in-flight login: `SessionByHash` decrypts the stored ID token on
-every lookup, so a session created under the old key fails that decrypt and
-is treated as unauthenticated, the same as if it had been revoked.
+Rotating `SESSION_ENCRYPTION_KEY` therefore breaks every stored session, not
+only an in-flight login: `SessionByHash` decrypts the stored ID token on every
+lookup, so a session created under the old key fails that decrypt. The
+middleware can't tell that failure from a database it couldn't read, so it
+answers `503`, not `401`: the browser shows a retryable error rather than the
+sign-in page, until the cookie goes with the browser session or the reaper
+deletes the row once its absolute bound has passed. See "Rotating secrets" in
+[operations.md](operations.md#rotating-secrets).
 
 There is still no refresh token — that part of the design is unchanged.
 Storing and rotating one was evaluated and rejected: correct handling needs a
@@ -537,9 +544,11 @@ out of scope here and in the security architecture.
 
 ## OpenFGA Stack Authorization
 
-The model defines `user` and `stack` types. Only the four direct stack roles can
-be assigned to a user; the permission relations are derived and cannot be
-assigned directly.
+The model defines `user`, `platform` and `stack` types. On a stack, only the
+four direct stack roles can be assigned to a user; the permission relations
+are derived and cannot be assigned directly. The platform roles (`viewer`,
+`editor`, `admin`, `root`) are under "Platform roles" in the
+[security architecture](security-architecture.md#platform-roles).
 
 ### Role and Permission Matrix
 
@@ -553,11 +562,14 @@ assigned directly.
 The roles are a ladder, viewer < operator < approver < owner: each one holds
 every permission of the role below it. The derived relations are exactly:
 
-- `can_manage_access = owner`
+- `can_manage_access = owner or can_administer from parent`
 - `can_manage_credentials = can_manage_access` (Environment secrets and variables)
 - `can_approve = can_manage_access or approver`
 - `can_operate = can_approve or operator`
-- `can_view = can_operate or viewer`
+- `can_view = can_operate or viewer or can_view from parent`
+
+`parent` is the platform, so a platform `admin` or `root` holds every stack
+permission, and a platform `viewer` or `editor` can view every stack.
 
 `operator` always means the per-stack OpenFGA role in this repository. The
 person or pipeline that configures and deploys the services is the deployment
@@ -601,32 +613,46 @@ process at startup; see
 The API enforces permissions in the application layer. Frontend button
 visibility is never an authorization boundary.
 
+Every path below is under `/v1/tenants/{tenant_id}`. `GET /v1/me` needs only
+a session. A stack template, run or Environment entry is authorized through
+the stack it belongs to.
+
 | Route | Required permission |
 |---|---|
-| `POST /v1/tenants/{tenant_id}/templates` | Platform `can_manage_templates` |
-| `GET /v1/tenants/{tenant_id}/templates` | Platform `can_read_template` |
-| `GET /v1/tenants/{tenant_id}/templates/{template_id}` | Platform `can_read_template` |
-| `DELETE /v1/tenants/{tenant_id}/templates/{template_id}` | Platform `can_manage_templates` |
-| `POST /v1/tenants/{tenant_id}/templates/{template_id}/syncs` | Platform `can_manage_templates` |
-| `GET /v1/tenants/{tenant_id}/templates/{template_id}/revisions` | Platform `can_read_template` |
-| `GET /v1/tenants/{tenant_id}/template-revisions/{template_revision_id}/variables` | Platform `can_read_template` |
-| `POST /v1/tenants/{tenant_id}/stacks` | Global `platform-admin` or `stack-creator` |
-| `GET /v1/tenants/{tenant_id}/stacks` | Tenant stack scan with bounded OpenFGA `BatchCheck(can_view)` calls, stopping once the page is full; `platform-admin` bypasses the ordinary stack list check |
-| `GET /v1/tenants/{tenant_id}/stacks/{stack_id}` | `can_view` |
-| `POST /v1/tenants/{tenant_id}/stacks/{stack_id}/templates` | `can_operate` |
-| `PUT /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/config` | Owning stack `can_operate` |
-| `POST /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/change-revision` | Owning stack `can_operate` |
-| `POST /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs` | Owning stack `can_operate` |
-| `GET /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs/{run_number}` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/template-runs/{run_id}` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/template-runs/{run_id}/logs` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/template-runs/{run_id}/logs/{name}` | Owning stack `can_view` |
-| `POST /v1/tenants/{tenant_id}/template-runs/{run_id}/approve` | Owning stack `can_approve` |
-| `POST /v1/tenants/{tenant_id}/template-runs/{run_id}/cancellation` | Owning stack `can_operate` |
-| `GET /v1/tenants/{tenant_id}/stacks/{stack_id}/grants` | `can_manage_access` |
-| `PUT /v1/tenants/{tenant_id}/stacks/{stack_id}/grants/{user_sub}` | `can_manage_access` |
-| `DELETE /v1/tenants/{tenant_id}/stacks/{stack_id}/grants/{user_sub}` | `can_manage_access` |
+| `POST /templates` | Platform `can_manage_templates` |
+| `GET /templates` | Platform `can_read_template` |
+| `GET /templates/{template_id}` | Platform `can_read_template` |
+| `PATCH /templates/{template_id}` | Platform `can_manage_templates` |
+| `DELETE /templates/{template_id}` | Platform `can_manage_templates` |
+| `POST /templates/{template_id}/syncs` | Platform `can_manage_templates` |
+| `GET /templates/{template_id}/revisions` | Platform `can_read_template` |
+| `GET /template-revisions/{template_revision_id}/variables` | Platform `can_read_template` |
+| `POST /stacks` | Platform `can_create_stack` |
+| `GET /stacks` | `can_view`, checked in `BatchCheck` batches until the page is full; a platform `can_administer` skips the per-stack check |
+| `GET /attention` | `can_view`: only the stacks the caller can view are read |
+| `GET /stacks/{stack_id}` | `can_view` |
+| `POST /stacks/{stack_id}/templates` | `can_operate` |
+| `POST`, `GET /stacks/{stack_id}/credentials`; `DELETE /stacks/{stack_id}/credentials/{credential_id}` | `can_manage_credentials` |
+| `GET /stacks/{stack_id}/template-credentials` | `can_manage_credentials` |
+| `GET /stacks/{stack_id}/aws-connection` | `can_view` |
+| `PUT`, `DELETE /stacks/{stack_id}/aws-connection`; `POST .../confirm`; `GET .../identity-provider` | `can_manage_credentials` |
+| `GET /stacks/{stack_id}/template-aws-connections` | `can_view` |
+| `GET /stacks/{stack_id}/grants` | `can_manage_access` |
+| `PUT`, `DELETE /stacks/{stack_id}/grants/{user_sub}` | `can_manage_access` |
+| `PUT /stack-templates/{stack_template_id}/config` | `can_operate` |
+| `POST /stack-templates/{stack_template_id}/change-revision` | `can_operate` |
+| `POST /stack-templates/{stack_template_id}/runs` | `can_operate`; `can_approve` too with `auto_approve` |
+| `GET /stack-templates/{stack_template_id}/runs`, `.../runs/{run_number}` | `can_view` |
+| `POST`, `GET /stack-templates/{stack_template_id}/credentials`; `DELETE .../credentials/{credential_id}` | `can_manage_credentials` |
+| `GET /stack-templates/{stack_template_id}/aws-connection` | `can_view` |
+| `PUT`, `DELETE /stack-templates/{stack_template_id}/aws-connection`; `POST .../confirm`; `GET .../identity-provider` | `can_manage_credentials` |
+| `GET /template-runs/{run_id}`, `.../changes`, `.../logs`, `.../logs/{name}`, `.../logs/{name}/events` | `can_view` |
+| `POST /template-runs/{run_id}/approve` | `can_approve` |
+| `POST /template-runs/{run_id}/discard` | `can_operate` |
+| `POST /template-runs/{run_id}/end` | `can_operate` |
+| `GET /users/search` | `can_operate` on the stack its `stack_id` names; without one, platform `can_manage_platform_access` |
+| `GET /queue` | A session: it lists the caller's own items |
+| `GET /platform/grants`; `PUT`, `DELETE /platform/grants/{user_sub}` | Platform `can_manage_platform_access` |
 
 Stack templates, runs, logs, log artifacts, and credential identifiers returned
 with a stack inherit the owning stack decision. Non-administrator stack lists
@@ -639,9 +665,10 @@ discards the page and returns `500`; a short page is never returned in its
 place, because it would tell the caller they have access to less than they
 do.
 
-Missing and inaccessible inherited reads both return `404 not_found`. Missing
-and inaccessible inherited mutation targets both return `403 forbidden`, so
-stack-template and run identifiers cannot be enumerated by comparing statuses.
+A target that is missing, or on a stack the caller can't view, returns
+`404 not_found`, for a write as for a read, so stack, stack-template and run
+identifiers cannot be enumerated by comparing statuses. Only a caller who can
+view the stack, and may not do what they asked, gets `403 forbidden`.
 An authorization failure -- a database error, a timeout, or a missing runtime
 authorization -- fails closed as `500` and never produces an allowed operation
 or an unfiltered list. A denial stays distinct: it is `(false, nil)` at the
