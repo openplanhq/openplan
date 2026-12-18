@@ -30,8 +30,10 @@ origin, so no CORS configuration exists anywhere in `internal/api`.
 Compose runs [Dex](https://dexidp.io) v2.45.1 at `http://dex.localhost:5556/dex`,
 configured by `deploy/dex/config.yaml` and stored in its own `dex` database on
 the shared Postgres server. It registers the `openplan-api` client with the
-same `OIDC_CLIENT_SECRET` the API reads, and one static password user,
-`admin@openplan.local` / `admin-local-only`, who is root (see "Root" below).
+same `OIDC_CLIENT_SECRET` the API reads, and two static password users:
+`admin@openplan.local` / `admin-local-only`, who is root (see "Root" below),
+and `member@openplan.local` / `member-local-only`, who has no role, for trying
+access grants on someone other than yourself.
 Local users are Dex's password DB; add more to `staticPasswords` in the config,
 or through Dex's gRPC API, which takes a bcrypt hash and never plaintext.
 

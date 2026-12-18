@@ -281,9 +281,10 @@ func TestRead_ListsAnyFormatVersionOne(t *testing.T) {
 
 func TestRead_KeepsTheCountsButNoListForAFormatItCannotRead(t *testing.T) {
 	// The format's rules say a reader must refuse another major version; a
-	// missing or garbled one can't be trusted either. The plan still
-	// stands on its counts.
-	for _, formatVersion := range []string{"2.0", "", "not-a-version"} {
+	// missing or garbled one can't be trusted either. 0.x has no sensitive
+	// marks, so its sensitive values would be listed in the clear. The plan
+	// still stands on its counts.
+	for _, formatVersion := range []string{"0.1", "2.0", "", "not-a-version"} {
 		t.Run(formatVersion, func(t *testing.T) {
 			summary, changes, err := planchanges.Read(planWithFormat(formatVersion, resource("null_resource.x", `["create"]`, "")))
 

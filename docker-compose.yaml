@@ -182,9 +182,12 @@ services:
     ports:
       - "8080:8080"
 
+  # MinIO's own images left Docker Hub (#511). Chainguard's are published only
+  # as :latest, so they are pinned by digest, the same ones
+  # deploy/docker-desktop/dependencies.yaml runs; move both together.
   minio:
     profiles: ["s3"]
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio@sha256:d88920d6a50bd0b088223b688be3b76c63e6205dbe494437f67ba1240ea12880
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-openplan}
@@ -195,18 +198,18 @@ services:
     volumes:
       - minio-data:/data
 
+  # The client image has no shell to wait in, so until MinIO answers the
+  # bucket command fails and Compose's restart is the loop. The alias comes
+  # from the environment (MC_HOST_local), so there is no `mc alias set` step.
   minio-init:
     profiles: ["s3"]
-    image: minio/mc:latest
+    image: cgr.dev/chainguard/minio-client@sha256:72f9978d415ea8294d78051fb3aee2fd258d449237633f77f100b5367bb5225d
     depends_on:
       - minio
-    entrypoint: >
-      /bin/sh -c "
-      until mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-openplan} ${MINIO_ROOT_PASSWORD:-openplan-secret}; do
-        sleep 1;
-      done;
-      mc mb --ignore-existing local/${S3_BUCKET:-openplan-artifacts}
-      "
+    restart: on-failure
+    environment:
+      MC_HOST_local: http://${MINIO_ROOT_USER:-openplan}:${MINIO_ROOT_PASSWORD:-openplan-secret}@minio:9000
+    command: ["--config-dir", "/tmp/mc", "mb", "--ignore-existing", "local/${S3_BUCKET:-openplan-artifacts}"]
 
   api:
     # image plus build: Compose pulls the published image and falls back to

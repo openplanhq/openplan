@@ -101,15 +101,12 @@ func list(plan planJSON) *domain.PlanChanges {
 	return &fitted
 }
 
-// supportedFormat reports whether version is a plan format version
-// terraform-json reads, which is any 1.x.
+// supportedFormat reports whether version is a 1.x plan format. 0.x is
+// refused although terraform-json reads it: it has no before_sensitive or
+// after_sensitive, so nothing in it says which values to mask.
 func supportedFormat(formatVersion string) bool {
 	parsed, err := version.NewVersion(formatVersion)
-	if err != nil {
-		return false
-	}
-	constraint, err := version.NewConstraint(tfjson.PlanFormatVersionConstraints)
-	return err == nil && constraint.Check(parsed)
+	return err == nil && parsed.Segments()[0] == 1
 }
 
 // resourceChange is one resource's row, or false for a change nobody needs

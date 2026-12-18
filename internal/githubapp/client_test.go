@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -299,6 +300,21 @@ func TestErrorBodiesAreCutAt512Bytes(t *testing.T) {
 
 			require.Error(t, err)
 			assert.True(t, strings.HasSuffix(err.Error(), ": "+kept), "error does not end with the first 512 bytes of the body")
+		})
+	}
+}
+
+// MintToken hands its Token out, so whatever holds one can be logged with any
+// verb without printing the token.
+func TestATokenNeverFormatsItsValue(t *testing.T) {
+	holder := struct{ Token githubapp.Token }{githubapp.Token{Value: "ghs_example", ExpiresAt: time.Date(2026, 11, 29, 13, 0, 0, 0, time.UTC)}}
+
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		t.Run(verb, func(t *testing.T) {
+			formatted := fmt.Sprintf(verb, holder)
+
+			assert.NotContains(t, formatted, "ghs_example")
+			assert.Contains(t, formatted, "[REDACTED]")
 		})
 	}
 }

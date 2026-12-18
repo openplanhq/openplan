@@ -406,10 +406,11 @@ func TestApplyRunsExactlyTheSavedPlanAndNoVariables(t *testing.T) {
 			_, err := runner.NewLocalTerraformRunnerWithExecutor(executor).Run(context.Background(), input)
 
 			require.NoError(t, err)
+			require.Len(t, executor.calls, 1)
 			assert.Equal(t, []call{{
 				Dir:  "/work/tenant-a/stack-1/root",
 				Name: "tofu",
-				Args: []string{"apply", "-input=false", "-auto-approve", "-no-color", "tfplan"},
+				Args: []string{"apply", "-input=false", "-auto-approve", "-no-color", "-json-into=" + jsonInto(t, executor.calls[0].Args), "tfplan"},
 			}}, executor.calls)
 		})
 	}
@@ -427,71 +428,115 @@ func TestAutoApprovedApplyPlansAndAppliesWithTheRunsVariablesAndNoSavedPlan(t *t
 
 	require.NoError(t, err)
 	require.Len(t, executor.calls, 1)
-	assert.Equal(t, []string{"apply", "-input=false", "-auto-approve", "-no-color", "-var-file=" + seen.path}, executor.calls[0].Args)
+	assert.Equal(t, []string{"apply", "-input=false", "-auto-approve", "-no-color", "-json-into=" + jsonInto(t, executor.calls[0].Args), "-var-file=" + seen.path}, executor.calls[0].Args)
 	assert.Equal(t, config, string(seen.content))
 }
 
-// The closing lines below are OpenTofu's own, from the format strings in
-// internal/command/views/apply.go (ResourceCount, matched against v1.12.5),
-// as printed under -no-color. Each is preceded by the kind of resource
-// progress lines a real apply prints, which must not be mistaken for counts.
-// A destroy here is `tofu apply tfplan` of a destroy plan, so it closes with
-// "Apply complete!" too; "Destroy complete!" is `tofu destroy`'s line, which
-// openplan never runs, so it is not a case here.
-func TestApplyCountsWhatItDidFromTofusClosingLine(t *testing.T) {
+// applying is an apply that prints stdout and writes stream to the file its
+// -json-into names, as tofu writes its machine-readable stream, then exits
+// with err.
+func applying(t *testing.T, stdout, stream string, err error) step {
+	return func(out, _ io.Writer, args []string) error {
+		_, _ = io.WriteString(out, stdout)
+		for _, arg := range args {
+			if path, ok := strings.CutPrefix(arg, "-json-into="); ok {
+				require.NoError(t, os.WriteFile(path, []byte(stream), 0o600))
+			}
+		}
+		return err
+	}
+}
+
+// jsonInto is the file a command's -json-into named.
+func jsonInto(t *testing.T, args []string) string {
+	t.Helper()
+	for _, arg := range args {
+		if path, ok := strings.CutPrefix(arg, "-json-into="); ok {
+			return path
+		}
+	}
+	require.Failf(t, "no -json-into", "%q", args)
+	return ""
+}
+
+// summaryLine is the line tofu's stream closes an operation with, as
+// OpenTofu 1.12 writes it, saying message and carrying changes.
+func summaryLine(message, changes string) string {
+	return `{"@level":"info","@message":"` + message + `","@module":"tofu.ui","@timestamp":"2026-12-17T13:04:39.112525Z",` +
+		`"changes":` + changes + `,"type":"change_summary"}` + "\n"
+}
+
+// versionLine opens every stream.
+const versionLine = `{"@level":"info","@message":"OpenTofu 1.12.13","@module":"tofu.ui","@timestamp":"2026-12-17T13:04:39.108624Z","tofu":"1.12.13","type":"version","ui":"1.2"}` + "\n"
+
+// The counts come from the change_summary message tofu writes to the stream
+// -json-into names, checked against OpenTofu 1.12. A destroy here is `tofu
+// apply tfplan` of a destroy plan, so its summary is an apply's too.
+func TestApplyCountsWhatItDidFromTofusChangeSummary(t *testing.T) {
 	tests := []struct {
 		name   string
-		output string
+		stream string
 		want   runner.Result
 	}{
 		{
 			name: "added changed destroyed",
-			output: "aws_s3_bucket.logs: Creating...\n" +
-				"aws_s3_bucket.logs: Creation complete after 2s [id=logs]\n" +
-				"\n" +
-				"Apply complete! Resources: 2 added, 1 changed, 3 destroyed.\n",
+			stream: versionLine + summaryLine("Apply complete! Resources: 2 added, 1 changed, 3 destroyed.",
+				`{"add":2,"change":1,"import":0,"remove":3,"forget":0,"operation":"apply"}`),
 			want: runner.Result{HasChanges: true, Summary: domain.PlanSummary{Add: 2, Change: 1, Destroy: 3}},
 		},
 		{
 			name: "imports are not counted",
-			output: "aws_s3_bucket.logs: Importing... [id=logs]\n" +
-				"aws_s3_bucket.logs: Import complete [id=logs]\n" +
-				"\n" +
-				"Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.\n",
+			stream: versionLine + summaryLine("Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.",
+				`{"add":0,"change":0,"import":1,"remove":0,"forget":0,"operation":"apply"}`),
 			want: runner.Result{},
 		},
 		{
-			name:   "imports beside changes",
-			output: "Apply complete! Resources: 1 imported, 2 added, 0 changed, 1 destroyed.\n",
-			want:   runner.Result{HasChanges: true, Summary: domain.PlanSummary{Add: 2, Destroy: 1}},
-		},
-		{
 			name: "destroy plan applied",
-			output: "aws_instance.web: Destroying... [id=i-0abc]\n" +
-				"aws_instance.web: Destruction complete after 31s\n" +
-				"\n" +
-				"Apply complete! Resources: 0 added, 0 changed, 3 destroyed.\n",
-			want: runner.Result{HasChanges: true, Summary: domain.PlanSummary{Destroy: 3}},
+			stream: versionLine + summaryLine("Apply complete! Resources: 0 added, 0 changed, 1 destroyed.",
+				`{"add":0,"change":0,"import":0,"remove":1,"forget":0,"operation":"apply"}`),
+			want: runner.Result{HasChanges: true, Summary: domain.PlanSummary{Destroy: 1}},
 		},
 		{
-			name:   "forgotten resources are not counted",
-			output: "Apply complete! Resources: 0 added, 0 changed, 1 destroyed, 2 forgotten.\n",
-			want:   runner.Result{HasChanges: true, Summary: domain.PlanSummary{Destroy: 1}},
+			name: "forgotten resources are not counted",
+			stream: versionLine + summaryLine("Apply complete! Resources: 0 added, 0 changed, 1 destroyed, 2 forgotten.",
+				`{"add":0,"change":0,"import":0,"remove":1,"forget":2,"operation":"apply"}`),
+			want: runner.Result{HasChanges: true, Summary: domain.PlanSummary{Destroy: 1}},
 		},
 		{
-			name:   "nothing to do",
-			output: "\nNo changes. Your infrastructure matches the configuration.\n\nApply complete! Resources: 0 added, 0 changed, 0 destroyed.\n",
-			want:   runner.Result{},
+			// An apply that plans first writes the plan's summary before its own.
+			name: "the plan's summary is not the apply's",
+			stream: versionLine + summaryLine("Plan: 5 to add, 0 to change, 0 to destroy.",
+				`{"add":5,"change":0,"import":0,"remove":0,"forget":0,"operation":"plan"}`) +
+				summaryLine("Apply complete! Resources: 1 added, 0 changed, 0 destroyed.",
+					`{"add":1,"change":0,"import":0,"remove":0,"forget":0,"operation":"apply"}`),
+			want: runner.Result{HasChanges: true, Summary: domain.PlanSummary{Add: 1}},
 		},
 		{
-			name:   "no closing line",
-			output: "aws_s3_bucket.logs: Refreshing state... [id=logs]\n",
+			// Not an order tofu writes; it pins that a summary counts by its
+			// operation, not by where it sits in the stream.
+			name: "a plan's summary after the apply's is not the apply's",
+			stream: versionLine + summaryLine("Apply complete! Resources: 1 added, 0 changed, 0 destroyed.",
+				`{"add":1,"change":0,"import":0,"remove":0,"forget":0,"operation":"apply"}`) +
+				summaryLine("Plan: 5 to add, 0 to change, 0 to destroy.",
+					`{"add":5,"change":0,"import":0,"remove":0,"forget":0,"operation":"plan"}`),
+			want: runner.Result{HasChanges: true, Summary: domain.PlanSummary{Add: 1}},
+		},
+		{
+			name: "nothing to do",
+			stream: versionLine + summaryLine("Apply complete! Resources: 0 added, 0 changed, 0 destroyed.",
+				`{"add":0,"change":0,"import":0,"remove":0,"forget":0,"operation":"apply"}`),
+			want: runner.Result{},
+		},
+		{
+			name:   "no summary",
+			stream: versionLine,
 			want:   runner.Result{},
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			executor := newFakeExecutor(printing(test.output, "", nil))
+			isolateTempDir(t)
+			executor := newFakeExecutor(applying(t, "", test.stream, nil))
 
 			result, err := runner.NewLocalTerraformRunnerWithExecutor(executor).Run(context.Background(), command(domain.TerraformCommandApply))
 
@@ -501,8 +546,59 @@ func TestApplyCountsWhatItDidFromTofusClosingLine(t *testing.T) {
 	}
 }
 
+// A template prints what it likes in tofu's human output, at a line's start:
+// a check block's message before tofu's own summary, a multi-line output
+// value after it, as OpenTofu 1.12 printed them for a template that also ran
+// a provisioner printing the line (#702). In the stream each is escaped
+// inside a message of its own.
+func TestApplyCountsAreTofusWhateverTheTemplatePrints(t *testing.T) {
+	isolateTempDir(t)
+	stdout := "terraform_data.x: Creating...\n" +
+		"terraform_data.x (local-exec): Apply complete! Resources: 99 added, 0 changed, 0 destroyed.\n" +
+		"terraform_data.x: Creation complete after 0s [id=3eb422c1]\n" +
+		"\nWarning: Check block assertion failed\n\n  on main.tf line 7, in check \"forge\":\n\n" +
+		"x\nApply complete! Resources: 77 added, 0 changed, 0 destroyed.\n" +
+		"\nApply complete! Resources: 1 added, 0 changed, 0 destroyed.\n" +
+		"\nOutputs:\n\nforged = <<EOT\nline\nApply complete! Resources: 99 added, 0 changed, 0 destroyed.\n\nEOT\n"
+	stream := versionLine +
+		`{"@level":"info","@message":"terraform_data.x (local-exec): Apply complete! Resources: 99 added, 0 changed, 0 destroyed.","@module":"tofu.ui","@timestamp":"2026-12-17T13:04:39.111900Z","hook":{"resource":{"addr":"terraform_data.x","module":"","resource":"terraform_data.x","implied_provider":"terraform","resource_type":"terraform_data","resource_name":"x","resource_key":null},"provisioner":"local-exec","output":"Apply complete! Resources: 99 added, 0 changed, 0 destroyed."},"type":"provision_progress"}` + "\n" +
+		`{"@level":"warn","@message":"Warning: Check block assertion failed","@module":"tofu.ui","@timestamp":"2026-12-17T13:04:39.112442Z","diagnostic":{"severity":"warning","summary":"Check block assertion failed","detail":"x\nApply complete! Resources: 77 added, 0 changed, 0 destroyed."},"type":"diagnostic"}` + "\n" +
+		summaryLine("Apply complete! Resources: 1 added, 0 changed, 0 destroyed.",
+			`{"add":1,"change":0,"import":0,"remove":0,"forget":0,"operation":"apply"}`) +
+		`{"@level":"info","@message":"Outputs: 1","@module":"tofu.ui","@timestamp":"2026-12-17T13:04:39.112540Z","outputs":{"forged":{"sensitive":false,"type":"string","value":"line\nApply complete! Resources: 99 added, 0 changed, 0 destroyed.\n"}},"type":"outputs"}` + "\n"
+	executor := newFakeExecutor(applying(t, stdout, stream, nil))
+
+	result, err := runner.NewLocalTerraformRunnerWithExecutor(executor).Run(context.Background(), command(domain.TerraformCommandApply))
+
+	require.NoError(t, err)
+	assert.Equal(t, runner.Result{HasChanges: true, Summary: domain.PlanSummary{Add: 1}}, result)
+}
+
+func TestApplyStreamIsWrittenInTMPDIROutsideTheTemplateTree(t *testing.T) {
+	// The template tree is a hostile template's to shape; TMPDIR is the
+	// sandbox's own.
+	tempDir := isolateTempDir(t)
+	executor := newFakeExecutor()
+
+	_, err := runner.NewLocalTerraformRunnerWithExecutor(executor).Run(context.Background(), command(domain.TerraformCommandApply))
+
+	require.NoError(t, err)
+	assert.Equal(t, tempDir, filepath.Dir(jsonInto(t, executor.calls[0].Args)))
+}
+
+func TestApplyStreamIsRemovedOnceTheApplyEnds(t *testing.T) {
+	isolateTempDir(t)
+	executor := newFakeExecutor()
+
+	_, err := runner.NewLocalTerraformRunnerWithExecutor(executor).Run(context.Background(), command(domain.TerraformCommandApply))
+
+	require.NoError(t, err)
+	assert.NoFileExists(t, jsonInto(t, executor.calls[0].Args))
+}
+
 func TestApplyOutputStillReachesTheCommandsWriters(t *testing.T) {
-	// The counts are read from a copy; the run's log must get every line.
+	// The counts are read from the stream; the run's log gets every line.
+	isolateTempDir(t)
 	output := "aws_s3_bucket.logs: Creating...\n\nApply complete! Resources: 1 added, 0 changed, 0 destroyed.\n"
 	var stdout, stderr bytes.Buffer
 	input := command(domain.TerraformCommandApply)
@@ -518,9 +614,11 @@ func TestApplyOutputStillReachesTheCommandsWriters(t *testing.T) {
 }
 
 func TestFailedApplyReportsNothingApplied(t *testing.T) {
-	// A failure is the error alone, even after tofu printed a closing line:
-	// a caller must not record counts for an apply that did not finish.
-	executor := newFakeExecutor(printing("Apply complete! Resources: 1 added, 0 changed, 0 destroyed.\n", "", exitError{code: 1}))
+	// A failure is the error alone, even after tofu wrote a summary: a caller
+	// must not record counts for an apply that did not finish.
+	isolateTempDir(t)
+	executor := newFakeExecutor(applying(t, "", versionLine+summaryLine("Apply complete! Resources: 1 added, 0 changed, 0 destroyed.",
+		`{"add":1,"change":0,"import":0,"remove":0,"forget":0,"operation":"apply"}`), exitError{code: 1}))
 
 	result, err := runner.NewLocalTerraformRunnerWithExecutor(executor).Run(context.Background(), command(domain.TerraformCommandApply))
 

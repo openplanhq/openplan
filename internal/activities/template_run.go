@@ -7,16 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/vishu42/openplan/internal/config"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/logsink"
+	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/runseal"
 	"github.com/vishu42/openplan/internal/sandbox"
 	"github.com/vishu42/openplan/internal/workloadidentity"
@@ -221,6 +224,14 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	if err := os.Remove(changesPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return domain.RunTerraformActivityOutput{}, fmt.Errorf("remove earlier plan changes: %w", err)
 	}
+	// The spool is appended to, so a retried command's output follows the
+	// earlier attempt's: this attempt's starts where the spool ends now
+	// (#537), at 0 for a spool not there yet.
+	spoolPath := filepath.Join(logsDir, logsink.FileName(input.LogName))
+	var start int64
+	if info, err := os.Stat(spoolPath); err == nil {
+		start = info.Size()
+	}
 	file, err := logsink.NewFileSink(logsDir).Open(logsink.FileName(input.LogName))
 	if err != nil {
 		return domain.RunTerraformActivityOutput{}, fmt.Errorf("open terraform log: %w", err)
@@ -232,8 +243,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	// redacted and capped.
 	stopLive := func() {}
 	if activities.live != nil {
-		flusher := logsink.NewFlusher(activities.live, logsink.StreamKey(input.RunID, input.LogName),
-			filepath.Join(logsDir, logsink.FileName(input.LogName)))
+		flusher := logsink.NewFlusher(activities.live, logsink.StreamKey(input.RunID, input.LogName), spoolPath)
 		stopLive = flusher.Start(ctx)
 	}
 
@@ -253,11 +263,20 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	// spend on a slow Valkey cannot time the activity out.
 	stopLive()
 	stopHeartbeat()
-	if closeErr != nil && runErr == nil {
-		return domain.RunTerraformActivityOutput{}, fmt.Errorf("close terraform log: %w", closeErr)
-	}
 	if runErr != nil {
-		return domain.RunTerraformActivityOutput{}, terraformFailure(logsDir, input.LogName, redactedError(runErr, secrets))
+		var message string
+		// Only the command's own exit is explained by what it printed. A
+		// sandbox that failed after an error was printed, such as one that
+		// lost the command's result, failed for its own reason (#538).
+		if exitedNonZero(runErr, input.Command) {
+			message = printedError(spoolPath, start)
+		}
+		return domain.RunTerraformActivityOutput{}, terraformFailure(redactedError(runErr, secrets), closeErr, message)
+	}
+	if closeErr != nil {
+		// What the command did stands, an apply's changes included: only its
+		// log is short, and UploadLog uploads what reached the disk (#337).
+		slog.WarnContext(ctx, "close terraform log", "run", input.RunID, "log", input.LogName, "error", closeErr)
 	}
 	var result runTerraformResult
 	if err := json.Unmarshal(data, &result); err != nil {
@@ -299,19 +318,14 @@ func redactedError(err error, secrets []string) error {
 // log is never read whole.
 const commandErrorTail = 1 << 20
 
-// terraformFailure is the error a failed command returns. When the command
-// printed an error of its own, the error carries it as its detail, read back
-// from the spool: the spool is already redacted, so redaction stays the one
-// place a credential is taken out. Anything that stops the read leaves the
-// error as it would be without it, because a missing message must never hide
-// the failure.
-func terraformFailure(logsDir, logName string, runErr error) error {
+// terraformFailure is the error a failed command returns: its own error,
+// then closeErr when its log failed to close as well (#337), carrying
+// message, what the command printed, as its detail when there is one.
+func terraformFailure(runErr, closeErr error, message string) error {
 	wrapped := fmt.Errorf("run terraform: %w", runErr)
-	tail, err := readTail(filepath.Join(logsDir, logsink.FileName(logName)), commandErrorTail)
-	if err != nil {
-		return wrapped
+	if closeErr != nil {
+		wrapped = fmt.Errorf("%w; close terraform log: %w", wrapped, closeErr)
 	}
-	message := commandError(tail)
 	if message == "" {
 		return wrapped
 	}
@@ -319,19 +333,47 @@ func terraformFailure(logsDir, logName string, runErr error) error {
 		domain.TerraformCommandFailure{Message: message})
 }
 
-// readTail reads at most limit bytes from the end of the file at path.
-func readTail(path string, limit int64) ([]byte, error) {
+// exitedNonZero reports whether err, which crossed the sandbox as text, is
+// command's own non-zero exit: the runner's CommandError around os/exec's
+// "exit status N".
+func exitedNonZero(err error, command domain.TerraformCommandType) bool {
+	exited := (&runner.CommandError{Command: command, Err: errors.New("exit status ")}).Error()
+	code, ok := strings.CutPrefix(err.Error(), exited)
+	_, notCode := strconv.Atoi(code)
+	return ok && notCode == nil
+}
+
+// printedError is the error a failed command printed, read back from the end
+// of its spool at path, from start at the earliest, where the command's own
+// output begins: the spool is already redacted, so redaction stays the one
+// place a credential is taken out. A read that starts later skips to the
+// next line, since what it holds of a cut line is no line's start (#538); it
+// reads from one byte earlier, so a window that starts on a line keeps it.
+// Anything that stops the read gives "", because a missing message must never
+// hide the failure.
+func printedError(path string, start int64) string {
 	file, err := os.Open(path) //nolint:gosec // the spool this process just wrote, under the run's logs dir
 	if err != nil {
-		return nil, err
+		return ""
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, err
+		return ""
 	}
-	offset := max(info.Size()-limit, 0)
-	return io.ReadAll(io.NewSectionReader(file, offset, info.Size()-offset))
+	offset := max(info.Size()-commandErrorTail, start)
+	cut := offset > start
+	if cut {
+		offset--
+	}
+	tail, err := io.ReadAll(io.NewSectionReader(file, offset, info.Size()-offset))
+	if err != nil {
+		return ""
+	}
+	if cut {
+		_, tail, _ = bytes.Cut(tail, []byte("\n"))
+	}
+	return commandError(tail)
 }
 
 // changesFileName is the file a plan command's resource changes wait in, in

@@ -51,12 +51,27 @@ func newTerraformRun(t *testing.T, credentials domain.RunCredentials) *terraform
 // plan runs a plan command as plan-1, its sandbox running script on the
 // request the body would get.
 func (r *terraformRun) plan(script func(request terraformRequest, output io.Writer) (json.RawMessage, error)) error {
+	_, err := r.planned(script)
+	return err
+}
+
+// planned is plan, with what the command reported.
+func (r *terraformRun) planned(script func(request terraformRequest, output io.Writer) (json.RawMessage, error)) (domain.RunTerraformActivityOutput, error) {
 	r.sandbox.terraform = script
-	_, err := r.executor.RunTerraform(context.Background(), domain.RunTerraformActivityInput{
+	return r.executor.RunTerraform(context.Background(), domain.RunTerraformActivityInput{
 		TenantID: tenant, RunID: run, TerraformPath: r.prepared.WorkspacePath,
 		Command: domain.TerraformCommandPlan, LogName: "plan-1", SealedEnvironment: r.sealed,
 	})
-	return err
+}
+
+// fullDisk puts plan-1's spool on a disk with no space left, /dev/full,
+// where every write fails.
+func (r *terraformRun) fullDisk() {
+	r.t.Helper()
+	if _, err := os.Stat("/dev/full"); err != nil {
+		r.t.Skip("needs /dev/full, the device whose writes fail with no space left on device")
+	}
+	require.NoError(r.t, os.Symlink("/dev/full", filepath.Join(filepath.Dir(r.prepared.WorkspacePath), "logs", "plan-1.log")))
 }
 
 // log is what plan-1 spooled: the run's logs/ sits beside its workspace.
@@ -77,9 +92,10 @@ func prints(text string, result string, err error) func(terraformRequest, io.Wri
 	}
 }
 
-// fails is a command that prints text and exits 1.
+// fails is a plan that prints text and exits 1, its error worded as the
+// runner words it and carried across the sandbox as text.
 func fails(text string) func(terraformRequest, io.Writer) (json.RawMessage, error) {
-	return prints(text, ``, errors.New("exit status 1"))
+	return prints(text, ``, errors.New("plan: exit status 1"))
 }
 
 // commandMessage is the message a failed command's error carries for the
@@ -217,13 +233,45 @@ func TestRunTerraformFailsWithTheCommandsFirstErrorRedacted(t *testing.T) {
 	assert.Equal(t, "Error: invalid credentials\n\n  key ****** was rejected", commandMessage(t, err))
 }
 
-func TestRunTerraformFailureMessageEndsAtTheNextError(t *testing.T) {
+// The AWS provider says it found no credentials first and why second, the
+// cloud's own reason, as the run proving workload identity printed it (#821).
+func TestRunTerraformFailureMessageKeepsTheErrorsAfterTheFirst(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 
-	err := r.plan(fails("Error: Unsupported argument\n\n  on main.tf line 3:\n\n" +
-		"Error: Missing required argument\n\n  on main.tf line 9:\n"))
+	err := r.plan(fails("Planning failed.\n\n" +
+		"Error: No valid credential sources found\n\n  with provider[\"registry.opentofu.org/hashicorp/aws\"],\n\n" +
+		"Error: failed to refresh cached credentials, operation error STS: AssumeRoleWithWebIdentity, " +
+		"StatusCode: 403, api error AccessDenied: Not authorized to perform sts:AssumeRoleWithWebIdentity\n\n"))
 
-	assert.Equal(t, "Error: Unsupported argument\n\n  on main.tf line 3:", commandMessage(t, err))
+	assert.Equal(t, "Error: No valid credential sources found\n\n  with provider[\"registry.opentofu.org/hashicorp/aws\"],\n\n"+
+		"Error: failed to refresh cached credentials, operation error STS: AssumeRoleWithWebIdentity, "+
+		"StatusCode: 403, api error AccessDenied: Not authorized to perform sts:AssumeRoleWithWebIdentity", commandMessage(t, err))
+}
+
+// Every error the message keeps comes from the redacted spool, so a
+// credential in a later one is masked as in the first.
+func TestRunTerraformFailureMessageMasksACredentialInALaterError(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: No valid credential sources found\n\n" +
+		"Error: key wJalrXUtnFEMI-example was rejected\n"))
+
+	assert.Equal(t, "Error: No valid credential sources found\n\nError: key ****** was rejected", commandMessage(t, err))
+}
+
+// The sandbox hands output over in frames cut anywhere, through a credential
+// as easily as anywhere else. The message is read from the spool, after
+// redaction, so it never holds the value.
+func TestRunTerraformFailureMessageMasksACredentialSplitAcrossWrites(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(func(_ terraformRequest, output io.Writer) (json.RawMessage, error) {
+		_, _ = io.WriteString(output, "Error: key wJalrXUt")
+		_, _ = io.WriteString(output, "nFEMI-example was rejected\n")
+		return nil, errors.New("plan: exit status 1")
+	})
+
+	assert.Equal(t, "Error: key ****** was rejected", commandMessage(t, err))
 }
 
 // The message is template-controlled text stored on every failed execution,
@@ -249,17 +297,103 @@ func TestRunTerraformFailureMessageCapNeverSplitsARune(t *testing.T) {
 	assert.Len(t, message, 4095)
 }
 
-// A command killed before it printed an error, as on a timeout, still fails;
-// it only has no message of its own to lead with. An indented "Error: " is
-// part of some other text, not a diagnostic.
+// The message is read from the spool's last MiB. A window that starts inside
+// a line holds that line's end, which is no line's start even when it reads
+// "Error: ", so it is not taken for an error (#538).
+func TestRunTerraformFailureMessageSkipsTheLineItsWindowStartsIn(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	// The last MiB starts at "Error: inside a line\n" (21 bytes): the filler
+	// line is a MiB less that, less "Error: the real one\n" (20) and its own
+	// newline (1).
+	err := r.plan(fails(strings.Repeat("x", 100) + "Error: inside a line\n" +
+		strings.Repeat("f", 1<<20-42) + "\n" +
+		"Error: the real one\n"))
+
+	assert.Equal(t, "Error: the real one", commandMessage(t, err))
+}
+
+// A window that starts exactly on a line keeps that line: only a part of a
+// line is skipped.
+func TestRunTerraformFailureMessageKeepsTheLineItsWindowStartsOn(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	// The last MiB starts at "Error: the only error\n" (22 bytes): its detail
+	// line is a MiB less that and the detail's own newline (1).
+	err := r.plan(fails(strings.Repeat("x", 100) + "\n" + "Error: the only error\n" +
+		"  " + strings.Repeat("f", 1<<20-25) + "\n"))
+
+	assert.True(t, strings.HasPrefix(commandMessage(t, err), "Error: the only error\n  fff"), "the message starts at the window's first line")
+}
+
+// The failure's text is what the workflow wraps into the run's error
+// summary, beside the message: it names the command's exit once (#540).
+func TestRunTerraformFailureNamesTheCommandsExitOnce(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(fails("Error: Unsupported argument\n"))
+
+	assert.Equal(t, 1, strings.Count(err.Error(), "run terraform: plan: exit status 1"))
+}
+
+// A retried command appends to the spool its earlier attempt wrote, so its
+// message must be read from its own output, not lead with the earlier
+// attempt's error (#537).
+func TestRunTerraformFailsWithTheRetriedAttemptsOwnError(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	require.Error(t, r.plan(fails("Error: attempt one\n")))
+
+	err := r.plan(fails("Error: attempt two\n"))
+
+	assert.Equal(t, "Error: attempt two", commandMessage(t, err))
+}
+
+// A sandbox that fails after the command printed an error, such as one that
+// lost the command's result, failed for its own reason, so the run leads
+// with that, not with what the command said (#538).
+func TestRunTerraformLeadsWithASandboxFaultOverTheErrorTheCommandPrinted(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+
+	err := r.plan(prints("Error: Unsupported argument\n", ``, errors.New("the activity's sandbox exited without a result (exit status 137)")))
+
+	assert.EqualError(t, err, "run terraform: the activity's sandbox exited without a result (exit status 137)")
+}
+
+// A command that exits before it prints an error, as on a crash, still
+// fails; it only has no message of its own to lead with. An indented
+// "Error: " is part of some other text, not a diagnostic.
 func TestRunTerraformFailsWithTheSandboxErrorWhenTheCommandPrintedNone(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 
-	err := r.plan(prints("Planning...\nWarning: Deprecated attribute\n  Error: indented\n", ``, errors.New("signal: killed")))
+	err := r.plan(fails("Planning...\nWarning: Deprecated attribute\n  Error: indented\n"))
 
-	require.ErrorContains(t, err, "signal: killed")
-	var applicationErr *temporal.ApplicationError
-	assert.False(t, errors.As(err, &applicationErr))
+	assert.EqualError(t, err, "run terraform: plan: exit status 1")
+}
+
+// A log closes with its last write: the start of a credential the command
+// printed last is held back until then, in case the rest follows. On a full
+// disk that write fails, and so does the close. The command succeeded all
+// the same, and an apply has changed infrastructure by then, so its result
+// stands; only its log is short (#337).
+func TestRunTerraformReportsASucceededCommandWhoseLogFailedToClose(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	r.fullDisk()
+
+	output, err := r.planned(prints("wJalr", `{"HasChanges":true,"Summary":{"add":1}}`, nil))
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.RunTerraformActivityOutput{HasChanges: true, Summary: domain.PlanSummary{Add: 1}}, output)
+}
+
+// A failed command whose log failed to close as well fails with its own
+// error first, and the close's after it rather than instead of it (#337).
+func TestRunTerraformFailsWithTheCommandsErrorBeforeItsLogsClose(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	r.fullDisk()
+
+	err := r.plan(prints("wJalr", ``, errors.New("plan: exit status 1")))
+
+	assert.ErrorContains(t, err, "run terraform: plan: exit status 1; close terraform log: ")
 }
 
 // uploadAndFinish takes plan-1 through UploadLog and FinishPlan, as the

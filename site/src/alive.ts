@@ -219,7 +219,7 @@ const KINDS: Record<string, Kind> = {
       const phase = n % 3;
       c.row.querySelectorAll(".r-plan").forEach((el) => el.classList.toggle("on", phase === 0));
       c.row.querySelectorAll(".r-live, .r-core").forEach((el) => el.classList.toggle("live", phase === 1));
-      c.readout.textContent = ["plan finished +3 ~1 −0", "applied +3 ~1 −0", "destroyed"][phase];
+      c.readout.textContent = ["planned +3 ~1 −0", "applied +3 ~1 −0", "destroyed"][phase];
     }
   },
   logs: {

@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -306,6 +307,50 @@ func TestSyncTemplateCannotReadATemplateYAMLLinkedOutsideTheClone(t *testing.T) 
 	_, err := f.sync(syncInput)
 
 	assert.NotContains(t, invalidBecause(t, err), "from_the_host")
+	assert.Empty(t, f.store.revisions)
+}
+
+// The api reads a template's files into its own memory, and git packs a file
+// of one repeated byte to almost nothing at any size, so a repository can
+// check out more than the api has: each read is capped.
+func TestSyncTemplateRefusesATemplateYAMLOverOneMiB(t *testing.T) {
+	// A YAML comment one byte past 1 MiB (1048576 bytes).
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":       ``,
+		"modules/vpc/template.yaml": "#" + strings.Repeat("x", 1<<20),
+	}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, "read template metadata: template.yaml is over 1 MiB", invalidBecause(t, err))
+	assert.Empty(t, f.store.revisions)
+}
+
+func TestSyncTemplateReadsATemplateYAMLOfExactlyOneMiB(t *testing.T) {
+	// 14 bytes of name, then a comment that fills it to 1048576.
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":       ``,
+		"modules/vpc/template.yaml": "name: Network\n#" + strings.Repeat("x", 1<<20-15),
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.revisions, 1)
+	assert.Equal(t, "Network", f.store.revisions[0].Name)
+}
+
+func TestSyncTemplateRefusesTfFilesOverTenMiBTogether(t *testing.T) {
+	// Two HCL comments of 5 MiB and a byte each: 2 bytes past 10 MiB.
+	comment := "#" + strings.Repeat("x", 5<<20)
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/a.tf": comment,
+		"modules/vpc/b.tf": comment,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, "infer template variables: the .tf files are over 10 MiB together", invalidBecause(t, err))
 	assert.Empty(t, f.store.revisions)
 }
 

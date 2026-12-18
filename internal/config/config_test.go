@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"net/netip"
 	"testing"
@@ -121,7 +122,7 @@ func TestLoadAPIConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
 	assert.Equal(t, time.Hour, cfg.Security.SessionIdleTTL)
 	assert.Equal(t, "openplan", cfg.Security.OpenFGA.StoreName)
 	assert.Equal(t, config.ArtifactStoreFilesystem, cfg.ArtifactStore.Kind)
-	assert.Equal(t, "/tmp/openplan/artifacts", cfg.ArtifactStore.FilesystemRoot)
+	assert.Equal(t, "/var/lib/openplan/artifacts", cfg.ArtifactStore.FilesystemRoot)
 	assert.False(t, cfg.Debug)
 	assert.False(t, cfg.GitHubApp.Enabled())
 }
@@ -344,16 +345,33 @@ func TestLoadAPIConfigReadsAnS3ArtifactStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, config.ArtifactStoreConfig{
 		Kind:           config.ArtifactStoreS3,
-		FilesystemRoot: "/tmp/openplan/artifacts",
+		FilesystemRoot: "/var/lib/openplan/artifacts",
 		S3: config.S3Config{
 			Bucket:          "openplan-artifacts",
 			Region:          "eu-west-1",
 			Endpoint:        "http://minio:9000",
-			AccessKeyID:     "AKIAEXAMPLE",
-			SecretAccessKey: "secret-example",
+			AccessKeyID:     config.NewSecret("AKIAEXAMPLE"),
+			SecretAccessKey: config.NewSecret("secret-example"),
 			ForcePathStyle:  true,
 		},
 	}, cfg.ArtifactStore)
+}
+
+// The S3 keys must not reach a log that formats the config, as the other
+// secrets don't (issue #47).
+func TestS3ArtifactStoreFormatsWithoutItsKeys(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(s3Env().getenv)
+	require.NoError(t, err)
+
+	for _, verb := range []string{"%v", "%+v", "%#v"} {
+		t.Run(verb, func(t *testing.T) {
+			formatted := fmt.Sprintf(verb, cfg.ArtifactStore)
+
+			assert.NotContains(t, formatted, "AKIAEXAMPLE")
+			assert.NotContains(t, formatted, "secret-example")
+			assert.Contains(t, formatted, "[REDACTED]")
+		})
+	}
 }
 
 func TestLoadAPIConfigRefusesAnS3ArtifactStoreMissingASetting(t *testing.T) {
@@ -380,10 +398,10 @@ func TestLoadExecutorConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, config.ExecutorConfig{
 		TemporalAddress: "localhost:7233",
-		RunRoot:         "/tmp/openplan/runs",
+		RunRoot:         "/var/lib/openplan/runs",
 		ArtifactStore: config.ArtifactStoreConfig{
 			Kind:           config.ArtifactStoreFilesystem,
-			FilesystemRoot: "/tmp/openplan/artifacts",
+			FilesystemRoot: "/var/lib/openplan/artifacts",
 		},
 		ValkeyURL:   "redis://executor:executor-local-only@localhost:56379/0",
 		MaxSessions: 20,
