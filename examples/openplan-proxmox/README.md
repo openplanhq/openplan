@@ -3,8 +3,8 @@
 A homelab example, not a supported topology. These OpenTofu modules are
 registered as openplan templates. An openplan instance uses them to build a
 k3s cluster on a Proxmox host, and everything the openplan instances on that
-cluster share. Argo CD is there to deploy the instances themselves, from
-git; no Application is set up yet. The modules are also openplan run against
+cluster share. Argo CD deploys the instances themselves, from git
+([`deploy/proxmox`](../../deploy/proxmox)). The modules are also openplan run against
 real infrastructure, so what they need that openplan can't do yet is the
 point.
 
@@ -19,7 +19,7 @@ One stack holds every template, installed in this order:
 | `tailscale-operator` | Tailscale's operator, which puts cluster Services on your tailnet |
 | `traefik` | Traefik, reachable on the tailnet only as the device `openplan`, serving one certificate for `live.openplan.run` and `*.live.openplan.run` |
 | `dns` | Two Cloudflare records, `live.openplan.run` and `*.live.openplan.run`, at Traefik's tailnet address; and the same names inside the cluster, through k3s's CoreDNS |
-| `argocd` | Argo CD, at `https://argocd.live.openplan.run` |
+| `argocd` | Argo CD, at `https://argocd.live.openplan.run`, and the root Application that deploys whatever [`deploy/proxmox/argocd/apps`](../../deploy/proxmox/argocd/apps) holds, prod first |
 | `postgres` | CloudNativePG and one Postgres cluster, with a `provisioner` role that can create roles and databases but isn't a superuser |
 | `minio` | MinIO, one pod, with generated root credentials |
 | `provisioning` | The namespace `openplan-provisioning`, where each instance's setup runs: copies of the `postgres` and `minio` admin credentials, and the service account the setup runs as |
@@ -90,6 +90,7 @@ message that names it.
 |---|---|---|
 | `cert-manager` | `acme_email`: where Let's Encrypt sends notices | (required) |
 | `traefik`, `dns`, `argocd` | `domain` | `live.openplan.run` |
+| `argocd` | `apps_revision`: the git revision the root Application reads `deploy/proxmox/argocd/apps` from; a branch tries it before it merges | `develop` |
 | `dns` | `zone`: the Cloudflare zone `domain` is in | `openplan.run` |
 | `postgres`, `minio` | `storage_size` | `20Gi` |
 
