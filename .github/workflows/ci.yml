@@ -1,7 +1,8 @@
 # CI for openplan. One job per thing a contributor is asked to run: the Go
 # build from the repository root, the executor's isolation test, the frontend
-# checks from web/, the website build from site/, the Helm chart under
-# deploy/helm/openplan, and the lint and vulnerability scan the Makefile pins.
+# checks from web/, the website build from site/, the Helm charts under
+# deploy/helm/openplan and deploy/proxmox/instance, and the lint and
+# vulnerability scan the Makefile pins.
 #
 # The backend job runs against a real Postgres, so every test gated on
 # OPENPLAN_POSTGRES_TEST_DSN runs here, the authorization differential test
@@ -66,6 +67,7 @@ jobs:
               - "!web/**"
               - "!site/**"
               - "!deploy/helm/**"
+              - "!deploy/proxmox/**"
               - "!**/*.md"
 
       - id: other
@@ -81,6 +83,7 @@ jobs:
               - ".github/workflows/ci.yml"
             helm:
               - "deploy/helm/**"
+              - "deploy/proxmox/**"
               - "scripts/helm-check.sh"
               - ".github/workflows/ci.yml"
 
@@ -235,6 +238,10 @@ jobs:
       # `make check` so the two can't disagree.
       - name: lint and template
         run: scripts/helm-check.sh
+
+      # The Proxmox chart wraps openplan's, so a change to either can break it.
+      - name: Proxmox instance chart
+        run: sh deploy/proxmox/instance/test.sh
 
   lint:
     name: lint (golangci-lint)
