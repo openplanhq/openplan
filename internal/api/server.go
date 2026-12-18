@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -24,6 +24,7 @@ import (
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/encryption"
+	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/queue"
 	"github.com/vishu42/openplan/internal/strval"
 	"github.com/vishu42/openplan/internal/workloadidentity"
@@ -45,7 +46,6 @@ type Server struct {
 	identity           *workloadidentity.Issuer
 	mux                *http.ServeMux
 	handler            http.Handler
-	debug              bool
 	// What /readyz checks, and how long it may take; see WithReadiness.
 	dependencies     []Dependency
 	readinessTimeout time.Duration
@@ -350,9 +350,8 @@ func (response *unroutedResponse) WriteHeader(status int)         { response.sta
 
 // NewAuthenticatedServer requires a session on every route except the health
 // probes, the sign-in routes and the workload identity issuer's documents.
-func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debug bool, options ...ServerOption) *Server {
+func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, options ...ServerOption) *Server {
 	server := NewServer(service, tenantID, options...)
-	server.debug = debug
 	// No verifier here. The middleware authenticates against the session store
 	// alone, so the only place a token is verified is the OIDC callback, which
 	// reaches its verifier through server.auth. This used to take a verifier of
@@ -387,6 +386,10 @@ func (server *Server) handleMe(response http.ResponseWriter, request *http.Reque
 	writeJSON(response, http.StatusOK, meFromPrincipal(principal, server.tenantID, globalCapabilities(capabilities)))
 }
 
+// loggedPathIDs are the path IDs a tenant route puts on its context, so each
+// line it logs names the tenant and what it acted on.
+var loggedPathIDs = []string{"tenant_id", "stack_id", "stack_template_id", "template_id", "run_id"}
+
 // tenantPrefix roots every tenant route. handleTenantRoute adds it, so no
 // route can carry the prefix without the configured-tenant check.
 const tenantPrefix = "/v1/tenants/{tenant_id}"
@@ -408,7 +411,13 @@ func (server *Server) handleTenantRoute(method, path string, handler http.Handle
 			writeProblem(response, invalidQueryProblem(unstorable))
 			return
 		}
-		handler(response, request)
+		var ids []slog.Attr
+		for _, name := range loggedPathIDs {
+			if id := request.PathValue(name); id != "" {
+				ids = append(ids, slog.String(name, id))
+			}
+		}
+		handler(response, request.WithContext(logging.With(request.Context(), ids...)))
 	})
 }
 
@@ -427,14 +436,7 @@ func unstorableParameters(query url.Values) []problemFieldError {
 }
 
 func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Request) {
-	server.debugf("%s %s", request.Method, request.URL.Path)
 	withRequestID(server.handler).ServeHTTP(response, request)
-}
-
-func (server *Server) debugf(format string, args ...any) {
-	if server.debug {
-		log.Printf("[DEBUG] "+format, args...) //nolint:gosec // callers pass constant formats
-	}
 }
 
 // maxRequestBodyBytes caps every JSON request body. The largest legitimate one
@@ -597,7 +599,7 @@ func (server *Server) handleSearchUsers(response http.ResponseWriter, request *h
 		Page:     page,
 	})
 	if err != nil {
-		server.debugf("handleSearchUsers error: %v", err)
+		slog.DebugContext(request.Context(), "handleSearchUsers error", "error", err)
 		writeAppError(response, err)
 		return
 	}
@@ -847,11 +849,11 @@ func (routes scopedRoutes) owner(request *http.Request) (domain.StackID, domain.
 	return "", domain.StackTemplateID(id)
 }
 
-// debugf logs one credential request event, prefixed with the scope and the
-// owner so every line names what it acted on.
-func (routes credentialRoutes) debugf(request *http.Request, event string, format string, args ...any) {
-	routes.server.debugf("credential %s scope=%s tenant_id=%s %s=%s"+format,
-		append([]any{event, routes.scope, request.PathValue("tenant_id"), routes.ownerParam(), request.PathValue(routes.ownerParam())}, args...)...)
+// debug logs one credential request event with its scope; the tenant and the
+// owner come from the route (loggedPathIDs), so every line names what it
+// acted on.
+func (routes credentialRoutes) debug(request *http.Request, event string, args ...any) {
+	slog.DebugContext(request.Context(), "credential "+event, append([]any{"scope", routes.scope}, args...)...)
 }
 
 // create stores a credential value; only a value marked not sensitive comes back.
@@ -860,36 +862,36 @@ func (routes credentialRoutes) create(response http.ResponseWriter, request *htt
 	if !decodeRequestBody(response, request, &body) {
 		return
 	}
-	routes.debugf(request, "create request", " name=%s value_present=%t", body.Name, body.Value != "")
+	routes.debug(request, "create request", "name", body.Name, "value_present", body.Value != "")
 	stackID, stackTemplateID := routes.owner(request)
 	credential, err := routes.server.service.CreateCredential(request.Context(), app.CreateCredentialCommand{
 		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: routes.scope,
 		StackID: stackID, StackTemplateID: stackTemplateID, Name: body.Name, Value: body.Value, Sensitive: body.Sensitive,
 	})
 	if err != nil {
-		routes.debugf(request, "create failed", " name=%s error=%v", body.Name, err)
+		routes.debug(request, "create failed", "name", body.Name, "error", err)
 		writeAppError(response, err)
 		return
 	}
-	routes.debugf(request, "create succeeded", " credential_id=%s name=%s", credential.ID, credential.Name)
+	routes.debug(request, "create succeeded", "credential_id", credential.ID, "name", credential.Name)
 	writeJSON(response, http.StatusCreated, credential)
 }
 
 // list returns credential metadata, with values only for credentials that are
 // not sensitive.
 func (routes credentialRoutes) list(response http.ResponseWriter, request *http.Request) {
-	routes.debugf(request, "list request", "")
+	routes.debug(request, "list request")
 	stackID, stackTemplateID := routes.owner(request)
 	credentials, err := routes.server.service.ListCredentials(request.Context(), app.ListCredentialsCommand{
 		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: routes.scope,
 		StackID: stackID, StackTemplateID: stackTemplateID,
 	})
 	if err != nil {
-		routes.debugf(request, "list failed", " error=%v", err)
+		routes.debug(request, "list failed", "error", err)
 		writeAppError(response, err)
 		return
 	}
-	routes.debugf(request, "list succeeded", " count=%d", len(credentials))
+	routes.debug(request, "list succeeded", "count", len(credentials))
 	writeJSON(response, http.StatusOK, newListResponse(credentials, ""))
 }
 
@@ -909,18 +911,18 @@ func (server *Server) handleListStackTemplateCredentials(response http.ResponseW
 // delete deletes one credential after authorization.
 func (routes credentialRoutes) delete(response http.ResponseWriter, request *http.Request) {
 	credentialID := request.PathValue("credential_id")
-	routes.debugf(request, "delete request", " credential_id=%s", credentialID)
+	routes.debug(request, "delete request", "credential_id", credentialID)
 	stackID, stackTemplateID := routes.owner(request)
 	err := routes.server.service.DeleteCredential(request.Context(), app.DeleteCredentialCommand{
 		TenantID: domain.TenantID(request.PathValue("tenant_id")), StackID: stackID, StackTemplateID: stackTemplateID,
 		CredentialID: domain.CredentialID(credentialID),
 	})
 	if err != nil {
-		routes.debugf(request, "delete failed", " credential_id=%s error=%v", credentialID, err)
+		routes.debug(request, "delete failed", "credential_id", credentialID, "error", err)
 		writeAppError(response, err)
 		return
 	}
-	routes.debugf(request, "delete succeeded", " credential_id=%s", credentialID)
+	routes.debug(request, "delete succeeded", "credential_id", credentialID)
 	response.WriteHeader(http.StatusNoContent)
 }
 

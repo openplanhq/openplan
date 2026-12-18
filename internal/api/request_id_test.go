@@ -111,3 +111,14 @@ func TestRequestID_AnAuditedWriteRecordsIt(t *testing.T) {
 	require.Len(t, h.world.Store.Audit, 1)
 	assert.Equal(t, requestID, h.world.Store.Audit[0].CorrelationID)
 }
+
+// docs/operations.md, "Logs": a line a request logs carries its id, so the id
+// a person quotes from an error finds every line about their request.
+func TestRequestID_ALineTheRequestLogsCarriesIt(t *testing.T) {
+	logs := captureLogs(t)
+	h := newHarness(t, api.WithReadiness(minute, api.Dependency{Name: "postgres", Check: down, Essential: true}))
+
+	h.call(anonymous, http.MethodGet, "/readyz", "")
+
+	assert.Equal(t, requestID, logLine(t, logs, "readiness: dependency is down")["request_id"])
+}

@@ -164,7 +164,7 @@ func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier) *authHarness
 	require.NoError(t, err)
 	provider := &idp{subject: "uma", sid: "sid-1"}
 	store := &sessions{rows: map[string]authentication.Session{}}
-	server := api.NewAuthenticatedServer(world.Service, apptest.Tenant, false, api.WithAuth(api.AuthConfig{
+	server := api.NewAuthenticatedServer(world.Service, apptest.Tenant, api.WithAuth(api.AuthConfig{
 		Flow:                provider,
 		Verifier:            provider,
 		Sealer:              sealer,

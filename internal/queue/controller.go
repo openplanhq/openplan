@@ -3,12 +3,14 @@ package queue
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"math/rand"
 	"runtime/debug"
 	"sync"
 	"time"
+
+	"github.com/vishu42/openplan/internal/logging"
 )
 
 const (
@@ -98,8 +100,8 @@ func (options Options) withDefaults() Options {
 	if options.ItemTimeout <= 0 {
 		options.ItemTimeout = safeTimeout
 	} else if options.ItemTimeout > safeTimeout {
-		log.Printf("queue: ItemTimeout %v exceeds what a %d-item batch on %d workers can finish within a %v lease; clamping to %v",
-			options.ItemTimeout, options.BatchSize, options.Workers, options.Lease, safeTimeout)
+		slog.Warn("queue: ItemTimeout exceeds what a batch on the workers can finish within a lease; clamping",
+			"item_timeout", options.ItemTimeout, "batch_size", options.BatchSize, "workers", options.Workers, "lease", options.Lease, "clamped_to", safeTimeout)
 		options.ItemTimeout = safeTimeout
 	}
 	return options
@@ -163,6 +165,10 @@ func (controller *Controller) DispatchOnce(ctx context.Context) (int, error) {
 }
 
 func (controller *Controller) process(ctx context.Context, item Item) {
+	// Every line about the item names it, its handler's included. Its key
+	// names what it acts on, a run or a sync.
+	ctx = logging.With(ctx, slog.String("queue_kind", string(item.Kind)), slog.Int64("queue_item_id", item.ID),
+		slog.String("queue_key", item.Key), slog.String("tenant_id", item.TenantID))
 	handler, ok := controller.registry.Handler(item.Kind)
 	if !ok {
 		// Never fail an unknown kind. During a rolling deploy the producer can
@@ -204,14 +210,14 @@ func (controller *Controller) process(ctx context.Context, item Item) {
 
 	completed, err := controller.backend.Complete(ctx, item.ID, item.Revision)
 	if err != nil {
-		log.Printf("queue: complete %s item %d: %v", item.Kind, item.ID, err)
+		slog.ErrorContext(ctx, "queue: complete item", "error", err)
 		return
 	}
 	if !completed {
 		// A newer intent coalesced onto this row while it was in flight. Run
 		// again immediately against the fresher payload.
 		if err := controller.backend.Reschedule(ctx, item.ID, 0, ""); err != nil {
-			log.Printf("queue: reschedule superseded %s item %d: %v", item.Kind, item.ID, err)
+			slog.ErrorContext(ctx, "queue: reschedule superseded item", "error", err)
 		}
 	}
 }
@@ -233,7 +239,7 @@ func deliver(ctx context.Context, handler Handler, item Item) (followUps []Reque
 		if recovery == nil {
 			return
 		}
-		log.Printf("queue: handler for %s item %d panicked: %v\n%s", item.Kind, item.ID, recovery, debug.Stack())
+		slog.ErrorContext(ctx, "queue: handler panicked", "panic", recovery, "stack", string(debug.Stack()))
 		followUps, err = nil, fmt.Errorf("handler panicked: %v", recovery)
 	}()
 
@@ -242,7 +248,7 @@ func deliver(ctx context.Context, handler Handler, item Item) (followUps []Reque
 
 func (controller *Controller) reschedule(ctx context.Context, item Item, maxBackoff time.Duration, lastErr string) {
 	if err := controller.backend.Reschedule(ctx, item.ID, controller.backoff(item.Attempts, maxBackoff), lastErr); err != nil {
-		log.Printf("queue: reschedule %s item %d: %v", item.Kind, item.ID, err)
+		slog.ErrorContext(ctx, "queue: reschedule item", "error", err)
 	}
 }
 
@@ -286,14 +292,14 @@ func (controller *Controller) Run(ctx context.Context) {
 		// it for as long as the backlog lasts.
 		if controller.now().After(nextPrune) {
 			if _, err := controller.backend.Prune(ctx, controller.options.PruneAfter); err != nil && ctx.Err() == nil {
-				log.Printf("queue: prune failed: %v", err)
+				slog.ErrorContext(ctx, "queue: prune failed", "error", err)
 			}
 			nextPrune = controller.now().Add(controller.jittered(controller.options.PruneInterval))
 		}
 
 		processed, err := controller.DispatchOnce(ctx)
 		if err != nil && ctx.Err() == nil {
-			log.Printf("queue: dispatch failed: %v", err)
+			slog.ErrorContext(ctx, "queue: dispatch failed", "error", err)
 		}
 		if processed > 0 && err == nil {
 			// Work is waiting; drain it without pausing.

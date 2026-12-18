@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -259,7 +259,7 @@ func writeAppError(response http.ResponseWriter, err error) {
 // The body says nothing about the cause, so the log is the only place it
 // survives; the request id is how an operator finds this line.
 func writeInternalError(response http.ResponseWriter, err error) {
-	log.Printf("api: internal error request_id=%s: %v", requestIDOf(response), err)
+	slog.Error("api: internal error", "request_id", requestIDOf(response), "error", err)
 	writeProblem(response, blankProblem(http.StatusInternalServerError,
 		"Something went wrong on the server. Quote the request ID when you report it."))
 }

@@ -1,14 +1,21 @@
 package api_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
+	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/vishu42/openplan/internal/api"
 	"github.com/vishu42/openplan/internal/app/apptest"
+	"github.com/vishu42/openplan/internal/logging"
 )
 
 // The tests here drive the real Server over HTTP, in front of the app
@@ -69,3 +76,35 @@ const (
 	forbiddenBody    = `{"type":"about:blank","title":"Forbidden","status":403,"detail":"You don't have permission to do this.","request_id":"req-1"}`
 	notFoundBody     = `{"type":"about:blank","title":"Not Found","status":404,"detail":"The resource doesn't exist, or you can't see it.","request_id":"req-1"}`
 )
+
+// captureLogs collects what the process logs for the rest of the test, as
+// the production logger writes it. The logger is the process's, so no test
+// here runs in parallel. Setting it also points the log package at it, which
+// restoring the logger alone would leave in place.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buffer bytes.Buffer
+	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(logging.New(&buffer, logging.Options{JSON: true}))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	})
+	return &buffer
+}
+
+// logLine is the first line logs holds with message msg.
+func logLine(t *testing.T, logs *bytes.Buffer, msg string) map[string]any {
+	t.Helper()
+	decoder := json.NewDecoder(logs)
+	for decoder.More() {
+		var line map[string]any
+		require.NoError(t, decoder.Decode(&line))
+		if line["msg"] == msg {
+			return line
+		}
+	}
+	require.FailNow(t, "no log line with this message", msg)
+	return nil
+}

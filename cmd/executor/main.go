@@ -3,7 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"os"
 
 	"github.com/redis/go-redis/v9"
@@ -11,6 +12,7 @@ import (
 	"github.com/vishu42/openplan/internal/activities"
 	"github.com/vishu42/openplan/internal/config"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/runseal"
 	"github.com/vishu42/openplan/internal/sandbox"
@@ -69,9 +71,19 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == sandbox.ActivitySubcommand {
 		os.Exit(sandbox.Serve(context.Background(), activities.NewBodies().Handlers(), os.Args[2:], os.Stdin, os.Stdout))
 	}
+	// After the sandbox's process, which is not the executor, and before
+	// anything else, so every line the executor writes is in the one format.
+	slog.SetDefault(newLogger(os.Stderr, os.Getenv))
 	if err := run(context.Background(), os.Getenv); err != nil {
-		log.Fatal(err)
+		slog.Error("openplan executor failed", "error", err)
+		os.Exit(1)
 	}
+}
+
+// newLogger is the executor's logger, writing to w as getenv's
+// OPENPLAN_ENVIRONMENT and OPENPLAN_DEBUG say (docs/operations.md, "Logs").
+func newLogger(w io.Writer, getenv func(string) string) *slog.Logger {
+	return logging.New(w, config.LoadLogOptions(getenv))
 }
 
 func defaultExecutorDependencies() executorDependencies {

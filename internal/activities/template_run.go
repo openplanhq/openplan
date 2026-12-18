@@ -280,7 +280,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	if closeErr != nil {
 		// What the command did stands, an apply's changes included: only its
 		// log is short, and UploadLog uploads what reached the disk (#337).
-		slog.WarnContext(ctx, "close terraform log", "run", input.RunID, "log", input.LogName, "error", closeErr)
+		slog.WarnContext(ctx, "close terraform log", "run_id", input.RunID, "log", input.LogName, "error", closeErr)
 	}
 	var result runTerraformResult
 	if err := json.Unmarshal(data, &result); err != nil {

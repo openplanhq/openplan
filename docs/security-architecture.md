@@ -1,436 +1,425 @@
-# Authentication and Authorization Security Architecture
+# Security architecture
 
-**Status:** Approved
+What openplan trusts, what it defends, and how, as the code does it today.
+[SECURITY.md](../SECURITY.md) is the short version, and the list of what
+isn't protected yet. The details live beside the code they describe: sign-in
+and sessions in [authentication](authentication.md), the run sandbox under
+"Runner Security" in [architecture](architecture.md#runner-security), and the
+tokens runs use for AWS in [workload identity](workload-identity.md).
 
-**Date:** 2026-07-14
+## Invariants
 
-**Issue:** [AUTH-001](https://github.com/vishu42/openplan/issues/3)
+1. Every path needs a session except the health probes (`/healthz`,
+   `/readyz`), the four sign-in routes under `/v1/auth/`, and the workload
+   identity issuer's two documents under `/oidc/.well-known/`. These are
+   exact paths, so a new route is protected without anyone listing it.
+2. The api knows a caller only by their session's subject, the `sub` the
+   identity provider issued. Names and email addresses are for display.
+3. Nothing in a request names the actor: a route that reads a body refuses
+   an unknown field (`400`), and every actor openplan records is the
+   session's subject.
+4. A path naming a tenant other than `default` is a `404` before its handler
+   runs.
+5. Every write is authorized before it changes anything, and every read
+   before it returns anything. Everything in a stack takes the stack's
+   decision.
+6. An authorization failure is an error, never a decision: `500`, never a
+   `403`, and never allowed.
+7. Template code runs only on the executor, in a gVisor sandbox of its own,
+   with the run's own cloud credentials and nothing else of openplan's.
+8. No secret crosses Temporal in the clear, and Environment entries and keys
+   are stored encrypted. "Secrets" says what isn't.
 
-**Scope:** Authentication and authorization foundation for the configured single openplan tenant
-
-## Purpose
-
-This document is the authoritative security design for the authentication and
-authorization sprint. It defines the trust boundaries, identity propagation,
-role semantics, authorization decisions, failure contracts, audit guarantees,
-and threat mitigations that the implementation tickets must preserve.
-
-Keycloak authenticates people and administers global roles. OpenFGA stores
-per-stack relationships and derives stack permissions. The openplan API is the
-only product enforcement point. Browser visibility is a usability aid and is
-never an authorization control.
-
-High availability, cross-region operation, disaster-recovery automation,
-enterprise identity federation, SCIM, mandatory MFA policy, custom roles, and
-multi-tenant realm design remain outside this sprint.
-
-## Security Invariants
-
-The following invariants apply to every implementation ticket:
-
-1. Only the health probes, `GET /healthz` and `GET /readyz`, are public.
-   Every `/v1` route requires a valid Keycloak access token.
-2. The API identifies a caller only by the validated token's immutable `sub`
-   claim. Mutable names and email addresses are display data, not security keys.
-3. Browser request data never selects the actor. Actor-like fields are rejected
-   or ignored by decoding rules and never override the authenticated principal.
-4. The configured tenant is the only accepted tenant. A path value cannot
-   select another tenant or influence the authorization namespace.
-5. The API authorizes every operation before product data, logs, artifacts,
-   credentials, or workflow signals are exposed or mutated.
-6. Stack children inherit the authorization decision of their owning stack.
-7. Authentication and authorization dependency failures fail closed.
-8. A requester cannot approve their own run, regardless of global or stack
-   role.
-9. Bearer tokens, passwords, client secrets, and usable production defaults are
-   never persisted or logged.
-10. Temporal workflows and workers receive immutable actor subject IDs, never
-    bearer tokens.
-
-## Deployment and Trust Boundaries
-
-Production runs Keycloak, OpenFGA, the API, workers, Temporal, Postgres, and
-object storage as platform-operated services in the same Kubernetes
-environment. Namespace isolation and network policies restrict service access.
+## Trust boundaries
 
 ```text
-Untrusted browser
-    |
-    | HTTPS: OIDC authorization code + PKCE, API bearer token
-    v
-Platform ingress
-    |---------------------------> Keycloak browser endpoints
-    |
-    v
-openplan API ---------------> Keycloak discovery/JWKS
-    |  |  |
-    |  |  +---------------> OpenFGA checks and relationship writes
-    |  +------------------> Postgres product state, audit, durable intents
-    +---------------------> Temporal commands and signals
-                                   |
-                                   v
-                              openplan workers
-                                   |
-                                   v
-                         logs, artifacts, providers
+Browser (untrusted) -----------------------> Dex: sign-in pages
+   |  one httpOnly session cookie
+   v
+web (nginx): the UI; proxies /v1, /healthz and /oidc/
+   |
+   v
+api (control plane) -----------------------> Dex: keys, code exchange
+   |  OpenFGA in process; every encryption key
+   +--> Postgres: state, sessions, tuples, audit, encrypted secrets
+   +--> GitHub: template sync
+   +--> Valkey, artifact store: run output
+   +--> Temporal <------------------------- executor (data plane)
+                                              no database URL, no
+                                              encryption key
+                                              +--> Valkey (append only)
+                                              +--> artifact store
+                                              +--> gVisor sandbox per activity:
+                                                   tofu and git, template code
+                                                   --> cloud APIs, state
+                                                       backends, GitHub
 ```
 
-Keycloak uses one canonical HTTPS issuer URL. Browser redirects and API issuer
-validation use that exact issuer. The API may reach the canonical endpoint
-through cluster routing, but discovery metadata and the `iss` claim must remain
-identical. Keycloak administration endpoints are restricted to platform
-operators and backend service accounts. OpenFGA has no public ingress and is
-reachable only by authorized backend workloads.
-
-The workload identity issuer is the one boundary a cloud crosses inward: AWS
-fetches `/oidc/.well-known/openid-configuration` and `/oidc/.well-known/jwks.json`
-with no session, to check the tokens a run presents. They hold public keys
-only. The private key that signs those tokens is kept in Postgres, encrypted
-with `CREDENTIAL_ENCRYPTION_KEY`; whoever holds it can mint a token for any
-installed template, so it is as sensitive as that key. See
-[workload identity](workload-identity.md).
-
-Production service-to-service traffic is encrypted. Workload credentials and
-client secrets come from Kubernetes-backed secret delivery, are mounted or
-injected at runtime, and are never embedded in images or committed files.
-Development may use explicitly documented local HTTP endpoints and local-only
-credentials; production mode rejects those settings.
-
-### Component Responsibilities
-
-| Component | Trusted responsibility | Must not do |
+| Component | Trusted with | Never has |
 |---|---|---|
-| Browser | Run the OIDC code flow, retain tokens in memory, present server-provided capabilities | Select actor or tenant identity, persist tokens, enforce security alone |
-| Keycloak | Authenticate users, issue access tokens, hold global roles, administer user lifecycle | Store stack roles or decide stack access |
-| API | Validate tokens, construct principals, enforce tenant and permission rules, create audits, authorize commands; hold the workload identity signing key and mint each run command's token | Trust browser identities, send tokens downstream, fail open, let the signing key leave the process |
-| OpenFGA | Store direct stack relations and derive stack permissions | Hold global roles, accept browser traffic, store product or audit state |
-| Postgres | Store product state, immutable actor subjects, append-only audits, and durable relationship intents | Store bearer tokens, passwords, or Keycloak administrative tokens |
-| Temporal | Durably execute previously authorized commands and record immutable actor subjects | Authenticate browser requests or reinterpret API permissions |
-| Workers | Execute workflow activities using narrowly scoped runtime credentials | Receive browser tokens or expose authorization data |
-| Executor | Run each activity's tofu and git in a gVisor sandbox of its own, and hold each run's sealing key in memory only | Run template code outside a sandbox, open a path a sandbox wrote, start when it can't apply a sandbox's limits, or hold the workload identity signing key |
-| Object storage | Store redacted logs and artifacts under tenant/run keys | Decide access independently of the API |
+| Browser | A cookie that names a session row | A token or any authority: what the UI hides is never an access control |
+| Dex | Signing people in | A role: authority is in OpenFGA |
+| api | Sessions, every authorization decision, the audit trail, template sync, every encryption key | A template's code running in it |
+| OpenFGA | Stack and platform relations | A listener: it runs inside the api, on the api's Postgres |
+| Temporal | Running the workflows the api accepted | A secret: it holds subjects, public keys and ciphertext |
+| executor | Running each activity in its sandbox; each run's private key, in memory; the artifact store's key; a Valkey user that can only append | A database URL, an encryption key, the OIDC client secret |
+| Artifact store | Finished logs (masked, not encrypted), saved plans (encrypted) | An access decision: the api authorizes before it reads |
 
-The authorization decision for starting a long-running command is made when the
-API accepts that command. A later role revocation blocks new commands but does
-not silently rewrite an already-running workflow. Approval and cancellation are
-new commands and require a fresh authorization decision when requested.
+How each link is protected:
 
-## Authentication and Principal Propagation
+- **Browser to openplan.** In production (`OPENPLAN_ENVIRONMENT=production`,
+  which the Helm chart sets) `OPENPLAN_PUBLIC_URL` must be HTTPS and cookies
+  are `Secure`. The web server sends a Content-Security-Policy that allows
+  this origin alone, `X-Content-Type-Options: nosniff` and
+  `Referrer-Policy: same-origin`; the chart's copy adds HSTS. It doesn't
+  proxy `/readyz`.
+- **api to Dex.** In production the issuer must be HTTPS.
+- **api to Postgres.** openplan requires no TLS. pgx's default
+  (`sslmode=prefer`) tries TLS without checking the certificate and falls
+  back to plaintext; only `sslmode=verify-ca` or `verify-full` checks it.
+- **api and executor to Valkey.** TLS only with a `rediss://` URL. The
+  executor signs in as its own user, which the release compose file, and the
+  chart's README, let only append.
+- **api and executor to Temporal.** No TLS and no authentication: openplan's
+  Temporal client sets an address and a namespace and nothing else.
+- **AWS to openplan.** AWS fetches the workload identity issuer's discovery
+  document and public keys from `/oidc/.well-known/` with no session. The
+  private key that signs run tokens never leaves the api; whoever holds it
+  can mint a token for any installed template.
 
-The React application is a public OIDC client using Authorization Code with
-PKCE S256. Access and refresh tokens stay in memory. Refresh failure clears the
-principal and starts a new sign-in flow rather than retrying indefinitely.
+Authorization is decided when a command is accepted. A run keeps going if the
+person who started it loses access; approving, discarding and ending it are
+new commands, authorized afresh.
 
-The API validates all of the following before constructing a principal:
+## Authentication
 
-- signature using an allowed asymmetric algorithm;
-- exact issuer;
-- API audience;
-- expiry and not-before time;
-- token type and required subject claim.
+[Authentication](authentication.md) has the whole flow. In short:
 
-Discovery and JWKS responses are cached with bounded lifetimes. An unknown key
-identifier triggers one immediate JWKS refresh. Key rotation does not require
-an API restart. Cached keys may be used until their valid cache lifetime ends;
-the API never accepts an unverifiable token because Keycloak is unavailable.
+- The api speaks OIDC to the issuer `OIDC_ISSUER_URL` names. Every
+  deployment openplan ships uses Dex, and other providers (a corporate IdP,
+  GitHub, LDAP) plug in as Dex connectors. openplan holds no password.
+- The api runs the authorization-code flow with PKCE S256 on the server, as a
+  confidential client. It verifies the ID token once, at the callback
+  (signature, issuer, audience, expiry, subject and nonce), and copies its
+  claims onto a session row. Nothing from the token feeds an access decision.
+- The browser gets one cookie, `HttpOnly`, `SameSite=Lax` and `Secure` in
+  production, holding a random reference to the row; the row stores only its
+  SHA-256 hash. An `Authorization` header authenticates nothing. A session
+  ends at the earlier of an absolute bound (8 hours) and an idle bound
+  (1 hour), both configurable, or when logout or a back-channel logout
+  revokes it.
+- Nothing at Dex reaches openplan after sign-in: Dex v2.45.1 sends no
+  back-channel logout. A person disabled there keeps their session until its
+  bound, and their grants until someone revokes them.
+- Every route that changes something is `POST`, `PUT`, `PATCH` or `DELETE`,
+  and `SameSite=Lax` keeps the cookie off a cross-site request of those. The
+  one exception is sign-in's own callback, which its sealed `state` protects.
+  There is no CSRF token.
 
-The request principal contains:
+## Tenant
 
-```text
-subject: immutable Keycloak sub
-display_name: optional presentation claim
-email: optional presentation claim
-global_roles: normalized set of recognized openplan global roles
-```
+openplan is single-tenant. Every install serves the built-in tenant
+`default`, and nothing configures it. Every tenant route checks its
+`{tenant_id}` before its handler runs: any other value, or a path id Postgres
+text can't hold (a NUL or invalid UTF-8), is a `404` that says nothing about
+what exists. OpenFGA's tuples carry no tenant, so a stack is looked up in the
+request's tenant before it is authorized. The UI reads the tenant from
+`GET /v1/me` and has no setting of its own.
 
-Unknown roles are ignored. Tokens and unneeded claims are discarded after
-verification. Application services obtain the principal from request context
-or an explicit application command context; handlers and services never parse
-authorization headers independently.
+## Roles and permissions
 
-Actor columns already present in Postgres continue to store string values, but
-new values are always the authenticated `sub`. Temporal payloads and signals
-carry the same `sub`. No access token crosses the API boundary.
+Every grant is an OpenFGA tuple, and the model in
+`internal/authorization/authorization-model.fga` derives every permission.
+Nothing caches a decision: OpenFGA's caches are off, so each request is checked
+against the tuples as they stand, and a revoked role stops working on the next
+request. A live-log stream already open is the exception: it was authorized
+when it opened, and keeps flowing until its command ends (#921).
 
-## Tenant Boundary
+### Platform roles
 
-openplan has one tenant, the built-in `default`; nothing configures it. Every
-tenant-scoped handler compares `{tenant_id}` with that tenant before repository
-access, OpenFGA calls, object-key construction, or workflow dispatch.
+Platform roles are relations on the one `platform` object:
 
-A missing route value, malformed tenant value, or mismatch returns the protected
-not-found contract. The response does not reveal whether a resource exists in
-the configured tenant. The frontend obtains the tenant from `/v1/me` and never
-offers an editable tenant selector.
-
-Tenant checks remain mandatory even though the deployment is single-tenant.
-This prevents URL-controlled namespace confusion and keeps product, object
-storage, and workflow identifiers consistently scoped.
-
-## Role and Permission Model
-
-### Global Roles
-
-| Role | Source | Meaning |
-|---|---|---|
-| `platform-admin` | Validated Keycloak token | Administer openplan and bypass ordinary stack checks, except the constraints listed below |
-| `stack-creator` | Validated Keycloak token | Create a stack and become its initial owner |
-
-Global roles are evaluated by the API after token verification. They are not
-copied into OpenFGA. A `platform-admin` bypass does not bypass authentication,
-configured-tenant validation, input validation, audit requirements,
-last-owner protection, dependency fail-closed behavior, or self-approval
-prevention.
-
-Production Keycloak access tokens have a maximum five-minute lifetime. Global
-role changes therefore converge no later than the current access-token expiry.
-The API does not cache global-role decisions beyond one request.
-
-### Stack Roles and Derived Permissions
-
-OpenFGA uses canonical identifiers:
-
-```text
-user:<keycloak-sub>
-stack:<stack-id>
-```
-
-The versioned model defines only direct role relations and derived permissions:
-
-```text
-viewer < operator < approver < owner
-can_manage_access = owner
-can_approve       = can_manage_access or approver
-can_operate       = can_approve or operator
-can_view          = can_operate or viewer
-```
-
-Derived permission relations are never direct write targets. The API enforces
-at most one direct role for a user on a stack. Assigning a different role is an
-idempotent replacement that removes the old relation and establishes the new
-one as one logical mutation.
-
-Owners and platform administrators may list and manage grants. Target users
-must resolve to enabled users in the openplan Keycloak realm. The backend
-directory credential may search and read safe user attributes only; it cannot
-create users, change passwords, delete users, or assign global roles.
-
-Removing the last owner is rejected. A platform administrator recovery flow
-must first establish and confirm a replacement owner. There is no ownerless
-active stack state.
-
-### Stack Creation
-
-Stack creation requires `stack-creator` or `platform-admin`. The creator's
-subject becomes the initial OpenFGA owner. A newly committed stack remains in a
-non-usable provisioning state and is excluded from ordinary reads and lists
-until the owner relation is confirmed with higher consistency. Failed
-relationship delivery is retryable and visible to operators.
-
-### Resource Inheritance
-
-Installed templates, template revisions selected by a stack, runs, approvals,
-logs, artifacts, and referenced credentials resolve to an owning stack. The
-API performs that resolution in a tenant-scoped repository operation and then
-checks the required stack permission. A child identifier never grants access
-by itself.
-
-Stack list endpoints use OpenFGA `ListObjects` or an equivalent non-leaking
-authorized-object query. They do not load every stack and filter in browser
-code. The first implementation does not cache positive OpenFGA decisions, so a
-confirmed revocation affects the next request.
-
-### Command Permission Semantics
-
-| Operation | Required permission |
+| Role | Holds |
 |---|---|
-| Create stack | `stack-creator` or `platform-admin` |
-| List/read stack and inherited resources | `can_view` or `platform-admin` |
-| Edit stack, install template, change its revision, start/cancel run | `can_operate` or `platform-admin` |
-| Approve eligible run | `can_approve` or `platform-admin`, plus self-approval check |
-| List/search/manage stack access | `can_manage_access` or `platform-admin` |
-| User/global-role administration | Keycloak Admin Console only |
+| `viewer` | Reading templates; viewing every stack |
+| `editor` | A viewer's, and registering and managing templates, and creating stacks |
+| `admin` | An editor's, and granting platform roles, and everything on every stack |
+| `root` | An admin's. See below |
 
-The complete route-to-permission matrix is delivered by AUTH-013, but it may
-only refine route coverage; it may not change the semantics above without a
-new recorded architecture decision.
+A platform role reaches a stack through the stack's `parent` edge, written
+with its owner's grant when the stack is created.
 
-## Self-Approval Prevention
+Root is checked at every boot and written for `OPENPLAN_ROOT_SUBJECT` when
+it's missing, with no audit event. Nothing removes it: the grant API can't
+grant, revoke or list it, and changing the setting leaves the previous root
+as root (#922). Because root can't be revoked through the API, the platform
+has no last-admin guard.
 
-The subject that requests or triggers an apply is stored immutably with the run.
-At approval time, the API loads that subject and compares it with the current
-authenticated approver's `sub` before persisting or signaling approval.
+### Stack roles
 
-Equality rejects the approval with `403 self_approval_forbidden`. The rule
-applies to owners and platform administrators. A rejected attempt does not
-signal Temporal and produces a security audit record. Successful approval
-persists and signals the authenticated approver subject.
+The stack roles are a ladder, `viewer` < `operator` < `approver` < `owner`,
+each holding every permission of the one below:
 
-## Reliable Relationship Mutations
+| | `can_view` | `can_operate` | `can_approve` | `can_manage_access`, `can_manage_credentials` |
+|---|---|---|---|---|
+| `viewer` | yes | no | no | no |
+| `operator` | yes | yes | no | no |
+| `approver` | yes | yes | yes | no |
+| `owner` | yes | yes | yes | yes |
+| Platform `viewer`, `editor` | yes | no | no | no |
+| Platform `admin`, `root` | yes | yes | yes | yes |
 
-Postgres and OpenFGA do not share a transaction. openplan therefore uses a durable
-desired-state and reconciliation pattern rather than pretending that a
-cross-datastore transaction is atomic.
+Only direct roles can be granted. A derived permission can't be written, and
+neither can `parent` or `root`. A person holds one role on a stack: granting
+another replaces it, though two concurrent changes can leave them two (#422).
 
-For stack ownership, grants, role replacements, and revocations:
+### What each operation needs
 
-1. The API requires an idempotency key and validates current authority.
-2. One Postgres transaction writes the desired grant state, append-only audit
-   record, and idempotent relationship intent.
-3. A reconciler performs the OpenFGA write/delete using the configured model
-   ID. Repeated delivery is safe.
-4. The request path attempts immediate reconciliation and a higher-consistency
-   confirmation.
-5. Success is returned only after confirmation. If confirmation misses the
-   bounded deadline, the API returns `503 authorization_write_unconfirmed`;
-   the durable intent remains retryable, and a retry with the same idempotency
-   key returns the eventual state rather than creating another mutation.
-6. Permanent failures are surfaced through operator-visible status, metrics,
-   and reconciliation tooling. They are never silently discarded.
+| Operation | Needs |
+|---|---|
+| Read templates, their revisions and variables | Platform `can_read_template`: any platform role |
+| Register a template, re-point it, sync it or delete it | Platform `can_manage_templates`: editor and up |
+| Create a stack | Platform `can_create_stack`: editor and up |
+| List, grant and revoke platform roles; search everyone who has signed in | Platform `can_manage_platform_access`: admin and root |
+| Read a stack and what's in it: installed templates, runs, logs, plan changes, AWS connections; see what needs attention | `can_view` |
+| Install a template, edit its configuration, change its revision; start a run; discard a plan; end a run whose workflow is gone; search people to grant | `can_operate` |
+| Approve a plan; start a run with auto-approve | `can_approve` |
+| List, add and delete Environment entries; connect or disconnect AWS | `can_manage_credentials` |
+| List, grant and revoke stack roles | `can_manage_access` |
+| Read your own identity (`/v1/me`) and the work you queued | A session |
 
-An access mutation and its audit record are atomic in Postgres. If the audit
-write cannot commit, the access mutation is rejected. Denied requests remain
-denied if audit persistence fails; the API emits an operational error and a
-bounded fallback signal, but never turns an audit failure into authorization.
+A caller who can't view a stack is told it isn't there, `404`, for a write as
+for a read, so a refusal never confirms that a hidden stack exists. Only a
+caller who can view it, and may not do what they asked, gets `403`. A run, an
+installed template or an Environment entry resolves to its stack in the
+request's tenant first, and the stack is what is authorized: an id alone
+grants nothing.
 
-## Stable Failure Contract
+Lists leave out what the caller can't view, and don't say what they left out.
+The stack list checks stacks in batches of 50 until its page is full; if a
+batch fails, the whole list fails rather than come back short.
 
-Errors use a stable machine-readable envelope:
+## Approval
 
-```json
-{
-  "error": {
-    "code": "forbidden",
-    "message": "request is not permitted",
-    "request_id": "req_..."
-  }
-}
-```
+An apply runs a plan someone with `can_approve` approved, or one started with
+auto-approve, which takes `can_approve` itself. The api refuses an approval
+with `409` unless the run is waiting for approval, is its template's pending
+plan, and that plan still matches the template's desired configuration and
+revision. The approval, its audit event and the apply's start commit in one
+transaction, and the apply runs the saved plan the approver reviewed.
 
-Messages do not include token contents, claims, internal dependency responses,
-or protected resource facts.
+Anyone with `can_approve` may approve their own plan, platform admins
+included: openplan doesn't compare the approver with whoever started the run.
 
-| Condition | HTTP | Code | Disclosure rule |
-|---|---:|---|---|
-| Missing, malformed, expired, wrong-issuer, wrong-audience, or invalid token | 401 | `unauthenticated` | One generic response; no verification detail |
-| Keycloak/JWKS unavailable and the presented token cannot be verified from a valid cache | 503 | `authentication_unavailable` | Fail closed; no token detail |
-| Inaccessible resource read or mismatched tenant path | 404 | `not_found` | Same response as an absent resource |
-| Caller can view a resource but lacks a requested mutation permission | 403 | `forbidden` | Does not reveal policy internals |
-| Self-approval attempt | 403 | `self_approval_forbidden` | Stable explicit business-security rule |
-| OpenFGA unavailable, timed out, or malformed during a required decision | 503 | `authorization_unavailable` | Fail closed; denial and outage remain distinguishable internally |
-| Relationship mutation not confirmed before deadline | 503 | `authorization_write_unconfirmed` | Safe to retry with the same idempotency key |
-| Last-owner removal | 409 | `last_owner_required` | Returned only to callers already allowed to manage access |
-| Audit transaction unavailable for an access mutation | 503 | `audit_unavailable` | Mutation is not committed |
+## Access changes
 
-List endpoints omit inaccessible objects and return an empty list when none are
-accessible. They never return a per-object denial list.
+OpenFGA runs inside the api and keeps its tuples in the api's Postgres, so a
+tuple write joins the transaction of the change that caused it.
+`internal/authorization/write.go` makes that possible by transcribing
+OpenFGA's own write path without its transaction; the differential test
+(`make differential-test`) is what notices when the two drift.
 
-## Audit Model
+- Creating a stack writes the stack row, its creator's `owner` grant, its
+  `parent` edge and the audit event in one transaction. A stack that exists
+  is one its creator can reach.
+- A role change reads the current grants, applies the last-owner guard,
+  writes the new grants and the audit event, all in one transaction.
+  Repeating it changes no tuple but records another event, and so does
+  revoking a role nobody holds.
+- A write lands or rolls back with the rest. Nothing is confirmed afterwards
+  or retried in the background.
+- A stack's last owner can't be demoted or removed: `409 last-owner`. The
+  guard's read takes no lock, so two concurrent demotions of two different
+  owners can both pass it and leave the stack with none (#244, #422).
+- Listing grants fails when the store holds a tuple the model couldn't have
+  stored, rather than return a shorter list that looks ordinary.
+- Someone who has never signed in can't be granted a role (`422`, issue
+  `not_signed_in`): openplan knows a person only once Dex has signed them in.
 
-Security audit records are append-only through normal application APIs and
-contain:
+## Failures
 
-```text
-timestamp
-authenticated actor subject
-action
-target user subject, when applicable
-configured tenant
-stack and resource identifiers, when applicable
-old role and new role, when applicable
-outcome
-operation, target and stable reason code, on failure events
-request/correlation ID
-idempotency key, when applicable
-```
+Every error from `/v1` and `/healthz` is an RFC 9457 problem document, and
+the [API reference](openapi.yaml) lists every type. Sign-in is the exception:
+its failures are an HTML page, and back-channel logout answers Dex in plain
+text. These are the answers a security rule decides:
 
-Grant, role replacement, revocation and successful approvals are audited. So are:
-
-- Refusals, where a permission decision says no. Every write the permission check
-  refuses is audited, including a refused approval or role change. Reads are not.
-- Two rejections, where someone with permission is stopped by the state of things:
-  a last-owner rejection, and an approval of a run that isn't waiting or whose plan
-  is stale.
-
-An outage says nothing about the caller, so it writes neither. Audit records never
-contain access tokens, passwords, client secrets, authorization headers, or raw
-Keycloak administrative responses.
-
-## Threat Model
-
-| Threat | Attack | Required mitigation |
+| Condition | Status | Rule |
 |---|---|---|
-| Credential theft | Steal tokens from browser storage, logs, or transport | In-memory browser tokens, PKCE S256, HTTPS, short access-token lifetime, redaction, no downstream token propagation |
-| Actor spoofing | Submit `actor`, `approved_by`, or similar fields | Remove identity fields from browser schemas; derive every actor from validated `sub`; reject legacy overrides |
-| Tenant swapping | Change `{tenant_id}` to access another namespace | Compare with configured tenant before all repository/auth calls; protected `404`; no editable frontend tenant |
-| Privilege escalation | Forge roles, write derived relations, assign multiple stack roles, or abuse admin bypass | Validate signed token roles, ignore unknown roles, write direct relations only, atomic role replacement, explicit bypass limits, route-level enforcement |
-| Stale global-role revocation | Continue using an old token after Keycloak role removal | Five-minute maximum access-token lifetime, no cross-request global-role cache, safe refresh and logout |
-| Stale stack-role revocation | Continue using a cached OpenFGA allow | No positive decision cache initially, higher-consistency mutation confirmation, per-request checks |
-| Confused deputy | Use an authorized workflow, child ID, or service to act on another stack | Tenant-scoped ownership resolution, explicit principal/stack command context, immutable workflow inputs, no worker-facing browser authority |
-| Resource enumeration | Distinguish protected objects through status or timing | Protected `404`, authorization-filtered lists, uniform error bodies, check tenant before resource lookup |
-| Partial relationship write | Product state and OpenFGA diverge | Durable idempotent intents, provisioning state, immediate confirmation, retry/reconciliation, operator visibility |
-| Authorization outage | Dependency error is mistaken for allow or deny | Typed adapter outcomes, bounded deadlines, fail closed with `503`, no frontend fallback |
-| Self-approval | Requester approves their own privileged operation | Immutable requester subject, mandatory equality check after authorization, audit rejection, no Temporal signal |
-| Secret leakage | Sensitive values appear in logs, errors, payloads, or examples | Structured redaction, secret-backed configuration, production-default rejection, regression tests |
-| Directory overreach | openplan service account changes Keycloak users or global roles | Least-privilege read/search service account; lifecycle and global-role changes stay in Admin Console |
-| Hostile template code | A template's providers, provisioners or `local-exec` reach another run's credentials, files or processes, or the executor's own | A fresh gVisor sandbox per activity with memory, CPU and process limits, a workspace quota per run, only the run's own cloud credentials, and an environment built from scratch; see "Runner Security" in [architecture.md](architecture.md), which also lists the open gaps |
+| No session, or one that has ended | `401` | One answer for every reason, with nothing about the cookie or the session |
+| The session can't be read | `503` | Still refused; the browser retries |
+| Another tenant, a resource that doesn't exist, or one the caller can't view | `404` | The same answer for all three |
+| A stack the caller can view, and an action they may not take; a platform action they may not take | `403` | Nothing about the policy |
+| An authorization failure: a database error, a timeout, a tuple that can't be trusted | `500` | Never a refusal, never allowed |
+| The stack's last owner | `409 last-owner` | Only to a caller who may manage the stack's access |
 
-## Security Logging and Observability
+Without a session, an unknown path is a `401` too, so a caller who isn't
+signed in can't learn which paths exist. No error body quotes a token, a
+claim, a Go error or a dependency's answer. A `500` says nothing about its
+cause; the api logs the cause under the request id the response carries.
 
-Application logs use request IDs and stable error codes. They may include the
-authenticated subject and resource identifiers when operationally necessary,
-but never credentials or raw tokens. Authentication failures are logged without
-token contents. Authorization denials, dependency failures, reconciliation
-backlog age, and dead-lettered relationship intents have metrics suitable for
-alerting.
+## Audit
 
-Health endpoints remain public. `/healthz` reports process liveness only.
-`/readyz` reports each dependency as `up` or `down` and nothing more: no
-address, version or error, which the api logs instead. The web server proxies
-`/healthz` but not `/readyz`, so readiness is reachable from the cluster or
-the Compose network, where the probes run, and not from the public address.
+Audit events are rows in `security_audit_log`, in Postgres. Each records when,
+the actor's subject, the action, the person it targeted, the tenant, the
+stack, the old and new role, the outcome, and the id of the request that
+caused it: the same id as the response's `X-Request-Id` and its error body's
+`request_id`, so an event can be found from either. A caller can choose that
+id (any `X-Request-Id` of up to 128 letters, digits, `.`, `_` and `-`), so it
+can be set or repeated on purpose (#923). A failure also records the
+operation attempted, a stable reason and the id it targeted.
 
-## Verification Obligations
-
-Implementation is not complete until automated tests demonstrate:
-
-- OIDC signature, issuer, audience, expiry, not-before, algorithm, JWKS cache,
-  and key-rotation behavior;
-- authentication middleware coverage for every `/v1` route and the public
-  health exception;
-- configured-tenant matching and non-disclosure on mismatches;
-- every global and stack role's allowed and denied permissions;
-- stack-child inheritance and authorization-filtered lists;
-- browser actor-spoof attempts cannot affect stored or signaled identities;
-- platform-admin bypass limits and self-approval rejection;
-- last-owner protection and mutually exclusive role replacement;
-- audit success and fail-closed access-mutation behavior;
-- OpenFGA timeout, unavailable, malformed, deny, and higher-consistency paths;
-- relationship-write failures before and after the Postgres commit;
-- token, password, authorization-header, and client-secret redaction;
-- end-to-end sign-in, refresh, revocation, access management, and approval
-  journeys.
-
-AUTH-013 owns the exhaustive endpoint permission matrix. AUTH-022 and AUTH-023
-own production-faithful backend, frontend, and end-to-end coverage. AUTH-026 is
-the final release gate.
-
-## Decision Log
-
-| ID | Decision | Rationale |
+| Event | When | Written |
 |---|---|---|
-| SEC-001 | Keycloak and OpenFGA are private platform-operated services in the same Kubernetes environment as openplan | Keeps the initial operational and network trust model explicit and bounded |
-| SEC-002 | Keycloak `sub` is the only authorization identity | It is immutable within the realm and avoids mutable-name ambiguity |
-| SEC-003 | Keycloak owns identity/global roles; OpenFGA owns stack relations; the API owns enforcement | Gives each system one authority and prevents policy duplication |
-| SEC-004 | openplan accepts one configured tenant and treats URL tenant values as assertions to validate | Prevents browser-selected tenancy while preserving existing routes |
-| SEC-005 | Platform administrators bypass ordinary stack checks but never self-approval, tenant, audit, validation, or fail-closed controls | Preserves recovery power without creating an unbounded superuser path |
-| SEC-006 | Inaccessible reads use protected `404`; visible-resource mutation denials use `403`; dependency failures use `503` | Prevents enumeration while keeping operational failures distinguishable |
-| SEC-007 | Access mutations and their audits commit atomically in Postgres and fail closed on audit failure | An unrecorded privilege change is not acceptable |
-| SEC-008 | OpenFGA relationship writes use durable idempotent desired-state intents and higher-consistency confirmation | Provides recoverable cross-datastore behavior without false atomicity |
-| SEC-009 | Active stacks may never be ownerless; new stacks remain provisioning until initial ownership is confirmed | Prevents irrecoverable or publicly usable orphan stacks |
-| SEC-010 | Authorization is evaluated when each command is accepted; later revocation blocks new commands but does not rewrite running workflows | Keeps Temporal execution deterministic while enforcing current authority on new actions |
-| SEC-011 | The initial implementation does not cache positive OpenFGA decisions | Makes confirmed stack-role revocation effective on the next request |
-| SEC-012 | Production access tokens have a maximum five-minute lifetime | Bounds stale global-role authority without requiring token introspection on every request |
+| `grant`, `revoke` | A stack is created and its creator becomes owner; a stack or platform role is granted, changed or revoked | In the change's transaction: the change doesn't commit without it |
+| `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, tenant, outcome and request id, not the stack or the run (#923) | In the approval's transaction |
+| `failed_access_attempt` | A permission check refuses a write (reason `forbidden` or `not_found`) | After the refusal, outside any transaction |
+| `grant` or `revoke`, failed | The last-owner guard refuses a change (`last_owner`) | The same |
+| `approval_rejected` | An approval of a run that isn't waiting (`run_not_approvable`), or whose plan is stale (`plan_stale`) | The same |
 
-Changes to these decisions require an explicit follow-up design record linked
-from this document and the affected GitHub issue.
+- A refusal is recorded on a context of its own, so a caller can't erase it
+  by hanging up. It is best effort: a failed write is logged, and the caller
+  gets their answer anyway.
+- Only rule checks (`422`) run after the permission check. A body that
+  can't be read (malformed JSON, an unknown field, a NUL, over 1 MiB) is
+  refused with `400` or `413` before it, and leaves no event.
+- Reads aren't audited, nor sign-ins, nor an outage, which says nothing about
+  the caller. Nor are other writes: registering, re-pointing, syncing or
+  deleting a template; installing one, or changing its configuration or
+  revision; starting a run, except with auto-approve; discarding a plan or
+  ending a run; connecting or disconnecting AWS; adding or deleting an
+  Environment entry, which records nobody anywhere.
+- openplan only appends to the table, but the database doesn't enforce it.
+  Nothing in openplan reads it yet (#327); query it with SQL.
+- No event holds a token, a password or a secret.
+
+## Secrets
+
+At rest, openplan encrypts with AES-256-GCM:
+
+| What | Where | Key |
+|---|---|---|
+| Environment entries, sensitive or not | Postgres | `CREDENTIAL_ENCRYPTION_KEY` |
+| Each run's plan key | Postgres, until the run ends | `CREDENTIAL_ENCRYPTION_KEY` |
+| The workload identity signing key | Postgres | `CREDENTIAL_ENCRYPTION_KEY` |
+| A saved plan | Artifact store | The run's plan key, bound to the run |
+| The ID token behind a session, kept for logout at a Dex with sessions; Dex v2.45.1 has none, so it is never sent | Postgres | `SESSION_ENCRYPTION_KEY` |
+| The sign-in transaction cookie: state, nonce, PKCE verifier | Browser | `SESSION_ENCRYPTION_KEY` |
+
+A session cookie is stored only as its SHA-256 hash. openplan never stores
+Terraform state, which stays in each template's own backend, and never a
+password, which Dex holds. What it stores unencrypted:
+
+- an installed template's configuration, which refuses a sensitive
+  variable's value (that comes from a `TF_VAR_<name>` Environment secret
+  instead);
+- a plan's change list, in Postgres, which every viewer of the stack can
+  read. It masks only what tofu marks sensitive, so an Environment value a
+  template uses where tofu doesn't mark it shows in the clear (#920);
+- finished run logs, and running output in Valkey.
+
+`CREDENTIAL_ENCRYPTION_KEY` is optional at boot: without it there are no
+Environment entries and no workload identity, and a run can't save its plan.
+Once set, it can't change (#324): with another key the api won't start,
+because the workload identity signing key won't open. Changing
+`SESSION_ENCRYPTION_KEY` breaks every session: an old cookie gets `503` until
+its session's absolute bound passes. A ciphertext isn't bound to the column
+it was written to (#810).
+
+In production the api won't start with a key or password this repository's
+examples publish (a key in any encoding), and names every setting at fault
+without quoting one; the executor does the same for its Valkey URL and S3
+secret key.
+
+**To a run.** The api resolves a run's Environment (the stack's entries, with
+the installed template's on top), a GitHub token for the one repository with
+read access to its contents, and, with workload identity, a token per command.
+It seals them to an X25519 key the executor generates for the run
+(`internal/runseal`), whose private half stays in the executor's memory, so
+Temporal's history holds a public key and ciphertext. A saved plan holds
+variable values and sensitive attributes in plaintext, so the executor
+encrypts it before uploading it. Its key reaches the executor sealed like the
+rest, and is dropped when the run ends, so the plan can't be opened again,
+whoever holds the file. The plan changes the UI lists are read inside the
+plan's sandbox, with every value tofu marks sensitive replaced (only those:
+#920); the plan's JSON never leaves it.
+
+**In a run's log.** Every Environment value not marked plain, and the workload
+identity token, is replaced with `******` as the log is written, in its live
+stream and in the run's error summary. That catches exact values only: a
+template that prints a credential encoded or in pieces gets past it. An entry
+can't take a name that would change openplan's own commands or switch on
+Terraform's debug log, which writes values masking can't catch: see
+"Credentials" in [architecture](architecture.md#credentials) for the list.
+
+## Template code
+
+A template is arbitrary code: providers, provisioners, `local-exec` and the
+`external` data source run anything. Only platform editors and up can
+register one, but that limits who can attack, not what an attack can do.
+"Runner Security" in [architecture](architecture.md#runner-security) has each
+mechanism of the sandbox, where it lives, and what it doesn't cover.
+
+Template sync is the one place the api handles a template's files. It clones
+the repository and reads its Terraform files and `template.yaml`, outside any
+sandbox, as the api's own user; it parses them and runs none of them. Every
+read goes through an `os.Root`, so a link out of the clone fails, and reads
+stop at 1 MiB for `template.yaml` and 10 MiB for the Terraform files
+together. The clone itself has no size cap.
+
+Whoever can push to a registered template's ref decides what its next sync
+records. A stack runs that revision only once someone installs it or changes
+to it.
+
+## Threat model
+
+What isn't mitigated yet is in [SECURITY.md](../SECURITY.md).
+
+| Threat | Mitigation |
+|---|---|
+| Session theft | A cookie that names a revocable row, never a token; `Secure` and HTTPS in production; idle and absolute bounds |
+| Sign-in forgery: a forged callback, a redirect elsewhere | Sealed `state` and `nonce`, PKCE S256, `return_to` reduced to a same-origin path outside `/v1` |
+| Cross-site requests | `SameSite=Lax`, and no change on a `GET` but sign-in's callback |
+| Actor spoofing: an `actor` or `approved_by` field | Unknown fields are refused; every actor is the session's subject |
+| Tenant swapping | `404` before the handler; a stack is found in the request's tenant before it is authorized |
+| Privilege escalation | Only direct roles are grantable; no role comes from a token |
+| Stale access after a revocation | No decision cache. A run already accepted carries on, and so does an open live-log stream (#921) |
+| Confused deputy: a child's id used on another stack | Every child resolves to its stack in the request's tenant, and the stack is authorized |
+| Enumeration | The same `404` for hidden and missing; filtered lists; `401` for every path without a session |
+| Authorization outage read as allow or deny | A failure is a `500`, never a decision |
+| An access change with no record | Grants, revocations and approvals commit with their event; refusals are recorded apart |
+| Secret leakage | See "Secrets" |
+| Hostile template code | A gVisor sandbox per activity; see "Template code" |
+| Forged run results | Partly. An apply's counts come from tofu's machine-readable stream and a plan's from its JSON, so text a template prints can't fake them. Template code runs in the same sandbox as tofu, as the same user, so code that rewrites those files can |
+| Malformed input | A body is capped at 1 MiB (`413`); a NUL in one is `400` (`422` inside a template's `config`); a path id Postgres can't hold is `404`, a query parameter `400` |
+
+## Logs and probes
+
+The api logs the cause of every `500` with its request id, and every audit
+write that failed. `/healthz` says only that the process is up. `/readyz`
+says whether Postgres, Temporal and Valkey answer, each as `up` or `down` and
+nothing more; the api logs why. See [operations](operations.md).
+
+## Where it's tested
+
+The guard tests cover what would otherwise fail silently, in production:
+
+- The model's permission matrix,
+  `internal/authorization/authorization-model-tests.fga.yaml`, which
+  `go test` runs.
+- The transaction-aware tuple write: `make differential-test`, against a real
+  Postgres.
+- The sandbox: `make sandbox-test`, against runsc in the executor image.
+- The web server's headers: `deploy/web/nginx_test.go` checks that the chart's
+  copy sends the image's, and HSTS.
+
+## Decisions
+
+| Decision | Why |
+|---|---|
+| Every shipped deployment signs in through Dex | One provider to integrate; every other sign-in is a Dex connector |
+| Authority lives in OpenFGA, never in the token | A token's claims can't be revoked or changed after sign-in; a tuple can |
+| One tenant, `default`, built in | The owner's decision; the id still scopes every row, path and workflow, so a hosted openplan needs no migration |
+| A tuple write joins the transaction that caused it | An access change and its audit event commit together, with no reconciliation to run |
+| Authorization is decided when a command is accepted | Workflows stay deterministic; revocation stops the next command |
+| Self-approval is allowed | The owner's hotfix, 66eb9d2 |
+| 1.0 has no network isolation for runs | The owner's call, 2026-10-14, reaffirmed 2026-10-23; the egress filter (#504) comes after 1.0 |

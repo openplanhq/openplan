@@ -43,7 +43,7 @@ func workloadIssuer(t *testing.T) *workloadidentity.Issuer {
 
 func issuingServer(t *testing.T, issuer *workloadidentity.Issuer) http.Handler {
 	t.Helper()
-	return api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, false, api.WithWorkloadIdentity(issuer))
+	return api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, api.WithWorkloadIdentity(issuer))
 }
 
 func TestDiscoveryNeedsNoSession(t *testing.T) {
@@ -219,7 +219,7 @@ func fetch(t *testing.T, address string) []byte {
 // nil one: nothing it serves may depend on one being there.
 func TestANilIssuerIsNoIssuer(t *testing.T) {
 	var none *workloadidentity.Issuer
-	server := api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, false, api.WithWorkloadIdentity(none))
+	server := api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, api.WithWorkloadIdentity(none))
 
 	response := serve(server, anonymous, newRequest(http.MethodGet, discoveryPath, ""))
 
