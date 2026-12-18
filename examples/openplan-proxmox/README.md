@@ -146,8 +146,9 @@ Each openplan instance gets its own database and bucket from these. The
 instance's setup (outside these templates) creates them with:
 
 - **Postgres:** the `provisioner` role, with its username and password in
-  the basic-auth Secret `postgres/provisioner`. It has no database of its
-  own, so sign in to `postgres`. The server is
+  the basic-auth Secret `postgres/provisioner`. Sign in to its own database,
+  `provisioner`: CloudNativePG lets no role but its own connect to
+  `postgres`. The server is
   `postgres-rw.postgres.svc.cluster.local`.
 - **MinIO:** the root credentials, in the Secret `minio/minio-root`. Its
   endpoint is `http://minio.minio.svc.cluster.local:9000`.
