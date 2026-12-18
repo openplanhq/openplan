@@ -14,6 +14,15 @@ import (
 // change that starts or ends them, so a run is running exactly when one of
 // its executions is.
 
+// executionFailure is why a workflow execution failed: the workflow's error,
+// and, when it failed in a Terraform command that printed an error, that
+// command and its error. It is zero for an execution that did not fail.
+type executionFailure struct {
+	summary       string
+	failedCommand domain.TerraformCommandType
+	commandError  string
+}
+
 // insertWorkflowExecution records a workflow execution of the run as phase,
 // in status: running for a workflow that has claimed the run, failed for one
 // that failed before it could. Its actor is whoever approved the run for an
@@ -22,7 +31,7 @@ import (
 // It reports whether it inserted. The run already having an execution of the
 // phase is not an error here: a retried start finds the row it wrote the
 // first time.
-func insertWorkflowExecution(ctx context.Context, exec pgxExecutor, tenantID domain.TenantID, runID domain.TemplateRunID, phase domain.RunPhase, workflowID string, status domain.TemplateRunExecutionStatus, errorSummary, commandError string) (bool, error) {
+func insertWorkflowExecution(ctx context.Context, exec pgxExecutor, tenantID domain.TenantID, runID domain.TemplateRunID, phase domain.RunPhase, workflowID string, status domain.TemplateRunExecutionStatus, failure executionFailure) (bool, error) {
 	if !phase.Valid() {
 		return false, fmt.Errorf("record workflow execution: unknown phase %q", phase)
 	}
@@ -31,20 +40,20 @@ func insertWorkflowExecution(ctx context.Context, exec pgxExecutor, tenantID dom
 	}
 	commandTag, err := exec.Exec(ctx, `
 		insert into template_run_workflow_executions (
-			tenant_id, run_id, phase, workflow_id, actor, status, started_at, finished_at, error_summary, command_error
+			tenant_id, run_id, phase, workflow_id, actor, status, started_at, finished_at, error_summary, command_error, failed_command
 		)
 		select
 			r.tenant_id, r.id, $3::text, $4::text,
 			coalesce(a.approved_by, r.trigger_actor),
 			$5::text, now(),
 			case when $5::text = 'running' then null else now() end,
-			$6::text, $7::text
+			$6::text, $7::text, $8::text
 		from template_runs r
 		left join template_run_approvals a
 			on a.tenant_id = r.tenant_id and a.run_id = r.id and $3::text = 'apply'
 		where r.tenant_id = $1 and r.id = $2
 		on conflict (tenant_id, run_id, phase) do nothing
-	`, tenantID, runID, phase, workflowID, status, errorSummary, commandError)
+	`, tenantID, runID, phase, workflowID, status, failure.summary, failure.commandError, failure.failedCommand)
 	if err != nil {
 		return false, fmt.Errorf("record workflow execution: %w", err)
 	}
@@ -52,10 +61,10 @@ func insertWorkflowExecution(ctx context.Context, exec pgxExecutor, tenantID dom
 }
 
 // finishRunningExecution ends the run's running workflow execution of phase
-// as status, with errorSummary, and the step it was on the same way. It
+// as status, with failure, and the step it was on the same way. It
 // reports whether the run had one: another phase's running execution is not
 // this write's to end.
-func finishRunningExecution(ctx context.Context, exec pgxExecutor, tenantID domain.TenantID, runID domain.TemplateRunID, phase domain.RunPhase, status domain.TemplateRunExecutionStatus, errorSummary, commandError string) (bool, error) {
+func finishRunningExecution(ctx context.Context, exec pgxExecutor, tenantID domain.TenantID, runID domain.TemplateRunID, phase domain.RunPhase, status domain.TemplateRunExecutionStatus, failure executionFailure) (bool, error) {
 	if _, err := exec.Exec(ctx, `
 		update template_run_step_executions s
 		set status = $4, finished_at = now()
@@ -67,9 +76,9 @@ func finishRunningExecution(ctx context.Context, exec pgxExecutor, tenantID doma
 	}
 	commandTag, err := exec.Exec(ctx, `
 		update template_run_workflow_executions
-		set status = $4, finished_at = now(), error_summary = $5, command_error = $6
+		set status = $4, finished_at = now(), error_summary = $5, command_error = $6, failed_command = $7
 		where tenant_id = $1 and run_id = $2 and phase = $3 and status = 'running'
-	`, tenantID, runID, phase, status, errorSummary, commandError)
+	`, tenantID, runID, phase, status, failure.summary, failure.commandError, failure.failedCommand)
 	if err != nil {
 		return false, fmt.Errorf("finish workflow execution: %w", err)
 	}
@@ -96,6 +105,7 @@ func endWorkflowExecution(ctx context.Context, exec pgxExecutor, input domain.Te
 	if input.Status == domain.TemplateRunFailed {
 		status = domain.TemplateRunExecutionFailed
 	}
+	failure := executionFailure{summary: input.ErrorSummary, failedCommand: input.FailedCommand, commandError: input.CommandError}
 
 	var runningPhase domain.RunPhase
 	err := exec.QueryRow(ctx, `
@@ -106,7 +116,7 @@ func endWorkflowExecution(ctx context.Context, exec pgxExecutor, input domain.Te
 	case err == nil && runningPhase != input.Phase:
 		return false, nil
 	case err == nil:
-		_, err := finishRunningExecution(ctx, exec, input.TenantID, input.RunID, input.Phase, status, input.ErrorSummary, input.CommandError)
+		_, err := finishRunningExecution(ctx, exec, input.TenantID, input.RunID, input.Phase, status, failure)
 		return err == nil, err
 	case !errors.Is(err, pgx.ErrNoRows):
 		return false, fmt.Errorf("read running workflow execution: %w", err)
@@ -115,7 +125,7 @@ func endWorkflowExecution(ctx context.Context, exec pgxExecutor, input domain.Te
 	if input.Status != domain.TemplateRunFailed {
 		return false, fmt.Errorf("record template run status: run %s has no running %s workflow execution to complete", input.RunID, input.Phase)
 	}
-	inserted, err := insertWorkflowExecution(ctx, exec, input.TenantID, input.RunID, input.Phase, input.WorkflowID, domain.TemplateRunExecutionFailed, input.ErrorSummary, input.CommandError)
+	inserted, err := insertWorkflowExecution(ctx, exec, input.TenantID, input.RunID, input.Phase, input.WorkflowID, domain.TemplateRunExecutionFailed, failure)
 	if err != nil {
 		return false, err
 	}

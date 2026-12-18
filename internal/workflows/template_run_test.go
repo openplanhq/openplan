@@ -572,6 +572,32 @@ func TestFailedCommandFailsTheRunWithWhatTheCommandSaid(t *testing.T) {
 	assert.Zero(t, h.attempts(domain.FinishPlanActivityName))
 }
 
+func TestFailedCommandFailsTheRunNamingTheCommand(t *testing.T) {
+	// The run's page titles what the command said with the command's name,
+	// so the run carries it rather than leave the page to guess it from
+	// whichever command logged last (#536). Init and workspace selection ran
+	// before it and succeeded.
+	h := newHarness(t)
+	h.failCommand(domain.TerraformCommandPlan, commandFailed("Error: Unsupported argument"))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
+
+	require.Error(t, err)
+	assert.Equal(t, domain.TerraformCommandPlan, h.statusWrite(domain.TemplateRunFailed).FailedCommand)
+}
+
+func TestFailedCommandThatSaidNothingLeavesTheFailedCommandEmpty(t *testing.T) {
+	// The command names what it said: with nothing said, the run has no
+	// command error for it to name.
+	h := newHarness(t)
+	h.failCommand(domain.TerraformCommandPlan, errors.New("plan: signal: killed"))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
+
+	require.Error(t, err)
+	assert.Empty(t, h.statusWrite(domain.TemplateRunFailed).FailedCommand)
+}
+
 func TestFailedCommandsSummaryNamesItsExitOnce(t *testing.T) {
 	// Shaped as RunTerraform fails: the wrapper, the command's exit as its
 	// cause, and what the command said as its detail (#540).

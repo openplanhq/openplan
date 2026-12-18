@@ -3586,6 +3586,21 @@ components:
             printed, from the first on, as it printed them: redacted, and cut
             to 4096 bytes. Empty when the run did not fail in a command.
             `error_summary` still holds the workflow's wrapper around it.
+        failed_command:
+          description: |
+            The command `command_error` came from. Empty when `command_error`
+            is, and for a run that failed before openplan recorded the
+            command beside its error.
+          oneOf:
+            - $ref: "#/components/schemas/TerraformCommand"
+            - type: string
+              enum: [""]
+        failed_command_line:
+          type: string
+          description: |
+            `failed_command` as people read it, as a log's `command_line`
+            reads its `command`: `tofu plan`, say. Empty when
+            `failed_command` is.
         run_number:
           type: integer
           minimum: 1
@@ -3640,8 +3655,9 @@ components:
       required:
         [id, tenant_id, stack_template_id, template_revision_id, operation,
          source_ref, resolved_commit_sha, status, step, trigger_actor,
-         trigger_actor_display_name, created_at, error_summary, command_error, run_number,
-         auto_approve, plan_summary, plan_changes]
+         trigger_actor_display_name, created_at, error_summary, command_error,
+         failed_command, failed_command_line, run_number, auto_approve,
+         plan_summary, plan_changes]
 
     TemplateRunStatus:
       type: string
@@ -3829,11 +3845,11 @@ components:
     TerraformCommand:
       type: string
       description: |
-        The Terraform command that wrote a log. `plan_destroy` is a destroy
-        run's plan; `destroy` applies its saved plan. An auto-approved apply
-        runs `plan`, then `apply` on that plan, in its apply phase; one
-        auto-approved before that ran `apply_auto_approve`, one step that
-        planned and applied.
+        A Terraform command a run ran: the one that wrote a log, or the one a
+        run failed in. `plan_destroy` is a destroy run's plan; `destroy`
+        applies its saved plan. An auto-approved apply runs `plan`, then
+        `apply` on that plan, in its apply phase; one auto-approved before
+        that ran `apply_auto_approve`, one step that planned and applied.
       enum: [init, select_workspace, plan, plan_destroy, apply, destroy, apply_auto_approve]
 
     AssignStackRoleRequest:

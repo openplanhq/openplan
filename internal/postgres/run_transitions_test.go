@@ -245,34 +245,68 @@ func TestAPlanFailingLateAfterTheApplyClaimedTheRunChangesNothing(t *testing.T) 
 	assert.Equal(t, "running", f.runStatus(webRun))
 }
 
-// failApply records the claimed apply failing in a command that said
+// failApply records the claimed apply failing in command, which said
 // commandError.
-func failApply(f fixture, commandError string) error {
+func failApply(f fixture, command domain.TerraformCommandType, commandError string) error {
 	return f.store.RecordTemplateRunStatus(f.t.Context(), domain.TemplateRunStatusActivityInput{
 		RunID: webRun, TenantID: tenantA, StackTemplateID: webTemplate, Operation: domain.OperationApply,
 		Status: domain.TemplateRunFailed, Phase: domain.RunPhaseApply, WorkflowID: "workflow-apply",
-		ErrorSummary: "template run activity failed", CommandError: commandError,
+		ErrorSummary: "template run activity failed", CommandError: commandError, FailedCommand: command,
 	})
 }
 
-func TestAFailureWrittenAgainKeepsTheCommandErrorStoredFirst(t *testing.T) {
-	t.Parallel()
-	// A failed write arriving after the run failed, retried after its lost
-	// acknowledgement or from a workflow failing late, changes nothing,
-	// whatever command error it carries (#540).
+// claimedApply arranges st-web's approved apply run, claimed by its apply
+// workflow.
+func claimedApply(t *testing.T) fixture {
+	t.Helper()
 	f := runIn(t, domain.TemplateRunWaitingApproval)
 	require.NoError(t, approve(f))
 	_, err := claim(f)
 	require.NoError(t, err)
-	require.NoError(t, failApply(f, "Error: quota exceeded"))
+	return f
+}
 
-	err = failApply(f, "Error: something else")
+func TestAFailedRunNamesTheCommandItFailedIn(t *testing.T) {
+	t.Parallel()
+	// The run's page titles the command's error with it, rather than with
+	// whichever command logged last (#536).
+	f := claimedApply(t)
+	require.NoError(t, failApply(f, domain.TerraformCommandApply, "Error: quota exceeded"))
+
+	run, err := f.store.GetTemplateRun(t.Context(), tenantA, webRun)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TerraformCommandApply, run.FailedCommand)
+}
+
+func TestAFailureRetriedAfterItsAcknowledgementWasLostChangesNothing(t *testing.T) {
+	t.Parallel()
+	// Control-plane writes retry, so the same failure can arrive twice.
+	f := claimedApply(t)
+	require.NoError(t, failApply(f, domain.TerraformCommandApply, "Error: quota exceeded"))
+	first, err := f.store.GetTemplateRun(t.Context(), tenantA, webRun)
 	require.NoError(t, err)
 
-	executions, err := f.store.ListTemplateRunExecutions(f.t.Context(), tenantA, webRun)
+	require.NoError(t, failApply(f, domain.TerraformCommandApply, "Error: quota exceeded"))
+
+	again, err := f.store.GetTemplateRun(t.Context(), tenantA, webRun)
 	require.NoError(t, err)
-	// The plan's execution, then the apply's.
-	assert.Equal(t, "Error: quota exceeded", executions[1].CommandError)
+	assert.Equal(t, first, again)
+}
+
+func TestAFailureWrittenAgainKeepsTheCommandAndErrorStoredFirst(t *testing.T) {
+	t.Parallel()
+	// A failed write arriving after the run failed, from a workflow failing
+	// late, changes nothing, whatever command and error it carries (#540).
+	f := claimedApply(t)
+	require.NoError(t, failApply(f, domain.TerraformCommandApply, "Error: quota exceeded"))
+
+	err := failApply(f, domain.TerraformCommandInit, "Error: something else")
+	require.NoError(t, err)
+
+	run, err := f.store.GetTemplateRun(t.Context(), tenantA, webRun)
+	require.NoError(t, err)
+	assert.Equal(t, [2]string{"apply", "Error: quota exceeded"}, [2]string{string(run.FailedCommand), run.CommandError})
 }
 
 func TestRecordingTheStatusOfAnUnknownRunIsNotFound(t *testing.T) {
