@@ -203,15 +203,24 @@ func TestReadingASessionSealedUnderAnotherKeyDeletesIt(t *testing.T) {
 }
 
 // No session key at all is a wiring defect, not a changed key: the session
-// may open fine once the api is configured, so it is kept.
-func TestReadingASessionWithoutASessionCipherFailsAndKeepsIt(t *testing.T) {
+// may open fine once the api is configured, so it is an error, and kept.
+func TestReadingASessionWithoutASessionCipherFails(t *testing.T) {
 	t.Parallel()
 	f := sessionStore(t)
 	f.createSession(session("hash-1", "alice", "sid-1"))
 
 	_, err := postgres.NewStore(f.pool).SessionByHash(t.Context(), "hash-1")
 
-	require.ErrorIs(t, err, authentication.ErrSessionEncryptionUnavailable)
+	assert.ErrorIs(t, err, authentication.ErrSessionEncryptionUnavailable)
+}
+
+func TestReadingASessionWithoutASessionCipherKeepsIt(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", "sid-1"))
+
+	_, _ = postgres.NewStore(f.pool).SessionByHash(t.Context(), "hash-1")
+
 	assert.Equal(t, 1, f.count(`select count(*) from sessions where id_hash = 'hash-1'`))
 }
 

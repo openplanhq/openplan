@@ -126,6 +126,12 @@ func TestRequestID_InboundIDWithALineBreakIsNotLogged(t *testing.T) {
 	assert.NotContains(t, line, "inbound_request_id")
 }
 
+func TestRequestID_InboundIDWithASpaceIsNotLogged(t *testing.T) {
+	line := lineLoggedWithInboundID(t, "has space")
+
+	assert.NotContains(t, line, "inbound_request_id")
+}
+
 func TestRequestID_InboundIDOf128CharactersIsLogged(t *testing.T) {
 	inbound := strings.Repeat("a", 128)
 
