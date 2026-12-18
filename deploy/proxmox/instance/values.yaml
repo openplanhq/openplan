@@ -12,6 +12,10 @@ preview: false
 # oidc.issuerURL (https://<host>/dex) and s3.bucket (openplan-<instance>).
 # The rest are the same for every instance on the cluster.
 openplan:
+  image:
+    # Required: the commit's image tag. openplan's chart would fall back to
+    # its appVersion, 0.0.0-dev, which isn't published.
+    tag: ""
   temporal:
     address: temporal:7233
   postgres:
@@ -39,6 +43,11 @@ openplan:
     rootSubject: CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
     sessionEncryptionKeySecret: {name: openplan-instance, key: session-key}
     credentialEncryptionKeySecret: {name: openplan-instance, key: credential-key}
+    # No requests or limits (owner, 2026-12-17): the instances sit idle, and
+    # the chart's 2 CPU and 2Gi each would fit only a few on the cluster.
+    resources: null
+  executor:
+    resources: null
   ingress:
     className: traefik
     host: ""

@@ -22,6 +22,7 @@ One stack holds every template, installed in this order:
 | `argocd` | Argo CD, at `https://argocd.live.openplan.run` |
 | `postgres` | CloudNativePG and one Postgres cluster, with a `provisioner` role that can create roles and databases but isn't a superuser |
 | `minio` | MinIO, one pod, with generated root credentials |
+| `provisioning` | The namespace `openplan-provisioning`, where each instance's setup runs: copies of the `postgres` and `minio` admin credentials, and the service account the setup runs as |
 
 Register each folder as a template from `openplanhq/openplan`, with the
 folder as its root path, for example `examples/openplan-proxmox/traefik`.
@@ -115,6 +116,9 @@ In apply order:
 - **`postgres` waits until the `provisioner` role can sign in,** up to 15
   minutes: a cold node pulls Postgres's image first, which took about 7
   minutes on the Proxmox host this was tested on.
+- **`provisioning` needs `postgres` and `minio`.** It reads their Secrets at
+  plan, so planned before either is applied, it fails naming the template
+  to apply first.
 
 ## Reaching it
 
@@ -148,9 +152,25 @@ instance's setup (outside these templates) creates them with:
 - **MinIO:** the root credentials, in the Secret `minio/minio-root`. Its
   endpoint is `http://minio.minio.svc.cluster.local:9000`.
 
+The setup runs in the namespace `openplan-provisioning`, and a pod reads
+Secrets only from its own namespace, so `provisioning` copies both there:
+
+- **`postgres-provisioner`** holds `username`, `password` and `host`.
+- **`minio-root`** holds `user`, `password` and `endpoint`.
+- **The service account `openplan-provisioner`** runs the setup. It can get,
+  create, update, patch and delete Secrets, and get and create namespaces,
+  in every namespace: that's how each instance's Secret reaches the
+  instance's own namespace. It's broad, and accepted for a homelab: only
+  Argo CD's hooks run in `openplan-provisioning`.
+
+The copies are as fresh as `provisioning`'s last apply. A `postgres` or
+`minio` destroyed and applied again has new credentials: apply
+`provisioning` again after it.
+
 ## Destroying
 
-Destroy in reverse order. Three things to know:
+Destroy in reverse order, so `provisioning` goes before `minio` and
+`postgres`. Three things to know:
 
 - **Destroying `postgres`, `minio` or `cluster` deletes the data.** Every
   instance loses its databases or buckets; there are no backups.
