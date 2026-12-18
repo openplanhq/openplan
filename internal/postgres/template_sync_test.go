@@ -11,6 +11,7 @@ import (
 
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/postgres"
 	"github.com/vishu42/openplan/internal/queue"
 )
 
@@ -279,4 +280,38 @@ func TestListingRevisionsByIDReadsOnlyThoseAskedFor(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, revisions, 1)
 	assert.Equal(t, desiredRevision, revisions[0].ID)
+}
+
+func recordSyncStep(f fixture, id domain.TemplateSyncID) error {
+	return f.store.RecordTemplateSyncStep(f.t.Context(), domain.TemplateSyncStepActivityInput{
+		SyncID: id, TenantID: tenantA, Step: domain.TemplateSyncStepSyncing,
+	})
+}
+
+func TestARunningSyncsStepIsRecorded(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+
+	err = recordSyncStep(f, "sync-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, f.count(`select count(*) from template_syncs where id = 'sync-1' and step = 'syncing'`))
+}
+
+func TestAFinishedSyncTakesNoStep(t *testing.T) {
+	t.Parallel()
+	// A finished sync's step says where it ended; a step written late, by an
+	// activity retried after the sync completed, must not move it.
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.recordSync("sync-1", "main", "aaa")
+
+	err = recordSyncStep(f, "sync-1")
+
+	require.ErrorIs(t, err, postgres.ErrNotFound)
+	assert.Equal(t, 1, f.count(`select count(*) from template_syncs where id = 'sync-1' and step = ''`))
 }
