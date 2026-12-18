@@ -198,7 +198,8 @@ one before it left.
 - [Apply run sequence](docs/apply-run-sequence.md)
 - [Operations runbook](docs/operations.md)
 - [Authentication and authorization](docs/authentication.md)
-- [Authentication and authorization security architecture](docs/security-architecture.md)
+- [Security architecture](docs/security-architecture.md)
+- [Security model and what isn't protected yet](SECURITY.md)
 - [API reference](docs/openapi.yaml)
 - [Postman collection](postman/export/openplan-api.postman_collection.json), generated from the API reference: import it with its [environment](postman/export/openplan-local.postman_environment.json)
 
