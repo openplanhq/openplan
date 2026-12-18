@@ -142,7 +142,7 @@ security:
 
 tags:
   - name: Health
-    description: Liveness, for probes and smoke checks.
+    description: Liveness and readiness, for probes and smoke checks.
   - name: Authentication
     description: Signing in and out. Reachable without a session.
   - name: Identity
@@ -197,6 +197,53 @@ paths:
                     type: string
                     const: ok
                 required: [status]
+
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Report whether the api's dependencies answer
+      description: |
+        Readiness, for a Kubernetes readiness probe or a load balancer. It
+        checks Postgres, Temporal and Valkey at once, and gives up on any of
+        them after 2 seconds.
+
+        Only Postgres decides the status. The api reads every session and
+        every authorization answer from it, so without it no request can be
+        served and this answers `503`. Without Temporal no run or sync starts
+        or moves on, and without Valkey a running command's output stops
+        streaming, but every page still loads: this answers `200` with
+        `status` `degraded`, and the api stays in service.
+
+        The body is the same shape at either status, and is not a problem
+        document. It says whether each dependency is `up` or `down` and
+        nothing else, never an address or an error: the api logs why a check
+        failed.
+
+        The api serves it, but the web server doesn't proxy it, so it can't be
+        reached through openplan's public address. `/healthz` is the liveness
+        probe: it checks nothing, so a database outage never restarts the api.
+      operationId: getReadiness
+      security: []
+      servers:
+        - url: http://localhost:8081
+          description: The API process directly. The web server doesn't proxy /readyz.
+      responses:
+        "200":
+          description: Postgres answers. `status` is `degraded` while Temporal or Valkey doesn't.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+              examples:
+                ok:
+                  value: { status: ok, dependencies: { postgres: up, temporal: up, valkey: up } }
+                degraded:
+                  value: { status: degraded, dependencies: { postgres: up, temporal: down, valkey: up } }
+        "503":
+          description: Postgres doesn't answer, so the api can serve no request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+              example: { status: unavailable, dependencies: { postgres: down, temporal: up, valkey: up } }
 
   /v1/auth/login:
     get:
@@ -2462,6 +2509,28 @@ components:
           schema: { type: string }
 
   schemas:
+    Readiness:
+      type: object
+      description: Whether the api can serve requests, and the state of each dependency it checked.
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, unavailable]
+          description: |
+            `ok` when every dependency is up, `degraded` when Temporal or
+            Valkey is down, `unavailable` when Postgres is.
+        dependencies:
+          type: object
+          description: Each dependency, by name, and whether it answered within the timeout.
+          properties:
+            postgres: { $ref: "#/components/schemas/DependencyState" }
+            temporal: { $ref: "#/components/schemas/DependencyState" }
+            valkey: { $ref: "#/components/schemas/DependencyState" }
+          required: [postgres, temporal, valkey]
+      required: [status, dependencies]
+    DependencyState:
+      type: string
+      enum: [up, down]
     NextCursor:
       type: [string, "null"]
       description: |
@@ -3609,6 +3678,21 @@ components:
             printed, from the first on, as it printed them: redacted, and cut
             to 4096 bytes. Empty when the run did not fail in a command.
             `error_summary` still holds the workflow's wrapper around it.
+        failed_command:
+          description: |
+            The command `command_error` came from. Empty when `command_error`
+            is, and for a run that failed before openplan recorded the
+            command beside its error.
+          oneOf:
+            - $ref: "#/components/schemas/TerraformCommand"
+            - type: string
+              enum: [""]
+        failed_command_line:
+          type: string
+          description: |
+            `failed_command` as people read it, as a log's `command_line`
+            reads its `command`: `tofu plan`, say. Empty when
+            `failed_command` is.
         run_number:
           type: integer
           minimum: 1
@@ -3663,8 +3747,9 @@ components:
       required:
         [id, tenant_id, stack_template_id, template_revision_id, operation,
          source_ref, resolved_commit_sha, status, step, trigger_actor,
-         trigger_actor_display_name, created_at, error_summary, command_error, run_number,
-         auto_approve, plan_summary, plan_changes]
+         trigger_actor_display_name, created_at, error_summary, command_error,
+         failed_command, failed_command_line, run_number, auto_approve,
+         plan_summary, plan_changes]
 
     TemplateRunStatus:
       type: string
@@ -3852,11 +3937,11 @@ components:
     TerraformCommand:
       type: string
       description: |
-        The Terraform command that wrote a log. `plan_destroy` is a destroy
-        run's plan; `destroy` applies its saved plan. An auto-approved apply
-        runs `plan`, then `apply` on that plan, in its apply phase; one
-        auto-approved before that ran `apply_auto_approve`, one step that
-        planned and applied.
+        A Terraform command a run ran: the one that wrote a log, or the one a
+        run failed in. `plan_destroy` is a destroy run's plan; `destroy`
+        applies its saved plan. An auto-approved apply runs `plan`, then
+        `apply` on that plan, in its apply phase; one auto-approved before
+        that ran `apply_auto_approve`, one step that planned and applied.
       enum: [init, select_workspace, plan, plan_destroy, apply, destroy, apply_auto_approve]
 
     AssignStackRoleRequest:

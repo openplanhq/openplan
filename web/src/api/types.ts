@@ -379,6 +379,11 @@ export interface TemplateRun {
   // What the failed command printed, its errors from the first on: "" when the
   // run did not fail in a command. error_summary still wraps it.
   command_error: string;
+  // The command command_error came from, and it as people read it:
+  // "tofu plan". Both "" when command_error is, and for a run that failed
+  // before openplan recorded them.
+  failed_command: string;
+  failed_command_line: string;
   // Counts runs within one stack template, from 1. Shown as "Run #N".
   run_number: number;
   // An apply run that plans and applies straight away, with no approval.

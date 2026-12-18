@@ -32,6 +32,8 @@ type templateRunResponse struct {
 	CompletedAt             time.Time                      `json:"completed_at,omitzero"`
 	ErrorSummary            string                         `json:"error_summary"`
 	CommandError            string                         `json:"command_error"`
+	FailedCommand           string                         `json:"failed_command"`
+	FailedCommandLine       string                         `json:"failed_command_line"`
 	RunNumber               int                            `json:"run_number"`
 	AutoApprove             bool                           `json:"auto_approve"`
 	PlanSummary             *planSummaryResponse           `json:"plan_summary"`
@@ -222,6 +224,8 @@ func newTemplateRunResponse(run domain.TemplateRun) templateRunResponse {
 		CompletedAt:             run.CompletedAt,
 		ErrorSummary:            run.ErrorSummary,
 		CommandError:            run.CommandError,
+		FailedCommand:           string(run.FailedCommand),
+		FailedCommandLine:       run.FailedCommand.CommandLine(),
 		RunNumber:               run.RunNumber,
 		AutoApprove:             run.AutoApprove,
 		PlanSummary:             newPlanSummaryResponse(run.PlanSummary),

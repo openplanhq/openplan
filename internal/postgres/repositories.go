@@ -1135,7 +1135,8 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 //   - step is the latest step of the execution that started last, or none if
 //     that execution has not started one: an apply between its claim and its
 //     first step reads no step, not the plan's last;
-//   - the error is the latest failed execution's;
+//   - the error, and the command it came from, are the latest failed
+//     execution's;
 //   - the counts are the plan execution's if the run has one, and otherwise
 //     the apply's, which an auto-approved run has instead.
 //
@@ -1162,6 +1163,7 @@ const templateRunSelect = `
 		r.completed_at,
 		coalesce(failed.error_summary, ''),
 		coalesce(failed.command_error, ''),
+		coalesce(failed.failed_command, ''),
 		r.run_number,
 		r.auto_approve,
 		counts.resource_add,
@@ -1179,7 +1181,7 @@ const templateRunSelect = `
 		limit 1
 	) latest_step on true
 	left join lateral (
-		select e.error_summary, e.command_error
+		select e.error_summary, e.command_error, e.failed_command
 		from template_run_workflow_executions e
 		where e.tenant_id = r.tenant_id and e.run_id = r.id and e.status = 'failed'
 		order by e.id desc
@@ -1220,6 +1222,7 @@ func scanTemplateRun(row pgx.Row) (domain.TemplateRun, error) {
 		&completedAt,
 		&run.ErrorSummary,
 		&run.CommandError,
+		&run.FailedCommand,
 		&run.RunNumber,
 		&run.AutoApprove,
 		&add,
@@ -1577,7 +1580,7 @@ func (store *Store) RecordTemplateRunStatus(ctx context.Context, input domain.Te
 			// Running is the only status recorded here, and only the plan
 			// workflow records it: an apply claims its run with
 			// BeginTemplateApply. The plan's execution starts with it.
-			_, err := insertWorkflowExecution(ctx, tx, input.TenantID, input.RunID, input.Phase, input.WorkflowID, domain.TemplateRunExecutionRunning, "", "")
+			_, err := insertWorkflowExecution(ctx, tx, input.TenantID, input.RunID, input.Phase, input.WorkflowID, domain.TemplateRunExecutionRunning, executionFailure{})
 			return err
 		}
 

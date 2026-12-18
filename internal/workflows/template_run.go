@@ -143,7 +143,7 @@ func (w *planWorkflow) lifecycle() (err error) {
 	if err := w.carries(); err != nil {
 		return err
 	}
-	if err := w.setStatus(domain.TemplateRunRunning, "", ""); err != nil {
+	if err := w.setStatus(domain.TemplateRunRunning, nil); err != nil {
 		return err
 	}
 	var planned domain.RunTerraformActivityOutput
@@ -172,9 +172,9 @@ func (w *planWorkflow) lifecycle() (err error) {
 				return err
 			}
 		}
-		return w.setStatus(domain.TemplateRunCompleted, "", "")
+		return w.setStatus(domain.TemplateRunCompleted, nil)
 	case domain.PlanOutcomePlanned:
-		return w.setStatus(domain.TemplateRunCompleted, "", "")
+		return w.setStatus(domain.TemplateRunCompleted, nil)
 	case domain.PlanOutcomeWaiting:
 		return nil
 	default:
@@ -213,7 +213,7 @@ func (w *applyWorkflow) lifecycle() (err error) {
 	if err := w.inSession(sessionCreationTimeout, domain.RunPhaseApply, w.apply); err != nil {
 		return err
 	}
-	return w.setStatus(domain.TemplateRunCompleted, "", "")
+	return w.setStatus(domain.TemplateRunCompleted, nil)
 }
 
 // run is what both of a template run's workflows share. It holds the
@@ -233,6 +233,10 @@ type run struct {
 	// logs counts the Terraform commands this workflow has run, which numbers
 	// their logs. Workflow code replays in order, so a replay counts the same.
 	logs int
+	// failedCommand is the Terraform command that failed. A failed command
+	// ends the run, so it is the one the run's failure comes from. The
+	// workflow names it, as it names a log's, rather than the executor.
+	failedCommand domain.TerraformCommandType
 }
 
 // newRun sets the baseline options for every activity the run schedules
@@ -247,28 +251,32 @@ func newRun(ctx workflow.Context, input domain.TemplateRunWorkflowInput, phase d
 	return &run{ctx: ctx, input: input, phase: phase, workflowID: workflow.GetInfo(ctx).WorkflowExecution.ID}
 }
 
-// setStatus records the run's status. Only the two lifecycles call it, and
-// failOnError for them.
-func (r *run) setStatus(status domain.TemplateRunStatus, errorSummary, commandError string) error {
-	return execute(r.ctx, domain.RecordTemplateRunStatusActivityName, domain.TemplateRunStatusActivityInput{
+// setStatus records the run's status, with failure, the error a failed run
+// failed with. Only the two lifecycles call it, and failOnError for them.
+func (r *run) setStatus(status domain.TemplateRunStatus, failure error) error {
+	input := domain.TemplateRunStatusActivityInput{
 		RunID:           r.input.RunID,
 		TenantID:        r.input.TenantID,
 		StackTemplateID: r.input.StackTemplateID,
 		Operation:       r.input.Operation,
 		Status:          status,
-		ErrorSummary:    errorSummary,
-		CommandError:    commandError,
 		Phase:           r.phase,
 		WorkflowID:      r.workflowID,
-	}, nil)
+	}
+	if failure != nil {
+		input.ErrorSummary = fmt.Sprintf("template run activity failed: %v", failure)
+		// The command titles what it printed, so it goes only beside that.
+		if input.CommandError = commandError(failure); input.CommandError != "" {
+			input.FailedCommand = r.failedCommand
+		}
+	}
+	return execute(r.ctx, domain.RecordTemplateRunStatusActivityName, input, nil)
 }
 
 // failOnError marks the run failed if err is set, and returns it, as
 // recordFailure says; each lifecycle defers it on its result.
 func (r *run) failOnError(err error) error {
-	return recordFailure(err, func() error {
-		return r.setStatus(domain.TemplateRunFailed, fmt.Sprintf("template run activity failed: %v", err), commandError(err))
-	})
+	return recordFailure(err, func() error { return r.setStatus(domain.TemplateRunFailed, err) })
 }
 
 // commandError is what the Terraform command behind err said, when err is a
@@ -642,6 +650,7 @@ func (s *session) terraform(command domain.TerraformCommandType) (domain.RunTerr
 	// what the run is about.
 	s.saveLog(logName, seq, command, runErr)
 	if runErr != nil {
+		s.run.failedCommand = command
 		return domain.RunTerraformActivityOutput{}, runErr
 	}
 	return output, nil

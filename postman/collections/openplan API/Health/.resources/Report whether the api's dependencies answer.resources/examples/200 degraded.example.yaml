@@ -1,0 +1,22 @@
+$kind: http-example
+request:
+  url: '{{base_url}}/readyz'
+  method: GET
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+    - key: Content-Type
+      value: application/json
+  body:
+    type: json
+    content: |-
+      {
+        "status": "degraded",
+        "dependencies": {
+          "postgres": "up",
+          "temporal": "down",
+          "valkey": "up"
+        }
+      }
+order: 2000
