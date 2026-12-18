@@ -264,12 +264,12 @@ describe("TemplateRunsTab: locks", () => {
     expect(await screen.findByText("Destroy in progress.")).toBeInTheDocument();
   });
 
-  it("says why no run can start on a template whose destroy failed", async () => {
+  it("says a template whose destroy failed can only be destroyed again", async () => {
     routesWith({ template: { lifecycle: "failed" } });
 
     renderRunsTab();
 
-    expect(await screen.findByText("A template whose destroy failed cannot start runs.")).toBeInTheDocument();
+    expect(await screen.findByText("A template whose destroy failed can only be destroyed again, from Settings.")).toBeInTheDocument();
   });
 });
 
@@ -370,6 +370,17 @@ describe("TemplateRunsTab: notices", () => {
     routesWith({
       template: { lifecycle: "failed" },
       runs: page([buildRun({ id: "run-5", run_number: 5, operation: "apply", status: "failed" }), buildRun({ run_number: 4, operation: "destroy", status: "failed" })])
+    });
+
+    renderRunsTab();
+
+    expect(await screen.findByRole("link", { name: "View run" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/runs/4");
+  });
+
+  it("opens the failed destroy with View run while the next destroy waits for approval", async () => {
+    routesWith({
+      template: { lifecycle: "failed" },
+      runs: page([buildRun({ id: "run-5", run_number: 5, operation: "destroy", status: "waiting_approval" }), buildRun({ run_number: 4, operation: "destroy", status: "failed" })])
     });
 
     renderRunsTab();

@@ -1063,7 +1063,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 		return domain.TemplateRun{}, err
 	}
 
-	if stackTemplate.Lifecycle != domain.StackTemplateActive {
+	if !stackTemplate.Lifecycle.CanRun(command.Operation) {
 		return domain.TemplateRun{}, fmt.Errorf("%w: lifecycle is %q", ErrStackTemplateNotRunnable, stackTemplate.Lifecycle)
 	}
 	// TODO: Reject active StackTemplate records with a missing WorkspaceName,

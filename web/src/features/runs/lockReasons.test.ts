@@ -19,8 +19,12 @@ describe("lifecycleLockReason", () => {
     expect(lifecycleLockReason("destroying", "run")).toBe("Destroy in progress.");
   });
 
-  it("refuses a destroy after a failed destroy as it refuses any run", () => {
-    expect(lifecycleLockReason("failed", "destroy")).toBe("A template whose destroy failed cannot start runs.");
+  it("lets a template whose destroy failed be destroyed again", () => {
+    expect(lifecycleLockReason("failed", "destroy")).toBe("");
+  });
+
+  it("refuses any other run after a failed destroy, saying a destroy is what is left", () => {
+    expect(lifecycleLockReason("failed", "run")).toBe("A template whose destroy failed can only be destroyed again, from Settings.");
   });
 
   it("names the change refused after a failed destroy", () => {
@@ -117,5 +121,11 @@ describe("destroyLockReason", () => {
     const state = lockState({ activeRun: buildRun({ status: "running", run_number: 4 }) });
 
     expect(destroyLockReason(state)).toBe("Wait for run #4 before destroying.");
+  });
+
+  it("locks a template whose destroy failed while its next destroy is in flight", () => {
+    const state = lockState({ lifecycle: "failed", activeRun: buildRun({ status: "waiting_approval", run_number: 5 }) });
+
+    expect(destroyLockReason(state)).toBe("Apply or discard run #5 before destroying.");
   });
 });

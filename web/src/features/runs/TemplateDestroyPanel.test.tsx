@@ -208,11 +208,13 @@ describe("TemplateDestroyPanel", () => {
     expect(await destroySection()).toHaveTextContent("Destroy in progress.");
   });
 
-  it("says a template whose destroy failed cannot start another run", async () => {
-    routesWith({ template: { lifecycle: "failed" } });
-
+  it("plans another destroy of a template whose destroy failed", async () => {
+    // What the first destroy didn't reach is still up (#576).
+    const requests = routesWith({ template: { lifecycle: "failed" } });
     renderSettingsTab();
 
-    expect(await destroySection()).toHaveTextContent("A template whose destroy failed cannot start runs.");
+    await destroy();
+
+    expect((await startRequest(requests)).rawBody).toBe('{"operation":"destroy"}');
   });
 });

@@ -1650,7 +1650,7 @@ paths:
           description: |
             `run-in-flight` — another run is already active for this installed template.
             `stack-template-not-runnable` — the installed template is being torn down, or has
-            no revision to run.
+            no revision to run. One whose destroy failed can only be destroyed again.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }

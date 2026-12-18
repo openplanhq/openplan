@@ -131,7 +131,7 @@ var problemTypes = []problemType{
 	{
 		sentinel: app.ErrStackTemplateNotRunnable, status: http.StatusConflict, slug: "stack-template-not-runnable",
 		title:  "The template can't run",
-		detail: "The template is being torn down, or has no revision to run.",
+		detail: "The template is being torn down, or has no revision to run. One whose destroy failed can only be destroyed again.",
 	},
 	{
 		sentinel: app.ErrStackTemplateNotEditable, status: http.StatusConflict, slug: "stack-template-not-editable",
