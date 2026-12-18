@@ -407,6 +407,23 @@ func NewService(service Service) *Service {
 	return &service
 }
 
+type requestIDKey struct{}
+
+// WithRequestID returns ctx carrying the id the API gave the request it
+// serves. Every audit event recorded under ctx carries it as its correlation
+// id, so the row can be found from the response or a log line with that id.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
+
+// appendAuditEvent is how the service appends every audit event, inside a
+// transaction or out of one, so none is recorded without the id of the
+// request that caused it.
+func appendAuditEvent(ctx context.Context, repository AuditRepository, event domain.SecurityAuditEvent) error {
+	event.CorrelationID, _ = ctx.Value(requestIDKey{}).(string)
+	return repository.AppendAuditEvent(ctx, event)
+}
+
 // auditWriteTimeout bounds an audit write now that it no longer ends with the
 // request.
 const auditWriteTimeout = 5 * time.Second
@@ -429,7 +446,7 @@ func (service *Service) auditError(ctx context.Context, event domain.SecurityAud
 	event.StackID = domain.StackID(auditField(string(event.StackID)))
 	event.TargetID = auditField(event.TargetID)
 	event.TargetUser = auditField(event.TargetUser)
-	if err := service.Audit.AppendAuditEvent(ctx, event); err != nil {
+	if err := appendAuditEvent(ctx, service.Audit, event); err != nil {
 		log.Printf("security audit write failed: action=%s actor=%s outcome=%s err=%v",
 			event.Action, event.ActorSubject, event.Outcome, err)
 	}
@@ -933,14 +950,13 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 	}
 
 	auditEvent := domain.SecurityAuditEvent{
-		ActorSubject:  string(actor),
-		Action:        domain.AuditActionGrant,
-		TargetUser:    string(actor),
-		TenantID:      command.TenantID,
-		StackID:       stack.ID,
-		NewRole:       authorization.RelationOwner.String(),
-		Outcome:       domain.AuditOutcomeSuccess,
-		CorrelationID: "",
+		ActorSubject: string(actor),
+		Action:       domain.AuditActionGrant,
+		TargetUser:   string(actor),
+		TenantID:     command.TenantID,
+		StackID:      stack.ID,
+		NewRole:      authorization.RelationOwner.String(),
+		Outcome:      domain.AuditOutcomeSuccess,
 	}
 
 	// One transaction: the stack row, the audit event, and the grants that make
@@ -950,7 +966,7 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 		if err := repository.CreateStack(ctx, stack); err != nil {
 			return err
 		}
-		if err := repository.AppendAuditEvent(ctx, auditEvent); err != nil {
+		if err := appendAuditEvent(ctx, repository, auditEvent); err != nil {
 			return err
 		}
 		return service.Authorization.Grant(ctx, owner, parent)
@@ -1105,7 +1121,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 		}
 		run.RunNumber = runNumber
 		if command.AutoApprove {
-			if err := repository.AppendAuditEvent(ctx, approvalGranted(actor, command.TenantID)); err != nil {
+			if err := appendAuditEvent(ctx, repository, approvalGranted(actor, command.TenantID)); err != nil {
 				return err
 			}
 		}
@@ -1254,15 +1270,21 @@ func (service *Service) DeleteCredential(ctx context.Context, command DeleteCred
 		return err
 	}
 	attempt := writeAttempt{Operation: domain.AuditOperationDeleteCredential, TenantID: command.TenantID, TargetID: string(command.CredentialID)}
+	// The scope searched is chosen in the same branch as the guard, so the
+	// object authorized is always the one acted on, whichever fields are set.
+	var scope domain.CredentialScope
+	var ownerID string
 	switch {
 	case command.StackID != "":
 		if _, _, err := service.guardStackWrite(ctx, attempt, command.StackID, authorization.RelationCanManageCredentials); err != nil {
 			return err
 		}
+		scope, ownerID = domain.CredentialScopeStack, string(command.StackID)
 	case command.StackTemplateID != "":
 		if _, _, err := service.guardStackTemplateWrite(ctx, attempt, command.StackTemplateID, authorization.RelationCanManageCredentials); err != nil {
 			return err
 		}
+		scope, ownerID = domain.CredentialScopeStackTemplate, string(command.StackTemplateID)
 	default:
 		return fmt.Errorf("%w: credential scope is required", ErrInvalidCommand)
 	}
@@ -1271,12 +1293,6 @@ func (service *Service) DeleteCredential(ctx context.Context, command DeleteCred
 	}
 	if command.CredentialID == "" {
 		return fmt.Errorf("%w: credential id is required", ErrInvalidCommand)
-	}
-	scope := domain.CredentialScopeStack
-	ownerID := string(command.StackID)
-	if command.StackTemplateID != "" {
-		scope = domain.CredentialScopeStackTemplate
-		ownerID = string(command.StackTemplateID)
 	}
 	credentials, err := service.Credentials.ListCredentials(ctx, command.TenantID, scope, ownerID)
 	if err != nil {
@@ -1781,30 +1797,21 @@ func (service *Service) grantViews(ctx context.Context, grants []authorization.G
 // request writes nothing: OpenFGA refuses a write of a tuple that exists.
 //
 // guard, when set, sees object's grants and the ones the subject holds before
-// anything changes; an error from it leaves both as they were. The role the
-// subject held before is returned, "" for none.
+// anything changes; an error from it leaves both as they were. The grants the
+// subject held before are returned.
 //
 // Only object's grants are read or changed, so a person's platform role and
 // their stack roles never touch each other.
-func (service *Service) convergeGrant(ctx context.Context, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants, held []authorization.Grant) error) (string, error) {
+func (service *Service) convergeGrant(ctx context.Context, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants, held []authorization.Grant) error) ([]authorization.Grant, error) {
 	grants, err := service.Authorization.ListGrants(ctx, object)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	var held []authorization.Grant
-	currentRole := ""
-	for _, grant := range grants {
-		if grant.Subject().String() == subject.String() {
-			held = append(held, grant)
-			if currentRole == "" {
-				currentRole = grant.Relation().String()
-			}
-		}
-	}
+	held := heldBy(grants, subject)
 	if guard != nil {
 		if err := guard(grants, held); err != nil {
-			return currentRole, err
+			return nil, err
 		}
 	}
 
@@ -1819,19 +1826,45 @@ func (service *Service) convergeGrant(ctx context.Context, object authorization.
 	}
 	if len(stale) > 0 {
 		if err := service.Authorization.Revoke(ctx, stale...); err != nil {
-			return currentRole, err
+			return nil, err
 		}
 	}
 	if !alreadyHeld {
 		grant, err := authorization.NewGrant(subject, object, desired)
 		if err != nil {
-			return currentRole, err
+			return nil, err
 		}
 		if err := service.Authorization.Grant(ctx, grant); err != nil {
-			return currentRole, err
+			return nil, err
 		}
 	}
-	return currentRole, nil
+	return held, nil
+}
+
+// heldBy is the grants, among grants, that subject holds.
+func heldBy(grants []authorization.Grant, subject authorization.Subject) []authorization.Grant {
+	var held []authorization.Grant
+	for _, grant := range grants {
+		if grant.Subject().String() == subject.String() {
+			held = append(held, grant)
+		}
+	}
+	return held
+}
+
+// highestRole is the highest rung of ladder, lowest first, among held, and ""
+// when held holds none. A person holds one role until a race (#422) leaves
+// them two, and the audit records the access a change took away, not
+// whichever role ListGrants, sorted by name, happened to put first.
+func highestRole(held []authorization.Grant, ladder []authorization.Relation) string {
+	highest := -1
+	for _, grant := range held {
+		highest = max(highest, slices.Index(ladder, grant.Relation()))
+	}
+	if highest < 0 {
+		return ""
+	}
+	return ladder[highest].String()
 }
 
 // soleOwner reports whether held, one person's grants on a stack, include
@@ -1904,10 +1937,10 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 	// last-owner guard depends on, so the guard and the write see one state.
 	// #422: under READ COMMITTED that read takes no lock, so two demotions of
 	// different owners can still both pass it.
-	var currentRole string
+	var before []authorization.Grant
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
 		var err error
-		currentRole, err = service.convergeGrant(ctx, object, subject, desired, func(grants, held []authorization.Grant) error {
+		before, err = service.convergeGrant(ctx, object, subject, desired, func(grants, held []authorization.Grant) error {
 			if desired != authorization.RelationOwner && soleOwner(grants, held) {
 				return fmt.Errorf("%w: assign another owner before changing this role", ErrLastOwner)
 			}
@@ -1917,13 +1950,13 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 			return err
 		}
 
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionGrant,
 			TargetUser:   command.UserSub,
 			TenantID:     command.TenantID,
 			StackID:      command.StackID,
-			OldRole:      currentRole,
+			OldRole:      highestRole(before, stackRoles),
 			NewRole:      command.Role,
 			Outcome:      domain.AuditOutcomeSuccess,
 		})
@@ -1956,7 +1989,7 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 		},
 		// From the same in-transaction read the last-owner guard uses, not a
 		// second look after the write.
-		Created: currentRole == "",
+		Created: len(before) == 0,
 	}, nil
 }
 
@@ -1987,15 +2020,7 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 			return err
 		}
 
-		var held []authorization.Grant
-		var targetRole string
-		for _, grant := range currentGrants {
-			if grant.Subject().String() == subject.String() {
-				held = append(held, grant)
-				targetRole = grant.Relation().String()
-			}
-		}
-
+		held := heldBy(currentGrants, subject)
 		if soleOwner(currentGrants, held) {
 			return fmt.Errorf("%w: cannot remove the last owner; assign another owner first", ErrLastOwner)
 		}
@@ -2008,13 +2033,13 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 			}
 		}
 
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionRevoke,
 			TargetUser:   command.UserSub,
 			TenantID:     command.TenantID,
 			StackID:      command.StackID,
-			OldRole:      targetRole,
+			OldRole:      highestRole(held, stackRoles),
 			Outcome:      domain.AuditOutcomeSuccess,
 		})
 	}); err != nil {
@@ -2037,7 +2062,8 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 	return nil
 }
 
-// stackRoles and platformRoles are the roles a stack and the platform grant.
+// stackRoles and platformRoles are the roles a stack and the platform grant,
+// each lowest first, the order the model's ladder ranks them in.
 // GrantRelation admits both sets for either, and OpenFGA would refuse an owner
 // on the platform, or an admin on a stack, only at the write, as a server
 // error; checking here makes it the caller's 422.
@@ -2051,13 +2077,13 @@ var stackRoles = []authorization.Relation{
 // root is not among the platform's roles: it comes from OPENPLAN_ROOT_SUBJECT
 // at boot.
 var platformRoles = []authorization.Relation{
-	authorization.RelationAdmin,
-	authorization.RelationEditor,
 	authorization.RelationViewer,
+	authorization.RelationEditor,
+	authorization.RelationAdmin,
 }
 
 // ListPlatformGrants lists who holds a platform role. Root is not among them:
-// it is structure, not a grant, and ListGrants skips it.
+// it is seeded at boot, not granted, and ListGrants skips it.
 func (service *Service) ListPlatformGrants(ctx context.Context, command ListPlatformGrantsCommand) (ListPlatformGrantsResult, error) {
 	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanManagePlatformAccess); err != nil {
 		return ListPlatformGrantsResult{}, err
@@ -2117,19 +2143,19 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 			"that person hasn't signed in to openplan yet; they need to sign in once before a role can be granted", "user_sub")
 	}
 
-	var currentRole string
+	var before []authorization.Grant
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
 		var err error
-		currentRole, err = service.convergeGrant(ctx, authorization.Platform, subject, desired, nil)
+		before, err = service.convergeGrant(ctx, authorization.Platform, subject, desired, nil)
 		if err != nil {
 			return err
 		}
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionGrant,
 			TargetUser:   command.UserSub,
 			TenantID:     command.TenantID,
-			OldRole:      currentRole,
+			OldRole:      highestRole(before, platformRoles),
 			NewRole:      command.Role,
 			Outcome:      domain.AuditOutcomeSuccess,
 		})
@@ -2144,7 +2170,7 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 			DisplayName: cmp.Or(target.DisplayName, command.UserSub),
 			Email:       target.Email,
 		},
-		Created: currentRole == "",
+		Created: len(before) == 0,
 	}, nil
 }
 
@@ -2169,25 +2195,18 @@ func (service *Service) RevokePlatformRole(ctx context.Context, command RevokePl
 		if err != nil {
 			return err
 		}
-		var held []authorization.Grant
-		for _, grant := range grants {
-			if grant.Subject().String() == subject.String() {
-				held = append(held, grant)
-			}
-		}
-		oldRole := ""
+		held := heldBy(grants, subject)
 		if len(held) > 0 {
 			if err := service.Authorization.Revoke(ctx, held...); err != nil {
 				return err
 			}
-			oldRole = held[0].Relation().String()
 		}
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionRevoke,
 			TargetUser:   command.UserSub,
 			TenantID:     command.TenantID,
-			OldRole:      oldRole,
+			OldRole:      highestRole(held, platformRoles),
 			Outcome:      domain.AuditOutcomeSuccess,
 		})
 	}); err != nil {
@@ -2245,7 +2264,7 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 		if err := repository.ApproveTemplateRun(ctx, approval); err != nil {
 			return err
 		}
-		if err := repository.AppendAuditEvent(ctx, approvalGranted(actor, command.TenantID)); err != nil {
+		if err := appendAuditEvent(ctx, repository, approvalGranted(actor, command.TenantID)); err != nil {
 			return err
 		}
 		return enqueuer.Enqueue(ctx, request)

@@ -1,6 +1,7 @@
 package authorization_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,28 @@ func TestNewRelationAdmitsAnyWellFormedNameForChecking(t *testing.T) {
 			assert.True(t, relation.Valid())
 		})
 	}
+}
+
+func TestNewRelationAcceptsANameOfExactly50Characters(t *testing.T) {
+	// OpenFGA's limit on a relation name.
+	_, err := authorization.NewRelation(strings.Repeat("r", 50))
+
+	require.NoError(t, err)
+}
+
+func TestNewRelationRefusesANameOf51Characters(t *testing.T) {
+	// One past the limit: OpenFGA would refuse the request rather than answer
+	// it, so it is refused here as invalid input instead.
+	_, err := authorization.NewRelation(strings.Repeat("r", 51))
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestNewRelationRefusesAnAtSign(t *testing.T) {
+	// OpenFGA's relation names may not carry "@", though identifiers may.
+	_, err := authorization.NewRelation("own@er")
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
 }
 
 func TestGrantRelationAdmitsEveryRoleAndPlatformTier(t *testing.T) {
@@ -57,7 +80,7 @@ func TestGrantRelationRefusesEveryNonGrantableName(t *testing.T) {
 }
 
 func TestStructuralRelationsAreStoredButNeverGrantable(t *testing.T) {
-	// "parent" and "root" are the edges a who-has-access reader skips; if
+	// "parent" and "root" are the edges a grants reader skips; if
 	// either became grantable, a grant endpoint could write it.
 	cases := map[string]authorization.Relation{
 		"parent": authorization.RelationParent,
