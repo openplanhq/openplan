@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/config"
+	"github.com/vishu42/openplan/internal/logging"
 )
 
 // env is a process environment as the loaders read it: an absent name and
@@ -129,7 +130,6 @@ func TestLoadAPIConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
 	assert.Equal(t, "openplan", cfg.Security.OpenFGA.StoreName)
 	assert.Equal(t, config.ArtifactStoreFilesystem, cfg.ArtifactStore.Kind)
 	assert.Equal(t, "/var/lib/openplan/artifacts", cfg.ArtifactStore.FilesystemRoot)
-	assert.False(t, cfg.Debug)
 	assert.False(t, cfg.GitHubApp.Enabled())
 }
 
@@ -238,7 +238,28 @@ func TestLoadAPIConfigReadsTheTerraformTimeout(t *testing.T) {
 	assert.Equal(t, 90*time.Minute, cfg.TerraformTimeout)
 }
 
-func TestLoadAPIConfigReadsDebugAsABoolean(t *testing.T) {
+// docs/operations.md, "Logs": JSON in production, text anywhere else.
+func TestLoadLogOptionsIsJSONInProduction(t *testing.T) {
+	options := config.LoadLogOptions(env{"OPENPLAN_ENVIRONMENT": "production"}.getenv)
+
+	assert.True(t, options.JSON)
+}
+
+func TestLoadLogOptionsIsTextWithNoEnvironmentSet(t *testing.T) {
+	options := config.LoadLogOptions(env{}.getenv)
+
+	assert.Equal(t, logging.Options{}, options)
+}
+
+// It runs before the config is loaded, so it cannot refuse an environment;
+// LoadAPIConfig and LoadExecutorConfig do, straight after.
+func TestLoadLogOptionsIsTextForAnEnvironmentItCannotRead(t *testing.T) {
+	options := config.LoadLogOptions(env{"OPENPLAN_ENVIRONMENT": "staging"}.getenv)
+
+	assert.False(t, options.JSON)
+}
+
+func TestLoadLogOptionsReadsDebugAsABoolean(t *testing.T) {
 	cases := []struct {
 		value string
 		want  bool
@@ -254,10 +275,9 @@ func TestLoadAPIConfigReadsDebugAsABoolean(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.value, func(t *testing.T) {
-			cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_DEBUG", tc.value).getenv)
+			options := config.LoadLogOptions(env{"OPENPLAN_DEBUG": tc.value}.getenv)
 
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, cfg.Debug)
+			assert.Equal(t, tc.want, options.Debug)
 		})
 	}
 }

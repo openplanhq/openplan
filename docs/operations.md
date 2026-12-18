@@ -25,7 +25,7 @@ The api answers two probes, and neither needs a session:
   | `unavailable` | `503` | Postgres doesn't answer, so the api can't serve any request, and a load balancer takes it out of service until it does. |
 
   The body never says why a check failed. The api's log does, on a line
-  that starts with `readiness:`.
+  whose message is `readiness: dependency is down` (see [Logs](#logs)).
 
 The web server doesn't proxy `/readyz`, so it can't be reached through
 openplan's public address; ask the api itself.
@@ -42,6 +42,34 @@ openplan's public address; ask the api itself.
   `docker compose exec api wget -qO- http://127.0.0.1:8081/readyz`. The
   image's `wget` prints no body for a `503`, only
   `server returned error: HTTP/1.1 503`, which means Postgres is down.
+
+## Logs
+
+The api and the executor write their log lines to stderr: `docker compose
+logs api`, or `kubectl -n openplan logs deployment/openplan-api` (the
+deployment is `<release>-api`). With `OPENPLAN_ENVIRONMENT=production` each
+line is one JSON object, for a log pipeline to parse; otherwise it is
+`key=value` text, for a person at a terminal. Debug lines (each request the
+api serves, credential requests, the Temporal SDK's detail) are left out
+unless `OPENPLAN_DEBUG=true`.
+
+```json
+{"time":"2026-12-18T10:04:05.1Z","level":"WARN","msg":"api: live log stream: follow","log":"plan-1","error":"dial tcp 10.0.0.7:6379: connection refused","request_id":"6f1c0b9e2d4a4c1f8e3b7a5d9c2e1f04","tenant_id":"default","run_id":"run_0f5d6c1e9a7b4c3d8e2f1a4b5c6d7e8f"}
+```
+
+Every line has `time`, `level` (`DEBUG`, `INFO`, `WARN` or `ERROR`) and
+`msg`, which names what happened and never changes with the values, so it
+is what to search for. `error` holds the error, when there is one. A line
+also carries the fields of the place that logged it:
+
+| Field | On | What it is |
+| --- | --- | --- |
+| `request_id` | every line a request to the api logs | the request's id: its response's `X-Request-Id`, and an error body's `request_id`, so the id a person quotes finds every line about their request |
+| `tenant_id`, `stack_id`, `stack_template_id`, `template_id`, `run_id` | every line a request to a tenant route logs, each where the route's path names it; `tenant_id` on a queue item's lines too | the tenant and what the request acted on |
+| `queue_kind`, `queue_item_id`, `queue_key` | every line about a queue item, the workflow start it carries included | the item; its key names the run (`run:<tenant id>/<run id>`) or the template sync (`sync:<tenant id>/<sync id>`) it starts |
+| `Namespace`, `TaskQueue`, `WorkflowType`, `WorkflowID`, `RunID`, `ActivityType`, `ActivityID`, `Attempt`, `Error` | the Temporal SDK's lines, in either binary, and what workflows log | Temporal's own fields, in its own casing. A run's `WorkflowID` is `template-run/<tenant id>/<run id>` (`/apply` added for its apply), so it names the openplan run; `RunID` is the Temporal workflow execution's, not the openplan run's |
+
+No log line holds a credential's value, a token, a key or a password.
 
 ## A run stuck in progress
 

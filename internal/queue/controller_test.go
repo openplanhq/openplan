@@ -1,6 +1,7 @@
 package queue_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/queue"
 )
 
@@ -363,6 +365,29 @@ func TestPanickingHandlerIsRescheduledInsteadOfCrashingTheProcess(t *testing.T) 
 	require.Len(t, b.reschedules, 1)
 	assert.Equal(t, "handler panicked: nil map write", b.reschedules[0].LastErr)
 	assert.Empty(t, b.completions)
+}
+
+// docs/operations.md, "Logs": a line about a queue item names it, one its
+// handler logs too, and its key names what the item acts on.
+func TestLineTheHandlerLogsNamesItsItem(t *testing.T) {
+	var logs bytes.Buffer
+	logger := logging.New(&logs, logging.Options{JSON: true})
+	logsALine := func(ctx context.Context, _ queue.Item) ([]queue.Request, error) {
+		logger.InfoContext(ctx, "starting workflow")
+		return nil, nil
+	}
+	delivered := item(7, "stack.apply")
+	delivered.TenantID = "tenant-1"
+	b := &backend{batches: [][]queue.Item{{delivered}}}
+	controller := newController(t, b, nil, queue.Options{}, handlerFor("stack.apply", logsALine))
+
+	_, err := controller.DispatchOnce(context.Background())
+
+	require.NoError(t, err)
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &line))
+	// JSON numbers decode as float64.
+	assert.Subset(t, line, map[string]any{"queue_kind": "stack.apply", "queue_item_id": float64(7), "queue_key": "stack/network", "tenant_id": "tenant-1"})
 }
 
 func TestDeliveryThatRunsPastItsTimeoutIsRescheduledWithWhy(t *testing.T) {

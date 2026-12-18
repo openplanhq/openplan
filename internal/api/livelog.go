@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -90,7 +90,7 @@ func (server *Server) handleStreamTemplateRunLog(response http.ResponseWriter, r
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("api: live log stream: follow %s of run %s: %v", command.Name, command.RunID, err)
+			slog.WarnContext(ctx, "api: live log stream: follow", "log", command.Name, "error", err)
 			_ = stream.retryLater()
 		}
 		return
@@ -198,7 +198,7 @@ func (server *Server) endClosedStream(ctx context.Context, stream eventStream, c
 	if err != nil {
 		// The 200 is already sent; dropping the connection makes the client
 		// reconnect, which reads the row again.
-		log.Printf("api: live log stream: re-read %s of run %s: %v", command.Name, command.RunID, err)
+		slog.WarnContext(ctx, "api: live log stream: re-read", "log", command.Name, "error", err)
 		return
 	}
 	_ = stream.end(runLog.State)
@@ -225,7 +225,7 @@ func (server *Server) keepAlive(ctx context.Context, stream eventStream, command
 		// Asked again next tick; a failed read is no reason to stop
 		// following a log that is likely still live.
 		if ctx.Err() == nil {
-			log.Printf("api: live log stream: re-check %s of run %s: %v", command.Name, command.RunID, err)
+			slog.WarnContext(ctx, "api: live log stream: re-check", "log", command.Name, "error", err)
 		}
 		return domain.TemplateRunLogLive, ctx.Err() == nil
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"log/slog"
 	"net/http"
 	"regexp"
 
@@ -23,7 +24,7 @@ var inboundRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 // withRequestID assigns the request its id before anything else runs, so the
 // authentication middleware's 401 and the unrouted 404 carry one too. The id
 // goes on the request's context as well, for the audit events the request
-// causes to carry.
+// causes and the lines it logs to carry, its debug line naming it first.
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		id := request.Header.Get(RequestIDHeader)
@@ -31,7 +32,9 @@ func withRequestID(next http.Handler) http.Handler {
 			id = newRequestID()
 		}
 		response.Header().Set(RequestIDHeader, id)
-		next.ServeHTTP(response, request.WithContext(app.WithRequestID(request.Context(), id)))
+		ctx := app.WithRequestID(request.Context(), id)
+		slog.DebugContext(ctx, "request", "method", request.Method, "path", request.URL.Path)
+		next.ServeHTTP(response, request.WithContext(ctx))
 	})
 }
 

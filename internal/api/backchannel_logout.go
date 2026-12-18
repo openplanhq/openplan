@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/vishu42/openplan/internal/authentication"
@@ -29,7 +29,7 @@ func (server *Server) handleBackchannelLogout(response http.ResponseWriter, requ
 	response.Header().Set("Cache-Control", "no-store")
 
 	if server.auth.LogoutTokenVerifier == nil {
-		log.Printf("backchannel logout: no logout token verifier configured; refusing")
+		slog.ErrorContext(request.Context(), "backchannel logout: no logout token verifier configured; refusing")
 		http.Error(response, "not available", http.StatusServiceUnavailable)
 		return
 	}
@@ -47,7 +47,7 @@ func (server *Server) handleBackchannelLogout(response http.ResponseWriter, requ
 
 	token, err := server.auth.LogoutTokenVerifier.VerifyLogoutToken(request.Context(), request.PostFormValue("logout_token"))
 	if err != nil {
-		log.Printf("backchannel logout: token rejected: %v", err)
+		slog.WarnContext(request.Context(), "backchannel logout: token rejected", "error", err)
 		http.Error(response, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -79,13 +79,13 @@ func (server *Server) handleBackchannelLogout(response http.ResponseWriter, requ
 		revoked, err = server.auth.Sessions.RevokeSessionsBySubject(request.Context(), token.Subject, now)
 	}
 	if err != nil {
-		log.Printf("backchannel logout: revoke failed: %v", err)
+		slog.ErrorContext(request.Context(), "backchannel logout: revoke failed", "error", err)
 		http.Error(response, "revocation failed", http.StatusInternalServerError)
 		return
 	}
 
 	// 200 whether or not anything matched. Whether openplan holds a session for
 	// a given sid is not something an unauthenticated caller gets to learn.
-	log.Printf("backchannel logout: revoked %d session(s)", revoked)
+	slog.InfoContext(request.Context(), "backchannel logout: revoked sessions", "count", revoked)
 	response.WriteHeader(http.StatusOK)
 }

@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -86,7 +86,7 @@ func (server *Server) handleReady(response http.ResponseWriter, request *http.Re
 			report.Dependencies[dependency.Name] = "up"
 			continue
 		}
-		log.Printf("readiness: %s is down: %v", dependency.Name, errs[index])
+		slog.WarnContext(request.Context(), "readiness: dependency is down", "dependency", dependency.Name, "error", errs[index])
 		report.Dependencies[dependency.Name] = "down"
 		if dependency.Essential {
 			report.Status, status = "unavailable", http.StatusServiceUnavailable
