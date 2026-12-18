@@ -27,8 +27,12 @@ type TerraformCommand struct {
 	// IdentityToken, when set, is written to a file for the command, and its
 	// FileVariable names that file in every process the command runs.
 	IdentityToken *domain.IdentityToken
-	Stdout        io.Writer
-	Stderr        io.Writer
+	// Secrets are the values a plan's change list must not show, longest
+	// first: each is masked wherever it appears in it. The output written to
+	// Stdout and Stderr is the caller's to redact.
+	Secrets []string
+	Stdout  io.Writer
+	Stderr  io.Writer
 }
 
 // LocalTerraformRunner runs OpenTofu as a subprocess via the shared
@@ -205,8 +209,9 @@ func appliedSummary(path string) domain.PlanSummary {
 
 // summarize reads the saved plan back as JSON, counts its resource changes
 // and lists them. The JSON holds variable values and sensitive attributes in
-// plaintext, so it is parsed here and only the counts and the masked list
-// leave the executor; it is never written to the log.
+// plaintext, so it is parsed here and only the counts and the list, masked of
+// what tofu marks sensitive and of the command's secrets, leave the executor;
+// it is never written to the log.
 //
 // The counts are the plan's: failing to read them fails the plan. The list is
 // the reviewer's: failing to read it, such as a plan format version this
@@ -216,7 +221,7 @@ func (runner *LocalTerraformRunner) summarize(ctx context.Context, input Terrafo
 	if err := runner.executor.Run(ctx, input.WorkspacePath, sortedEnvironment(input.Environment), &stdout, &stderr, terraformExecutable, "show", "-json", "-no-color", PlanFileName); err != nil {
 		return domain.PlanSummary{}, nil, &CommandError{Command: input.Command, Err: fmt.Errorf("show saved plan: %w: %s", err, strings.TrimSpace(stderr.String()))}
 	}
-	summary, changes, err := planchanges.Read(stdout.Bytes())
+	summary, changes, err := planchanges.Read(stdout.Bytes(), input.Secrets...)
 	if err != nil {
 		return domain.PlanSummary{}, nil, &CommandError{Command: input.Command, Err: err}
 	}

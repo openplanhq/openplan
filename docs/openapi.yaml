@@ -1805,10 +1805,11 @@ paths:
         summary leaves them out.
 
         The executor reads them from `tofu show -json` inside the plan's
-        sandbox and replaces every sensitive value with `(sensitive)` there;
-        the plan JSON itself never leaves the executor. Unknown values read
-        `(known after apply)`, and a value over 16 KiB reads
-        `(too large to show)`.
+        sandbox and replaces every sensitive value with `(sensitive)` there,
+        and every credential value the run's log masks with `******`,
+        wherever it appears; the plan JSON itself never leaves the executor.
+        Unknown values read `(known after apply)`, and a value over 16 KiB
+        reads `(too large to show)`.
 
         The run's `plan_changes` says what this list is: `complete`,
         `truncated` (the first of `total`; the plan log has the rest) or

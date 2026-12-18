@@ -64,12 +64,11 @@ What a production install relies on. The
   or copy the credentials of whoever runs it. On AWS,
   [workload identity](docs/workload-identity.md) narrows them to a short-lived
   token per command, and lets plan run under a role limited to reading.
-- **Masking.** A run's log masks credential values only as they are. A
-  template that prints one encoded or in pieces gets past it, and everyone who
-  can view the stack can read the log (#444).
-- **A plan's change list** masks only what tofu marks sensitive, so an
-  Environment secret a template uses where tofu doesn't mark it shows there
-  in the clear (#920).
+- **Masking.** A run's log and its plan's change list mask the run's
+  credential values only as they are now. A template that prints one encoded
+  or in pieces gets past it, and so does a rotated credential's earlier value,
+  which a plan shows where a resource still holds it. Everyone who can view
+  the stack can read both (#444).
 - **Disk.** A run's workspace has no quota (#505).
 - **Escaping gVisor.** Code that escapes lands as root in the executor
   container, which runs with `SYS_ADMIN` and no seccomp or AppArmor profile,
