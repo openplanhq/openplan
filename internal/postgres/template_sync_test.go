@@ -2,7 +2,6 @@ package postgres_test
 
 import (
 	"context"
-	"crypto/rand"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/domain"
-	"github.com/vishu42/openplan/internal/postgres"
 	"github.com/vishu42/openplan/internal/queue"
 )
 
@@ -248,7 +246,10 @@ func TestTwoAttemptsOfOneSyncAtOnceRecordOneRevision(t *testing.T) {
 	require.NoError(t, err)
 	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
 	store, name := f.namedStore()
-	release := f.holdTemplateRow("tmpl-1")
+	// A sync writing its latest revision locks the template's row this way.
+	// A revision's foreign key only shares the row, so each attempt gets as
+	// far as storing its revision and waits on the template.
+	release := f.holdRow("templates", "tmpl-1")
 	revisions := make([]domain.TemplateRevision, 2)
 	errs := make([]error, 2)
 	var wg sync.WaitGroup
@@ -265,45 +266,6 @@ func TestTwoAttemptsOfOneSyncAtOnceRecordOneRevision(t *testing.T) {
 	assert.Equal(t, []error{nil, nil}, errs)
 	assert.Equal(t, revisions[0].ID, revisions[1].ID)
 	assert.Equal(t, 1, f.count(`select count(*) from template_revisions`))
-}
-
-// namedStore is a store on f's schema whose connections carry a name of their
-// own, returned, so pg_stat_activity can pick them out.
-func (f fixture) namedStore() (*postgres.Store, string) {
-	f.t.Helper()
-	name := "template-sync-" + rand.Text()
-	config := f.pool.Config().ConnConfig.Copy()
-	config.RuntimeParams["application_name"] = name
-	return postgres.NewStore(poolOnSchema(f.t, config)), name
-}
-
-// holdTemplateRow locks template id's row as a sync writing its latest
-// revision does, until the returned release. A revision's foreign key only
-// shares the row, so a sync gets as far as storing its revision and waits on
-// the template. The test's end releases it too, so a failed wait does not
-// hold the row.
-func (f fixture) holdTemplateRow(id domain.TemplateID) func() {
-	f.t.Helper()
-	tx, err := f.pool.Begin(f.t.Context())
-	require.NoError(f.t, err)
-	release := sync.OnceFunc(func() { _ = tx.Rollback(context.Background()) })
-	f.t.Cleanup(release)
-	_, err = tx.Exec(f.t.Context(), `select 1 from templates where tenant_id = $1 and id = $2 for no key update`, tenantA, id)
-	require.NoError(f.t, err)
-	return release
-}
-
-// waitForLockWaiters holds the test until n of the connections named name
-// wait on a lock.
-func (f fixture) waitForLockWaiters(name string, n int) {
-	f.t.Helper()
-	require.EventuallyWithT(f.t, func(c *assert.CollectT) {
-		var waiting int
-		require.NoError(c, f.pool.QueryRow(f.t.Context(), `
-			select count(*) from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'
-		`, name).Scan(&waiting))
-		assert.Equal(c, n, waiting)
-	}, 10*time.Second, 10*time.Millisecond, "the attempts never both waited on a lock")
 }
 
 func TestListingRevisionsByIDReadsOnlyThoseAskedFor(t *testing.T) {
