@@ -368,6 +368,251 @@ func TestSyncTemplateRefusesATfJSONVariableWhoseTypeIsNotAString(t *testing.T) {
 	assert.Empty(t, f.store.revisions)
 }
 
+// The variable tests below each hold a fixture that tofu 1.12.5, from the
+// executor image, read with `tofu show -config -json` (or refused, where the
+// test says so): the variables each records are the ones tofu read, with the
+// same type, description, required and sensitive.
+
+// tofu reads .tofu files in native syntax and .tofu.json in JSON, like .tf
+// and .tf.json. It read from_tf, from_tf_json and from_tofu_json as
+// required, from_tofu optional, and from_tofu_json sensitive and a string.
+func TestSyncTemplateRecordsTheVariablesTofuAndTofuJSONFilesDeclare(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/a.tf":        `variable "from_tf" {}`,
+		"modules/vpc/b.tf.json":   `{"variable": {"from_tf_json": {}}}`,
+		"modules/vpc/c.tofu":      `variable "from_tofu" { default = 1 }`,
+		"modules/vpc/d.tofu.json": `{"variable": {"from_tofu_json": {"type": "string", "sensitive": true}}}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "from_tf", Required: true},
+		{Name: "from_tf_json", Required: true},
+		{Name: "from_tofu", HasDefault: true},
+		{Name: "from_tofu_json", TypeExpression: "string", Required: true, Sensitive: true},
+	}, f.store.variables[0])
+}
+
+// tofu read main.tofu and vars.tofu.json and never their .tf and .tf.json
+// namesakes: region optional, zone required, and nothing else.
+func TestSyncTemplateReadsATofuFileInsteadOfItsTfNamesake(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":        `variable "only_in_tf" {}` + "\n" + `variable "region" {}`,
+		"modules/vpc/main.tofu":      `variable "region" { default = "eu-west-1" }`,
+		"modules/vpc/vars.tf.json":   `{"variable": {"only_in_tf_json": {}}}`,
+		"modules/vpc/vars.tofu.json": `{"variable": {"zone": {}}}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "region", HasDefault: true},
+		{Name: "zone", Required: true},
+	}, f.store.variables[0])
+}
+
+// Only a file's own .tofu form takes its place: tofu read all four of these,
+// each variable required.
+func TestSyncTemplateReadsATfFileBesideATofuFileOfTheOtherSyntax(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/x.tf.json":   `{"variable": {"from_x_tf_json": {}}}`,
+		"modules/vpc/x.tofu":      `variable "from_x_tofu" {}`,
+		"modules/vpc/y.tf":        `variable "from_y_tf" {}`,
+		"modules/vpc/y.tofu.json": `{"variable": {"from_y_tofu_json": {}}}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "from_x_tf_json", Required: true},
+		{Name: "from_x_tofu", Required: true},
+		{Name: "from_y_tf", Required: true},
+		{Name: "from_y_tofu_json", Required: true},
+	}, f.store.variables[0])
+}
+
+// Only a file takes a file's place: beside a directory named main.tofu, tofu
+// read main.tf's region as required.
+func TestSyncTemplateReadsATfFileBesideADirectoryNamedLikeItsTofuForm(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":          `variable "region" {}`,
+		"modules/vpc/main.tofu/README": "not configuration\n",
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{{Name: "region", Required: true}}, f.store.variables[0])
+}
+
+// tofu skips hidden files, whatever their extension: it read visible alone.
+func TestSyncTemplateIgnoresHiddenFiles(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":      `variable "visible" {}`,
+		"modules/vpc/.hidden.tf":   `variable "hidden" {}`,
+		"modules/vpc/.x.tofu":      `variable "hidden_tofu" {}`,
+		"modules/vpc/.y.tf.json":   `{"variable": {"hidden_json": {}}}`,
+		"modules/vpc/.override.tf": `variable "visible" { default = "a" }`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{{Name: "visible", Required: true}}, f.store.variables[0])
+}
+
+// An override file's block replaces each attribute it sets and keeps the
+// rest; a default, even null, makes the variable optional. tofu read: name
+// keeps its description and turns sensitive; region takes the new
+// description and a default; size becomes a string; token is no longer
+// sensitive; zone is optional.
+func TestSyncTemplateMergesAnOverrideFileIntoTheVariablesItNames(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf": `
+variable "region" {
+  type        = string
+  description = "Where it lives"
+}
+variable "token" {
+  type      = string
+  sensitive = true
+}
+variable "size" {
+  type    = number
+  default = 1
+}
+variable "name" {
+  description = "Kept"
+}
+variable "zone" {}`,
+		"modules/vpc/override.tf": `
+variable "region" {
+  description = "Overridden"
+  default     = "eu-west-1"
+}
+variable "token" {
+  sensitive = false
+}
+variable "size" {
+  type = string
+}
+variable "zone" {
+  default = null
+}`,
+		"modules/vpc/other_override.tf": `variable "name" { sensitive = true }`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "name", Description: "Kept", Required: true, Sensitive: true},
+		{Name: "region", TypeExpression: "string", Description: "Overridden", HasDefault: true},
+		{Name: "size", TypeExpression: "string", HasDefault: true},
+		{Name: "token", TypeExpression: "string", Required: true},
+		{Name: "zone", HasDefault: true},
+	}, f.store.variables[0])
+}
+
+// Override files merge in name order, a_override.tf, override.tf,
+// z_override.tf: tofu read the last description and override.tf's type.
+func TestSyncTemplateMergesOverrideFilesInNameOrder(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":         `variable "region" { description = "base" }`,
+		"modules/vpc/z_override.tf":   `variable "region" { description = "from z_override" }`,
+		"modules/vpc/override.tf":     `variable "region" {` + "\n" + `description = "from override"` + "\n" + `type = number` + "\n}",
+		"modules/vpc/a_override.tf":   `variable "region" { description = "from a_override" }`,
+		"modules/vpc/b_override.tofu": `variable "region" { description = "from b_override" }`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "region", TypeExpression: "number", Description: "from z_override", Required: true},
+	}, f.store.variables[0])
+}
+
+// An override file may be in any of the four forms. tofu read region as a
+// sensitive, required string and zone as optional.
+func TestSyncTemplateMergesOverrideFilesInJSONAndTofuForms(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":                 `variable "region" {}` + "\n" + `variable "zone" {}`,
+		"modules/vpc/region_override.tf.json": `{"variable": {"region": {"type": "string", "sensitive": true}}}`,
+		"modules/vpc/zone_override.tofu.json": `{"variable": {"zone": {"default": "a"}}}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "region", TypeExpression: "string", Required: true, Sensitive: true},
+		{Name: "zone", HasDefault: true},
+	}, f.store.variables[0])
+}
+
+// override.tofu takes override.tf's place as a .tofu file takes its .tf
+// namesake's: tofu read region with the base description and a default.
+func TestSyncTemplateReadsAnOverrideTofuFileInsteadOfItsTfNamesake(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":       `variable "region" { description = "base" }`,
+		"modules/vpc/override.tf":   `variable "region" { description = "from override.tf" }`,
+		"modules/vpc/override.tofu": `variable "region" { default = "eu-west-1" }`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "region", Description: "base", HasDefault: true},
+	}, f.store.variables[0])
+}
+
+// tofu refuses it: "Missing base variable declaration to override".
+func TestSyncTemplateRefusesAnOverrideOfAVariableNoPrimaryFileDeclares(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf":     `variable "region" {}`,
+		"modules/vpc/override.tf": `variable "zone" { default = "a" }`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, `infer template variables: override.tf variable "zone": no primary file declares it, so there is nothing to override`, invalidBecause(t, err))
+	assert.Empty(t, f.store.revisions)
+}
+
+// tofu refuses it: "Can't override validation blocks".
+func TestSyncTemplateRefusesAValidationBlockInAnOverrideFile(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf": `variable "name" {}`,
+		"modules/vpc/override.tf": `
+variable "name" {
+  validation {
+    condition     = length(var.name) > 0
+    error_message = "name is required"
+  }
+}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, `infer template variables: override.tf variable "name": override files cannot override "validation" blocks`, invalidBecause(t, err))
+	assert.Empty(t, f.store.revisions)
+}
+
 func TestSyncTemplateReadsNameDescriptionAndTagsFromTemplateYAML(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{
 		"modules/vpc/main.tf": ``,
@@ -457,18 +702,22 @@ func TestSyncTemplateReadsATemplateYAMLOfExactlyOneMiB(t *testing.T) {
 	assert.Equal(t, "Network", f.store.revisions[0].Name)
 }
 
-func TestSyncTemplateRefusesTfAndTfJSONFilesOverTenMiBTogether(t *testing.T) {
-	// An HCL comment of 5 MiB and a byte, and a JSON comment of 5 MiB and the
-	// 9 bytes of {"//":""}: 10 bytes past 10 MiB.
-	filler := strings.Repeat("x", 5<<20)
+// Every file tofu reads counts, an override file's too: without any one of
+// these four the rest come to under 8 MiB.
+func TestSyncTemplateRefusesTheFilesTofuReadsOverTenMiBTogether(t *testing.T) {
+	// Two HCL comments of 2.5 MiB and a byte, and two JSON comments of
+	// 2.5 MiB and the 9 bytes of {"//":""}: 20 bytes past 10 MiB.
+	filler := strings.Repeat("x", 5<<19)
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{
-		"modules/vpc/a.tf":      "#" + filler,
-		"modules/vpc/b.tf.json": `{"//":"` + filler + `"}`,
+		"modules/vpc/a.tf":               "#" + filler,
+		"modules/vpc/b.tf.json":          `{"//":"` + filler + `"}`,
+		"modules/vpc/c.tofu":             "#" + filler,
+		"modules/vpc/override.tofu.json": `{"//":"` + filler + `"}`,
 	}})
 
 	_, err := f.sync(syncInput)
 
-	assert.Equal(t, "infer template variables: the .tf and .tf.json files are over 10 MiB together", invalidBecause(t, err))
+	assert.Equal(t, "infer template variables: the .tf, .tf.json, .tofu and .tofu.json files are over 10 MiB together", invalidBecause(t, err))
 	assert.Empty(t, f.store.revisions)
 }
 
@@ -567,16 +816,16 @@ func TestSyncTemplateOfADeletedTemplateIsInvalid(t *testing.T) {
 	assert.Equal(t, "template was deleted", invalidBecause(t, err))
 }
 
-// Why a sync is invalid is shown to the user; the server's temp directory is
-// no business of theirs.
+// Why a sync failed is shown to the user; the server's temp directory is no
+// business of theirs.
 func TestSyncTemplateMessagesNeverCarryTheServersTempPath(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128})
 
 	_, err := f.sync(syncInput)
 
-	reason := invalidBecause(t, err)
-	assert.Contains(t, reason, "could not create work tree dir '.'")
-	assert.NotContains(t, reason, f.tempRoot)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not create work tree dir '.'")
+	assert.NotContains(t, err.Error(), f.tempRoot)
 }
 
 // A clone that failed while the token lookup was failing too is
@@ -647,6 +896,9 @@ const (
 	gitTokenRefused = "Cloning into '%s'...\n" +
 		"remote: Invalid username or token. Password authentication is not supported for Git operations.\n" +
 		"fatal: Authentication failed for 'https://github.com/acme/infra.git/'\n"
+	// With github.com pointed at a port nothing listens on, as in an outage.
+	gitConnectionRefused = "Cloning into '%s'...\n" +
+		"fatal: unable to access 'https://github.com/acme/infra.git/': Failed to connect to github.com port 443 after 0 ms: Could not connect to server\n"
 )
 
 var errExit128 = errors.New("exit status 128")
@@ -712,14 +964,24 @@ func TestSyncTemplateOfARepositoryTheAppsTokenCannotSeeIsRepoNotFound(t *testing
 }
 
 // Sent with a token, an authentication failure is the token's, which says
-// nothing about the repository.
-func TestSyncTemplateWhoseTokenGitHubRefusesHasNoCode(t *testing.T) {
+// nothing about the repository: the next attempt asks for a new token.
+func TestSyncTemplateRetriesACloneWhoseTokenGitHubRefused(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitTokenRefused})
 	f.tokens = tokenSource{token: "ghs_installationtoken"}
 
 	_, err := f.sync(syncInput)
 
-	assert.Equal(t, domain.TemplateSyncErrorCode(""), invalidCode(t, err))
+	requireRetried(t, err)
+}
+
+// A clone failing for a cause the sync does not know, such as GitHub out of
+// reach, says nothing about the template and may clear by itself (#916).
+func TestSyncTemplateRetriesACloneThatCouldNotReachGitHub(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitConnectionRefused})
+
+	_, err := f.sync(syncInput)
+
+	requireRetried(t, err)
 }
 
 // The App is named only where it can be the cause: a repository GitHub would
@@ -730,7 +992,8 @@ func TestSyncTemplateWithoutTheAppInstalledLeavesItOutOfACloneThatFailedForAnoth
 
 	_, err := f.sync(syncInput)
 
-	assert.NotContains(t, invalidBecause(t, err), "GitHub App")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "GitHub App")
 }
 
 func TestSyncTemplateOfARootPathTheCommitLacksIsRootPathNotFound(t *testing.T) {
