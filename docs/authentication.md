@@ -129,9 +129,15 @@ scopes every request to it, so the frontend has no tenant setting of its own.
 
 Development permits the documented loopback HTTP issuer. Production must be
 selected explicitly with `OPENPLAN_ENVIRONMENT=production`; it requires HTTPS for
-external dependencies and refuses the example `SESSION_ENCRYPTION_KEY` and
-`CREDENTIAL_ENCRYPTION_KEY` that `.env.example` and the compose files ship, in
-any encoding. Unknown modes and unsafe URLs or identifiers stop startup.
+external dependencies and refuses every key and password `.env.example` and the
+compose files ship: the example `SESSION_ENCRYPTION_KEY` and
+`CREDENTIAL_ENCRYPTION_KEY` in any encoding, and the example passwords in
+`OIDC_CLIENT_SECRET`, `S3_SECRET_ACCESS_KEY` and the `POSTGRES_URL` and
+`VALKEY_URL` connection URLs. A published password is refused in any of these,
+not only the one it ships in, and the startup error names every setting at
+fault without quoting a value. The example user names and S3 access key ID are
+identifiers, not secrets, and are accepted. Unknown modes and unsafe URLs or
+identifiers stop startup.
 
 There is nothing to record for OpenFGA. It runs inside the API process, creates
 its tables in the application database, and resolves the store and the

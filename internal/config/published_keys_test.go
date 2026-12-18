@@ -53,43 +53,85 @@ func TestLoadAPIConfigInProductionRefusesAPublishedEncryptionKey(t *testing.T) {
 }
 
 // The example stack has to start without setup, so outside production the
-// published keys are accepted.
-func TestLoadAPIConfigInDevelopmentAcceptsThePublishedEncryptionKeys(t *testing.T) {
-	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
+// published keys and passwords are accepted.
+func TestLoadAPIConfigInDevelopmentAcceptsThePublishedKeysAndPasswords(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(s3Env().
 		with("SESSION_ENCRYPTION_KEY", publishedSessionKeyBase64).
-		with("CREDENTIAL_ENCRYPTION_KEY", publishedCredentialKeyHex).getenv)
+		with("CREDENTIAL_ENCRYPTION_KEY", publishedCredentialKeyHex).
+		with("S3_SECRET_ACCESS_KEY", "openplan-secret").getenv)
 
 	require.NoError(t, err)
 	assert.Equal(t, publishedSessionKeyBase64, cfg.Security.SessionEncryptionKey.Value())
 	assert.Equal(t, publishedCredentialKeyHex, cfg.CredentialEncryptionKey.Value())
+	assert.Equal(t, "openplan-secret", cfg.ArtifactStore.S3.SecretAccessKey.Value())
 }
 
-// Either published Valkey password is refused on the api: the executor's
-// would be as public there as the api's own. The refusal must not quote the
-// URL, which carries the password into the startup log.
-func TestLoadAPIConfigInProductionRefusesAPublishedValkeyPassword(t *testing.T) {
+// Every password the examples ship is public, in whichever setting it turns
+// up: one published for Dex's database is as public as openplan's own, and
+// the executor's Valkey password as public as the api's. The refusal never
+// quotes the value, since a URL carries the password into the startup log.
+//
+// Where each comes from: openplan, dex-local-only and temporal are the
+// Postgres passwords of .env.example, both compose files and
+// deploy/release/init-databases.sh; api-local-only and executor-local-only
+// are Valkey's; openplan-api-local-only is the OIDC client secret Dex
+// registers; openplan-secret is MinIO's root password, which the example S3
+// store signs in with.
+func TestLoadAPIConfigInProductionRefusesAPublishedPassword(t *testing.T) {
 	cases := []struct {
-		claim, url, password string
+		claim, name, value, message string
 	}{
-		{"api password", "rediss://api:api-local-only@valkey.example.com:6379/0", "api-local-only"},
-		{"executor password", "rediss://executor:executor-local-only@valkey.example.com:6379/0", "executor-local-only"},
-		{"password without a user", "rediss://:api-local-only@valkey.example.com:6379/0", "api-local-only"},
+		{"application database password", "POSTGRES_URL", "postgres://openplan:openplan@db.example.com:5432/openplan", "POSTGRES_URL signs in with"},
+		{"Dex's database password", "POSTGRES_URL", "postgres://openplan:dex-local-only@db.example.com:5432/openplan", "POSTGRES_URL signs in with"},
+		{"Temporal's database password", "POSTGRES_URL", "postgres://openplan:temporal@db.example.com:5432/openplan", "POSTGRES_URL signs in with"},
+		{"Valkey api password", "VALKEY_URL", "rediss://api:api-local-only@valkey.example.com:6379/0", "VALKEY_URL signs in with"},
+		{"Valkey executor password", "VALKEY_URL", "rediss://executor:executor-local-only@valkey.example.com:6379/0", "VALKEY_URL signs in with"},
+		{"Valkey password without a user", "VALKEY_URL", "rediss://:api-local-only@valkey.example.com:6379/0", "VALKEY_URL signs in with"},
+		{"OIDC client secret", "OIDC_CLIENT_SECRET", "openplan-api-local-only", "OIDC_CLIENT_SECRET is"},
+		{"a database password as the client secret", "OIDC_CLIENT_SECRET", "dex-local-only", "OIDC_CLIENT_SECRET is"},
+		{"MinIO root password", "S3_SECRET_ACCESS_KEY", "openplan-secret", "S3_SECRET_ACCESS_KEY is"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.claim, func(t *testing.T) {
-			_, err := config.LoadAPIConfig(productionAPIEnv().with("VALKEY_URL", tc.url).getenv)
+			_, err := config.LoadAPIConfig(productionAPIEnv().with(tc.name, tc.value).getenv)
 
-			assertRefused(t, err, "VALKEY_URL signs in with an example password published in the openplan repository")
-			assert.NotContains(t, err.Error(), tc.password)
+			assertRefused(t, err, tc.message+" an example password published in the openplan repository")
+			assert.NotContains(t, err.Error(), tc.value)
 		})
 	}
 }
 
-// The published name with a password of its own is fine: only the password
-// is public.
-func TestLoadAPIConfigInProductionAcceptsAPublishedValkeyUserWithAFreshPassword(t *testing.T) {
-	cfg, err := config.LoadAPIConfig(productionAPIEnv().with("VALKEY_URL", "rediss://api:a-fresh-password@valkey.example.com:6379/0").getenv)
+// Only the passwords are public. The user names and the S3 access key ID the
+// examples ship are identifiers, and the chart's Docker Desktop and Proxmox
+// installs keep them (MinIO's root user openplan is their S3 access key ID)
+// with fresh passwords.
+func TestLoadAPIConfigInProductionAcceptsPublishedNamesWithFreshPasswords(t *testing.T) {
+	_, err := config.LoadAPIConfig(productionAPIEnv().
+		with("POSTGRES_URL", "postgres://openplan:a-fresh-db-password@db.example.com:5432/openplan").
+		with("VALKEY_URL", "rediss://api:a-fresh-password@valkey.example.com:6379/0").
+		with("OIDC_CLIENT_ID", "openplan-api").
+		with("S3_ACCESS_KEY_ID", "openplan").getenv)
 
 	require.NoError(t, err)
-	assert.Equal(t, "rediss://api:a-fresh-password@valkey.example.com:6379/0", cfg.ValkeyURL)
+}
+
+// The filesystem store never signs in to S3, so a published S3 key left over
+// from .env.example protects nothing and must not stop the install.
+func TestLoadAPIConfigInProductionIgnoresAnS3SecretKeyTheStoreDoesNotUse(t *testing.T) {
+	_, err := config.LoadAPIConfig(productionAPIEnv().
+		with("ARTIFACT_STORE_KIND", "filesystem").
+		with("S3_SECRET_ACCESS_KEY", "openplan-secret").getenv)
+
+	require.NoError(t, err)
+}
+
+// An install copied from the examples hears about every published value in
+// one start, not one per restart.
+func TestLoadAPIConfigInProductionNamesEveryPublishedValueAtOnce(t *testing.T) {
+	_, err := config.LoadAPIConfig(productionAPIEnv().
+		with("CREDENTIAL_ENCRYPTION_KEY", publishedCredentialKeyHex).
+		with("OIDC_CLIENT_SECRET", "openplan-api-local-only").getenv)
+
+	assertRefused(t, err, "CREDENTIAL_ENCRYPTION_KEY is an example key")
+	assert.ErrorContains(t, err, "OIDC_CLIENT_SECRET is an example password")
 }

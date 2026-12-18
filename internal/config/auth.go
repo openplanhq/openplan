@@ -194,9 +194,6 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 		if issuer.Scheme != "https" {
 			return SecurityConfig{}, configError("OPENPLAN_WORKLOAD_IDENTITY_ISSUER must use HTTPS in production")
 		}
-		if err := refusePublishedKey("SESSION_ENCRYPTION_KEY", sessionKey); err != nil {
-			return SecurityConfig{}, err
-		}
 	}
 
 	// No provider-specific configuration is read here. Identity reaches the

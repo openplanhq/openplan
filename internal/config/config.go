@@ -206,14 +206,6 @@ func LoadAPIConfig(getenv func(string) string) (APIConfig, error) {
 	if err != nil {
 		return APIConfig{}, err
 	}
-	if environment == EnvironmentProduction {
-		if err := refusePublishedKey("CREDENTIAL_ENCRYPTION_KEY", credentialKey); err != nil {
-			return APIConfig{}, err
-		}
-		if err := refusePublishedValkeyPassword("VALKEY_URL", cfg.ValkeyURL); err != nil {
-			return APIConfig{}, err
-		}
-	}
 	cfg.CredentialEncryptionKey = credentialKey
 
 	gitHubApp, err := loadGitHubAppConfig(getenv)
@@ -237,6 +229,11 @@ func LoadAPIConfig(getenv func(string) string) (APIConfig, error) {
 
 	if err := requireAll(setting{"POSTGRES_URL", cfg.PostgresURL}, setting{"TEMPORAL_ADDRESS", cfg.TemporalAddress}, setting{"VALKEY_URL", cfg.ValkeyURL}); err != nil {
 		return APIConfig{}, err
+	}
+	if environment == EnvironmentProduction {
+		if err := refusePublished(cfg); err != nil {
+			return APIConfig{}, err
+		}
 	}
 
 	return cfg, nil
