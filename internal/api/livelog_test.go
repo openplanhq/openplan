@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,13 +89,19 @@ func logHarness(t *testing.T, state domain.TemplateRunLogState, stream *liveStre
 		options = append(options, api.WithLiveLogs(stream))
 	}
 	h := newHarness(t, options...)
-	h.world.GivenPlanWaitingApproval()
-	h.world.GrantStack("ann", authorization.RelationViewer)
-	h.world.Store.Logs = append(h.world.Store.Logs, domain.TemplateRunLog{
+	givenPlan1Log(h.world, "ann", state)
+	return h
+}
+
+// givenPlan1Log is run #7, which viewer can view, with its plan-1 log in
+// state.
+func givenPlan1Log(w *apptest.World, viewer string, state domain.TemplateRunLogState) {
+	w.GivenPlanWaitingApproval()
+	w.GrantStack(viewer, authorization.RelationViewer)
+	w.Store.Logs = append(w.Store.Logs, domain.TemplateRunLog{
 		TenantID: apptest.Tenant, RunID: apptest.RunID, Name: "plan-1", RunPhase: domain.RunPhasePlan, Seq: 1,
 		Command: domain.TerraformCommandPlan, State: state, ObjectKey: "logs/run-7/plan-1",
 	})
-	return h
 }
 
 const plan1Events = tenantRoot + "/template-runs/run-7/logs/plan-1/events"
@@ -301,6 +308,106 @@ func TestLogEvents_CloseLiveStreamsEndsAnOpenStreamAsLive(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "\nevent: log_end\ndata: {\"state\":\"live\"}\n\n", string(rest))
 }
+
+// An open stream re-checks its viewer on every tick of its interval and goes
+// on only while they could still open it: their session still authenticates
+// them and they may still view the stack (docs/security-architecture.md). A
+// stream that stops ends as live, so the browser reconnects and meets the
+// answer any request would: 401 and sign-in, or 404. These run the server
+// as production does, sessions and all, and send the interval's ticks by
+// hand.
+
+// liveViewing is uma, signed in through cookie-1, about to follow run #7's
+// live plan-1 log, which she may view; stream is the live stream, and ticks
+// are its interval's.
+func liveViewing(t *testing.T, stream *liveStream, ticks chan time.Time) *authHarness {
+	t.Helper()
+	h := newAuthHarness(t, nil, api.WithLiveLogs(stream), api.WithLiveLogTicks(ticks))
+	givenPlan1Log(h.world, "uma", domain.TemplateRunLogLive)
+	h.givenSession("cookie-1", "uma", "sid-1")
+	return h
+}
+
+func (h *authHarness) followAsUma() *httptest.ResponseRecorder {
+	return h.send(newRequest(http.MethodGet, plan1Events, ""), &http.Cookie{Name: authentication.SessionCookieName, Value: "cookie-1"})
+}
+
+// oneTick is an interval that has already ticked once, and won't again.
+func oneTick() chan time.Time {
+	ticks := make(chan time.Time, 1)
+	ticks <- apptest.Now
+	return ticks
+}
+
+const endedLive = "event: log_end\ndata: {\"state\":\"live\"}\n\n"
+
+// The tick is sent while the stream waits on its next entry; the comment it
+// writes after the check is what shows the stream went on, until it is
+// closed.
+func TestLogEvents_ViewerWhoMayStillViewIsStreamedPastACheck(t *testing.T) {
+	ticks := make(chan time.Time)
+	h := liveViewing(t, &liveStream{entries: []logsink.Entry{piece("1-0", 0, "hello\n")}, staysOpen: true}, ticks)
+	viewer := httptest.NewServer(h.server)
+	t.Cleanup(viewer.Close)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, viewer.URL+plan1Events, nil)
+	require.NoError(t, err)
+	request.AddCookie(&http.Cookie{Name: authentication.SessionCookieName, Value: "cookie-1"})
+	stream, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Body.Close() })
+	body := bufio.NewReader(stream.Body)
+	readUntil(t, body, "data: ")
+
+	ticks <- apptest.Now
+	h.server.CloseLiveStreams()
+
+	rest, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Equal(t, "\n:\n\n"+endedLive, string(rest))
+}
+
+func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewersRoleIsRevoked(t *testing.T) {
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() {
+		grant, err := authorization.NewGrant(apptest.SubjectOf(t, "uma"), apptest.StackObject(t), authorization.RelationViewer)
+		require.NoError(t, err)
+		require.NoError(t, h.world.Auth.Revoke(context.Background(), grant))
+	}
+
+	response := h.followAsUma()
+
+	assert.Equal(t, endedLive, response.Body.String())
+}
+
+func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewerLogsOut(t *testing.T) {
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() {
+		require.NoError(t, h.sessions.RevokeSession(context.Background(), authentication.HashSessionID("cookie-1"), apptest.Now))
+	}
+
+	response := h.followAsUma()
+
+	assert.Equal(t, endedLive, response.Body.String())
+}
+
+// uma's session was last seen when the stream opened, and idles out after
+// an hour; an hour on, with no request since, it has.
+func TestLogEvents_StreamEndsAtTheNextCheckOnceTheSessionIdlesOut(t *testing.T) {
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() { h.world.Service.Clock = clockAt(apptest.Now.Add(time.Hour)) }
+
+	response := h.followAsUma()
+
+	assert.Equal(t, endedLive, response.Body.String())
+}
+
+// clockAt is a clock stopped at a moment.
+type clockAt time.Time
+
+func (clock clockAt) Now() time.Time { return time.Time(clock) }
 
 // readUntil reads body up to and including the first line that starts with
 // prefix, failing if the stream ends first.

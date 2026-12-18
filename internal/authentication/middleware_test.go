@@ -253,6 +253,63 @@ func TestMiddlewareServesTheRequestWhenTheTouchFails(t *testing.T) {
 	assert.Equal(t, requestTime.Add(50*time.Minute), principal.ExpiresAt)
 }
 
+// Reauthenticate re-checks a request's session for a response that outlives
+// the middleware's check of it, such as a live log stream.
+
+// reauthenticate re-checks a request carrying the session cookie, at
+// requestTime.
+func reauthenticate(sessions authentication.SessionStore) error {
+	return authentication.Reauthenticate(requestWithCookie("/v1/stacks", cookieValue), sessions, authentication.DefaultSessionIdleTTL, requestTime)
+}
+
+func TestReauthenticateAcceptsASessionThatIsStillLive(t *testing.T) {
+	sessions := storeHolding(signedInSession(requestTime.Add(-time.Minute)))
+
+	err := reauthenticate(sessions)
+
+	assert.NoError(t, err)
+}
+
+func TestReauthenticateRefusesASessionThatHasEnded(t *testing.T) {
+	revoked := signedInSession(requestTime.Add(-time.Minute))
+	revoked.RevokedAt = requestTime.Add(-time.Second)
+	tests := []struct {
+		name     string
+		sessions authentication.SessionStore
+	}{
+		{"revoked, as logout does", storeHolding(revoked)},
+		{"past its idle bound", storeHolding(signedInSession(requestTime.Add(-time.Hour)))},
+		{"gone from the store", &sessionStore{sessions: map[string]authentication.Session{}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := reauthenticate(test.sessions)
+
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestReauthenticateRefusesASessionItCannotRead(t *testing.T) {
+	sessions := storeHolding(signedInSession(requestTime))
+	sessions.lookup = errors.New("connection refused")
+
+	err := reauthenticate(sessions)
+
+	assert.Error(t, err)
+}
+
+// An open stream is not someone using openplan, so it must not keep their
+// session alive. Seen ten minutes ago, past the interval at which a request
+// would write it.
+func TestReauthenticateDoesNotSlideTheIdleBound(t *testing.T) {
+	sessions := storeHolding(signedInSession(requestTime.Add(-10 * time.Minute)))
+
+	_ = reauthenticate(sessions)
+
+	assert.Empty(t, sessions.touched)
+}
+
 func TestPrincipalWithoutASubjectReadsAsAbsent(t *testing.T) {
 	ctx := authentication.ContextWithPrincipal(context.Background(), authentication.Principal{Name: "Ada Lovelace"})
 

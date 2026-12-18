@@ -76,26 +76,10 @@ func authenticate(
 	idleTTL time.Duration,
 	clock func() time.Time,
 ) (Principal, error) {
-	// A server built without WithAuth has no session store. Cookies cannot
-	// authenticate against nothing, and a nil interface would panic rather
-	// than 401, so treat it as no credential.
-	cookie, err := request.Cookie(SessionCookieName)
-	if err != nil || cookie.Value == "" || sessions == nil {
-		return Principal{}, errNoSession
-	}
-
-	idHash := HashSessionID(cookie.Value)
-	session, err := sessions.SessionByHash(request.Context(), idHash)
-	if errors.Is(err, ErrSessionNotFound) {
-		return Principal{}, errNoSession
-	}
+	now := clock()
+	idHash, session, err := liveSession(request, sessions, idleTTL, now)
 	if err != nil {
 		return Principal{}, err
-	}
-
-	now := clock()
-	if !session.IsLive(now, idleTTL) {
-		return Principal{}, errNoSession
 	}
 	// Slide the idle bound, but only once per interval: writing on every
 	// request would put a database write in front of every read.
@@ -122,6 +106,43 @@ func authenticate(
 		Email:             session.Email,
 		ExpiresAt:         session.ExpiresAt(idleTTL),
 	}, nil
+}
+
+// Reauthenticate re-checks the session that authenticated request, for a
+// response that outlives the middleware's check of it, such as a live log
+// stream. It returns an error once the session can no longer authenticate a
+// request (logged out, revoked, past its idle or absolute bound) or can't be
+// read. Unlike the middleware it never slides the idle bound: a response
+// left open is not someone using openplan, and must not keep their session
+// alive.
+func Reauthenticate(request *http.Request, sessions SessionStore, idleTTL time.Duration, now time.Time) error {
+	_, _, err := liveSession(request, sessions, idleTTL, now)
+	return err
+}
+
+// liveSession reads the session the request's cookie names, with the hash it
+// is stored under: errNoSession when there is none or it has ended, or the
+// store's error when it couldn't be read.
+func liveSession(request *http.Request, sessions SessionStore, idleTTL time.Duration, now time.Time) (string, Session, error) {
+	// A server built without WithAuth has no session store. Cookies cannot
+	// authenticate against nothing, and a nil interface would panic rather
+	// than 401, so treat it as no credential.
+	cookie, err := request.Cookie(SessionCookieName)
+	if err != nil || cookie.Value == "" || sessions == nil {
+		return "", Session{}, errNoSession
+	}
+	idHash := HashSessionID(cookie.Value)
+	session, err := sessions.SessionByHash(request.Context(), idHash)
+	if errors.Is(err, ErrSessionNotFound) {
+		return "", Session{}, errNoSession
+	}
+	if err != nil {
+		return "", Session{}, err
+	}
+	if !session.IsLive(now, idleTTL) {
+		return "", Session{}, errNoSession
+	}
+	return idHash, session, nil
 }
 
 // writeProblem answers with an about:blank RFC 9457 problem document, the

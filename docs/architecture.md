@@ -775,9 +775,11 @@ row's state:
 - `live`: `GET /v1/tenants/{tenant_id}/template-runs/{run_id}/logs/{name}/events`,
   a Server-Sent Events stream. It sends the log from the stream's start as
   `log` events, then each piece as it arrives, then one `log_end` with the
-  row's final state, and closes. Every 20 seconds it writes a comment, so
-  proxies keep a quiet stream open, and re-reads the row: a row that ended
-  without its end entry landing still ends the stream.
+  row's final state, and closes. Every 20 seconds it checks that the
+  viewer's session is still live and re-reads the row as they would, so a
+  viewer who logged out or lost access stops receiving the log, and a row
+  that ended without its end entry landing still ends the stream; then it
+  writes a comment, so proxies keep a quiet stream open.
 - `complete`: `GET .../logs/{name}` returns the body from S3, once; it never
   changes.
 - `lost`: nothing to show; the row gives the reason.
@@ -797,7 +799,9 @@ log.
 Each api replica runs one tailer per live log that has a viewer on it, which
 blocks on `XREAD` and fans entries out to that replica's viewers, so a log
 watched by many browsers costs one Valkey read per replica, and viewers add no
-load to the executor, Postgres or S3. A replica follows at most 256 live logs
+load to the executor or S3. Each viewer's check every 20 seconds is a few
+Postgres reads and an OpenFGA check, the same as reading the log's row once.
+A replica follows at most 256 live logs
 at once. A viewer it cannot follow, because it is full or Valkey failed, still
 gets a stream: one that asks the browser to reconnect in three seconds.
 

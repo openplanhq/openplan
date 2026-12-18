@@ -35,8 +35,10 @@ type Server struct {
 	tenantID domain.TenantID
 	queue    queue.Reader
 	liveLogs LiveLogSubscriber
-	// liveLogStates is the live streams' shared re-check of each log's state.
-	liveLogStates *liveLogStateCache
+	// liveLogTicks starts the interval on which an open live stream
+	// re-checks its viewer and its log, returning its ticks and how to stop
+	// it.
+	liveLogTicks func() (<-chan time.Time, func())
 	// liveStreamsClosing closes when the process is stopping, which ends
 	// every open live stream: http.Server.Shutdown waits for handlers, and a
 	// stream otherwise lasts as long as its viewer.
@@ -157,7 +159,7 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server := &Server{
 		service:            service,
 		tenantID:           tenantID,
-		liveLogStates:      newLiveLogStateCache(),
+		liveLogTicks:       liveLogTicker,
 		liveStreamsClosing: make(chan struct{}),
 		mux:                http.NewServeMux(),
 		newRequestID:       randomRequestID,

@@ -81,10 +81,10 @@ What a production install relies on. The
   next sync records.
 - **Concurrent role changes** can leave a stack with no owner, or a person
   with two roles (#244, #422).
-- **Revocation.** An open live-log stream keeps flowing after access is
-  revoked or the session ends, until its command finishes (#921). Nothing at
-  Dex reaches openplan after sign-in: a person disabled there keeps their
-  session until its bound, and their grants until someone revokes them.
+- **Revocation.** An open live-log stream goes on for up to 20 seconds after
+  access is revoked or the session ends. Nothing at Dex reaches openplan
+  after sign-in: a person disabled there keeps their session until its
+  bound, and their grants until someone revokes them.
 - **Root.** Changing `OPENPLAN_ROOT_SUBJECT` leaves the previous root as
   root, and the grant API can't see or revoke it (#922). Writing root records
   no audit event.

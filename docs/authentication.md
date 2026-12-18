@@ -328,7 +328,11 @@ a request and would slide the very bound it is checking, so the SPA only
 re-checks when it has made some *other* request since the snapshot. A tab
 nobody is using makes none, so it makes no noise at its expiry either and the
 idle bound is reached — the alternative is a browser that renews itself once an
-hour forever and an idle bound that can never fire.
+hour forever and an idle bound that can never fire. An open live-log stream is
+not activity either: opening it is a request like any other, but its checks
+every 20 seconds that the session is still live
+(`authentication.Reauthenticate`) never slide the bound, and the stream ends
+once the session does.
 `OPENPLAN_SESSION_IDLE_TTL` must not exceed `OPENPLAN_SESSION_ABSOLUTE_TTL` — the
 API refuses to start otherwise, since an unreachable idle bound is a
 configuration mistake, not a permissive setting. Revocation (`RevokedAt`) is

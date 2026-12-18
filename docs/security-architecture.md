@@ -132,8 +132,10 @@ Every grant is an OpenFGA tuple, and the model in
 `internal/authorization/authorization-model.fga` derives every permission.
 Nothing caches a decision: OpenFGA's caches are off, so each request is checked
 against the tuples as they stand, and a revoked role stops working on the next
-request. A live-log stream already open is the exception: it was authorized
-when it opened, and keeps flowing until its command ends (#921).
+request. A live-log stream already open checks again every 20 seconds that
+its viewer's session is still live and that they may still view the stack,
+and ends when either fails, so a revocation or a logout reaches it within
+20 seconds.
 
 ### Platform roles
 
@@ -382,7 +384,7 @@ What isn't mitigated yet is in [SECURITY.md](../SECURITY.md).
 | Actor spoofing: an `actor` or `approved_by` field | Unknown fields are refused; every actor is the session's subject |
 | Tenant swapping | `404` before the handler; a stack is found in the request's tenant before it is authorized |
 | Privilege escalation | Only direct roles are grantable; no role comes from a token |
-| Stale access after a revocation | No decision cache. A run already accepted carries on, and so does an open live-log stream (#921) |
+| Stale access after a revocation | No decision cache. A run already accepted carries on; an open live-log stream checks its viewer's session and access again every 20 seconds |
 | Confused deputy: a child's id used on another stack | Every child resolves to its stack in the request's tenant, and the stack is authorized |
 | Enumeration | The same `404` for hidden and missing; filtered lists; `401` for every path without a session |
 | Authorization outage read as allow or deny | A failure is a `500`, never a decision |
