@@ -95,6 +95,13 @@ resource "helm_release" "cluster" {
         passwordSecret = { name = kubernetes_secret_v1.provisioner.metadata[0].name }
       }]
     }
+
+    # The database the provisioner signs in to. CloudNativePG revokes
+    # PUBLIC's CONNECT on postgres, so the role can't sign in there.
+    databases = [{
+      name  = local.role
+      owner = local.role
+    }]
   })]
 
   depends_on = [helm_release.operator]
@@ -142,10 +149,10 @@ resource "kubernetes_job_v1" "provisioner_signs_in" {
             value = local.role
           }
 
-          # Always there, so the sign-in needs no database of the role's own.
+          # The role's own database, declared in the cluster's values.
           env {
             name  = "PGDATABASE"
-            value = "postgres"
+            value = local.role
           }
 
           env {
