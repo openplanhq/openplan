@@ -390,7 +390,7 @@ func (store *Store) GetTemplateRevisionVariables(ctx context.Context, tenantID d
 	}
 
 	return queryRows(ctx, store.pool, "get template revision variables", scanTemplateVariable, `
-		select`+templateVariableColumns+`
+		select `+strings.Join(templateVariableColumns, ", ")+`
 		from template_variables
 		where template_revision_id = $1
 		order by name
@@ -1767,16 +1767,16 @@ const templateRunLogColumns = `
 // templateVariableColumns are a template_variables row's columns in the
 // order scanTemplateVariable scans them and insertTemplateVariables writes
 // them.
-const templateVariableColumns = `
-	template_revision_id,
-	name,
-	type_expression,
-	description,
-	required,
-	has_default,
-	sensitive,
-	has_validation
-`
+var templateVariableColumns = []string{
+	"template_revision_id",
+	"name",
+	"type_expression",
+	"description",
+	"required",
+	"has_default",
+	"sensitive",
+	"has_validation",
+}
 
 // templateRevisionColumns are a template_revisions row's columns in the order
 // scanTemplateRevision scans them, for a select list or a returning clause.
@@ -2026,26 +2026,20 @@ func nullJSON(input json.RawMessage) any {
 	return input
 }
 
-// insertTemplateVariables records a new revision's variables. A reused
+// insertTemplateVariables records a new revision's variables in one COPY, so
+// the round trips stay the same however many a template declares. A reused
 // revision already has them, so callers write them only on insert.
 func insertTemplateVariables(ctx context.Context, tx pgx.Tx, revisionID domain.TemplateRevisionID, variables []domain.TemplateVariable) error {
-	for _, variable := range variables {
-		if _, err := tx.Exec(ctx, `
-			insert into template_variables (`+templateVariableColumns+`) values ($1, $2, $3, $4, $5, $6, $7, $8)
-		`,
-			revisionID,
-			variable.Name,
-			variable.TypeExpression,
-			variable.Description,
-			variable.Required,
-			variable.HasDefault,
-			variable.Sensitive,
-			variable.HasValidation,
-		); err != nil {
-			return fmt.Errorf("insert template revision variable %q: %w", variable.Name, err)
+	rows := make([][]any, len(variables))
+	for i, variable := range variables {
+		rows[i] = []any{
+			revisionID, variable.Name, variable.TypeExpression, variable.Description,
+			variable.Required, variable.HasDefault, variable.Sensitive, variable.HasValidation,
 		}
 	}
-
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"template_variables"}, templateVariableColumns, pgx.CopyFromRows(rows)); err != nil {
+		return fmt.Errorf("insert template revision variables: %w", err)
+	}
 	return nil
 }
 

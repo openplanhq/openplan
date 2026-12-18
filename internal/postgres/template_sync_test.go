@@ -2,10 +2,12 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -267,6 +269,94 @@ func TestTwoAttemptsOfOneSyncAtOnceRecordOneRevision(t *testing.T) {
 	assert.Equal(t, []error{nil, nil}, errs)
 	assert.Equal(t, revisions[0].ID, revisions[1].ID)
 	assert.Equal(t, 1, f.count(`select count(*) from template_revisions`))
+}
+
+// variables reads the variables recorded for revision, in name order.
+func (f fixture) variables(revision domain.TemplateRevisionID) []domain.TemplateVariable {
+	f.t.Helper()
+	rows, err := f.pool.Query(f.t.Context(), `
+		select template_revision_id, name, type_expression, description, required, has_default, sensitive, has_validation
+		from template_variables
+		where template_revision_id = $1
+		order by name
+	`, revision)
+	require.NoError(f.t, err)
+	variables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.TemplateVariable, error) {
+		var v domain.TemplateVariable
+		err := row.Scan(&v.TemplateRevisionID, &v.Name, &v.TypeExpression, &v.Description, &v.Required, &v.HasDefault, &v.Sensitive, &v.HasValidation)
+		return v, err
+	})
+	require.NoError(f.t, err)
+	return variables
+}
+
+// recordSyncWithVariables records a pending sync of main into tmpl-1, at
+// commit aaa, that read variables.
+func (f fixture) recordSyncWithVariables(variables []domain.TemplateVariable) (domain.TemplateRevision, error) {
+	f.t.Helper()
+	_, err := f.store.CreateTemplate(f.t.Context(), source("tmpl-1", "main"))
+	require.NoError(f.t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStatePending)
+	return f.store.RecordSyncedTemplateRevision(f.t.Context(), "sync-1", revisionAt("main", "aaa"), variables)
+}
+
+// numberedVariables is n required variables, var_000 on.
+func numberedVariables(n int) []domain.TemplateVariable {
+	variables := make([]domain.TemplateVariable, n)
+	for i := range variables {
+		variables[i] = domain.TemplateVariable{Name: fmt.Sprintf("var_%03d", i), Required: true}
+	}
+	return variables
+}
+
+func TestRecordingASyncedRevisionStoresEachOfItsVariables(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	revision, err := f.recordSyncWithVariables([]domain.TemplateVariable{
+		{Name: "region", TypeExpression: "string", Description: "Where it lives", Required: true, Sensitive: true},
+		{Name: "cidrs", TypeExpression: "list(string)", HasDefault: true, HasValidation: true},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateVariable{
+		{TemplateRevisionID: revision.ID, Name: "cidrs", TypeExpression: "list(string)", HasDefault: true, HasValidation: true},
+		{TemplateRevisionID: revision.ID, Name: "region", TypeExpression: "string", Description: "Where it lives", Required: true, Sensitive: true},
+	}, f.variables(revision.ID))
+}
+
+func TestRecordingASyncedRevisionStoresAllOfManyVariables(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	revision, err := f.recordSyncWithVariables(numberedVariables(500))
+
+	require.NoError(t, err)
+	assert.Equal(t, 500, f.count(`select count(*) from template_variables where template_revision_id = $1`, revision.ID))
+}
+
+func TestRecordingASyncedRevisionWithoutVariablesCompletesTheSync(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	revision, err := f.recordSyncWithVariables(nil)
+
+	require.NoError(t, err)
+	assert.Empty(t, f.variables(revision.ID))
+	assert.Equal(t, syncRecord{status: domain.TemplateSyncStateCompleted, revisionID: revision.ID}, f.syncRecord("sync-1"))
+}
+
+// Variables are written in the transaction that records the revision and
+// completes the sync, so one the table refuses leaves none of it behind.
+func TestRecordingASyncedRevisionWhoseVariablesCollideRecordsNothing(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	_, err := f.recordSyncWithVariables([]domain.TemplateVariable{{Name: "region"}, {Name: "region"}})
+
+	require.Error(t, err)
+	assert.Equal(t, 0, f.count(`select count(*) from template_revisions`))
+	assert.Equal(t, domain.TemplateSyncStatePending, f.syncRecord("sync-1").status)
 }
 
 func TestListingRevisionsByIDReadsOnlyThoseAskedFor(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/githubapp"
 	"github.com/vishu42/openplan/internal/runner"
@@ -325,8 +326,10 @@ func withoutRepoPath(repoPath string, err error) error {
 	}
 }
 
-// repoRelativeError keeps the cause unwrappable while showing the rewritten
-// message.
+// repoRelativeError shows the rewritten message while keeping the cause
+// unwrappable, so Temporal still finds context.Canceled behind it. Temporal
+// records that cause, clone path and all, under the message, which is why the
+// workflow tells the sync's readers the message alone.
 type repoRelativeError struct {
 	message string
 	err     error
@@ -356,8 +359,8 @@ func checkTemplateRoot(repo *os.Root, rootPath string) error {
 // The api reads a template's files into its own memory, and git packs a file
 // of one repeated byte to almost nothing at any size, so a repository can
 // check out more than the api has. Real templates are kilobytes; these caps
-// are generous. The .tf files share one budget because the parser keeps them
-// all until the sync ends.
+// are generous. The .tf and .tf.json files share one budget because the parser
+// keeps them all until the sync ends.
 const (
 	maxTemplateMetadataBytes = 1 << 20
 	maxTemplateSourceBytes   = 10 << 20
@@ -441,19 +444,20 @@ func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVari
 	variablesByName := map[string]domain.TemplateVariable{}
 	budget := maxTemplateSourceBytes
 	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".tf" {
+		parse := configFileParser(parser, entry.Name())
+		if entry.IsDir() || parse == nil {
 			continue
 		}
 		name := path.Join(rootPath, entry.Name())
 		source, err := readTemplateFile(clone, name, budget)
 		if errors.Is(err, errTemplateFileTooLarge) {
-			return nil, fmt.Errorf("the .tf files are over %d MiB together", maxTemplateSourceBytes>>20)
+			return nil, fmt.Errorf("the .tf and .tf.json files are over %d MiB together", maxTemplateSourceBytes>>20)
 		}
 		if err != nil {
 			return nil, err
 		}
 		budget -= len(source)
-		file, diags := parser.ParseHCL(source, name)
+		file, diags := parse(source, name)
 		if diags.HasErrors() {
 			return nil, fmt.Errorf("%s: %s", entry.Name(), diags.Error())
 		}
@@ -482,6 +486,19 @@ func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVari
 		return variables[i].Name < variables[j].Name
 	})
 	return variables, nil
+}
+
+// configFileParser is how tofu reads a root module's file of this name: .tf in
+// HCL's native syntax, .tf.json in its JSON syntax. It is nil for any other
+// file, which tofu does not read as configuration.
+func configFileParser(parser *hclparse.Parser, name string) func([]byte, string) (*hcl.File, hcl.Diagnostics) {
+	switch {
+	case strings.HasSuffix(name, ".tf"):
+		return parser.ParseHCL
+	case strings.HasSuffix(name, ".tf.json"):
+		return parser.ParseJSON
+	}
+	return nil
 }
 
 func variableFileSchema() *hcl.BodySchema {
@@ -518,7 +535,11 @@ func parseVariableBlock(block *hcl.Block, source []byte) (domain.TemplateVariabl
 		Required: true,
 	}
 	if attr, ok := content.Attributes["type"]; ok {
-		variable.TypeExpression = strings.TrimSpace(string(attr.Expr.Range().SliceBytes(source)))
+		typeExpression, err := typeExpressionSource(attr, source)
+		if err != nil {
+			return domain.TemplateVariable{}, fmt.Errorf("type: %w", err)
+		}
+		variable.TypeExpression = strings.TrimSpace(typeExpression)
 	}
 	if attr, ok := content.Attributes["description"]; ok {
 		description, err := hclStringValue(attr)
@@ -545,6 +566,17 @@ func parseVariableBlock(block *hcl.Block, source []byte) (domain.TemplateVariabl
 		}
 	}
 	return variable, nil
+}
+
+// typeExpressionSource is the text of a variable's type expression. In native
+// syntax that is the expression's own source; JSON has no expressions, so
+// tofu reads the type from a string holding that text, and refuses any other
+// value.
+func typeExpressionSource(attr *hcl.Attribute, source []byte) (string, error) {
+	if _, native := attr.Expr.(hclsyntax.Expression); native {
+		return string(attr.Expr.Range().SliceBytes(source)), nil
+	}
+	return hclStringValue(attr)
 }
 
 func hclStringValue(attr *hcl.Attribute) (string, error) {

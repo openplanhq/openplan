@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,11 +18,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/githubapp"
 	"github.com/vishu42/openplan/internal/runner"
+	"github.com/vishu42/openplan/internal/workflows"
 )
 
 // fakeGit is the git subprocess: clone lays out files and links in its
@@ -82,14 +88,17 @@ func (g *fakeGit) Run(_ context.Context, _ string, _ []string, stdout, stderr io
 	return nil
 }
 
-// syncStore records what a sync read, or fails with err.
+// syncStore records what a sync read and the statuses it went through, or
+// fails recording what it read with err.
 type syncStore struct {
 	revisions []domain.TemplateRevision
 	variables [][]domain.TemplateVariable
+	statuses  []domain.TemplateSyncStatusActivityInput
 	err       error
 }
 
-func (*syncStore) RecordTemplateSyncStatus(context.Context, domain.TemplateSyncStatusActivityInput) error {
+func (s *syncStore) RecordTemplateSyncStatus(_ context.Context, status domain.TemplateSyncStatusActivityInput) error {
+	s.statuses = append(s.statuses, status)
 	return nil
 }
 
@@ -129,11 +138,35 @@ var syncInput = domain.TemplateSyncActivityInput{
 	RepoOwner: "acme", RepoName: "infra", SourceRef: "main", RootPath: "modules/vpc",
 }
 
-func (f *syncFixture) sync(input domain.TemplateSyncActivityInput) (domain.TemplateSyncActivityOutput, error) {
+func (f *syncFixture) activities() *TemplateSyncActivities {
 	activities := NewTemplateSyncActivities(f.store, WithTemplateSyncTokenSource(f.tokens))
 	activities.git = runner.NewLocalGitRunnerWithExecutor(f.git)
 	activities.tempRoot = f.tempRoot
-	return activities.SyncTemplate(context.Background(), input)
+	return activities
+}
+
+func (f *syncFixture) sync(input domain.TemplateSyncActivityInput) (domain.TemplateSyncActivityOutput, error) {
+	return f.activities().SyncTemplate(context.Background(), input)
+}
+
+// syncThroughWorkflow runs syncInput's sync to its end through the sync
+// workflow, on Temporal's test environment with the sync's activities
+// registered as the api registers them, so every error the activity returns
+// crosses Temporal's failure converter and retry policy as in production.
+func (f *syncFixture) syncThroughWorkflow(t *testing.T) {
+	t.Helper()
+	var suite testsuite.WorkflowTestSuite
+	suite.SetLogger(log.NewStructuredLogger(slog.New(slog.DiscardHandler)))
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(workflows.TemplateSyncWorkflow, workflow.RegisterOptions{Name: domain.TemplateSyncWorkflowName})
+	activities := f.activities()
+	env.RegisterActivityWithOptions(activities.RecordTemplateSyncStatus, activity.RegisterOptions{Name: domain.RecordTemplateSyncStatusActivityName})
+	env.RegisterActivityWithOptions(activities.RecordTemplateSyncStep, activity.RegisterOptions{Name: domain.RecordTemplateSyncStepActivityName})
+	env.RegisterActivityWithOptions(activities.SyncTemplate, activity.RegisterOptions{Name: domain.SyncTemplateActivityName})
+
+	env.ExecuteWorkflow(domain.TemplateSyncWorkflowName, domain.TemplateSyncWorkflowInput(syncInput))
+
+	require.True(t, env.IsWorkflowCompleted())
 }
 
 // SyncTemplate's failures are read the way Temporal reads them when the
@@ -251,6 +284,65 @@ variable "cidr" {
 	}, f.store.variables[0])
 }
 
+// Every kind of variable a root module can declare in JSON syntax. tofu 1.12
+// read the same file as: region, token and untyped required; cidrs,
+// zone_count (a null default) and tags optional; token sensitive. A type is
+// a string holding a native type expression, so it reads as that text.
+func TestSyncTemplateRecordsTheVariablesATfJSONFileDeclares(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/variables.tf.json": `{
+  "//": "JSON syntax: every kind of variable",
+  "variable": {
+    "region": {"type": "string", "description": "Where the VPC lives"},
+    "untyped": {},
+    "cidrs": {
+      "type": "list(object({ name = string, cidr = string }))",
+      "default": [{"name": "a", "cidr": "10.0.0.0/24"}]
+    },
+    "token": {"type": " string ", "sensitive": true},
+    "zone_count": {
+      "type": "number",
+      "default": null,
+      "validation": [{"condition": "${var.zone_count == null || var.zone_count > 0}", "error_message": "Must be positive."}]
+    },
+    "tags": {
+      "type": "map(string)",
+      "default": {},
+      "validation": {"condition": "${length(var.tags) < 10}", "error_message": "Too many tags."}
+    }
+  },
+  "output": {"region": {"value": "${var.region}"}}
+}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	require.Len(t, f.store.variables, 1)
+	assert.Equal(t, []domain.TemplateVariable{
+		{Name: "cidrs", TypeExpression: "list(object({ name = string, cidr = string }))", HasDefault: true},
+		{Name: "region", TypeExpression: "string", Description: "Where the VPC lives", Required: true},
+		{Name: "tags", TypeExpression: "map(string)", HasDefault: true, HasValidation: true},
+		{Name: "token", TypeExpression: "string", Required: true, Sensitive: true},
+		{Name: "untyped", Required: true},
+		{Name: "zone_count", TypeExpression: "number", HasDefault: true, HasValidation: true},
+	}, f.store.variables[0])
+}
+
+// tofu refuses a type that is not a string in JSON syntax ("Invalid type
+// specification"), so the sync does too, rather than record one nothing
+// could read.
+func TestSyncTemplateRefusesATfJSONVariableWhoseTypeIsNotAString(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf.json": `{"variable": {"subnets": {"type": ["list", "string"]}}}`,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, `infer template variables: main.tf.json variable "subnets": type: must be a string, got tuple`, invalidBecause(t, err))
+	assert.Empty(t, f.store.revisions)
+}
+
 func TestSyncTemplateReadsNameDescriptionAndTagsFromTemplateYAML(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{
 		"modules/vpc/main.tf": ``,
@@ -340,17 +432,18 @@ func TestSyncTemplateReadsATemplateYAMLOfExactlyOneMiB(t *testing.T) {
 	assert.Equal(t, "Network", f.store.revisions[0].Name)
 }
 
-func TestSyncTemplateRefusesTfFilesOverTenMiBTogether(t *testing.T) {
-	// Two HCL comments of 5 MiB and a byte each: 2 bytes past 10 MiB.
-	comment := "#" + strings.Repeat("x", 5<<20)
+func TestSyncTemplateRefusesTfAndTfJSONFilesOverTenMiBTogether(t *testing.T) {
+	// An HCL comment of 5 MiB and a byte, and a JSON comment of 5 MiB and the
+	// 9 bytes of {"//":""}: 10 bytes past 10 MiB.
+	filler := strings.Repeat("x", 5<<20)
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{
-		"modules/vpc/a.tf": comment,
-		"modules/vpc/b.tf": comment,
+		"modules/vpc/a.tf":      "#" + filler,
+		"modules/vpc/b.tf.json": `{"//":"` + filler + `"}`,
 	}})
 
 	_, err := f.sync(syncInput)
 
-	assert.Equal(t, "infer template variables: the .tf files are over 10 MiB together", invalidBecause(t, err))
+	assert.Equal(t, "infer template variables: the .tf and .tf.json files are over 10 MiB together", invalidBecause(t, err))
 	assert.Empty(t, f.store.revisions)
 }
 
@@ -462,6 +555,26 @@ func TestSyncTemplateRetriesACloneThatFailedDuringATokenOutage(t *testing.T) {
 	requireRetried(t, err)
 	assert.ErrorContains(t, err, "likely transient, retry")
 	assert.NotContains(t, err.Error(), f.tempRoot)
+}
+
+// The activity's message reads relative to the repository, but the error it
+// rewrote stays beneath it as its cause, so Temporal can still find
+// context.Canceled there; the person reading why the sync failed gets the
+// message alone, never the cause naming the api's temporary clone (#889).
+func TestASyncThatFailsAfterItsRetriesRecordsTheActivitysMessageAlone(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128")})
+	f.tokens = tokenSource{err: errors.New("github: 503 Service Unavailable")}
+
+	f.syncThroughWorkflow(t)
+
+	require.NotEmpty(t, f.store.statuses)
+	assert.Equal(t, domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: "tenant-1", Status: domain.TemplateSyncStateFailed,
+		ErrorSummary: `clone repository acme/infra at "main": clone: exit status 128: ` +
+			`fatal: could not create work tree dir '.': Permission denied; ` +
+			`could not resolve a GitHub App token for acme/infra (github: 503 Service Unavailable), ` +
+			`so this fetch was unauthenticated -- if the repository is private this is likely transient, retry`,
+	}, f.store.statuses[len(f.store.statuses)-1])
 }
 
 // An uninstalled App is a standing condition no retry changes, so the sync
