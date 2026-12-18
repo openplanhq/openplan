@@ -37,21 +37,22 @@ resources. A narrower project must allow both too.
 
 ## What the Application passes
 
-No Application is in git yet: create them by hand for now. Each one needs:
+Prod's is [`argocd/apps/prod.yaml`](argocd/apps/prod.yaml) (see Prod,
+below); previews' come later. Each one needs:
 
 - **The destination namespace `openplan-<name>`.** Prod's needs no
   `CreateNamespace`: the setup Job creates the namespace before anything is
   put in it.
-- **The finalizer `resources-finalizer.argocd.argoproj.io`.** Without it,
-  deleting a preview's Application leaves its namespace, and its cleanup
-  never runs.
+- **For a preview, the finalizer `resources-finalizer.argocd.argoproj.io`.**
+  Without it, deleting the preview's Application leaves its namespace, and
+  its cleanup never runs. Prod's has none, on purpose.
 - **These Helm values:**
 
 | Value | prod | a preview, PR 7 |
 |---|---|---|
 | `instance` | `prod` | `pr7` |
 | `preview` | `false` (the default) | `true` |
-| `openplan.image.tag` | the release's tag | the PR's image tag |
+| `openplan.image.tag` | the pin's images (see Prod) | `pr7-<head commit>`, from `preview-images.yml` |
 | `openplan.ingress.host` | `live.openplan.run` | `pr7.live.openplan.run` |
 | `openplan.oidc.issuerURL` | `https://live.openplan.run/dex` | `https://pr7.live.openplan.run/dex` |
 | `openplan.s3.bucket` | `openplan-prod` | `openplan-pr7` |
@@ -65,6 +66,38 @@ every instance. The render fails, naming the value, if:
 - the host is empty, or the issuer isn't `https://<host>/dex`;
 - the image tag is empty;
 - a preview isn't named `pr<N>`, or its host doesn't start with its name.
+
+## Prod
+
+The `argocd` template installs one root Application, `openplan-proxmox`. It
+deploys whatever [`argocd/apps`](argocd/apps) holds on `develop`, and
+[`prod.yaml`](argocd/apps/prod.yaml) there is prod's Application. Nothing
+else is needed: once the templates are applied, Argo CD brings prod up.
+
+**Upgrading prod is a PR that changes its pin.** The pin is two lines that
+move together:
+
+- `targetRevision`, the commit or release the chart is taken from;
+- `openplan.image.tag`, the images built from it.
+
+A develop build is a 40-character commit with images `sha-<commit>`; a
+release is `vX.Y.Z` with images `vX.Y.Z`. Pick a commit whose `publish`
+run succeeded, or its images won't pull. `test.sh` fails a PR whose two
+lines disagree. Once the PR merges, Argo CD upgrades prod within a few
+minutes, and the setup Job keeps prod's Secret, so its data stays readable.
+
+**The first upgrade comes after this chart reaches `develop`.** Until then
+prod's pin is a develop build from before the chart existed, and Argo CD
+reports that the path isn't there. Pin the first develop commit that has
+the chart and published images.
+
+**Deleting prod's Application leaves prod running.** It has no finalizer,
+so Argo CD stops managing prod but deletes nothing. Its namespace, Secret,
+databases and bucket stay until they're removed by hand.
+
+**To try a branch on the cluster,** set the `argocd` template's
+`apps_revision` to the branch and apply it. Set it back to `develop`
+afterwards.
 
 ## What a sync does
 
