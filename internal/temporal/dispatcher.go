@@ -85,8 +85,11 @@ func (dispatcher *Dispatcher) startRunWorkflow(ctx context.Context, workflowID s
 // start starts workflowName under workflowID at most once. The queue delivers
 // a start at least once, so a redelivery finds the workflow running, and one
 // after it closed is refused by the reuse policy rather than starting it again.
-// Either way the workflow asked for did start, so both succeed: an error would
-// reschedule the queued intent forever.
+// Either way the workflow asked for did start, so both must succeed: an error
+// would reschedule the queued intent forever. The SDK sees to that: with
+// WorkflowExecutionErrorWhenAlreadyStarted left false, its ExecuteWorkflow
+// answers Temporal's already-started with the existing run and no error. The
+// start tests compare these options exactly, which keeps that flag false.
 func (dispatcher *Dispatcher) start(ctx context.Context, workflowID string, workflowName string, input any) error {
 	_, err := dispatcher.client.ExecuteWorkflow(
 		ctx,
@@ -98,9 +101,6 @@ func (dispatcher *Dispatcher) start(ctx context.Context, workflowID string, work
 		},
 		workflowName,
 		input)
-	if _, ok := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); ok {
-		return nil
-	}
 	return err
 }
 
