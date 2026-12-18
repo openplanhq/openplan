@@ -12,38 +12,40 @@ Each instance has one name: `prod`, or `pr<N>` for a preview. It gets:
 - **The namespace `openplan-<name>`,** with:
   - openplan's api, executor and web, from openplan's own chart at the same
     commit, which this chart wraps;
-  - its own Temporal, Valkey and Dex, which nothing outside the namespace
-    can reach (Dex also takes Traefik);
+  - its own Temporal, Valkey and Dex. Only pods in the namespace can reach
+    them, except Dex, which Traefik also reaches, to serve it to browsers;
   - the Secret `openplan-instance`, which holds every password and key the
     instance uses.
 - **On the shared Postgres:** the role `openplan_<name>`, and the databases
   `openplan_<name>`, `temporal_<name>`, `temporal_visibility_<name>` and
   `dex_<name>`.
-- **On the shared MinIO:** the user and the bucket `openplan-<name>`.
+- **On the shared MinIO:** the user and the bucket `openplan-<name>`, and a
+  policy that lets the user reach that bucket alone.
 - **Its address:** `https://<host>`, signed in through Dex at
-  `https://<host>/dex`. Traefik's `*.live.openplan.run` certificate serves
-  it.
+  `https://<host>/dex`. Traefik's certificate for `live.openplan.run` and
+  `*.live.openplan.run` serves it.
 
 ## Before the first instance
 
-Apply these from `examples/openplan-proxmox`:
+Apply the whole [`examples/openplan-proxmox`](../../examples/openplan-proxmox)
+stack, in the order its README gives, `provisioning` last.
+`provisioning` gives the setup Jobs their credentials and service account.
 
-- `traefik` and `dns`;
-- `argocd`;
-- `postgres` and `minio`;
-- then `provisioning`, which gives the setup Jobs their credentials and
-  service account.
-
-Argo CD's AppProject must allow two things:
-
-- hooks in the namespace `openplan-provisioning`;
-- for previews, Namespace resources.
+Argo CD's `default` AppProject allows both things the Applications need:
+hooks in the namespace `openplan-provisioning`, and, for previews, Namespace
+resources. A narrower project must allow both too.
 
 ## What the Application passes
 
-The destination namespace is `openplan-<name>`. Prod's Application needs no
-`CreateNamespace`: the setup Job creates the namespace before anything is
-put in it. The Helm values:
+No Application is in git yet: create them by hand for now. Each one needs:
+
+- **The destination namespace `openplan-<name>`.** Prod's needs no
+  `CreateNamespace`: the setup Job creates the namespace before anything is
+  put in it.
+- **The finalizer `resources-finalizer.argocd.argoproj.io`.** Without it,
+  deleting a preview's Application leaves its namespace, and its cleanup
+  never runs.
+- **These Helm values:**
 
 | Value | prod | a preview, PR 7 |
 |---|---|---|
@@ -57,31 +59,34 @@ put in it. The Helm values:
 The rest is in [`values.yaml`](instance/values.yaml) and is the same for
 every instance. The render fails, naming the value, if:
 
-- the name isn't lowercase letters and digits;
-- the namespace, bucket or issuer doesn't follow the name;
+- the name isn't a lowercase letter, then up to 30 lowercase letters and
+  digits;
+- the namespace or bucket doesn't follow the name;
+- the host is empty, or the issuer isn't `https://<host>/dex`;
 - the image tag is empty;
 - a preview isn't named `pr<N>`, or its host doesn't start with its name.
 
 ## What a sync does
 
-1. **Wave -2, previews only:** the Namespace. Deleting the Application
-   deletes the Namespace with it.
+1. **Wave -2, previews only:** the Namespace, so deleting the Application
+   deletes the Namespace and everything in it.
 2. **Wave -1:** the Job `openplan-<name>-setup`, a Sync hook in
-   `openplan-provisioning`. It does three things:
-   - creates the role, the databases, the MinIO user and the bucket;
+   `openplan-provisioning`. In order, it:
    - generates any password or key the Secret doesn't have yet;
+   - creates the role and the databases on Postgres, and the bucket, the
+     user and its policy on MinIO;
    - writes the Secret.
 
    On a later sync it reuses the Secret's values, so nothing rotates.
    Every step can run again, so a setup that failed halfway finishes on the
-   next sync. An automated sync retries a failed one: Argo CD v3.5 tried
+   next sync. An automated sync retries a failed setup: Argo CD v3.5 tried
    five times with no `syncPolicy.retry` set. After that, a failed setup
    waits for the next commit or a manual sync.
 3. **Wave 0:** Temporal, Valkey, Dex and openplan.
 
 A preview also gets the PostDelete hook `openplan-<name>-cleanup`. Once
-Argo CD has deleted the Application, it drops the databases, the role, the
-bucket, the MinIO user and its policy. An error from Postgres or MinIO
+Argo CD has deleted the Application's resources, the hook drops the
+databases, the role, the bucket, the MinIO user and its policy. An error from Postgres or MinIO
 fails the Job, which stays in `openplan-provisioning` to be looked at,
 instead of leaving the data behind unseen. Prod has no cleanup: deleting
 prod's Application leaves its namespace, its Secret and its data.
@@ -107,16 +112,21 @@ kubectl -n openplan-<name> get secret openplan-instance -o jsonpath='{.data.dex-
   `provisioner` login and MinIO's root. Previews must not be turned on
   until this is settled.
 - **Temporal reaches Postgres without TLS,** inside the cluster.
-- **Untested here: running a plan.** The executor runs plans in its
-  AppArmor sandbox, which only the real cluster can test.
+- **Running a plan is untested on this cluster.** The executor runs each
+  plan in gVisor and sets `appArmorProfile: Unconfined`. Whether a k3s node
+  on Debian honours that is unproven (see openplan's chart
+  [README](../helm/openplan/README.md)). The end-to-end run started the
+  executor but ran no plan.
 
 ## Tests
 
-`test.sh` renders the chart and checks what every instance must get:
+`test.sh` renders the chart and checks what every instance must get. It
+builds the wrapped chart into the chart's folder, so run it on a copy, as
+`make check` does:
 
 ```bash
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/w -w /w \
-  --entrypoint sh alpine/helm:4.1.1 deploy/proxmox/instance/test.sh
+docker run --rm -v "$PWD:/src:ro" --entrypoint sh alpine/helm:4.1.1 \
+  -c 'mkdir /w && cp -r /src/deploy /w && cd /w && sh deploy/proxmox/instance/test.sh'
 ```
 
 CI's helm job runs it, and so does `make check`.
