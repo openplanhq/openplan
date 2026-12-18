@@ -470,6 +470,8 @@ type TemplateSyncStatusActivityInput struct {
 	TemplateRevisionID TemplateRevisionID
 	ResolvedCommitSHA  string
 	ErrorSummary       string
+	// ErrorCode is an invalid sync's common cause, when it has one.
+	ErrorCode TemplateSyncErrorCode
 }
 
 // TemplateSyncStepActivityInput records the step a running sync has

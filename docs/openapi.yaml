@@ -2866,6 +2866,7 @@ components:
                 The ref synced: the template's own `source_ref`, or another
                 ref of its repository and root path a register named, whose
                 commit never becomes the template's latest.
+            error_code: { $ref: "#/components/schemas/TemplateSyncErrorCode" }
             error_summary:
               type: string
               description: |
@@ -2879,7 +2880,7 @@ components:
               type: string
               format: date-time
               description: Absent until the sync ends.
-          required: [status, source_ref, error_summary, resolved_commit_sha, requested_at]
+          required: [status, source_ref, error_code, error_summary, resolved_commit_sha, requested_at]
         created_at: { type: string, format: date-time }
       required:
         [id, tenant_id, repo_owner, repo_name, source_ref, root_path, name,
@@ -2902,9 +2903,31 @@ components:
           template's own ref, so nothing changed.
         - `synced`: finished, and recorded a new revision.
         - `invalid`: the source was rejected, for example a root path that
-          does not exist; `error_summary` says why.
+          does not exist; `error_summary` says why, and `error_code` names
+          the cause when it is a common one.
         - `failed`: the sync itself broke, for example a clone that failed;
           `error_summary` says why.
+
+    TemplateSyncErrorCode:
+      type: string
+      description: |
+        Why an `invalid` sync was rejected, when the cause is one a person
+        commonly hits and can fix; empty for any other sync. A client words
+        the code as the failure's headline and next step, and shows
+        `error_summary` as the details. Codes are never renamed or reused,
+        but more may be added: read one you don't know as empty.
+
+        - `ref_not_found`: the repository has no branch or tag named the
+          sync's `source_ref`.
+        - `repo_not_found`: GitHub would not show openplan the repository.
+          It doesn't exist, or it is private and openplan's GitHub App is
+          not installed on it; GitHub answers both alike.
+        - `root_path_not_found`: `root_path` is not a directory at the
+          commit the ref points at.
+        - `module_invalid`: the module at `root_path` can't be read: a file
+          that doesn't parse, a variable declared wrongly or twice, or
+          files over the size cap.
+      examples: ["", ref_not_found, repo_not_found, root_path_not_found, module_invalid]
 
     TemplateRevision:
       type: object

@@ -154,6 +154,41 @@ func TestRecordingASyncThatFailedBeforeFindingARevisionMarksItFailed(t *testing.
 	assert.Equal(t, domain.TemplateSyncStateFailed, got.LatestSync.Status)
 }
 
+func TestRecordingAnInvalidSyncWithACodeGivesTheTemplatesLatestSyncThatCode(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+
+	err = f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: tenantA, Status: domain.TemplateSyncStateInvalid,
+		ErrorSummary: `root path "web": directory does not exist`, ErrorCode: domain.TemplateSyncRootPathNotFound,
+	})
+
+	require.NoError(t, err)
+	got := f.template("tmpl-1")
+	require.NotNil(t, got.LatestSync)
+	assert.Equal(t, domain.TemplateSyncRootPathNotFound, got.LatestSync.ErrorCode)
+}
+
+// The codes are API contract: one the API does not document never reaches a
+// client.
+func TestRecordingASyncWithACodeTheAPIDoesNotListIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+
+	err = f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: tenantA, Status: domain.TemplateSyncStateInvalid,
+		ErrorSummary: "ref not found", ErrorCode: "branch_missing",
+	})
+
+	assert.ErrorContains(t, err, "template_syncs_error_code_check")
+}
+
 func TestRecordingARevisionForASyncThatAlreadyFailedSaysSo(t *testing.T) {
 	t.Parallel()
 	// A retried activity can arrive after its sync was failed, which recorded
