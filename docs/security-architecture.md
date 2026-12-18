@@ -263,15 +263,15 @@ Audit events are rows in `security_audit_log`, in Postgres. Each records when,
 the actor's subject, the action, the person it targeted, the tenant, the
 stack, the old and new role, the outcome, and the id of the request that
 caused it: the same id as the response's `X-Request-Id` and its error body's
-`request_id`, so an event can be found from either. A caller can choose that
-id (any `X-Request-Id` of up to 128 letters, digits, `.`, `_` and `-`), so it
-can be set or repeated on purpose (#923). A failure also records the
-operation attempted, a stable reason and the id it targeted.
+`request_id`, so an event can be found from either. The api mints that id
+for every request; an `X-Request-Id` the request arrives with is only logged
+beside it, as `inbound_request_id`, and never recorded. A failure also
+records the operation attempted, a stable reason and the id it targeted.
 
 | Event | When | Written |
 |---|---|---|
 | `grant`, `revoke` | A stack is created and its creator becomes owner; a stack or platform role is granted, changed or revoked | In the change's transaction: the change doesn't commit without it |
-| `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, tenant, outcome and request id, not the stack or the run (#923) | In the approval's transaction |
+| `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, the stack, the run (as the id it targeted), the tenant, the outcome and the request id | In the approval's transaction |
 | `failed_access_attempt` | A permission check refuses a write (reason `forbidden` or `not_found`) | After the refusal, outside any transaction |
 | `grant` or `revoke`, failed | The last-owner guard refuses a change (`last_owner`) | The same |
 | `approval_rejected` | An approval of a run that isn't waiting (`run_not_approvable`), or whose plan is stale (`plan_stale`) | The same |

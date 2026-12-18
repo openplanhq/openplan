@@ -379,9 +379,9 @@ func contractChecks() folder {
 				body: jsonBody(`{}`), test: expectProblem(422, "validation-failed") + firstError("pointer", "#/config"),
 			},
 			{
-				name: "A proxy's request id is kept", method: http.MethodGet, path: "/healthz",
+				name: "A caller's request id isn't kept", method: http.MethodGet, path: "/healthz",
 				preRequest: "pm.request.headers.upsert({ key: 'X-Request-Id', value: 'postman-check-1' });",
-				test:       "pm.test('the id comes back', () => pm.expect(pm.response.headers.get('X-Request-Id')).to.eql('postman-check-1'));",
+				test:       "pm.test('the api mints its own id', () => pm.expect(pm.response.headers.get('X-Request-Id')).to.not.eql('postman-check-1'));",
 			},
 		},
 	}

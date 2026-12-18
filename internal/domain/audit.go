@@ -67,9 +67,10 @@ const (
 	AuditReasonPlanStale        AuditReason = "plan_stale"
 )
 
-// SecurityAuditEvent is one append-only authorization audit record. Operation,
-// Reason and TargetID are set on failure events only: on a success, Action
-// already says what happened.
+// SecurityAuditEvent is one append-only authorization audit record. Operation
+// and Reason are set on failure events only: on a success, Action already
+// says what happened. TargetID is the id a failure targeted, and the run an
+// approval approved.
 type SecurityAuditEvent struct {
 	ID            int64          `json:"id"`
 	RecordedAt    time.Time      `json:"recorded_at"`

@@ -2858,7 +2858,7 @@
           }
         },
         {
-          "name": "A proxy's request id is kept",
+          "name": "A caller's request id isn't kept",
           "event": [
             {
               "listen": "prerequest",
@@ -2874,7 +2874,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('the id comes back', () =\u003e pm.expect(pm.response.headers.get('X-Request-Id')).to.eql('postman-check-1'));"
+                  "pm.test('the api mints its own id', () =\u003e pm.expect(pm.response.headers.get('X-Request-Id')).to.not.eql('postman-check-1'));"
                 ]
               }
             }

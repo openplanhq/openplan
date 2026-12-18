@@ -173,7 +173,7 @@ func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier) *authHarness
 		SessionAbsoluteTTL:  8 * time.Hour,
 		SessionIdleTTL:      time.Hour,
 		LogoutTokenVerifier: verifier,
-	}))
+	}), fixedRequestID)
 	return &authHarness{world: world, idp: provider, sealer: sealer, sessions: store, server: server}
 }
 

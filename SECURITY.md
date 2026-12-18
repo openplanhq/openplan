@@ -94,8 +94,7 @@ What a production install relies on. The
   encrypted value isn't bound to the column it was written to (#810).
 - **The audit trail** has no reader but SQL (#327) and isn't append-only in
   the database itself. Besides access changes and approvals it records only
-  refusals; an approval's event names no stack or run, and a caller can
-  choose its request id (#923).
+  refusals.
 - **TLS to Postgres and Valkey** isn't required. Postgres's default tries TLS
   without checking the certificate and falls back to plaintext; Valkey uses
   TLS only with a `rediss://` URL.

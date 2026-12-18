@@ -20,14 +20,17 @@ import (
 
 // The tests here drive the real Server over HTTP, in front of the app
 // service wired to apptest's in-memory repositories and the real
-// authorization engine. Each sends X-Request-Id: req-1, which the server
-// keeps, so a problem body can be asserted as a literal.
+// authorization engine. The server gives every request the id req-1, so a
+// problem body can be asserted as a literal.
 
 // tenantRoot is the prefix of every route of the fixture's tenant.
 const tenantRoot = "/v1/tenants/" + string(apptest.Tenant)
 
-// requestID is the id every request carries in.
+// requestID is the id the server gives every request.
 const requestID = "req-1"
+
+// fixedRequestID is the option that has a server give every request requestID.
+var fixedRequestID = api.WithRequestIDs(func() string { return requestID })
 
 // anonymous sends a request with no principal, as when no session
 // authenticated it.
@@ -41,7 +44,7 @@ type harness struct {
 func newHarness(t *testing.T, options ...api.ServerOption) *harness {
 	t.Helper()
 	world := apptest.NewWorld(t)
-	return &harness{world: world, server: api.NewServer(world.Service, apptest.Tenant, options...)}
+	return &harness{world: world, server: api.NewServer(world.Service, apptest.Tenant, append(options, fixedRequestID)...)}
 }
 
 // call sends method path as sub, who the session middleware would have
@@ -56,9 +59,7 @@ func newRequest(method, path, body string) *http.Request {
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
-	request := httptest.NewRequest(method, path, reader)
-	request.Header.Set(api.RequestIDHeader, requestID)
-	return request
+	return httptest.NewRequest(method, path, reader)
 }
 
 func serve(server http.Handler, sub string, request *http.Request) *httptest.ResponseRecorder {

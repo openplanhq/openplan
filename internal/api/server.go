@@ -49,6 +49,8 @@ type Server struct {
 	// What /readyz checks, and how long it may take; see WithReadiness.
 	dependencies     []Dependency
 	readinessTimeout time.Duration
+	// newRequestID mints each request's id.
+	newRequestID func() string
 }
 
 // ServerOption configures optional server dependencies.
@@ -158,6 +160,7 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 		liveLogStates:      newLiveLogStateCache(),
 		liveStreamsClosing: make(chan struct{}),
 		mux:                http.NewServeMux(),
+		newRequestID:       randomRequestID,
 	}
 	for _, option := range options {
 		option(server)
@@ -436,7 +439,7 @@ func unstorableParameters(query url.Values) []problemFieldError {
 }
 
 func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Request) {
-	withRequestID(server.handler).ServeHTTP(response, request)
+	server.withRequestID(server.handler).ServeHTTP(response, request)
 }
 
 // maxRequestBodyBytes caps every JSON request body. The largest legitimate one

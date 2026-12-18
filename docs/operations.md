@@ -64,7 +64,8 @@ also carries the fields of the place that logged it:
 
 | Field | On | What it is |
 | --- | --- | --- |
-| `request_id` | every line a request to the api logs | the request's id: its response's `X-Request-Id`, and an error body's `request_id`, so the id a person quotes finds every line about their request |
+| `request_id` | every line a request to the api logs | the request's id: its response's `X-Request-Id`, and an error body's `request_id`, so the id a person quotes finds every line about their request. The api always mints it |
+| `inbound_request_id` | every line a request to the api logs, when the request arrived with a plain `X-Request-Id` (letters, digits, `.`, `_` and `-`, at most 128 characters) | the id a proxy in front of the api gave the request, to join its logs to the api's. A caller can set it to anything plain, so it identifies nothing on its own |
 | `tenant_id`, `stack_id`, `stack_template_id`, `template_id`, `run_id` | every line a request to a tenant route logs, each where the route's path names it; `tenant_id` on a queue item's lines too | the tenant and what the request acted on |
 | `queue_kind`, `queue_item_id`, `queue_key` | every line about a queue item, the workflow start it carries included | the item; its key names the run (`run:<tenant id>/<run id>`) or the template sync (`sync:<tenant id>/<sync id>`) it starts |
 | `Namespace`, `TaskQueue`, `WorkflowType`, `WorkflowID`, `RunID`, `ActivityType`, `ActivityID`, `Attempt`, `Error` | the Temporal SDK's lines, in either binary, and what workflows log | Temporal's own fields, in its own casing. A run's `WorkflowID` is `template-run/<tenant id>/<run id>` (`/apply` added for its apply), so it names the openplan run; `RunID` is the Temporal workflow execution's, not the openplan run's |
