@@ -460,11 +460,10 @@ func (service *Service) auditRejection(ctx context.Context, principal authentica
 	service.auditError(ctx, event)
 }
 
-// auditField makes a caller-controlled value storable. A path ID reaches the app
-// decoded and Postgres text rejects NUL and invalid UTF-8, so without this %00 in
-// a URL would fail the insert and leave no record of the attempt.
+// auditField cuts a caller-controlled value to auditFieldMaxBytes, on a rune
+// boundary. Its bytes are already ones Postgres text can hold: a tenant route
+// answers 404 to a path ID that isn't, before the app sees it.
 func auditField(value string) string {
-	value = strings.ToValidUTF8(strings.ReplaceAll(value, "\x00", ""), "�")
 	if len(value) <= auditFieldMaxBytes {
 		return value
 	}
@@ -795,7 +794,7 @@ func (service *Service) StartTemplateSync(ctx context.Context, command StartTemp
 		return StartedTemplateSync{}, err
 	}
 	actor := domain.UserID(principal.Subject)
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return StartedTemplateSync{}, err
 	}
 
@@ -826,7 +825,7 @@ func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTem
 		return StartedTemplateSync{}, err
 	}
 	actor := domain.UserID(principal.Subject)
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return StartedTemplateSync{}, err
 	}
 	sourceRef := strings.TrimSpace(command.SourceRef)
@@ -1242,7 +1241,7 @@ func (service *Service) ListCredentials(ctx context.Context, command ListCredent
 	if service.Credentials == nil {
 		return nil, ErrCredentialEncryptionUnavailable
 	}
-	if err := validateListCredentialsCommand(command); err != nil {
+	if err := validateCredentialOwner(command.Scope, command.StackID, command.StackTemplateID); err != nil {
 		return nil, err
 	}
 	ownerID := string(command.StackID)
@@ -1555,9 +1554,6 @@ const (
 
 // ListTemplates returns one page of the tenant's templates, newest first.
 func (service *Service) ListTemplates(ctx context.Context, command ListTemplatesCommand) (Page[domain.Template], error) {
-	if command.TenantID == "" {
-		return Page[domain.Template]{}, fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	}
 	if err := command.Page.Validate(); err != nil {
 		return Page[domain.Template]{}, err
 	}
@@ -1580,7 +1576,7 @@ func (service *Service) ListTemplates(ctx context.Context, command ListTemplates
 
 // GetTemplate returns one tenant-owned template.
 func (service *Service) GetTemplate(ctx context.Context, command GetTemplateCommand) (domain.Template, error) {
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return domain.Template{}, err
 	}
 	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
@@ -1602,7 +1598,7 @@ func (service *Service) DeleteTemplate(ctx context.Context, command DeleteTempla
 	if _, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationDeleteTemplate, TenantID: command.TenantID, TargetID: string(command.TemplateID)}, authorization.RelationCanManageTemplates); err != nil {
 		return err
 	}
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return err
 	}
 
@@ -1616,7 +1612,7 @@ func (service *Service) DeleteTemplate(ctx context.Context, command DeleteTempla
 // revisions, newest first. An unknown template is ErrNotFound, not an empty
 // page, so a caller can tell a template with no revision yet from a wrong id.
 func (service *Service) ListTemplateRevisionsForTemplate(ctx context.Context, command ListTemplateRevisionsForTemplateCommand) (Page[domain.TemplateRevision], error) {
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return Page[domain.TemplateRevision]{}, err
 	}
 	if err := command.Page.Validate(); err != nil {
@@ -1711,9 +1707,6 @@ const maxSearchQueryLength = 200
 // validateSearchUsersCommand checks the query parameters; the handler only
 // parses them, so this is the one place their rules live.
 func validateSearchUsersCommand(command SearchUsersCommand) error {
-	if command.TenantID == "" {
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	}
 	var problems []error
 	switch query := strings.TrimSpace(command.Query); {
 	case query == "":
@@ -2494,7 +2487,7 @@ func endedRunSummary(run domain.TemplateRun, carrier domain.TemplateRunWorkflow)
 // that carried it. Only this read loads them: every other run endpoint reads
 // the run for authorization alone.
 func (service *Service) GetTemplateRun(ctx context.Context, command GetTemplateRunCommand) (domain.TemplateRun, error) {
-	if err := validateGetTemplateRunCommand(command); err != nil {
+	if err := validateRunID(command.RunID); err != nil {
 		return domain.TemplateRun{}, err
 	}
 
@@ -2562,8 +2555,6 @@ func (service *Service) ListTemplateRuns(ctx context.Context, command ListTempla
 // view the owning stack can read it; a number with no run is not found.
 func (service *Service) GetTemplateRunByNumber(ctx context.Context, command GetTemplateRunByNumberCommand) (domain.TemplateRun, error) {
 	switch {
-	case command.TenantID == "":
-		return domain.TemplateRun{}, fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
 	case command.StackTemplateID == "":
 		return domain.TemplateRun{}, fmt.Errorf("%w: stack template id is required", ErrInvalidCommand)
 	case command.RunNumber < 1:
@@ -2700,7 +2691,7 @@ func deriveTemplateRunLogState(log domain.TemplateRunLog, status domain.Template
 
 // ListTemplateRunLogs returns persisted log metadata after checking that the run belongs to the tenant.
 func (service *Service) ListTemplateRunLogs(ctx context.Context, command ListTemplateRunLogsCommand) ([]domain.TemplateRunLog, error) {
-	if err := validateGetTemplateRunCommand(GetTemplateRunCommand(command)); err != nil {
+	if err := validateRunID(command.RunID); err != nil {
 		return nil, err
 	}
 
@@ -2763,14 +2754,6 @@ func validateCreateCredentialCommand(command CreateCredentialCommand) error {
 	return errors.Join(problems...)
 }
 
-// validateListCredentialsCommand checks the owner required to list one credential scope.
-func validateListCredentialsCommand(command ListCredentialsCommand) error {
-	if command.TenantID == "" {
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	}
-	return validateCredentialOwner(command.Scope, command.StackID, command.StackTemplateID)
-}
-
 // validateCredentialOwner checks a credential command names a known scope and
 // the id of that scope's owner.
 func validateCredentialOwner(scope domain.CredentialScope, stackID domain.StackID, stackTemplateID domain.StackTemplateID) error {
@@ -2786,20 +2769,13 @@ func validateCredentialOwner(scope domain.CredentialScope, stackID domain.StackI
 }
 
 func validateGetStackCommand(command GetStackCommand) error {
-	switch {
-	case command.TenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case command.StackID == "":
+	if command.StackID == "" {
 		return fmt.Errorf("%w: stack id is required", ErrInvalidCommand)
-	default:
-		return nil
 	}
+	return nil
 }
 
 func validateListStacksCommand(command ListStacksCommand) error {
-	if command.TenantID == "" {
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	}
 	var problems []error
 	if err := command.Page.Validate(); err != nil {
 		problems = append(problems, err)
@@ -2883,56 +2859,38 @@ func validateRegisterTemplateCommand(command RegisterTemplateCommand) error {
 	return errors.Join(problems...)
 }
 
-// validateTemplateCommand checks the ids every command on one template names.
-func validateTemplateCommand(tenantID domain.TenantID, templateID domain.TemplateID) error {
-	switch {
-	case tenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case templateID == "":
+// validateTemplateID checks the id every command on one template names.
+func validateTemplateID(templateID domain.TemplateID) error {
+	if templateID == "" {
 		return fmt.Errorf("%w: template id is required", ErrInvalidCommand)
-	default:
-		return nil
 	}
+	return nil
 }
 
 func validateGetTemplateRevisionVariablesCommand(command GetTemplateRevisionVariablesCommand) error {
-	switch {
-	case command.TenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case command.TemplateRevisionID == "":
+	if command.TemplateRevisionID == "" {
 		return fmt.Errorf("%w: template revision id is required", ErrInvalidCommand)
-	default:
-		return nil
 	}
+	return nil
 }
 
-func validateGetTemplateRunCommand(command GetTemplateRunCommand) error {
-	switch {
-	case command.TenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case command.RunID == "":
+// validateRunID checks the id every command on one run names.
+func validateRunID(runID domain.TemplateRunID) error {
+	if runID == "" {
 		return fmt.Errorf("%w: run id is required", ErrInvalidCommand)
-	default:
-		return nil
 	}
+	return nil
 }
 
 func validateListTemplateRunsCommand(command ListTemplateRunsCommand) error {
-	switch {
-	case command.TenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case command.StackTemplateID == "":
+	if command.StackTemplateID == "" {
 		return fmt.Errorf("%w: stack template id is required", ErrInvalidCommand)
-	default:
-		return command.Page.Validate()
 	}
+	return command.Page.Validate()
 }
 
 func validateGetTemplateRunLogCommand(command GetTemplateRunLogCommand) error {
-	if err := validateGetTemplateRunCommand(GetTemplateRunCommand{
-		TenantID: command.TenantID,
-		RunID:    command.RunID,
-	}); err != nil {
+	if err := validateRunID(command.RunID); err != nil {
 		return err
 	}
 	// Only the name's shape is checked: which logs a run has is the

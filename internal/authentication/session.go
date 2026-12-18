@@ -94,8 +94,10 @@ func SafeReturnTo(raw string) string {
 		// trap: return_to=/v1/auth/login makes the callback restart the login it
 		// has just finished, and with an SSO session standing the browser loops
 		// until it gives up. The client's loop guard cannot see that — these are
-		// server-side redirects, so no page ever loads to count them.
-		raw == "/v1" || strings.HasPrefix(raw, "/v1/") {
+		// server-side redirects, so no page ever loads to count them. The
+		// decoded path is what the router matches, so /%761/auth/login is
+		// that trap too.
+		parsed.Path == "/v1" || strings.HasPrefix(parsed.Path, "/v1/") {
 		return "/"
 	}
 	return raw

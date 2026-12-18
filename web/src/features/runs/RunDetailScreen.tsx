@@ -366,12 +366,14 @@ function destroyTitle(run: TemplateRun): string {
 // A run that failed in a command leads with what the command printed, under
 // the command's name; the workflow's wrapper around it waits behind Show
 // details (issue 522). The failed command is the last that ran, so its log is
-// the last one; until the logs load, the title names no command.
+// the last one; until the logs load, the title names no command. Its title is
+// a heading under the run's h3.
 function CommandErrorPanel({ run, logs }: { run: TemplateRun; logs: TemplateRunLog[] | undefined }) {
   const command = logs?.[logs.length - 1]?.command_line;
   return (
     <ErrorPanel
       title={command ? `${command} failed` : "The command failed"}
+      titleAs="h4"
       output={run.command_error}
       details={run.error_summary}
       detailsCollapsed

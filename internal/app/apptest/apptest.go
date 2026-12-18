@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/stretchr/testify/require"
@@ -323,7 +324,22 @@ func (s *Store) CreateStackTemplate(_ context.Context, stackTemplate domain.Stac
 	return nil
 }
 
+// refusedByPostgres is the error Postgres answers, rather than no row, when a
+// query binds text its UTF8 encoding can't hold: a NUL or invalid UTF-8
+// (SQLSTATE 22021). The readers a path ID reaches first return it, so a test
+// sees what such an ID does in production. It spells the rule out rather than
+// call strval.StorableText, the predicate those tests are checking.
+func refusedByPostgres(id string) error {
+	if utf8.ValidString(id) && !strings.ContainsRune(id, 0) {
+		return nil
+	}
+	return fmt.Errorf(`fake: invalid byte sequence for encoding "UTF8" in %q (SQLSTATE 22021)`, id)
+}
+
 func (s *Store) GetStackTemplate(_ context.Context, tenantID domain.TenantID, id domain.StackTemplateID) (domain.StackTemplate, error) {
+	if err := refusedByPostgres(string(id)); err != nil {
+		return domain.StackTemplate{}, err
+	}
 	stackTemplate, ok := s.StackTemplates[id]
 	if !ok || stackTemplate.TenantID != tenantID {
 		return domain.StackTemplate{}, app.ErrNotFound
@@ -533,6 +549,9 @@ func (s *Store) CreateTemplateRun(_ context.Context, run domain.TemplateRun) (in
 }
 
 func (s *Store) GetTemplateRun(_ context.Context, tenantID domain.TenantID, id domain.TemplateRunID) (domain.TemplateRun, error) {
+	if err := refusedByPostgres(string(id)); err != nil {
+		return domain.TemplateRun{}, err
+	}
 	run, ok := s.Runs[id]
 	if !ok || run.TenantID != tenantID {
 		return domain.TemplateRun{}, app.ErrNotFound

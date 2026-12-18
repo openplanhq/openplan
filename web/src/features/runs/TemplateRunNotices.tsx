@@ -34,12 +34,16 @@ export default function TemplateRunNotices({ stackId, stackTemplate }: { stackId
               <Hourglass aria-hidden="true" className="size-4 shrink-0 text-warning" />
               {waiting.operation === "destroy" ? "Destroy plan waiting for approval" : "Plan waiting for approval"}
             </span>
-            <span className="flex flex-wrap items-center gap-x-1.5 text-meta text-muted-foreground">
-              <span>Run #{waiting.run_number}</span>
+            {/* One line whatever the name's length: only the name is cut,
+                whole on hover, so no separator is stranded (issue 800). */}
+            <span className="flex items-center gap-x-1.5 text-meta whitespace-nowrap text-muted-foreground">
+              <span className="shrink-0">Run #{waiting.run_number}</span>
               <Separator />
-              <span>Planned by {waiting.trigger_actor_display_name}</span>
+              <span className="min-w-0 truncate" title={`Planned by ${waiting.trigger_actor_display_name}`}>
+                Planned by {waiting.trigger_actor_display_name}
+              </span>
               <Separator />
-              <TimeSince at={stackTemplate.pending_plan_at || waiting.created_at} event="Planned" />
+              <TimeSince at={stackTemplate.pending_plan_at || waiting.created_at} event="Planned" className="shrink-0" />
             </span>
           </div>
           {waiting.plan_summary && <PlanDiff summary={waiting.plan_summary} />}
