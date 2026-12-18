@@ -103,6 +103,11 @@ type TxRepo interface {
 	// has no such template.
 	ChangeTemplateRef(ctx context.Context, tenantID domain.TenantID, id domain.TemplateID, sourceRef string) (domain.Template, error)
 	AppendAuditEvent(ctx context.Context, event domain.SecurityAuditEvent) error
+	// CreateTemplateRun stores the run and returns its number. It is
+	// ErrTemplateRunInFlight while another run of the stack template is, and
+	// ErrStackTemplateNotRunnable when the stack template's lifecycle doesn't
+	// let the run start. The latter is checked after the run is written,
+	// so a refusal must roll the transaction back.
 	CreateTemplateRun(ctx context.Context, run domain.TemplateRun) (int, error)
 	CreateTemplateSync(ctx context.Context, templateSync domain.TemplateSync) error
 	ApproveTemplateRun(ctx context.Context, approval domain.TemplateRunApproval) error
@@ -1063,6 +1068,8 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 		return domain.TemplateRun{}, err
 	}
 
+	// Refused here before anything is looked up for the run; the store
+	// checks again as it stores the run, since a destroy can end between.
 	if !stackTemplate.Lifecycle.CanRun(command.Operation) {
 		return domain.TemplateRun{}, fmt.Errorf("%w: lifecycle is %q", ErrStackTemplateNotRunnable, stackTemplate.Lifecycle)
 	}
