@@ -4,11 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/hex"
 	"testing"
+	"testing/cryptotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/planbundle"
 )
 
@@ -34,10 +37,26 @@ var (
 	lockContent = []byte(`provider "registry.opentofu.org/hashicorp/null" {}`)
 )
 
+// sealedBeforeTheMove is planContent sealed for runContext under key(1) by the
+// Seal that did its own AES-GCM, before it went through internal/encryption,
+// with cryptotest.SetGlobalRandom(t, 1) fixing its nonce. Python's
+// cryptography agrees: the first 12 bytes are the nonce, and the rest is
+// AESGCM(key(1)).encrypt(nonce, planContent, runContext). 12 nonce + 16 plan
+// + 16 tag = 44 bytes.
+const sealedBeforeTheMove = "6ae6783f4fbde91b6eb88b73292fa87b479ae0e271227f6ceea1ce10015bbbdba2bc7baefbb52062ffb37655"
+
 // key returns a fixed 32-byte AES-256 key filled with b, so two keys built
 // from different bytes are different keys.
 func key(b byte) []byte {
 	return bytes.Repeat([]byte{b}, 32)
+}
+
+// flipped returns a copy of sealed with the low bit of its byte at index
+// flipped.
+func flipped(sealed []byte, index int) []byte {
+	tampered := bytes.Clone(sealed)
+	tampered[index] ^= 0x01
+	return tampered
 }
 
 // entry is one tar entry a hand-built bundle carries.
@@ -284,6 +303,29 @@ func TestSealThenOpenWithTheSameKeyAndContextReturnsTheBundle(t *testing.T) {
 	assert.Equal(t, planContent, got)
 }
 
+// A plan approved before an upgrade is applied after it, by the new release.
+func TestOpenOpensABundleSealedBeforeTheMove(t *testing.T) {
+	sealed, err := hex.DecodeString(sealedBeforeTheMove)
+	require.NoError(t, err)
+
+	got, err := planbundle.Open(key(1), sealed, runContext)
+
+	require.NoError(t, err)
+	assert.Equal(t, planContent, got)
+}
+
+// The format did not move: under the nonce the fixture was sealed with, Seal
+// writes it byte for byte. Go does not promise a seed's stream across
+// releases, so after a Go upgrade, check the nonce before the format.
+func TestSealWritesTheBytesItWroteBeforeTheMove(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
+
+	sealed, err := planbundle.Seal(key(1), planContent, runContext)
+
+	require.NoError(t, err)
+	assert.Equal(t, sealedBeforeTheMove, hex.EncodeToString(sealed))
+}
+
 // A plan holds variable values in plaintext; none of it may survive sealing.
 func TestSealedBundleDoesNotContainThePlaintext(t *testing.T) {
 	sealed, err := planbundle.Seal(key(1), planContent, runContext)
@@ -304,60 +346,38 @@ func TestSealingTwiceGivesDifferentCiphertexts(t *testing.T) {
 	assert.NotEqual(t, first, second)
 }
 
-// The run binding: a bundle sealed for one run does not open for another,
-// even under the right key, so an apply cannot act on another run's plan.
-func TestOpenRejectsABundleSealedForAnotherRun(t *testing.T) {
-	sealed, err := planbundle.Seal(key(1), planContent, runContext)
+// Whatever Open cannot authenticate it refuses whole, with an error and no
+// bytes: an apply must never act on part of a plan, or on another run's.
+func TestOpenRejectsABundleItCannotAuthenticate(t *testing.T) {
+	sealed, err := hex.DecodeString(sealedBeforeTheMove)
 	require.NoError(t, err)
+	// sealed's 44 bytes: nonce 0-11, plan 12-27, tag 28-43.
+	cases := []struct {
+		name    string
+		key     []byte
+		sealed  []byte
+		context string
+	}{
+		// The run binding: under the right key, a bundle sealed for one run
+		// does not open for another.
+		{"sealed for another run", key(1), sealed, otherContext},
+		{"sealed under another key", key(2), sealed, runContext},
+		{"a nonce byte flipped", key(1), flipped(sealed, 0), runContext},
+		{"a plan byte flipped", key(1), flipped(sealed, 14), runContext},
+		{"a tag byte flipped", key(1), flipped(sealed, 43), runContext},
+		{"the tag cut off", key(1), sealed[:28], runContext},
+		{"only the nonce left", key(1), sealed[:12], runContext},
+		{"shorter than a nonce", key(1), sealed[:11], runContext},
+		{"empty", key(1), nil, runContext},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := planbundle.Open(tc.key, tc.sealed, tc.context)
 
-	_, err = planbundle.Open(key(1), sealed, otherContext)
-
-	require.ErrorContains(t, err, "open sealed plan")
-}
-
-func TestOpenRejectsABundleSealedUnderAnotherKey(t *testing.T) {
-	sealed, err := planbundle.Seal(key(1), planContent, runContext)
-	require.NoError(t, err)
-
-	_, err = planbundle.Open(key(2), sealed, runContext)
-
-	require.ErrorContains(t, err, "open sealed plan")
-}
-
-func TestOpenRejectsATamperedCiphertext(t *testing.T) {
-	sealed, err := planbundle.Seal(key(1), planContent, runContext)
-	require.NoError(t, err)
-	tampered := bytes.Clone(sealed)
-	tampered[len(tampered)-1] ^= 0x01
-
-	_, err = planbundle.Open(key(1), tampered, runContext)
-
-	require.ErrorContains(t, err, "open sealed plan")
-}
-
-func TestOpenRejectsATamperedNonce(t *testing.T) {
-	sealed, err := planbundle.Seal(key(1), planContent, runContext)
-	require.NoError(t, err)
-	tampered := bytes.Clone(sealed)
-	tampered[0] ^= 0x01
-
-	_, err = planbundle.Open(key(1), tampered, runContext)
-
-	require.ErrorContains(t, err, "open sealed plan")
-}
-
-// GCM's nonce is 12 bytes; anything shorter cannot hold one.
-func TestOpenRejectsInputShorterThanANonce(t *testing.T) {
-	_, err := planbundle.Open(key(1), make([]byte, 11), runContext)
-
-	require.ErrorContains(t, err, "too short")
-}
-
-// A sealed bundle that is exactly a nonce has lost its 16-byte tag.
-func TestOpenRejectsANonceWithNoCiphertext(t *testing.T) {
-	_, err := planbundle.Open(key(1), make([]byte, 12), runContext)
-
-	require.ErrorContains(t, err, "open sealed plan")
+			require.ErrorContains(t, err, "open sealed plan")
+			assert.Nil(t, got)
+		})
+	}
 }
 
 func TestSealRejectsAKeyThatIsNotAES256(t *testing.T) {
@@ -370,7 +390,7 @@ func TestSealRejectsAKeyThatIsNotAES256(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, err := planbundle.Seal(k, planContent, runContext)
 
-			require.ErrorContains(t, err, "plan key must be 32 bytes")
+			require.ErrorIs(t, err, encryption.ErrInvalidKey)
 		})
 	}
 }
@@ -381,7 +401,7 @@ func TestOpenRejectsAKeyThatIsNotAES256(t *testing.T) {
 
 	_, err = planbundle.Open(key(1)[:16], sealed, runContext)
 
-	require.ErrorContains(t, err, "plan key must be 32 bytes")
+	require.ErrorIs(t, err, encryption.ErrInvalidKey)
 }
 
 // The path the activities take: pack and seal on the plan executor, open and

@@ -13,22 +13,18 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
 
+	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/runner"
 )
 
 // LockFileName is tofu's dependency lock file in the root module directory.
 const LockFileName = ".terraform.lock.hcl"
-
-// KeySize is the length of a plan key: AES-256.
-const KeySize = 32
 
 // maxFileSize bounds each file in a bundle, packed or unpacked. Plan files
 // for large configurations run to tens of megabytes; this is well past that
@@ -44,7 +40,7 @@ var Files = []string{runner.PlanFileName, LockFileName}
 
 // NewKey returns a fresh random plan key.
 func NewKey() ([]byte, error) {
-	key := make([]byte, KeySize)
+	key := make([]byte, encryption.KeySize)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("generate plan key: %w", err)
 	}
@@ -134,48 +130,32 @@ func isBundled(name string) bool {
 
 // Seal encrypts a bundle with key. context is bound in as additional data, so
 // a bundle only opens for the run it was sealed for, even under the right key.
-// The nonce is random and prepended.
 func Seal(key []byte, bundle []byte, context string) ([]byte, error) {
-	aead, err := newAEAD(key)
+	sealer, err := planCipher(key)
 	if err != nil {
 		return nil, err
 	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, fmt.Errorf("generate plan nonce: %w", err)
-	}
-	return aead.Seal(nonce, nonce, bundle, []byte(context)), nil
+	return sealer.Seal(bundle, []byte(context)), nil
 }
 
 // Open decrypts a sealed bundle, failing if it was altered, sealed under
 // another key, or sealed for another context.
 func Open(key []byte, sealed []byte, context string) ([]byte, error) {
-	aead, err := newAEAD(key)
+	sealer, err := planCipher(key)
 	if err != nil {
 		return nil, err
 	}
-	if len(sealed) < aead.NonceSize() {
-		return nil, errors.New("sealed plan is too short")
-	}
-	nonce, ciphertext := sealed[:aead.NonceSize()], sealed[aead.NonceSize():]
-	bundle, err := aead.Open(nil, nonce, ciphertext, []byte(context))
+	bundle, err := sealer.Open(sealed, []byte(context))
 	if err != nil {
 		return nil, fmt.Errorf("open sealed plan: %w", err)
 	}
 	return bundle, nil
 }
 
-func newAEAD(key []byte) (cipher.AEAD, error) {
-	if len(key) != KeySize {
-		return nil, fmt.Errorf("plan key must be %d bytes, got %d", KeySize, len(key))
-	}
-	block, err := aes.NewCipher(key)
+func planCipher(key []byte) (*encryption.Cipher, error) {
+	sealer, err := encryption.NewCipherFromKey(key)
 	if err != nil {
-		return nil, fmt.Errorf("plan cipher: %w", err)
+		return nil, fmt.Errorf("plan key: %w", err)
 	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("plan cipher: %w", err)
-	}
-	return aead, nil
+	return sealer, nil
 }
