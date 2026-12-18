@@ -108,6 +108,9 @@ func (s Session) IsLive(now time.Time, idleTTL time.Duration) bool {
 // no database.
 type SessionStore interface {
 	CreateSession(ctx context.Context, session Session) error
+	// SessionByHash returns ErrSessionNotFound for a row that doesn't exist,
+	// and for one sealed under a session key the store no longer holds,
+	// which it deletes: that row can never authenticate again.
 	SessionByHash(ctx context.Context, idHash string) (Session, error)
 	TouchSession(ctx context.Context, idHash string, seenAt time.Time) error
 	RevokeSession(ctx context.Context, idHash string, at time.Time) error
@@ -120,7 +123,7 @@ type SessionStore interface {
 	RevokeSessionsBySubjectWithoutIDPSession(ctx context.Context, subject string, at time.Time) (int, error)
 	// DeleteSessionsExpiredBefore removes rows whose absolute bound has passed
 	// and reports how many. Revoking a session marks it rather than deleting
-	// it, so this is the only thing that ever takes a row — and its encrypted
-	// ID token — back out of the table.
+	// it, so this is what takes a readable row — and its encrypted ID token —
+	// back out of the table.
 	DeleteSessionsExpiredBefore(ctx context.Context, cutoff time.Time) (int, error)
 }

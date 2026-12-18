@@ -368,8 +368,13 @@ over a closed range is idempotent — so there is no leader election.
 
 Rotating `SESSION_ENCRYPTION_KEY` therefore invalidates every stored session,
 not only an in-flight login: `SessionByHash` decrypts the stored ID token on
-every lookup, so a session created under the old key fails that decrypt and
-is treated as unauthenticated, the same as if it had been revoked.
+every lookup, and a session created under the old key fails that decrypt. A
+row that won't open under the current key can never become valid again, so
+it is treated as no session: the request gets `401` and the browser goes to
+sign-in, and the row is deleted then rather than at its absolute bound. Only
+a store that can't be read at all is a `503`. Every replica has to change
+the key together: one still on the old key deletes the sessions the others
+create.
 
 There is still no refresh token — that part of the design is unchanged.
 Storing and rotating one was evaluated and rejected: correct handling needs a

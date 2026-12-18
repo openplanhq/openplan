@@ -321,8 +321,8 @@ password, which Dex holds. What it stores unencrypted:
 Environment entries and no workload identity, and a run can't save its plan.
 Once set, it can't change (#324): with another key the api won't start,
 because the workload identity signing key won't open. Changing
-`SESSION_ENCRYPTION_KEY` breaks every session: an old cookie gets `503` until
-its session's absolute bound passes. A ciphertext isn't bound to the column
+`SESSION_ENCRYPTION_KEY` ends every session: an old cookie gets `401` and
+goes to sign-in, and its row is deleted. A ciphertext isn't bound to the column
 it was written to (#810).
 
 In production the api won't start with a key or password this repository's
