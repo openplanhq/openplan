@@ -1,6 +1,7 @@
-# Builds a PR's images for its preview on the Proxmox cluster
-# (deploy/proxmox), tagged pr<N>-<head commit>, whenever a PR labelled
-# `preview` is opened, pushed to, reopened or labelled.
+# Builds a PR's images for its preview on the Proxmox cluster (#548), tagged
+# pr<N>-<head commit>, whenever a PR labelled `preview` is opened, pushed to,
+# reopened or labelled. GitHub runs no pull_request workflow while a PR has a
+# merge conflict, so a conflicted PR's pushes build nothing until it's fixed.
 #
 # Only PRs from this repository build. A fork's code would run on the
 # homelab, and a fork's run gets a token that can't push anyway. The label is
@@ -16,11 +17,6 @@ name: preview images
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
-
-# A newer push to the PR makes the older build pointless.
-concurrency:
-  group: preview-images-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -40,6 +36,12 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       contains(github.event.pull_request.labels.*.name, 'preview') &&
       (github.event.action != 'labeled' || github.event.label.name == 'preview')
+    # A newer push to the PR makes the older build pointless. On the job, not
+    # the workflow: a run joins a workflow-level group before any `if:`, so
+    # adding another label mid-build cancelled the build and then skipped.
+    concurrency:
+      group: preview-images-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
