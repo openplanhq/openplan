@@ -512,6 +512,16 @@ func TestApplyCountsWhatItDidFromTofusChangeSummary(t *testing.T) {
 			want: runner.Result{HasChanges: true, Summary: domain.PlanSummary{Add: 1}},
 		},
 		{
+			// Not an order tofu writes; it pins that a summary counts by its
+			// operation, not by where it sits in the stream.
+			name: "a plan's summary after the apply's is not the apply's",
+			stream: versionLine + summaryLine("Apply complete! Resources: 1 added, 0 changed, 0 destroyed.",
+				`{"add":1,"change":0,"import":0,"remove":0,"forget":0,"operation":"apply"}`) +
+				summaryLine("Plan: 5 to add, 0 to change, 0 to destroy.",
+					`{"add":5,"change":0,"import":0,"remove":0,"forget":0,"operation":"plan"}`),
+			want: runner.Result{HasChanges: true, Summary: domain.PlanSummary{Add: 1}},
+		},
+		{
 			name: "nothing to do",
 			stream: versionLine + summaryLine("Apply complete! Resources: 0 added, 0 changed, 0 destroyed.",
 				`{"add":0,"change":0,"import":0,"remove":0,"forget":0,"operation":"apply"}`),
