@@ -315,4 +315,38 @@ for listing in ls users policies; do
 done
 rm -rf "$tmp"
 
+# prod_application: prod's Argo CD Application renders this chart with its
+# values, and pins the chart and the images to the same build: a develop
+# commit <sha> with images sha-<sha>, or a release vX.Y.Z with images vX.Y.Z.
+prod=deploy/proxmox/argocd/apps/prod.yaml
+[ -f "$prod" ] || fail "prod has no Application"
+# Its Helm parameters, as the --set flags Argo CD passes. No value has a
+# space or a comma.
+sets='' name='' tag=''
+while IFS= read -r l; do
+  case "$l" in
+    *'- name: '*) name=${l#*- name: } ;;
+    *' value: '*)
+      v=${l#*value: }
+      sets="$sets --set $name=$v"
+      [ "$name" = openplan.image.tag ] && tag=$v
+      name='' ;;
+  esac
+done < "$prod"
+# Argo CD names the release after the Application.
+# shellcheck disable=SC2086
+out=$(helm template openplan-prod "$chart" -n openplan-prod $sets 2>&1) || fail "prod's values don't render: $out"
+rev=$(sed -n 's/^ *targetRevision: *//p' "$prod")
+case "$rev" in
+  v[0-9]*.[0-9]*.[0-9]*) [ "$tag" = "$rev" ] ;;
+  *) [ "$(printf '%s' "$rev" | grep -cE '^[0-9a-f]{40}$')" = 1 ] && [ "$tag" = "sha-$rev" ] ;;
+esac || fail "prod pins chart $rev with images $tag"
+prodapp=$(cat "$prod")
+for want in 'name: openplan-prod' 'path: deploy/proxmox/instance' 'repoURL: https://github.com/openplanhq/openplan.git'; do
+  has "$prodapp" "$want" || fail "prod's Application lacks $want"
+done
+block "$prodapp" "$(printf '  destination:\n    server: https://kubernetes.default.svc\n    namespace: openplan-prod')" || fail "prod's Application doesn't deploy to openplan-prod"
+# Deleting or pruning prod's Application must leave prod running.
+if has "$prodapp" 'finalizers'; then fail "prod's Application has a finalizer"; fi
+
 echo "instance chart: ok"

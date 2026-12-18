@@ -1,0 +1,51 @@
+# Prod: one openplan instance at live.openplan.run, from the instance chart
+# (deploy/proxmox/instance) at a pinned revision. The argocd template's root
+# Application deploys this file from develop, so a PR that changes the pin
+# is how prod upgrades.
+#
+# The pin is two lines that move together: the chart's revision, and the
+# images built from it. A develop build is its 40-character commit with
+# images sha-<commit>; a release is vX.Y.Z with images vX.Y.Z. Only a commit
+# whose images publish.yml published will pull. deploy/proxmox/instance/test.sh
+# fails if the two disagree.
+#
+# No finalizer: deleting or pruning this Application leaves prod running, and
+# prod's data never depended on it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: openplan-prod
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/openplanhq/openplan.git
+    targetRevision: 15dff89e20b49ca6d4f29d38442bdcd6b281da2f
+    path: deploy/proxmox/instance
+    helm:
+      parameters:
+        - name: openplan.image.tag
+          value: sha-15dff89e20b49ca6d4f29d38442bdcd6b281da2f
+        - name: instance
+          value: prod
+        - name: openplan.ingress.host
+          value: live.openplan.run
+        - name: openplan.oidc.issuerURL
+          value: https://live.openplan.run/dex
+        - name: openplan.s3.bucket
+          value: openplan-prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: openplan-prod
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    # A failed setup Job, such as Postgres restarting, is retried rather than
+    # left until the next commit.
+    retry:
+      limit: 5
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 3m
