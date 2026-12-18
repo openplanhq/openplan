@@ -33,7 +33,9 @@ mkdir -p "$cache/gomod" "$cache/gocache" "$cache/npm"
 # the run never touches the Compose database, and two runs never share one.
 run=openplan-check-$$
 cleanup() {
-  docker rm -f "$run-pg" >/dev/null 2>&1 || true
+  # -v: the postgres image declares its data directory a volume, so removing
+  # the container alone leaves an anonymous volume behind on every run.
+  docker rm -f -v "$run-pg" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
