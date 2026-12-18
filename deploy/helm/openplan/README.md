@@ -175,12 +175,13 @@ the key in it.
 | `api.trustedCASecret` | none | A Secret whose `ca.crt` the api trusts, for Dex behind an internal CA. |
 | `api.resources` | 2 CPU, 2Gi, requests equal to limits | Requests and limits for the api container. Override requests and limits together. |
 | `executor.replicas` | `1` | Executors. Each runs `executor.maxSessions` runs at once, one by default, so this is how many runs go at once. |
-| `executor.resources` | 2 CPU, 2Gi, requests equal to limits | Requests and limits for the executor container. Override requests and limits together; see "Sizing the executor". |
+| `executor.resources` | 2 CPU, 4Gi, requests equal to limits | Requests and limits for the executor container. Override requests and limits together; see "Sizing the executor". |
 | `executor.maxSessions` | `1` | Runs at once on one executor, each in its own sandbox. |
+| `executor.workspaceMiB` | `2048` | Each run's workspace, in MiB, held in memory. See "Sizing the executor" before you raise it. |
 | `executor.sandbox.memoryMiB` | `1536` | Memory per sandbox, in MiB. See "Sizing the executor" before you raise it. |
 | `executor.sandbox.cpus`, `executor.sandbox.pids` | `2`, `1024` | CPUs and processes per sandbox. |
 | `executor.sandbox.subnet` | `10.237.0.0/24` | The IPv4 subnet the sandboxes' addresses come from, `/29` or larger. Move it if it collides with your pod or service CIDR. |
-| `executor.runRoot.sizeLimit` | `8Gi` | Disk for the workspaces of the runs in flight on one executor. |
+| `executor.runRoot.sizeLimit` | `8Gi` | Disk for the logs of the runs in flight on one executor. |
 | `ingress.className` | the cluster default | The IngressClass. |
 | `ingress.host` | required | The host openplan is served on. The api's public URL is `https://<host>`. |
 | `ingress.tlsSecretName` | required | The `kubernetes.io/tls` Secret for the host. |
@@ -190,14 +191,22 @@ the key.
 
 ## Sizing the executor
 
-By default each executor pod gets 2 CPU and 2 GiB, reserved on its node
+By default each executor pod gets 2 CPU and 4 GiB, reserved on its node
 (requests equal limits, so Kubernetes runs it as `Guaranteed`), and runs one
-plan or apply at a time in a 1536 MiB sandbox. The other 512 MiB is for the
-executor itself.
+plan or apply at a time in a 1536 MiB sandbox, with a 2048 MiB workspace. The
+other 512 MiB is for the executor itself.
+
+A run's workspace, where its template, modules and providers are installed,
+is a tmpfs of its own, so it is memory, counted in the pod: a run that fills
+it fails with "the run's workspace ran out of space", and the runs beside it
+are unaffected. So the pod's memory must be at least `executor.maxSessions` ×
+(`executor.sandbox.memoryMiB` + `executor.workspaceMiB`) + 512Mi, and the
+executor refuses to start when `executor.maxSessions` ×
+`executor.workspaceMiB` alone is more than its memory limit.
 
 **More runs at once: add replicas.** Set `executor.replicas` to the number of
 runs you want going at the same time. Each replica needs another 2 CPU and
-2 GiB on some node.
+4 GiB on some node.
 
 **When runs outnumber executors**, a new run shows "waiting for executor" and
 waits for a free one, up to 10 minutes, whether it's a plan or an apply. If
@@ -206,10 +215,9 @@ none frees up in that time, the run fails and you start it again.
 **A heavy module: give each run more memory.** If a run's sandbox runs out of
 memory, the run fails, and an apply can stop halfway and leave the state
 locked. Raise `executor.sandbox.memoryMiB`, and raise the executor's memory
-with it, so that memory is at least `executor.maxSessions` ×
-`executor.sandbox.memoryMiB` + 512Mi. Set requests and limits together: Helm
-merges the map, so setting only `limits.memory` keeps the 2Gi request and the
-pod is no longer `Guaranteed`. For 3072 MiB per run:
+with it, by the rule above. Set requests and limits together: Helm merges the
+map, so setting only `limits.memory` keeps the 4Gi request and the pod is no
+longer `Guaranteed`. For 3072 MiB per run:
 
 ```yaml
 executor:
@@ -218,15 +226,22 @@ executor:
   resources:
     requests:
       cpu: "2"
-      memory: 3584Mi
+      memory: 5632Mi
     limits:
       cpu: "2"
-      memory: 3584Mi
+      memory: 5632Mi
 ```
 
-The run root holds the checked-out template and providers of every run in
-flight. When it passes `executor.runRoot.sizeLimit`, the kubelet evicts the
-executor pod, and every run on it fails.
+**Big providers: give each run a bigger workspace.** A run that fills its
+workspace fails, and an apply can stop halfway and leave the state locked,
+as for memory. Installed, the AWS provider takes 777 MiB, azurerm 219 MiB and
+google 135 MiB, so 2048 MiB holds the AWS provider with room for a few more
+and the template's modules. Raise `executor.workspaceMiB`, and the pod's
+memory with it, by the rule above.
+
+The run root holds only the runs' logs, each command's capped at 64 MiB.
+When it passes `executor.runRoot.sizeLimit`, the kubelet evicts the executor
+pod, and every run on it fails.
 
 ## Running it
 
@@ -252,9 +267,10 @@ executor pod, and every run on it fails.
 ## Troubleshooting
 
 - **The executor restarts at startup.** Its log names what it refused. The
-  usual causes: cgroup v1 or a host cgroup namespace on the node; a run root
-  mounted `noexec`; IP forwarding off because the init container was blocked
-  by Pod Security.
+  usual causes: cgroup v1 or a host cgroup namespace on the node;
+  `executor.maxSessions` workspaces of `executor.workspaceMiB` that don't fit
+  in its memory limit; IP forwarding off because the init container was
+  blocked by Pod Security.
 - **The api restarts at startup.** It checks its configuration and fetches
   Dex's discovery document at startup, and its log names what failed. If Dex can't be reached, check that `oidc.issuerURL` resolves from
   inside the pod, and that the api trusts Dex's certificate (set

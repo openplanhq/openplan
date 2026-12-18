@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -100,4 +101,49 @@ func checkCgroupNamespace(procSelfCgroup string) error {
 		}
 	}
 	return errors.New("the executor sees no cgroup v2 hierarchy: it needs cgroup v2, in a private cgroup namespace")
+}
+
+// MemoryMiB is the memory the executor may use: its cgroup's memory.max, at
+// cgroupFS's root, or the machine's memory where that is unlimited, as
+// Compose leaves it, or absent, as in a host's own root cgroup.
+func MemoryMiB(cgroupFS string) (int64, error) {
+	meminfo, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, err
+	}
+	total, err := memTotalMiB(string(meminfo))
+	if err != nil {
+		return 0, err
+	}
+	limit, err := os.ReadFile(filepath.Join(cgroupFS, "memory.max"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return total, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	value := strings.TrimSpace(string(limit))
+	if value == "max" {
+		return total, nil
+	}
+	bytes, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("read the executor's memory.max: %w", err)
+	}
+	// A limit above the machine's memory is no more memory.
+	return min(bytes>>20, total), nil
+}
+
+// memTotalMiB reads MemTotal, in KiB, from /proc/meminfo's text.
+func memTotalMiB(meminfo string) (int64, error) {
+	for line := range strings.SplitSeq(meminfo, "\n") {
+		if value, ok := strings.CutPrefix(line, "MemTotal:"); ok {
+			kib, err := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(value, "kB")), 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("read MemTotal: %w", err)
+			}
+			return kib >> 10, nil
+		}
+	}
+	return 0, errors.New("/proc/meminfo has no MemTotal")
 }

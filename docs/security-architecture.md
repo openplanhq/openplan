@@ -373,7 +373,7 @@ Keycloak administrative responses.
 | Self-approval | Requester approves their own privileged operation | Immutable requester subject, mandatory equality check after authorization, audit rejection, no Temporal signal |
 | Secret leakage | Sensitive values appear in logs, errors, payloads, or examples | Structured redaction, secret-backed configuration, production-default rejection, regression tests |
 | Directory overreach | openplan service account changes Keycloak users or global roles | Least-privilege read/search service account; lifecycle and global-role changes stay in Admin Console |
-| Hostile template code | A template's providers, provisioners or `local-exec` reach another run's credentials, files or processes, or the executor's own | A fresh gVisor sandbox per activity with memory, CPU and process limits, only the run's own cloud credentials, and an environment built from scratch; see "Runner Security" in [architecture.md](architecture.md), which also lists the open gaps |
+| Hostile template code | A template's providers, provisioners or `local-exec` reach another run's credentials, files or processes, or the executor's own | A fresh gVisor sandbox per activity with memory, CPU and process limits, a workspace quota per run, only the run's own cloud credentials, and an environment built from scratch; see "Runner Security" in [architecture.md](architecture.md), which also lists the open gaps |
 
 ## Security Logging and Observability
 

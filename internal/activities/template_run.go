@@ -124,14 +124,14 @@ func (activities *TemplateRunActivities) WithLiveLogs(stream logsink.Stream) *Te
 // PrepareWorkspace lays out the run's directory and makes the run's sealing
 // key. Temporal's session pins every later activity of the run to this
 // process, so this key is the one that opens what the control plane seals.
-func (activities *TemplateRunActivities) PrepareWorkspace(ctx context.Context, input domain.PrepareWorkspaceActivityInput) (domain.PrepareWorkspaceActivityOutput, error) {
-	workspace, err := activities.workspaces.Prepare(ctx, string(input.TenantID), string(input.RunID))
+func (activities *TemplateRunActivities) PrepareWorkspace(_ context.Context, input domain.PrepareWorkspaceActivityInput) (domain.PrepareWorkspaceActivityOutput, error) {
+	workspace, err := activities.workspaces.Prepare(string(input.TenantID), string(input.RunID))
 	if err != nil {
 		return domain.PrepareWorkspaceActivityOutput{}, fmt.Errorf("prepare the run's workspace: %w", err)
 	}
 	publicKey, err := activities.keys.Generate(domain.RunKeyID(input.TenantID, input.RunID))
 	if err != nil {
-		return domain.PrepareWorkspaceActivityOutput{}, errors.Join(err, activities.workspaces.Remove(ctx, string(input.TenantID), string(input.RunID)))
+		return domain.PrepareWorkspaceActivityOutput{}, errors.Join(err, activities.workspaces.Remove(string(input.TenantID), string(input.RunID)))
 	}
 	return domain.PrepareWorkspaceActivityOutput{WorkspacePath: workspace, PublicKey: publicKey}, nil
 }
@@ -141,7 +141,7 @@ func (activities *TemplateRunActivities) PrepareWorkspace(ctx context.Context, i
 // input, so this only ever removes a run directory under the run root.
 func (activities *TemplateRunActivities) CleanupWorkspace(ctx context.Context, input domain.CleanupWorkspaceActivityInput) error {
 	var errs []error
-	if err := activities.workspaces.Remove(ctx, string(input.TenantID), string(input.RunID)); err != nil {
+	if err := activities.workspaces.Remove(string(input.TenantID), string(input.RunID)); err != nil {
 		errs = append(errs, fmt.Errorf("remove the run's workspace: %w", err))
 	}
 	if input.DeletePlan && activities.plans != nil {
@@ -189,7 +189,7 @@ func (activities *TemplateRunActivities) FetchSource(ctx context.Context, input 
 		Mounts: []sandbox.Mount{{Path: workspace}},
 	}, io.Discard)
 	if err != nil {
-		return domain.FetchSourceActivityOutput{}, fmt.Errorf("fetch source: %w%s", err, input.FetchHint)
+		return domain.FetchSourceActivityOutput{}, fmt.Errorf("fetch source: %w%s", activities.workspaces.Explain(string(input.TenantID), string(input.RunID), err), input.FetchHint)
 	}
 	return domain.FetchSourceActivityOutput{TerraformPath: terraformPath}, nil
 }
@@ -264,6 +264,10 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	stopLive()
 	stopHeartbeat()
 	if runErr != nil {
+		// A full workspace is the reason, whatever the command printed about
+		// it, so the run leads with it: explained, the error is no longer the
+		// command's own exit, and carries no message to lead with instead.
+		runErr = activities.workspaces.Explain(string(input.TenantID), string(input.RunID), runErr)
 		var message string
 		// Only the command's own exit is explained by what it printed. A
 		// sandbox that failed after an error was printed, such as one that
@@ -453,7 +457,10 @@ func (activities *TemplateRunActivities) transferPlan(ctx context.Context, input
 		Mounts:   append([]sandbox.Mount{{Path: workspace, ReadOnly: readOnly}}, mounts...),
 		Groups:   groups,
 	}, io.Discard)
-	return err
+	if readOnly {
+		return err
+	}
+	return activities.workspaces.Explain(string(input.TenantID), string(input.RunID), err)
 }
 
 // storeAccess is what a storage sandbox needs beyond its request: on the
