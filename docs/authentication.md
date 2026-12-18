@@ -237,13 +237,14 @@ instead of spending a trip to the provider on every bounce.
 accepts untrusted input, and `authentication.SafeReturnTo` reduces it to a same-origin
 path or `/`. Absolute, protocol-relative (`//host`, `/\host`),
 userinfo-bearing, control-character, and unnormalized paths are all refused. So
-is anything under `/v1`: no API path is a place for a browser to land, and one
-of them is a trap — `return_to=/v1/auth/login` would make the callback restart
-the login it has just finished, and with an SSO session standing the browser
-loops until it gives up. The SPA's own loop guard cannot catch that, because
-server-side redirects never load a page for it to count. `/signin` carries the
-same parameter and applies the same rule to it in the client before handing
-it on, so neither side has to trust the other to have done it.
+is anything under `/v1`, percent-encoded or not: no API path is a place for a
+browser to land, and one of them is a trap — `return_to=/v1/auth/login` would
+make the callback restart the login it has just finished, and with an SSO
+session standing the browser loops until it gives up. The SPA's own loop guard
+cannot catch that, because server-side redirects never load a page for it to
+count. `/signin` carries the same parameter and applies the same rule to it in
+the client before handing it on, so neither side has to trust the other to have
+done it.
 
 Two cookies carry the interactive flow:
 

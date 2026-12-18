@@ -22,6 +22,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/queue"
+	"github.com/vishu42/openplan/internal/strval"
 	"github.com/vishu42/openplan/internal/workloadidentity"
 )
 
@@ -382,17 +383,17 @@ func (server *Server) handleMe(response http.ResponseWriter, request *http.Reque
 // route can carry the prefix without the configured-tenant check.
 const tenantPrefix = "/v1/tenants/{tenant_id}"
 
+// handleTenantRoute answers 404 before handler runs for another tenant, and for
+// a path ID Postgres text can't hold (%00 or %ff decoded): no row has one, and
+// the store would fail on it with an encoding error, a 500, rather than find
+// nothing. The decoded path holds every ID in it, so one check covers them all.
 func (server *Server) handleTenantRoute(method, path string, handler http.HandlerFunc) {
-	server.mux.Handle(method+" "+tenantPrefix+path, server.requireConfiguredTenant(handler))
-}
-
-func (server *Server) requireConfiguredTenant(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if domain.TenantID(request.PathValue("tenant_id")) != server.tenantID {
+	server.mux.HandleFunc(method+" "+tenantPrefix+path, func(response http.ResponseWriter, request *http.Request) {
+		if domain.TenantID(request.PathValue("tenant_id")) != server.tenantID || !strval.StorableText(request.URL.Path) {
 			writeProblem(response, blankProblem(http.StatusNotFound, notFoundDetail))
 			return
 		}
-		next.ServeHTTP(response, request)
+		handler(response, request)
 	})
 }
 

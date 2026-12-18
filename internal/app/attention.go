@@ -78,9 +78,6 @@ type StackSummary struct {
 // plans first, newest first, then every failure, newest first. Viewing is
 // enough; approving is checked where it happens.
 func (service *Service) ListAttention(ctx context.Context, command ListAttentionCommand) ([]AttentionItem, error) {
-	if command.TenantID == "" {
-		return nil, fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	}
 	stacks, templates, err := service.visibleStackTemplates(ctx, command.TenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list attention: %w", err)

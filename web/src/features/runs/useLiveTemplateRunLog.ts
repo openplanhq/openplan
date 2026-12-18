@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { openEventStream } from "../../api/client";
 import type { TemplateRunLogState } from "../../api/types";
 
 export interface LiveTemplateRunLog {
@@ -42,7 +43,8 @@ function eventData<T>(event: Event): T | null {
 // byte. EventSource reconnects on its own after a dropped connection, resending
 // the last event id, and the server sends nothing this client already holds,
 // so every piece is appended as it arrives. The source is closed once the log
-// ends and when the caller unmounts.
+// ends and when the caller unmounts. It is opened through the API client, so
+// it counts toward the session's activity and a lost session goes to sign-in.
 //
 // The state belongs to one stream: a caller that can point it at another log
 // keys its component by url, so the new log starts from nothing.
@@ -50,8 +52,7 @@ export function useLiveTemplateRunLog(url: string): LiveTemplateRunLog {
   const [live, setLive] = useState(NOTHING_YET);
 
   useEffect(() => {
-    // Same origin, so the session cookie travels with the request.
-    const source = new EventSource(url);
+    const source = openEventStream(url);
 
     source.addEventListener("log", (event) => {
       const piece = eventData<{ data: string; offset?: number; end?: number }>(event);

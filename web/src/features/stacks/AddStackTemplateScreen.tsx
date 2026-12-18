@@ -56,6 +56,15 @@ export default function AddStackTemplateScreen() {
   const [changingTemplate, setChangingTemplate] = useState(false);
   const chooseHeadingId = useId();
   const configureHeadingId = useId();
+  // Whether the form is still on screen: someone who leaves while an add is
+  // out has moved on, and the add landing must not take them back.
+  const onScreenRef = useRef(false);
+  useEffect(() => {
+    onScreenRef.current = true;
+    return () => {
+      onScreenRef.current = false;
+    };
+  }, []);
 
   const stackName = useStackQuery(tenantID, stackId).data?.stack.name ?? "";
   const templatesQuery = useTemplatesQuery(tenantID);
@@ -159,7 +168,9 @@ export default function AddStackTemplateScreen() {
         template_revision_id: chosenRevision.id,
         config: encoded.config
       });
-      navigate(stackTemplatePath(stackId, installed.id));
+      if (onScreenRef.current) {
+        navigate(stackTemplatePath(stackId, installed.id));
+      }
     } catch (error) {
       // Each refused variable shows under its own input; the line says the rest.
       variableErrors.show(error);
