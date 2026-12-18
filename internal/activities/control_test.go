@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -391,6 +392,46 @@ func TestRecordTemplateRunLogDerivesTheObjectKeyFromTheRunNotTheExecutor(t *test
 	require.Len(t, db.logs, 1)
 	assert.Equal(t, "plan-1", db.logs[0].Name)
 	assert.Equal(t, "tenants/tenant-1/runs/run-1/logs/plan-1.log", db.logs[0].ObjectKey)
+}
+
+// downValkey is a Valkey that refuses every write, as one that is down.
+type downValkey struct{}
+
+var errValkeyDown = errors.New("valkey: connection refused")
+
+func (downValkey) XAdd(ctx context.Context, _ *redis.XAddArgs) *redis.StringCmd {
+	cmd := redis.NewStringCmd(ctx)
+	cmd.SetErr(errValkeyDown)
+	return cmd
+}
+
+func (downValkey) Expire(ctx context.Context, _ string, _ time.Duration) *redis.BoolCmd {
+	cmd := redis.NewBoolCmd(ctx)
+	cmd.SetErr(errValkeyDown)
+	return cmd
+}
+
+func (downValkey) ExpireNX(ctx context.Context, _ string, _ time.Duration) *redis.BoolCmd {
+	cmd := redis.NewBoolCmd(ctx)
+	cmd.SetErr(errValkeyDown)
+	return cmd
+}
+
+func TestRecordTemplateRunLogWhoseEndEntryFailsKeepsTheRowAndFails(t *testing.T) {
+	// The row is written first, so a viewer told the log ended finds it
+	// ended; failing has Temporal retry until the end entry lands too, which
+	// is what stops the log's live viewers.
+	db := newControlStore()
+	control := activities.NewControlActivities(db, nil, downValkey{})
+
+	err := control.RecordTemplateRunLog(context.Background(), domain.TemplateRunLog{
+		TenantID: tenant, RunID: run, RunPhase: domain.RunPhasePlan, Seq: 1, Command: domain.TerraformCommandPlan,
+		State: domain.TemplateRunLogLost, LostReason: domain.LogLostUploadFailed,
+	})
+
+	require.ErrorIs(t, err, errValkeyDown)
+	require.Len(t, db.logs, 1)
+	assert.Equal(t, domain.TemplateRunLogLost, db.logs[0].State)
 }
 
 func TestRecordTemplateRunLogRefusesARowThatContradictsItsState(t *testing.T) {
