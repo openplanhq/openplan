@@ -5,7 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/vishu42/openplan/internal/app"
@@ -26,7 +26,7 @@ func (server *Server) handleAuthLogin(response http.ResponseWriter, request *htt
 	state, stateErr := authentication.NewRandomToken()
 	nonce, nonceErr := authentication.NewRandomToken()
 	if stateErr != nil || nonceErr != nil {
-		server.failAuth(response, "auth login: failed to generate state/nonce token: state error = %v, nonce error = %v", stateErr, nonceErr)
+		server.failAuth(response, request, "auth login: failed to generate state/nonce token", "state_error", stateErr, "nonce_error", nonceErr)
 		return
 	}
 	transaction := authentication.Transaction{
@@ -38,12 +38,12 @@ func (server *Server) handleAuthLogin(response http.ResponseWriter, request *htt
 
 	sealed, err := authentication.SealTransaction(server.auth.Sealer, transaction)
 	if err != nil {
-		server.failAuth(response, "auth login: failed to seal transaction cookie: %v", err)
+		server.failAuth(response, request, "auth login: failed to seal transaction cookie", "error", err)
 		return
 	}
 	authorizationURL, err := server.auth.Flow.AuthorizationURL(transaction.State, transaction.Nonce, transaction.CodeVerifier)
 	if err != nil {
-		server.failAuth(response, "auth login: failed to build authorization URL: %v", err)
+		server.failAuth(response, request, "auth login: failed to build authorization URL", "error", err)
 		return
 	}
 
@@ -61,7 +61,7 @@ func (server *Server) handleAuthCallback(response http.ResponseWriter, request *
 
 	returnTo, err := server.completeSignIn(response, request)
 	if err != nil {
-		server.failAuth(response, "auth callback: %v", err)
+		server.failAuth(response, request, "auth callback", "error", err)
 		return
 	}
 	http.Redirect(response, request, authentication.SafeReturnTo(returnTo), http.StatusFound) //nolint:gosec // SafeReturnTo reduces return_to to a same-origin path
@@ -204,7 +204,7 @@ func (server *Server) handleAuthLogout(response http.ResponseWriter, request *ht
 		if err := server.auth.Sessions.RevokeSession(request.Context(), idHash, server.service.Clock.Now()); err != nil {
 			// The cookie is cleared regardless, so the browser is signed out
 			// either way; the row outliving it is what this logs.
-			log.Printf("auth logout: failed to revoke session: %v", err)
+			slog.ErrorContext(request.Context(), "auth logout: failed to revoke session", "error", err)
 		}
 	}
 	http.SetCookie(response, authentication.ClearedSessionCookie(server.auth.SecureCookies))
@@ -218,10 +218,10 @@ func (server *Server) handleAuthLogout(response http.ResponseWriter, request *ht
 	http.Redirect(response, request, destination, http.StatusSeeOther)
 }
 
-// failAuth logs why a sign-in step failed, then renders the one response every
-// such failure gets.
-func (server *Server) failAuth(response http.ResponseWriter, format string, arguments ...any) {
-	log.Printf(format, arguments...)
+// failAuth logs why a sign-in step failed, message and its fields as
+// slog.Log takes them, then renders the one response every such failure gets.
+func (server *Server) failAuth(response http.ResponseWriter, request *http.Request, message string, args ...any) {
+	slog.WarnContext(request.Context(), message, args...)
 	response.Header().Set("Content-Type", "text/html; charset=utf-8")
 	response.WriteHeader(http.StatusUnauthorized)
 	_, _ = response.Write([]byte(authFailureBody))

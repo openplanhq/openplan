@@ -12,6 +12,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/githubapp"
+	"github.com/vishu42/openplan/internal/logging"
 )
 
 const (
@@ -63,7 +64,6 @@ type APIConfig struct {
 	// plane owns it because the control plane is what schedules the command and
 	// tells Temporal how long to wait; the executor never sees the value.
 	TerraformTimeout time.Duration
-	Debug            bool
 }
 
 // ExecutorConfig is the whole of the executor's configuration. It runs next to
@@ -180,6 +180,16 @@ func parseEnvironment(raw string) (Environment, error) {
 	}
 }
 
+// LoadLogOptions reads how a binary logs: JSON in production, text
+// otherwise, and debug lines when OPENPLAN_DEBUG is set. It cannot fail,
+// because it runs before there is a logger to report a failure with: an
+// OPENPLAN_ENVIRONMENT it can't read logs as text, and loading the binary's
+// config refuses it straight after.
+func LoadLogOptions(getenv func(string) string) logging.Options {
+	environment, _ := parseEnvironment(getenv("OPENPLAN_ENVIRONMENT"))
+	return logging.Options{JSON: environment == EnvironmentProduction, Debug: parseBool(getenv("OPENPLAN_DEBUG"))}
+}
+
 func LoadAPIConfig(getenv func(string) string) (APIConfig, error) {
 	environment, err := parseEnvironment(getenv("OPENPLAN_ENVIRONMENT"))
 	if err != nil {
@@ -204,7 +214,6 @@ func LoadAPIConfig(getenv func(string) string) (APIConfig, error) {
 		Environment:       environment,
 		Security:          security,
 	}
-	cfg.Debug = parseBool(getenv("OPENPLAN_DEBUG"))
 	credentialKey, err := optionalEncryptionKey(getenv, "CREDENTIAL_ENCRYPTION_KEY")
 	if err != nil {
 		return APIConfig{}, err

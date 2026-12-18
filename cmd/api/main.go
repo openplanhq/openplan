@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -28,6 +28,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/githubapp"
+	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/postgres"
 	"github.com/vishu42/openplan/internal/queue"
@@ -147,13 +148,22 @@ func requiredPort[Port any](store appRepositories) (Port, error) {
 }
 
 func main() {
+	// First, so every line the process writes is in the one format, the
+	// failure to start included.
+	slog.SetDefault(newLogger(os.Stderr, os.Getenv))
 	ctx, stop := shutdownContext()
 	err := run(ctx, os.Getenv)
 	stop()
 	if err != nil {
-		writeStartupError(os.Stderr, err)
+		slog.Error("openplan API failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+// newLogger is the api's logger, writing to w as getenv's OPENPLAN_ENVIRONMENT
+// and OPENPLAN_DEBUG say (docs/operations.md, "Logs").
+func newLogger(w io.Writer, getenv func(string) string) *slog.Logger {
+	return logging.New(w, config.LoadLogOptions(getenv))
 }
 
 // shutdownContext returns a context canceled on SIGINT or SIGTERM.
@@ -170,10 +180,6 @@ func main() {
 // what cmd/worker used before the split.
 func shutdownContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-}
-
-func writeStartupError(writer io.Writer, err error) {
-	log.New(writer, "", log.LstdFlags).Printf("openplan API failed: %v", err)
 }
 
 // concretePool unwraps the pool the defaults were built with: migrations, the
@@ -465,7 +471,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 	}
 	defer temporalClient.Close()
 
-	handler := api.NewAuthenticatedServer(service, cfg.Security.TenantID, cfg.Debug,
+	handler := api.NewAuthenticatedServer(service, cfg.Security.TenantID,
 		api.WithQueueReader(store),
 		api.WithLiveLogs(deps.newLiveLogSubscriber(liveLogReaders)),
 		api.WithAuth(api.AuthConfig{
@@ -590,7 +596,7 @@ func listenAndServe(ctx context.Context, address string, handler http.Handler) e
 	if err != nil {
 		return err
 	}
-	log.Printf("api listening on %s", listener.Addr().String())
+	slog.InfoContext(ctx, "api listening", "address", listener.Addr().String())
 
 	server := &http.Server{
 		Handler: handler,

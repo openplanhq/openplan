@@ -231,6 +231,17 @@ func TestLogEvents_StreamThatCannotBeFollowedAsksTheBrowserToRetry(t *testing.T)
 	assert.Equal(t, "retry: 3000\n\nevent: log_end\ndata: {\"state\":\"live\"}\n\n", response.Body.String())
 }
 
+// docs/operations.md, "Logs": a tenant route's line names the tenant and
+// what it acted on, here the run whose log could not be followed.
+func TestLogEvents_LineAboutAStreamNamesItsTenantAndRun(t *testing.T) {
+	logs := captureLogs(t)
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{unreachable: errors.New("valkey: connection refused")})
+
+	h.follow("")
+
+	assert.Subset(t, logLine(t, logs, "api: live log stream: follow"), map[string]any{"tenant_id": "tenant-1", "run_id": "run-7", "log": "plan-1"})
+}
+
 // A channel that closes with no end entry (the subscriber fell behind)
 // leaves the row to say what happened since: here it is still live, so the
 // viewer reconnects.

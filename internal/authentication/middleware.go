@@ -3,7 +3,7 @@ package authentication
 import (
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -55,7 +55,7 @@ func RequireAuthentication(
 				// The session may well be live: answering 401 would send every
 				// open tab to sign-in, losing unsaved input, over a database
 				// blip. A 503 fails closed all the same and the page can retry.
-				log.Printf("authentication middleware: session lookup failed: %v", err)
+				slog.ErrorContext(request.Context(), "authentication middleware: session lookup failed", "error", err)
 				writeProblem(response, http.StatusServiceUnavailable, "Your session couldn't be checked. Try again in a moment.")
 			default:
 				next.ServeHTTP(response, request.WithContext(ContextWithPrincipal(request.Context(), principal)))
@@ -103,7 +103,7 @@ func authenticate(
 		if err := sessions.TouchSession(request.Context(), idHash, now); err != nil {
 			// A failed touch shortens this session, it does not break it, so
 			// the request proceeds.
-			log.Printf("authentication middleware: failed to touch session: %v", err)
+			slog.WarnContext(request.Context(), "authentication middleware: failed to touch session", "error", err)
 		} else {
 			// Report the bound this request just wrote, not the one it read.
 			// /v1/me is how the browser learns when to re-authenticate, and a

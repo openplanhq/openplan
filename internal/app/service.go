@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,6 +19,7 @@ import (
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/queue"
 	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/workloadidentity"
@@ -421,9 +422,10 @@ type requestIDKey struct{}
 
 // WithRequestID returns ctx carrying the id the API gave the request it
 // serves. Every audit event recorded under ctx carries it as its correlation
-// id, so the row can be found from the response or a log line with that id.
+// id, and every line logged with ctx as request_id, so the row and the lines
+// can be found from the response.
 func WithRequestID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, requestIDKey{}, id)
+	return logging.With(context.WithValue(ctx, requestIDKey{}, id), slog.String("request_id", id))
 }
 
 // appendAuditEvent is how the service appends every audit event, inside a
@@ -457,8 +459,8 @@ func (service *Service) auditError(ctx context.Context, event domain.SecurityAud
 	event.TargetID = auditField(event.TargetID)
 	event.TargetUser = auditField(event.TargetUser)
 	if err := appendAuditEvent(ctx, service.Audit, event); err != nil {
-		log.Printf("security audit write failed: action=%s actor=%s outcome=%s err=%v",
-			event.Action, event.ActorSubject, event.Outcome, err)
+		slog.ErrorContext(ctx, "security audit write failed",
+			"action", event.Action, "actor", event.ActorSubject, "outcome", event.Outcome, "error", err)
 	}
 }
 
