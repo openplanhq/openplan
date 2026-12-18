@@ -120,8 +120,10 @@ Every step works in one emptyDir, /work.
 - name: PGPASSWORD
   valueFrom:
     secretKeyRef: {name: postgres-provisioner, key: password}
+# The provisioner's own database: CloudNativePG lets no other role connect
+# to postgres.
 - name: PGDATABASE
-  value: postgres
+  value: provisioner
 - name: PGSSLMODE
   value: require
 {{- end -}}
