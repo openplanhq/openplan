@@ -14,7 +14,7 @@ const dns = buildTemplate({ id: "tpl-1", name: "dns", repo_owner: "acme", repo_n
 
 // Requested at 09:13 UTC on 14 March.
 function sync(status: TemplateLatestSync["status"], overrides: Partial<TemplateLatestSync> = {}): TemplateLatestSync {
-  return { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...overrides };
+  return { status, source_ref: "main", error_code: "", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...overrides };
 }
 
 // The template registering creates: no revision until its first sync records one.
@@ -386,6 +386,104 @@ describe("RegisterTemplatePanel", () => {
 
       await waitFor(() => expect(screen.getByRole("button", { name: "Register template" })).toBeEnabled());
       expect(screen.getByRole("alert")).toHaveTextContent("ref not found: mian");
+    });
+  });
+
+  // A first sync that failed for a common cause names it (#455), as Sync
+  // does on a template's page: the cause heads the panel, the next step is
+  // about the fields, and the server's words wait behind Show details.
+  describe("when the first sync names its cause", () => {
+    const causes = [
+      {
+        code: "ref_not_found",
+        ref: "mian",
+        cause: "acme/network has no branch or tag mian",
+        next: "Check the ref, or push it to GitHub first."
+      },
+      {
+        code: "repo_not_found",
+        ref: "main",
+        cause: "openplan can't find acme/network on GitHub",
+        next: "Check the owner and repository. If it's private, ask a GitHub organization admin to install the openplan GitHub App on it."
+      },
+      {
+        code: "root_path_not_found",
+        ref: "main",
+        cause: "acme/network has no directory modules/vpc at main",
+        next: "Check the root path: the module's directory, or . for the repository's root."
+      },
+      {
+        code: "module_invalid",
+        ref: "main",
+        cause: "The module in modules/vpc has an error",
+        next: "Show details says where. Fix it on main and register it again."
+      }
+    ];
+    const failedFor = (code: string, ref = "main") =>
+      json({ ...registered, latest_sync: sync("invalid", { source_ref: ref, error_code: code, error_summary: "clone repository acme/network: exit status 128" }) });
+
+    // Show details is described by the headline, so it reads it whole.
+    it.each(causes)("heads a registration whose sync failed with $code with its cause", async ({ code, ref, cause }) => {
+      routesWith({ follow: failedFor(code, ref) });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("button", { name: "Show details" })).toHaveAccessibleDescription(cause);
+    });
+
+    it.each(causes)("says what to do next about a registration whose sync failed with $code", async ({ code, ref, next }) => {
+      routesWith({ follow: failedFor(code, ref) });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(next);
+    });
+
+    it("keeps the server's reason behind Show details", async () => {
+      routesWith({ follow: failedFor("ref_not_found", "mian") });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("alert")).not.toHaveTextContent("exit status 128");
+    });
+
+    it("gives the server's reason once Show details is pressed", async () => {
+      routesWith({ follow: failedFor("ref_not_found", "mian") });
+      openRegister();
+
+      await registerVpc();
+      fireEvent.click(await screen.findByRole("button", { name: "Show details" }));
+
+      expect(screen.getByRole("alert")).toHaveTextContent("clone repository acme/network: exit status 128");
+    });
+
+    // The template its sync left without a revision is deleted at once; the
+    // cause outlives it.
+    it("still names the cause once the template is deleted", async () => {
+      const requests = routesWith({ follow: failedFor("ref_not_found", "mian") });
+      openRegister();
+
+      await registerVpc();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Register template" })).toBeEnabled());
+
+      expect(requests.some((request) => request.method === "DELETE")).toBe(true);
+      expect(screen.getByRole("button", { name: "Show details" })).toHaveAccessibleDescription("acme/network has no branch or tag mian");
+    });
+
+    // The headline is about what was registered, not the fields as they are
+    // being fixed.
+    it("names the ref it registered while the Ref field is changed", async () => {
+      routesWith({ follow: failedFor("ref_not_found", "mian") });
+      openRegister();
+
+      await registerVpc();
+      await screen.findByRole("alert");
+      await fill({ Ref: "main" });
+
+      expect(screen.getByRole("button", { name: "Show details" })).toHaveAccessibleDescription("acme/network has no branch or tag mian");
     });
   });
 

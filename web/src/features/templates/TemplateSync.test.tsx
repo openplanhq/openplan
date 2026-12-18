@@ -17,7 +17,7 @@ const vpcRevision = buildRevision({ id: "rev-1", template_id: "tpl-1", resolved_
 function sync(status: TemplateLatestSync["status"], overrides: Partial<TemplateLatestSync> = {}): TemplateLatestSync {
   const ended = status === "syncing" || status === "stalled" ? {} : { completed_at: "2026-03-14T09:14:00Z" };
   // Of vpc's own ref unless an override names another branch.
-  return { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...ended, ...overrides };
+  return { status, source_ref: "main", error_code: "", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...ended, ...overrides };
 }
 
 // The clock at 09:20 that day, seven minutes after the request and six after
@@ -221,6 +221,105 @@ describe("TemplateSync", () => {
     await pressSync();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Sync failed");
+  });
+
+  // A sync that failed for a common cause names it (#455): the cause heads
+  // the panel, the next step follows, and the server's words wait behind
+  // Show details. vpc's module is at modules/vpc here.
+  describe("when the sync names its cause", () => {
+    const inModule = { ...vpc, root_path: "modules/vpc" };
+    const causes = [
+      {
+        code: "ref_not_found",
+        ref: "mian",
+        cause: "acme/network has no branch or tag mian",
+        next: "Push it to GitHub, or change the template's ref."
+      },
+      {
+        code: "repo_not_found",
+        ref: "main",
+        cause: "openplan can't find acme/network on GitHub",
+        next: "If it's private, ask a GitHub organization admin to install the openplan GitHub App on it. If it was renamed, register it under its new name."
+      },
+      {
+        code: "root_path_not_found",
+        ref: "main",
+        cause: "acme/network has no directory modules/vpc at main",
+        next: "Restore it on main, or register the module at its new path."
+      },
+      {
+        code: "module_invalid",
+        ref: "main",
+        cause: "The module in modules/vpc has an error",
+        next: "Show details says where. Fix it on main and sync again."
+      }
+    ];
+    /** vpc at modules/vpc, whose sync fails with code at ref. */
+    const failingWith = (code: string, ref: string) =>
+      routesWith({
+        templates: page([inModule]),
+        press: json(withSync(inModule, sync("syncing"))),
+        follow: json(withSync(inModule, sync("invalid", { source_ref: ref, error_code: code, error_summary: "clone repository acme/network: exit status 128" })))
+      });
+
+    // Only the headline carries the time.
+    it.each(causes)("heads a sync that failed with $code with its cause", async ({ code, ref, cause }) => {
+      atTwentyPast();
+      failingWith(code, ref);
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(`${cause} · 6 minutes ago`);
+    });
+
+    it.each(causes)("says what to do next about a sync that failed with $code", async ({ code, ref, next }) => {
+      failingWith(code, ref);
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(next);
+    });
+
+    it("keeps the server's reason behind Show details", async () => {
+      failingWith("ref_not_found", "mian");
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).not.toHaveTextContent("exit status 128");
+    });
+
+    it("gives the server's reason once Show details is pressed", async () => {
+      failingWith("ref_not_found", "mian");
+      openVpc();
+
+      await pressSync();
+      fireEvent.click(await screen.findByRole("button", { name: "Show details" }));
+
+      expect(screen.getByRole("alert")).toHaveTextContent("clone repository acme/network: exit status 128");
+    });
+
+    // Codes are added over time: one this client doesn't know reads as no
+    // code, the generic headline over the server's reason, open.
+    it("heads a sync with a code it does not know as a sync that failed", async () => {
+      failingWith("token_expired", "main");
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Sync failed");
+    });
+
+    it("gives the reason of a sync with a code it does not know at once", async () => {
+      failingWith("token_expired", "main");
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("clone repository acme/network: exit status 128");
+    });
   });
 
   it("says a sync stalled, and when it started", async () => {

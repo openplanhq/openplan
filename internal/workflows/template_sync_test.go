@@ -114,6 +114,22 @@ func TestSyncOfAnInvalidTemplateRecordsWhyAndSucceeds(t *testing.T) {
 	}, h.syncStatuses())
 }
 
+func TestSyncOfAnInvalidTemplateRecordsTheCodeItsErrorCarries(t *testing.T) {
+	// The activity names a common cause in the error's details, for clients
+	// to word (#455).
+	h := newHarness(t)
+	h.syncAnswers(domain.TemplateSyncActivityOutput{}, temporal.NewNonRetryableApplicationError(
+		`root path "network": directory does not exist`, domain.InvalidTemplateErrorType, nil, domain.TemplateSyncRootPathNotFound))
+
+	err := h.run(domain.TemplateSyncWorkflowName, syncInput())
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: "tenant-1", Status: domain.TemplateSyncStateInvalid,
+		ErrorSummary: `root path "network": directory does not exist`, ErrorCode: domain.TemplateSyncRootPathNotFound,
+	}, h.syncStatusWrite(domain.TemplateSyncStateInvalid))
+}
+
 func TestSyncWhoseActivityFromAnEarlierReleaseReportedItInvalidRecordsWhyAndSucceeds(t *testing.T) {
 	// A release before invalid templates were errors reported them in its
 	// result, and that result can reach this workflow from history or from an

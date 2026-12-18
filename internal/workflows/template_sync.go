@@ -77,9 +77,9 @@ func (r *templateSync) Record(step domain.TemplateSyncStep) error {
 
 // lifecycle carries a sync through its status. It marks the sync
 // running, runs work, and records what work found unless work's activity
-// recorded it already: why the template is invalid, or the revision a
-// completed sync produced. A sync that reports no status of its own
-// completed.
+// recorded it already: why the template is invalid, with its code, or the
+// revision a completed sync produced. A sync that reports no status of its
+// own completed.
 //
 // An invalid template is the sync's outcome, so the workflow succeeds: a
 // typo in a root path is not an outage. Any other error, including one
@@ -111,6 +111,7 @@ func (r *templateSync) lifecycle(work func() (domain.TemplateSyncActivityOutput,
 		return setStatus(domain.TemplateSyncStatusActivityInput{
 			Status:       domain.TemplateSyncStateInvalid,
 			ErrorSummary: invalid.Message(),
+			ErrorCode:    invalidCode(invalid),
 		})
 	}
 	if err != nil {
@@ -136,6 +137,16 @@ func (r *templateSync) lifecycle(work func() (domain.TemplateSyncActivityOutput,
 		ResolvedCommitSHA:  synced.ResolvedCommitSHA,
 		ErrorSummary:       synced.ErrorSummary,
 	})
+}
+
+// invalidCode is the common cause the sync activity gave an invalid template,
+// or none: an error from a release before codes carries no details.
+func invalidCode(invalid *temporal.ApplicationError) domain.TemplateSyncErrorCode {
+	var code domain.TemplateSyncErrorCode
+	if !invalid.HasDetails() || invalid.Details(&code) != nil {
+		return ""
+	}
+	return code
 }
 
 // failureReason is what the sync's readers are told failed it: the failed
