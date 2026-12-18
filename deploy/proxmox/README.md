@@ -28,8 +28,10 @@ Each instance has one name: `prod`, or `pr<N>` for a preview. It gets:
 ## Before the first instance
 
 Apply the whole [`examples/openplan-proxmox`](../../examples/openplan-proxmox)
-stack, in the order its README gives, `provisioning` last.
-`provisioning` gives the setup Jobs their credentials and service account.
+stack, in the order its README gives, `argocd` last.
+`provisioning` gives the setup Jobs their credentials and service account,
+and `argocd` brings prod up. Applied earlier, prod's setup fails until the
+rest is there, and its sync retries every few minutes until then.
 
 Argo CD's `default` AppProject allows both things the Applications need:
 hooks in the namespace `openplan-provisioning`, and, for previews, Namespace
@@ -52,7 +54,7 @@ below); previews' come later. Each one needs:
 |---|---|---|
 | `instance` | `prod` | `pr7` |
 | `preview` | `false` (the default) | `true` |
-| `openplan.image.tag` | the pin's images (see Prod) | `pr7-<head commit>`, from `preview-images.yml` |
+| `openplan.image.tag` | the pin's images (see Prod) | the PR's images, `pr7-<head commit>` |
 | `openplan.ingress.host` | `live.openplan.run` | `pr7.live.openplan.run` |
 | `openplan.oidc.issuerURL` | `https://live.openplan.run/dex` | `https://pr7.live.openplan.run/dex` |
 | `openplan.s3.bucket` | `openplan-prod` | `openplan-pr7` |
@@ -71,8 +73,9 @@ every instance. The render fails, naming the value, if:
 
 The `argocd` template installs one root Application, `openplan-proxmox`. It
 deploys whatever [`argocd/apps`](argocd/apps) holds on `develop`, and
-[`prod.yaml`](argocd/apps/prod.yaml) there is prod's Application. Nothing
-else is needed: once the templates are applied, Argo CD brings prod up.
+[`prod.yaml`](argocd/apps/prod.yaml) there is prod's Application. Once prod's
+pin names a commit that has this chart, Argo CD brings prod up with nothing
+else to do.
 
 **Upgrading prod is a PR that changes its pin.** The pin is two lines that
 move together:
@@ -86,18 +89,24 @@ run succeeded, or its images won't pull. `test.sh` fails a PR whose two
 lines disagree. Once the PR merges, Argo CD upgrades prod within a few
 minutes, and the setup Job keeps prod's Secret, so its data stays readable.
 
-**The first upgrade comes after this chart reaches `develop`.** Until then
-prod's pin is a develop build from before the chart existed, and Argo CD
-reports that the path isn't there. Pin the first develop commit that has
-the chart and published images.
+**Prod's first deploy comes after this chart reaches `develop`.** Until
+then, `develop` has no `argocd/apps` for the root to read. And prod's pin is
+a develop build from before the chart existed, so once the root finds
+`prod.yaml`, Argo CD reports that the chart's path isn't there. A PR then
+pins the first develop commit that has the chart and published images.
 
-**Deleting prod's Application leaves prod running.** It has no finalizer,
-so Argo CD stops managing prod but deletes nothing. Its namespace, Secret,
-databases and bucket stay until they're removed by hand.
+**Argo CD never deletes prod.** Prod's Application has no finalizer, so if
+it goes, Argo CD stops managing prod and deletes nothing: its namespace,
+Secret, databases and bucket stay. Deleted by hand, it comes straight back,
+because the root puts it back. Only removing `prod.yaml` from git, or the
+root itself, takes it away, and `test.sh` fails a branch without
+`prod.yaml`.
 
-**To try a branch on the cluster,** set the `argocd` template's
-`apps_revision` to the branch and apply it. Set it back to `develop`
-afterwards.
+**Trying a branch** means setting the `argocd` template's `apps_revision`
+to it. Then the branch's `prod.yaml` is prod's. A branch pinned to an older
+commit downgrades prod, and openplan's migrations only run forward. Do it
+on a throwaway cluster, or only with a branch whose `prod.yaml` matches
+`develop`'s, and set it back to `develop` afterwards.
 
 ## What a sync does
 

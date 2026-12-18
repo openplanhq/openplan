@@ -318,35 +318,52 @@ rm -rf "$tmp"
 # prod_application: prod's Argo CD Application renders this chart with its
 # values, and pins the chart and the images to the same build: a develop
 # commit <sha> with images sha-<sha>, or a release vX.Y.Z with images vX.Y.Z.
+# It renders the chart in this checkout, not the one at the pin.
 prod=deploy/proxmox/argocd/apps/prod.yaml
 [ -f "$prod" ] || fail "prod has no Application"
-# Its Helm parameters, as the --set flags Argo CD passes. No value has a
-# space or a comma.
-sets='' name='' tag=''
-while IFS= read -r l; do
-  case "$l" in
-    *'- name: '*) name=${l#*- name: } ;;
-    *' value: '*)
-      v=${l#*value: }
-      sets="$sets --set $name=$v"
-      [ "$name" = openplan.image.tag ] && tag=$v
-      name='' ;;
-  esac
-done < "$prod"
-# Argo CD names the release after the Application.
-# shellcheck disable=SC2086
-out=$(helm template openplan-prod "$chart" -n openplan-prod $sets 2>&1) || fail "prod's values don't render: $out"
-rev=$(sed -n 's/^ *targetRevision: *//p' "$prod")
-case "$rev" in
-  v[0-9]*.[0-9]*.[0-9]*) [ "$tag" = "$rev" ] ;;
-  *) [ "$(printf '%s' "$rev" | grep -cE '^[0-9a-f]{40}$')" = 1 ] && [ "$tag" = "sha-$rev" ] ;;
-esac || fail "prod pins chart $rev with images $tag"
-prodapp=$(cat "$prod")
-for want in 'name: openplan-prod' 'path: deploy/proxmox/instance' 'repoURL: https://github.com/openplanhq/openplan.git'; do
-  has "$prodapp" "$want" || fail "prod's Application lacks $want"
-done
-block "$prodapp" "$(printf '  destination:\n    server: https://kubernetes.default.svc\n    namespace: openplan-prod')" || fail "prod's Application doesn't deploy to openplan-prod"
+# Helm parses the file, as Argo CD would, through a chart of one template
+# that prints what the checks need. Only helm.parameters is allowed, so no
+# other key can change what Argo CD renders unseen.
+read_app=$(mktemp -d)
+mkdir "$read_app/templates"
+printf 'apiVersion: v2\nname: read-app\nversion: 0.0.0\n' > "$read_app/Chart.yaml"
+cp "$prod" "$read_app/app.yaml"
+cat > "$read_app/templates/out.yaml" <<'TPL'
+{{- $a := fromYaml (.Files.Get "app.yaml") -}}
+{{- $h := $a.spec.source.helm -}}
+{{- range $k, $_ := $h }}{{ if ne $k "parameters" }}{{ fail (printf "helm.%s is set; only helm.parameters is allowed" $k) }}{{ end }}{{ end -}}
+kind: Out
+name: {{ $a.metadata.name }}
+repo: {{ $a.spec.source.repoURL }}
+path: {{ $a.spec.source.path }}
+rev: {{ $a.spec.source.targetRevision }}
+server: {{ $a.spec.destination.server }}
+dest: {{ $a.spec.destination.namespace }}
+finalizers: {{ len ($a.metadata.finalizers | default list) }}
+retries: {{ $a.spec.syncPolicy.retry.limit }}
+sets:{{ range $h.parameters }} --set {{ .name }}={{ .value }}{{ end }}
+tag: {{ range $h.parameters }}{{ if eq .name "openplan.image.tag" }}{{ .value }}{{ end }}{{ end }}
+TPL
+app=$(helm template read-app "$read_app" 2>&1) || fail "prod's Application doesn't parse: $app"
+rm -rf "$read_app"
+field() { printf '%s\n' "$app" | sed -n "s/^$1: *//p"; }
+[ "$(field name)" = openplan-prod ] || fail "prod's Application isn't openplan-prod"
+[ "$(field repo)" = https://github.com/openplanhq/openplan.git ] || fail "prod's chart isn't from openplanhq/openplan"
+[ "$(field path)" = deploy/proxmox/instance ] || fail "prod's chart isn't deploy/proxmox/instance"
+[ "$(field server)" = https://kubernetes.default.svc ] && [ "$(field dest)" = openplan-prod ] || fail "prod's Application doesn't deploy to openplan-prod"
 # Deleting or pruning prod's Application must leave prod running.
-if has "$prodapp" 'finalizers'; then fail "prod's Application has a finalizer"; fi
+[ "$(field finalizers)" = 0 ] || fail "prod's Application has a finalizer"
+# Until postgres, minio and provisioning are applied, prod's setup fails; it
+# must keep retrying rather than wait for the next commit.
+[ "$(field retries)" = -1 ] || fail "prod's Application stops retrying a failed sync"
+rev=$(field rev) tag=$(field tag)
+if printf '%s' "$rev" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+  [ "$tag" = "$rev" ]
+else
+  printf '%s' "$rev" | grep -qE '^[0-9a-f]{40}$' && [ "$tag" = "sha-$rev" ]
+fi || fail "prod pins chart $rev with images $tag"
+# Argo CD names the release after the Application. No value has a space.
+# shellcheck disable=SC2046
+out=$(helm template openplan-prod "$chart" -n openplan-prod $(field sets) 2>&1) || fail "prod's values don't render: $out"
 
 echo "instance chart: ok"

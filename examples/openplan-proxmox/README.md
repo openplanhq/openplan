@@ -19,10 +19,10 @@ One stack holds every template, installed in this order:
 | `tailscale-operator` | Tailscale's operator, which puts cluster Services on your tailnet |
 | `traefik` | Traefik, reachable on the tailnet only as the device `openplan`, serving one certificate for `live.openplan.run` and `*.live.openplan.run` |
 | `dns` | Two Cloudflare records, `live.openplan.run` and `*.live.openplan.run`, at Traefik's tailnet address; and the same names inside the cluster, through k3s's CoreDNS |
-| `argocd` | Argo CD, at `https://argocd.live.openplan.run`, and the root Application that deploys whatever [`deploy/proxmox/argocd/apps`](../../deploy/proxmox/argocd/apps) holds, prod first |
 | `postgres` | CloudNativePG and one Postgres cluster, with a `provisioner` role that can create roles and databases but isn't a superuser |
 | `minio` | MinIO, one pod, with generated root credentials |
 | `provisioning` | The namespace `openplan-provisioning`, where each instance's setup runs: copies of the `postgres` and `minio` admin credentials, and the service account the setup runs as |
+| `argocd` | Argo CD, at `https://argocd.live.openplan.run`, and the root Application that deploys whatever [`deploy/proxmox/argocd/apps`](../../deploy/proxmox/argocd/apps) holds, prod first. Last, because prod comes up from it and needs everything above |
 
 Register each folder as a template from `openplanhq/openplan`, with the
 folder as its root path, for example `examples/openplan-proxmox/traefik`.
@@ -90,7 +90,7 @@ message that names it.
 |---|---|---|
 | `cert-manager` | `acme_email`: where Let's Encrypt sends notices | (required) |
 | `traefik`, `dns`, `argocd` | `domain` | `live.openplan.run` |
-| `argocd` | `apps_revision`: the git revision the root Application reads `deploy/proxmox/argocd/apps` from; a branch tries it before it merges | `develop` |
+| `argocd` | `apps_revision`: the git revision the root Application reads `deploy/proxmox/argocd/apps` from (see `deploy/proxmox`'s README before changing it) | `develop` |
 | `dns` | `zone`: the Cloudflare zone `domain` is in | `openplan.run` |
 | `postgres`, `minio` | `storage_size` | `20Gi` |
 

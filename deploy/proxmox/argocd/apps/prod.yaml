@@ -41,10 +41,12 @@ spec:
     automated:
       prune: true
       selfHeal: true
-    # A failed setup Job, such as Postgres restarting, is retried rather than
-    # left until the next commit.
+    # A failed sync is retried, every 3 minutes at most, until it succeeds:
+    # on a rebuilt cluster, prod's setup fails until postgres, minio and
+    # provisioning are applied, and a pinned revision brings no new commit to
+    # try again on.
     retry:
-      limit: 5
+      limit: -1
       backoff:
         duration: 15s
         factor: 2
