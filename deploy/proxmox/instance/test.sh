@@ -168,9 +168,28 @@ done
 # prod_has_no_cleanup / preview_cleanup: deleting prod's Application must
 # never drop its data.
 if render | grep -q 'hook: PostDelete'; then fail "a non-preview renders a cleanup hook"; fi
-cleanup=$(render --set preview=true --show-only templates/cleanup-job.yaml)
-for want in 'name: openplan-ci-cleanup' 'namespace: openplan-provisioning' 'argocd.argoproj.io/hook: PostDelete'; do
+cleanup=$(preview --show-only templates/cleanup-job.yaml)
+for want in 'name: openplan-pr1-cleanup' 'namespace: openplan-provisioning' 'argocd.argoproj.io/hook: PostDelete'; do
   has "$cleanup" "$want" || fail "the cleanup Job lacks $want"
+done
+
+# each_container_runs_its_script: a swapped or misnamed file would run the
+# cleanup's DROPs on every sync, or an empty script that "succeeds".
+# q quotes a file as Helm's quote does, for scripts of printable ASCII.
+q() { printf '"%s"' "$(sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' "$1" | awk '{printf "%s\\n", $0}')"; }
+runs() {
+  block "$1" "$(printf '        - name: %s\n          image: %s\n          command: ["sh", "-c", %s]' "$2" "$3" "$(q "$chart/files/$4")")" ||
+    fail "the $5 Job's $2 container doesn't run $4"
+}
+runs "$setup" values alpine/k8s:1.33.5 values.sh setup
+runs "$setup" hash httpd:2.4-alpine hash.sh setup
+runs "$setup" postgres ghcr.io/cloudnative-pg/postgresql:16 postgres-setup.sh setup
+runs "$setup" minio alpine/k8s:1.33.5 minio-setup.sh setup
+runs "$setup" secret alpine/k8s:1.33.5 write.sh setup
+runs "$cleanup" postgres ghcr.io/cloudnative-pg/postgresql:16 postgres-cleanup.sh cleanup
+runs "$cleanup" minio alpine/k8s:1.33.5 minio-cleanup.sh cleanup
+for drop in 'DROP DATABASE' 'DROP ROLE' 'rb --force' 'admin user rm'; do
+  if render | grep -qF "$drop"; then fail "a non-preview renders $drop"; fi
 done
 
 # reuses_existing_secret: a sync reuses every value openplan-instance holds,
@@ -181,7 +200,8 @@ mkdir -p "$tmp/bin" "$tmp/work"
 cat > "$tmp/bin/kubectl" <<'STUB'
 #!/bin/sh
 case "$STUB" in
-  existing) printf 'db-password %s\nsession-key %s\n' "$(printf oldpassword | base64)" "$(printf oldkey | base64)" ;;
+  # Each kept value is old-<key>.
+  existing) for k in db-password valkey-api-password valkey-executor-password s3-secret-access-key oidc-client-secret dex-admin-password session-key credential-key dex-admin-hash; do printf '%s %s\n' "$k" "$(printf 'old-%s' "$k" | base64)"; done ;;
   none) ;;
   error) echo "the server is unavailable" >&2; exit 1 ;;
 esac
@@ -189,9 +209,16 @@ STUB
 chmod +x "$tmp/bin/kubectl"
 values() { STUB=$1 PATH="$tmp/bin:$PATH" INSTANCE=ci WORK=$2 sh "$chart/files/values.sh"; }
 values existing "$tmp/work"
-[ "$(cat "$tmp/work/db-password")" = oldpassword ] || fail "an existing db-password was replaced"
-[ "$(cat "$tmp/work/session-key")" = oldkey ] || fail "an existing session-key was replaced"
-has "$(cat "$tmp/work/postgres-url")" 'openplan_ci:oldpassword@postgres-rw.postgres.svc.cluster.local:5432/openplan_ci' || fail "postgres-url doesn't follow db-password"
+for k in db-password valkey-api-password valkey-executor-password s3-secret-access-key oidc-client-secret dex-admin-password session-key credential-key dex-admin-hash; do
+  [ "$(cat "$tmp/work/$k")" = "old-$k" ] || fail "an existing $k was replaced"
+done
+has "$(cat "$tmp/work/postgres-url")" 'openplan_ci:old-db-password@postgres-rw.postgres.svc.cluster.local:5432/openplan_ci' || fail "postgres-url doesn't follow db-password"
+# A kept hash is kept: htpasswd isn't even reached.
+mkdir "$tmp/nohtpasswd"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/nohtpasswd/htpasswd"
+chmod +x "$tmp/nohtpasswd/htpasswd"
+PATH="$tmp/nohtpasswd:$PATH" WORK="$tmp/work" sh "$chart/files/hash.sh"
+[ "$(cat "$tmp/work/dex-admin-hash")" = old-dex-admin-hash ] || fail "an existing dex-admin-hash was replaced"
 mkdir "$tmp/fresh"
 values none "$tmp/fresh"
 for k in db-user db-password postgres-url valkey-api-password valkey-executor-password valkey-api-url \
@@ -205,6 +232,81 @@ done
 mkdir "$tmp/failed"
 if values error "$tmp/failed" 2>/dev/null; then fail "an API error didn't stop the setup"; fi
 [ ! -e "$tmp/failed/db-password" ] || fail "an API error still generated values"
+
+# writes_every_key: the Secret openplan-instance gets all 14 keys.
+cat > "$tmp/bin/kubectl" <<'STUB'
+#!/bin/sh
+case "$*" in
+  *"create secret"*) printf '%s\n' "$@" > "$WORK/secret-args" ;;
+  "apply -f -") cat >/dev/null ;;
+esac
+STUB
+INSTANCE=ci WORK="$tmp/work" PATH="$tmp/bin:$PATH" sh "$chart/files/write.sh"
+args=$(cat "$tmp/work/secret-args")
+for k in db-user db-password postgres-url valkey-api-password valkey-executor-password valkey-api-url \
+  valkey-executor-url s3-access-key-id s3-secret-access-key session-key credential-key oidc-client-secret \
+  dex-admin-password dex-admin-hash; do
+  line "$args" "--from-file=$k=$tmp/work/$k" || fail "openplan-instance lacks $k"
+done
+[ "$(printf '%s\n' "$args" | grep -c -- '--from-file=')" = 14 ] || fail "openplan-instance has keys beyond the 14"
+
+# A stub mc: it logs each call and answers the three listings with what
+# STUB says is there (present, gone, or error-<listing>), in mc's own --json shape. pr10's entries check that
+# pr1's are matched whole.
+mkdir "$tmp/minio"
+cat > "$tmp/minio/mc" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$WORK/mc.log"
+# error-<listing>: that one listing fails, as with a wrong root password.
+case "$STUB:$*" in
+  "error-ls:ls --json root/" | "error-users:admin user list --json root" | \
+    "error-policies:admin policy list --json root") exit 1 ;;
+esac
+case "$STUB:$*" in
+  *"ls --json root/") echo '{"status":"success","type":"folder","key":"openplan-pr10/"}' ;;
+  *"admin user list --json root") echo '{"status":"success","accessKey":"openplan-pr10","userStatus":"enabled"}' ;;
+  *"admin policy list --json root") echo '{"status":"success","policy":"openplan-pr10"}' ;;
+esac
+case "$STUB:$*" in
+  present:"ls --json root/") echo '{"status":"success","type":"folder","key":"openplan-pr1/"}' ;;
+  present:"admin user list --json root") echo '{"status":"success","accessKey":"openplan-pr1","userStatus":"enabled"}' ;;
+  present:"admin policy list --json root") echo '{"status":"success","policy":"openplan-pr1"}' ;;
+esac
+STUB
+chmod +x "$tmp/minio/mc"
+minio() {
+  rm -f "$tmp/minio/mc.log"
+  STUB=$1 INSTANCE=pr1 WORK="$tmp/minio" MINIO_USER=root MINIO_PASSWORD=pw MINIO_ENDPOINT=http://minio:9000 \
+    sh "$chart/files/minio-$2.sh" >/dev/null
+}
+
+# minio_policy_is_the_bucket: a preview's credentials reach its bucket alone.
+printf secret > "$tmp/minio/s3-secret-access-key"
+minio present setup
+[ "$(cat "$tmp/minio/policy.json")" = '{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:*"],
+      "Resource": ["arn:aws:s3:::openplan-pr1", "arn:aws:s3:::openplan-pr1/*"]
+    }
+  ]
+}' ] || fail "the MinIO policy reaches beyond openplan-pr1"
+
+# minio_cleanup: removes what's there, leaves others' alone, and fails on an
+# error rather than reading it as gone: nothing retries a PostDelete hook
+# that succeeded.
+minio present cleanup
+log=$(cat "$tmp/minio/mc.log")
+for want in 'rb --force root/openplan-pr1' 'admin user rm root openplan-pr1' 'admin policy rm root openplan-pr1'; do
+  line "$log" "$want" || fail "the cleanup didn't run $want"
+done
+minio gone cleanup
+if grep -qE ' rm |^rb ' "$tmp/minio/mc.log"; then fail "the cleanup removed what wasn't pr1's"; fi
+for listing in ls users policies; do
+  if minio "error-$listing" cleanup 2>/dev/null; then fail "the cleanup read an error listing $listing as already gone"; fi
+done
 rm -rf "$tmp"
 
 echo "instance chart: ok"
