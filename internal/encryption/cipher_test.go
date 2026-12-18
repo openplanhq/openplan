@@ -209,6 +209,22 @@ func TestOpen_WithOtherAdditionalData_Fails(t *testing.T) {
 	assert.Nil(t, plaintext)
 }
 
+// Something shorter than a nonce and a tag was never sealed at all, such as a
+// truncated or empty upload, so the error says that, not that it failed to
+// authenticate, which reads as tampering or the wrong key. 28 bytes is GCM's
+// 12-byte nonce plus its 16-byte tag.
+func TestOpen_InputTooShortToHaveBeenSealed_SaysSo(t *testing.T) {
+	cipher, err := encryption.NewCipherFromKey(keyBytes)
+	require.NoError(t, err)
+
+	for _, size := range []int{0, 27} {
+		plaintext, err := cipher.Open(make([]byte, size), nil)
+
+		require.ErrorContains(t, err, "too short")
+		assert.Nil(t, plaintext)
+	}
+}
+
 // A byte key is used as it is, with no encoding to fall back on, so only
 // exactly 32 bytes will do.
 func TestNewCipherFromKey_RejectsKeysThatAreNot32Bytes(t *testing.T) {

@@ -58,6 +58,12 @@ func (cipher *Cipher) Seal(plaintext, additionalData []byte) []byte {
 // returned, if it was altered, sealed under another key or sealed with other
 // additional data.
 func (cipher *Cipher) Open(sealed, additionalData []byte) ([]byte, error) {
+	// Shorter than a nonce and a tag (random-nonce GCM counts both in its
+	// Overhead) was never sealed: a truncated or empty upload, which an
+	// authentication failure would misreport as tampering or the wrong key.
+	if minimum := cipher.aead.Overhead(); len(sealed) < minimum {
+		return nil, fmt.Errorf("decrypt: sealed value is too short: %d bytes, want at least %d", len(sealed), minimum)
+	}
 	plaintext, err := cipher.aead.Open(nil, nil, sealed, additionalData)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt: %w", err)
