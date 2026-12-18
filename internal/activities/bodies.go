@@ -47,11 +47,11 @@ type runTerraformRequest struct {
 	Command       domain.TerraformCommandType
 	// omitempty: a nil config would otherwise cross as null, which the runner
 	// refuses as not an object, where nil means no variables.
-	ConfigJSON  json.RawMessage `json:",omitempty"`
-	Environment map[string]string
-	// IdentityToken is the command's workload identity token, a secret like
-	// Environment's values.
-	IdentityToken *domain.IdentityToken `json:",omitempty"`
+	ConfigJSON json.RawMessage `json:",omitempty"`
+	// RunCredentials are the command's Environment, the names in it that are
+	// plain, and its workload identity token. Embedded, they cross as fields
+	// of the request.
+	domain.RunCredentials
 }
 
 type runTerraformResult struct {
@@ -172,8 +172,11 @@ func (b *Bodies) runTerraform(ctx context.Context, request runTerraformRequest, 
 		ConfigJSON:    request.ConfigJSON,
 		Environment:   request.Environment,
 		IdentityToken: request.IdentityToken,
-		Stdout:        output,
-		Stderr:        output,
+		// The change list leaves the sandbox, read by every viewer of the
+		// stack, so it masks the same values the run's log does (#920).
+		Secrets: redactedValues(request.RunCredentials),
+		Stdout:  output,
+		Stderr:  output,
 	})
 	return runTerraformResult{HasChanges: result.HasChanges, Summary: result.Summary, Changes: result.Changes}, err
 }

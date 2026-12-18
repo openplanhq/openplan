@@ -252,7 +252,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		Activity: bodyRunTerraform,
 		Request: runTerraformRequest{
 			TerraformPath: path, WorkspaceName: input.WorkspaceName, Command: input.Command,
-			ConfigJSON: input.ConfigJSON, Environment: credentials.Environment, IdentityToken: credentials.IdentityToken,
+			ConfigJSON: input.ConfigJSON, RunCredentials: credentials,
 		},
 		Mounts: []sandbox.Mount{{Path: workspace}},
 	}, spool)
@@ -303,10 +303,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 // error summary, read by every viewer of the stack; the spool's redaction
 // never sees it. An error with nothing to mask keeps its chain.
 func redactedError(err error, secrets []string) error {
-	text := err.Error()
-	for _, secret := range secrets {
-		text = strings.ReplaceAll(text, secret, string(redactedMark))
-	}
+	text := domain.Redact(err.Error(), secrets)
 	if text == err.Error() {
 		return err
 	}
@@ -583,7 +580,7 @@ func newRedactingWriter(writer io.WriteCloser, secrets []string) *redactingWrite
 	return &redactingWriter{writer: writer, secrets: values, maxHeld: 4 * longest}
 }
 
-var redactedMark = []byte("******")
+var redactedMark = []byte(domain.RedactedValue)
 
 // Write redacts configured secrets before forwarding command output to the
 // destination, keeping back only what a value may still be running through.
@@ -677,9 +674,10 @@ func (writer *redactingWriter) Close() error {
 	return errors.Join(flushErr, writer.writer.Close())
 }
 
-// redactedValues lists the values to scrub from Terraform logs, longest first
-// so a value that contains another is replaced whole: every non-empty value
-// except those whose name is marked plain.
+// redactedValues lists the values to scrub from what a run shows (its log,
+// its error, its plan's change list), longest first so a value that contains
+// another is replaced whole: every non-empty value except those whose name is
+// marked plain.
 func redactedValues(credentials domain.RunCredentials) []string {
 	secrets := make([]string, 0, len(credentials.Environment))
 	for name, value := range credentials.Environment {

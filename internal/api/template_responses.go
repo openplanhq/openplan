@@ -52,7 +52,8 @@ type planChangesResponse struct {
 
 // planResourceChangeResponse is one resource a run's plan changes. before and
 // after are the resource's values with sensitive ones already replaced by
-// "(sensitive)" and unknown ones by "(known after apply)".
+// "(sensitive)", unknown ones by "(known after apply)", and the run's secrets
+// by "******" wherever they appear.
 type planResourceChangeResponse struct {
 	Address             string          `json:"address"`
 	PreviousAddress     string          `json:"previous_address"`
