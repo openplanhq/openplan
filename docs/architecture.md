@@ -549,11 +549,12 @@ repository at all. So a failed resolution never fails the fetch. The clone proce
 credential, which is exactly right for a public repository and fails at git for a private one,
 carrying the reason it was unauthenticated.
 
-What that failure means then depends on the cause. A missing installation is permanent and is
-recorded as an invalid registration for the user to act on. A transient API failure is returned as
-an error instead, so Temporal retries it under `syncRetryPolicy` rather than burning the
-registration on an outage -- an outcome returned with a nil error reads as a successful activity
-and would spend none of the attempts the policy grants.
+What that failure means then depends on the cause. A missing installation is permanent: the sync
+activity fails with a non-retryable `InvalidTemplate` error, which the workflow records as an
+invalid registration for the user to act on. A transient API failure is a plain error, so Temporal
+retries it under `syncRetryPolicy` rather than burning the registration on an outage. Every other
+way a sync can fail is sorted the same way, by the error it returns: the sync activity has no
+second channel for failures.
 
 The installation token reaches git through `GIT_CONFIG_*` environment variables carrying an
 `http.https://github.com/.extraheader` header, never through the clone URL or argv, so it is not

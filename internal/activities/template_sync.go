@@ -18,6 +18,7 @@ import (
 	"github.com/vishu42/openplan/internal/githubapp"
 	"github.com/vishu42/openplan/internal/runner"
 	"github.com/zclconf/go-cty/cty"
+	"go.temporal.io/sdk/temporal"
 	"gopkg.in/yaml.v3"
 )
 
@@ -84,15 +85,23 @@ func (activities *TemplateSyncActivities) RecordTemplateSyncStep(ctx context.Con
 	return nil
 }
 
-func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, input domain.TemplateSyncActivityInput) (output domain.TemplateSyncActivityOutput, err error) {
+// SyncTemplate reads the template at the sync's ref and records what it found,
+// completing the sync.
+//
+// Every failure is an error, and whether Temporal retries it is the error's
+// to say: one no retry can fix, because the sync's input, its repository or
+// the template there is wrong, is an invalidTemplate, and the workflow records
+// the sync invalid; any other is retried under the workflow's retry policy
+// and fails the sync once the attempts run out.
+func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, input domain.TemplateSyncActivityInput) (_ domain.TemplateSyncActivityOutput, err error) {
 	// The sync never creates a template, so without one it has nothing to
 	// write into. Checked first, so such a sync clones nothing.
 	if input.TemplateID == "" {
-		return invalidTemplateSyncOutput("sync names no template to write into"), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("sync names no template to write into")
 	}
 	rootPath, err := domain.CleanTemplateRootPath(input.RootPath)
 	if err != nil {
-		return invalidTemplateSyncOutput("%v", err), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("%v", err)
 	}
 
 	workspace, err := os.MkdirTemp(activities.tempRoot, "openplan-template-sync-*")
@@ -102,13 +111,13 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 	defer os.RemoveAll(workspace)
 
 	repoPath := filepath.Join(workspace, "repo")
-	// Both the invalid summary and a returned error are stored on the
-	// sync and shown to the user, so neither may carry this
-	// server-side temp path: git and the HCL parser both put it in messages.
-	defer func() { output, err = withoutRepoPath(repoPath, output, err) }()
+	// Every error is stored on the sync and shown to the user, so none may
+	// carry this server-side temp path: git and the HCL parser both put it in
+	// messages.
+	defer func() { err = withoutRepoPath(repoPath, err) }()
 	repoURL, err := gitHubRepoURL(input.RepoOwner, input.RepoName)
 	if err != nil {
-		return invalidTemplateSyncOutput("%v", err), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("%v", err)
 	}
 	// Resolving a credential is best effort: the clone is the operation allowed
 	// to fail, not the lookup standing in front of it. A 404 from the
@@ -122,23 +131,20 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 	if err := activities.git.Clone(ctx, repoURL, input.SourceRef, repoPath, credential); err != nil {
 		hint := unauthenticatedFetchHint(credentialErr, input.RepoOwner, input.RepoName)
 		// A clone that failed while the token lookup was also failing is
-		// infrastructure, not a bad sync, and returning it as an error
-		// is what hands the retry back to Temporal. An outcome returned with a
-		// nil error tells Temporal the activity succeeded, spending none of the
-		// four attempts syncRetryPolicy grants.
+		// infrastructure, not a bad sync, so Temporal retries it.
 		if transientCredentialFailure(credentialErr) {
 			return domain.TemplateSyncActivityOutput{}, fmt.Errorf("clone repository %s/%s at %q: %w%s", input.RepoOwner, input.RepoName, input.SourceRef, err, hint)
 		}
-		return invalidTemplateSyncOutput("clone repository %s/%s at %q: %v%s", input.RepoOwner, input.RepoName, input.SourceRef, err, hint), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("clone repository %s/%s at %q: %v%s", input.RepoOwner, input.RepoName, input.SourceRef, err, hint)
 	}
 
 	head, err := activities.git.ResolveHead(ctx, repoPath)
 	if err != nil {
-		return invalidTemplateSyncOutput("resolve repository head: %v", err), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("resolve repository head: %v", err)
 	}
 	resolvedSHA := head.SHA
 	if resolvedSHA == "" {
-		return invalidTemplateSyncOutput("resolve repository head: empty commit sha"), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("resolve repository head: empty commit sha")
 	}
 
 	// The template is untrusted and git checks symlinks out as symlinks, so
@@ -150,18 +156,18 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 	}
 	defer repo.Close()
 	if err := checkTemplateRoot(repo, rootPath); err != nil {
-		return invalidTemplateSyncOutput("root path %q: %v", rootPath, err), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("root path %q: %v", rootPath, err)
 	}
 	clone := repo.FS()
 
 	metadata, err := readTemplateMetadata(clone, rootPath, input.RepoName)
 	if err != nil {
-		return invalidTemplateSyncOutput("read template metadata: %v", err), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("read template metadata: %v", err)
 	}
 
 	variables, err := inferTemplateVariables(clone, rootPath)
 	if err != nil {
-		return invalidTemplateSyncOutput("infer template variables: %v", err), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("infer template variables: %v", err)
 	}
 
 	templateRevision := domain.TemplateRevision{
@@ -179,17 +185,15 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		Status:            domain.TemplateRevisionActive,
 	}
 	persisted, err := activities.store.RecordSyncedTemplateRevision(ctx, input.SyncID, templateRevision, variables)
-	// Deleted while this sync ran. Retrying can only fail the same way, so it
-	// is an outcome, not an error.
+	// Deleted while this sync ran. Retrying can only fail the same way.
 	if errors.Is(err, os.ErrNotExist) {
-		return invalidTemplateSyncOutput("template was deleted"), nil
+		return domain.TemplateSyncActivityOutput{}, invalidTemplate("template was deleted")
 	}
 	if err != nil {
 		return domain.TemplateSyncActivityOutput{}, fmt.Errorf("persist synced template revision: %w", err)
 	}
 
 	return domain.TemplateSyncActivityOutput{
-		Status:             domain.TemplateSyncStateCompleted,
 		Recorded:           true,
 		TemplateRevisionID: persisted.ID,
 		ResolvedCommitSHA:  persisted.ResolvedCommitSHA,
@@ -293,22 +297,31 @@ func unauthenticatedFetchHint(cause error, owner string, repo string) string {
 	}
 }
 
-func invalidTemplateSyncOutput(format string, args ...any) domain.TemplateSyncActivityOutput {
-	return domain.TemplateSyncActivityOutput{
-		Status:       domain.TemplateSyncStateInvalid,
-		ErrorSummary: fmt.Sprintf(format, args...),
-	}
+// invalidTemplate is a sync no retry can make succeed, failed with the error
+// Temporal does not retry and the workflow records as the sync's reason. It
+// carries no cause: the message already says it, and Temporal would record a
+// cause's text beside it.
+func invalidTemplate(format string, args ...any) error {
+	return temporal.NewNonRetryableApplicationError(fmt.Sprintf(format, args...), domain.InvalidTemplateErrorType, nil)
 }
 
-// withoutRepoPath rewrites the sync's messages to read relative to the
-// repository: a file inside it loses the prefix, the clone itself becomes ".".
-func withoutRepoPath(repoPath string, output domain.TemplateSyncActivityOutput, err error) (domain.TemplateSyncActivityOutput, error) {
+// withoutRepoPath rewrites a sync's error to read relative to the repository:
+// a file inside it loses the prefix, the clone itself becomes ".".
+//
+// An invalidTemplate is made again rather than wrapped: Temporal reads only
+// the outermost error, so a wrapped one would be retried, and the workflow
+// would never see its type.
+func withoutRepoPath(repoPath string, err error) error {
 	relative := strings.NewReplacer(repoPath+string(filepath.Separator), "", repoPath, ".")
-	output.ErrorSummary = relative.Replace(output.ErrorSummary)
-	if err != nil {
-		err = &repoRelativeError{message: relative.Replace(err.Error()), err: err}
+	var invalid *temporal.ApplicationError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &invalid) && invalid.Type() == domain.InvalidTemplateErrorType:
+		return invalidTemplate("%s", relative.Replace(invalid.Message()))
+	default:
+		return &repoRelativeError{message: relative.Replace(err.Error()), err: err}
 	}
-	return output, err
 }
 
 // repoRelativeError keeps the cause unwrappable while showing the rewritten
