@@ -155,6 +155,85 @@ func TestUpdateStackTemplateConfig_ValueTerraformWouldConvertIsAccepted(t *testi
 	require.NoError(t, err)
 }
 
+// jsonb can't store a NUL, so a value holding one used to fail in the store
+// as a server error (#448). Each config below sends one as the JSON escape
+// \u0000, the way a client does.
+func TestUpdateStackTemplateConfig_NULIsRefusedUnderTheVariableHoldingIt(t *testing.T) {
+	configs := map[string]struct {
+		config   string
+		variable string
+	}{
+		"in a string":              {`{"size":"m\u0000"}`, "size"},
+		"in an element of a list":  {`{"zones":["a","b\u0000"]}`, "zones"},
+		"in a key of a nested map": {`{"tags":{"te\u0000am":"x"}}`, "tags"},
+	}
+	for name, sent := range configs {
+		t.Run(name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			w.GivenIdleStackTemplate()
+			w.GivenRevision(apptest.RevisionID, apptest.SizeVariable,
+				domain.TemplateVariable{Name: "zones", TypeExpression: "list(string)"},
+				domain.TemplateVariable{Name: "tags", TypeExpression: "map(string)"},
+			)
+			w.GrantStack(operator, authorization.RelationOperator)
+
+			_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+				TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(sent.config),
+			})
+
+			require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
+			assert.Equal(t, []fieldProblem{{Path: []string{"config", sent.variable}, Issue: app.IssueInvalid}}, fieldProblems(err))
+			assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
+		})
+	}
+}
+
+// \\u0000 is a backslash followed by the text u0000, not a NUL: the value is
+// read as JSON, not searched for the escape.
+func TestUpdateStackTemplateConfig_EscapedBackslashBeforeU0000IsStored(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"size":"m\\u0000"}`),
+	})
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"size":"m\\u0000"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
+}
+
+func TestAddTemplateToStack_NULIsRefusedUnderTheVariableHoldingIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.GivenRevision(apptest.RevisionID, apptest.SizeVariable)
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.AddTemplateToStack(apptest.As(operator), app.AddTemplateToStackCommand{
+		TenantID: apptest.Tenant, StackID: apptest.StackID, TemplateRevisionID: apptest.RevisionID, ConfigJSON: json.RawMessage(`{"size":"m\u0000"}`),
+	})
+
+	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
+	assert.Equal(t, []fieldProblem{{Path: []string{"config", "size"}, Issue: app.IssueInvalid}}, fieldProblems(err))
+	assert.Empty(t, w.Store.StackTemplates)
+}
+
+func TestChangeStackTemplateRevision_NULIsRefusedUnderTheVariableHoldingIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision("rev-3", apptest.SizeVariable)
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.ChangeStackTemplateRevision(apptest.As(operator), app.ChangeStackTemplateRevisionCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: "rev-3",
+		ConfigJSON: json.RawMessage(`{"size":"l\u0000"}`),
+	})
+
+	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
+	assert.Equal(t, []fieldProblem{{Path: []string{"config", "size"}, Issue: app.IssueInvalid}}, fieldProblems(err))
+	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
+}
+
 func TestChangeStackTemplateRevision_CarriesOnlyValuesTheTargetStillTakesInTheClear(t *testing.T) {
 	// rev-3 keeps size, drops gone, and makes token sensitive: token's old
 	// plaintext must not survive into a config everyone can read.

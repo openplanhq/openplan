@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -2913,6 +2914,12 @@ func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVari
 	if err := json.Unmarshal(raw, &config); err != nil || config == nil {
 		return nil, fieldError(ErrStackTemplateConfigInvalid, IssueNotObject, "config must be a JSON object", "config")
 	}
+	// Decoded again for the checks that read values rather than type them,
+	// keeping numbers as written so one past float64's range still decodes.
+	var values map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	_ = decoder.Decode(&values) // raw has just decoded as an object
 
 	known := make(map[string]domain.TemplateVariable, len(variables))
 	for _, variable := range variables {
@@ -2939,6 +2946,11 @@ func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVari
 				problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueNull,
 					name+" must not be null; leave it out to use its default", "config", name))
 			}
+		// jsonb can't store a NUL, so the store would refuse the whole config
+		// as a server error rather than say which value holds one.
+		case domain.HoldsNUL(values[name]):
+			problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueInvalid,
+				name+" can't hold a NUL character", "config", name))
 		default:
 			if err := checkVariableValue(variable, config[name]); err != nil {
 				problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueInvalid, err.Error(), "config", name))

@@ -3167,10 +3167,12 @@ components:
         A value that doesn't fit the variable's declared type is refused with
         `422 validation-failed`, pointer `#/config/<name>` and issue
         `invalid`; the detail says where inside the value it is wrong, as in
-        `subnets[1]: a number is required`. A type openplan can't read is not
-        checked here, and Terraform reports it at plan. `null` is refused:
-        leave a variable out to use its default. The value is stored and
-        passed to the run as sent, not as converted.
+        `subnets[1]: a number is required`. So is a value holding a NUL
+        character (`\u0000`) in any string or key, at any depth, which can't
+        be stored. A type openplan can't read is not checked here, and
+        Terraform reports it at plan. `null` is refused: leave a variable out
+        to use its default. The value is stored and passed to the run as
+        sent, not as converted.
 
         A variable marked `sensitive` takes no value here: config is stored
         in the clear and returned to everyone who can view the stack. A key
