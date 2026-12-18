@@ -139,6 +139,35 @@ func TestDecode_OversizedValueIs413AndStoresNothing(t *testing.T) {
 	assert.Empty(t, h.world.Store.Credentials)
 }
 
+// nulBody is the malformed-body problem for a string holding a NUL.
+const nulBody = `{"type":"https://openplan.run/problems/malformed-body","title":"The request body can't be read","status":400,` +
+	`"detail":"A string in the request body holds a NUL character, which openplan can't store.","request_id":"req-1"}`
+
+// Postgres text can't hold a NUL, so a string sent with one, as the escape
+// \u0000, failed in the store with its encoding error, a 500. A credential's
+// value is sealed before it is stored, but no run could be handed it as an
+// environment variable. Each body below is otherwise one its route accepts.
+// A config's values are the exception, refused under their variable (#448).
+func TestDecode_NULInAStringIsMalformed(t *testing.T) {
+	requests := map[string]struct{ path, body string }{
+		"in a stack's name":          {tenantRoot + "/stacks", `{"name":"we\u0000b"}`},
+		"in a template's source ref": {tenantRoot + "/templates", `{"repo_owner":"acme","repo_name":"infra","source_ref":"ma\u0000in","root_path":"."}`},
+		"in a credential's value":    {stackCredentials, `{"name":"TOKEN","value":"t0k\u0000en"}`},
+		"in an optional body":        {tenantRoot + "/template-runs/run-7/discard", `{"reason":"no\u0000"}`},
+	}
+	for name, request := range requests {
+		t.Run(name, func(t *testing.T) {
+			h := waitingPlanHarness(t)
+			h.world.GrantPlatform("ada", authorization.RelationAdmin)
+
+			response := h.call("ada", http.MethodPost, request.path, request.body)
+
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+			assert.JSONEq(t, nulBody, response.Body.String())
+		})
+	}
+}
+
 // Approving, discarding and syncing need nothing from the body, so no body
 // at all is accepted; a body that is sent is still held to the schema.
 

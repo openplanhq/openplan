@@ -114,6 +114,33 @@ func TestTenantRoute_IDPostgresCannotHoldIsNotFound(t *testing.T) {
 	}
 }
 
+// A query parameter Postgres can't hold can't be read either: a search for
+// one failed in the store with its encoding error, a 500. %00 decodes to a
+// NUL and %ff to a byte that is never valid UTF-8. A parameter no route reads
+// is held to it too, so the rule needs no list of which ones reach the store.
+func TestTenantRoute_QueryParameterPostgresCannotHoldIsInvalidQuery(t *testing.T) {
+	requests := map[string]struct{ path, parameter string }{
+		"a stack search with a NUL":             {tenantRoot + "/stacks?q=%00", "q"},
+		"a user search with invalid UTF-8":      {tenantRoot + "/users/search?q=a%ffb", "q"},
+		"a parameter no route reads with a NUL": {tenantRoot + "/stacks?q=web&qq=%00", "qq"},
+	}
+	for name, request := range requests {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.world.GivenStack()
+			h.world.GrantPlatform("ada", authorization.RelationAdmin)
+
+			response := h.call("ada", http.MethodGet, request.path, "")
+
+			detail := request.parameter + " can't hold a NUL character or invalid UTF-8"
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+			assert.JSONEq(t, `{"type":"https://openplan.run/problems/invalid-query","title":"The query string can't be read","status":400,`+
+				`"detail":"`+detail+`","request_id":"req-1",`+
+				`"errors":[{"parameter":"`+request.parameter+`","issue":"invalid_format","detail":"`+detail+`"}]}`, response.Body.String())
+		})
+	}
+}
+
 const startPlan = `{"operation":"plan"}`
 
 func TestStartRun_ViewerIsForbidden(t *testing.T) {

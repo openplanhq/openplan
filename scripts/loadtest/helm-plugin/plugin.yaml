@@ -1,0 +1,11 @@
+# The executor load test's Helm 4 post-renderer (#586): see post-render.sh.
+#   helm plugin install scripts/loadtest/helm-plugin
+#   helm upgrade ... --post-renderer openplan-loadtest
+apiVersion: v1
+type: postrenderer/v1
+name: openplan-loadtest
+version: 0.1.0
+runtime: subprocess
+runtimeConfig:
+  platformCommand:
+    - command: ${HELM_PLUGIN_DIR}/post-render.sh

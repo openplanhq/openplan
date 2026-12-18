@@ -65,7 +65,10 @@ func runInput() domain.TemplateRunWorkflowInput {
 
 // startOnce is the start every workflow gets: on the control queue, at most
 // once per ID. A running workflow is reused and a closed one refused, so a
-// redelivered start never runs a workflow twice.
+// redelivered start never runs a workflow twice, and with
+// WorkflowExecutionErrorWhenAlreadyStarted left false the SDK reports either
+// as success, so it never fails the queued intent either. Comparing a start's
+// options to these exactly is what keeps that flag false.
 func startOnce(id string) client.StartWorkflowOptions {
 	return client.StartWorkflowOptions{
 		ID:                       id,
@@ -170,27 +173,6 @@ var eachStart = []struct {
 	{"sync", "start template sync workflow", func(d *temporal.Dispatcher) error {
 		return d.StartTemplateSync(context.Background(), domain.TemplateSyncWorkflowInput{SyncID: "sync-1", TenantID: "tenant-1"})
 	}},
-}
-
-func TestStartReportedAsAlreadyStartedSucceeds(t *testing.T) {
-	// Under the options the dispatcher sends, the SDK absorbs
-	// WorkflowExecutionAlreadyStarted itself and returns the existing run
-	// (go.temporal.io/sdk v1.45.0, internal_workflow_client.go), so this
-	// error never reaches the dispatcher today. This only guards the case
-	// where WorkflowExecutionErrorWhenAlreadyStarted is ever set: a
-	// redelivered start must still count as started, or the queued intent
-	// is rescheduled forever. The real guard on idempotence is the exact
-	// options comparison in the start tests, which pins that flag false.
-	for _, tt := range eachStart {
-		t.Run(tt.name, func(t *testing.T) {
-			fake := &fakeTemporal{startErr: serviceerror.NewWorkflowExecutionAlreadyStarted("workflow execution already started", "", "")}
-			dispatcher := temporal.NewDispatcher(fake, temporal.DispatcherOptions{})
-
-			err := tt.start(dispatcher)
-
-			assert.NoError(t, err)
-		})
-	}
 }
 
 func TestStartThatTemporalRefusesForAnyOtherReasonFails(t *testing.T) {

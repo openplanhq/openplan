@@ -15,9 +15,12 @@ import (
 )
 
 const (
-	DefaultHTTPAddress                 = ":8081"
-	DefaultExecutorRunRoot             = "/tmp/openplan/runs"
-	DefaultArtifactStoreFilesystemRoot = "/tmp/openplan/artifacts"
+	DefaultHTTPAddress = ":8081"
+	// The paths every shipped deployment sets and the images create. Not
+	// /tmp, which every local user shares and a cleaner may empty, taking a
+	// saved plan before its apply.
+	DefaultExecutorRunRoot             = "/var/lib/openplan/runs"
+	DefaultArtifactStoreFilesystemRoot = "/var/lib/openplan/artifacts"
 	DefaultExecutorMaxSessions         = 20
 	DefaultExecutorSandboxRunsc        = "/usr/local/bin/runsc"
 	DefaultExecutorSandboxRoot         = "/var/lib/openplan/sandboxes"

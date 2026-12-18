@@ -113,3 +113,17 @@ func TestPageRequestValidate_LimitAtEitherBoundIsAccepted(t *testing.T) {
 		})
 	}
 }
+
+// A cursor is only ever made from a row, and Postgres can't store a NUL, so a
+// key holding one was forged; read as a position, it failed in the store with
+// its encoding error, a 500.
+func TestDecodeCursor_KeyHoldingANULIsRefused(t *testing.T) {
+	forged := app.EncodeCursor("templates", app.TemplateCursor{CreatedAt: apptest.Now, ID: "tpl-\x00"})
+
+	_, err := app.DecodeCursor[app.TemplateCursor]("templates", forged)
+
+	require.ErrorIs(t, err, app.ErrInvalidQuery)
+	problems := app.FieldErrors(err)
+	require.Len(t, problems, 1)
+	assert.Equal(t, "cursor", problems[0].Parameter)
+}

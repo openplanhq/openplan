@@ -111,12 +111,25 @@ type Controller struct {
 	registry *Registry
 	enqueuer Enqueuer
 	options  Options
+
+	// The clock, the timer and the random source the controller's timing
+	// reads. They are the real ones; tests replace them (export_test.go) to
+	// pin jitter and the prune schedule exactly, without waiting on real time.
+	// Every worker draws backoff jitter at once, so int63n must be safe for
+	// concurrent use, as math/rand's top-level functions are and a *rand.Rand
+	// is not.
+	now    func() time.Time
+	after  func(time.Duration) <-chan time.Time
+	int63n func(int64) int64
 }
 
 // NewController builds a controller. The enqueuer receives the follow-up work
 // handlers return; a controller whose handlers never chain may pass nil.
 func NewController(backend Backend, registry *Registry, enqueuer Enqueuer, options Options) *Controller {
-	return &Controller{backend: backend, registry: registry, enqueuer: enqueuer, options: options.withDefaults()}
+	return &Controller{
+		backend: backend, registry: registry, enqueuer: enqueuer, options: options.withDefaults(),
+		now: time.Now, after: time.After, int63n: rand.Int63n,
+	}
 }
 
 // DispatchOnce claims one batch and processes it, returning how many items were
@@ -255,7 +268,7 @@ func (controller *Controller) backoff(attempts int, maxBackoff time.Duration) ti
 	if delay <= 0 || delay > maxBackoff {
 		delay = maxBackoff
 	}
-	jitter := time.Duration(rand.Int63n(int64(delay)/4 + 1)) //nolint:gosec // jitter, not security
+	jitter := time.Duration(controller.int63n(int64(delay)/4 + 1))
 	if delay+jitter > maxBackoff {
 		return maxBackoff
 	}
@@ -265,19 +278,17 @@ func (controller *Controller) backoff(attempts int, maxBackoff time.Duration) ti
 // Run drains the queue until ctx is cancelled, pruning completed rows
 // periodically.
 func (controller *Controller) Run(ctx context.Context) {
-	timer := time.NewTimer(jittered(controller.options.PollInterval))
-	defer timer.Stop()
-	nextPrune := time.Now().Add(jittered(controller.options.PruneInterval))
+	nextPrune := controller.now().Add(controller.jittered(controller.options.PruneInterval))
 
 	for {
 		// Pruning is checked on every pass rather than from a channel, because a
 		// sustained backlog takes the fast path below and would otherwise starve
 		// it for as long as the backlog lasts.
-		if time.Now().After(nextPrune) {
+		if controller.now().After(nextPrune) {
 			if _, err := controller.backend.Prune(ctx, controller.options.PruneAfter); err != nil && ctx.Err() == nil {
 				log.Printf("queue: prune failed: %v", err)
 			}
-			nextPrune = time.Now().Add(jittered(controller.options.PruneInterval))
+			nextPrune = controller.now().Add(controller.jittered(controller.options.PruneInterval))
 		}
 
 		processed, err := controller.DispatchOnce(ctx)
@@ -289,18 +300,12 @@ func (controller *Controller) Run(ctx context.Context) {
 			continue
 		}
 
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		timer.Reset(jittered(controller.options.PollInterval))
-
+		// A fresh timer per idle poll leaks nothing: since Go 1.23 a timer no
+		// one holds is collected, fired or not.
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-controller.after(controller.jittered(controller.options.PollInterval)):
 		}
 	}
 }
@@ -310,7 +315,7 @@ func (controller *Controller) Run(ctx context.Context) {
 // tick. Idle polls would otherwise hit the database in a spike, and prune
 // rounds would have every worker contend for the same advisory lock at the same
 // instant — with the same worker winning it every time.
-func jittered(interval time.Duration) time.Duration {
+func (controller *Controller) jittered(interval time.Duration) time.Duration {
 	spread := max(interval/10, time.Millisecond)
-	return interval + time.Duration(rand.Int63n(int64(spread))) //nolint:gosec // jitter, not security
+	return interval + time.Duration(controller.int63n(int64(spread)))
 }

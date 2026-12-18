@@ -195,36 +195,29 @@ func (change PlanResourceChange) validate() error {
 		if len(value) == 0 {
 			continue
 		}
-		if len(value) > MaxPlanChangeValueBytes || !json.Valid(value) || holdsNUL(value) {
+		var decoded any
+		if len(value) > MaxPlanChangeValueBytes || json.Unmarshal(value, &decoded) != nil || HoldsNUL(decoded) {
 			return errors.New("a value is too large, not JSON or holds a NUL")
 		}
 	}
 	return nil
 }
 
-// holdsNUL reports whether a JSON value has a NUL in any string or key,
-// which jsonb refuses. It decodes rather than searching for the escape, so
-// a literal backslash followed by u0000 isn't mistaken for one.
-func holdsNUL(value json.RawMessage) bool {
-	var decoded any
-	if json.Unmarshal(value, &decoded) != nil {
-		return true
-	}
-	return anyNUL(decoded)
-}
-
-func anyNUL(value any) bool {
+// HoldsNUL reports whether a decoded JSON value has a NUL in any string or
+// key, which jsonb refuses. Callers decode rather than search for the escape,
+// so a literal backslash followed by u0000 isn't mistaken for one.
+func HoldsNUL(value any) bool {
 	switch typed := value.(type) {
 	case string:
 		return strings.ContainsRune(typed, 0)
 	case map[string]any:
 		for key, child := range typed {
-			if strings.ContainsRune(key, 0) || anyNUL(child) {
+			if strings.ContainsRune(key, 0) || HoldsNUL(child) {
 				return true
 			}
 		}
 	case []any:
-		return slices.ContainsFunc(typed, anyNUL)
+		return slices.ContainsFunc(typed, HoldsNUL)
 	}
 	return false
 }
