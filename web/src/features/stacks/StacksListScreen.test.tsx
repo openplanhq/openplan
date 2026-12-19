@@ -218,6 +218,22 @@ describe("StacksListScreen", () => {
     expect(await screen.findByText("1 failed, 1 plan to approve")).toBeInTheDocument();
   });
 
+  it("marks the summary failed when anything failed", async () => {
+    routesWith({ [ATTENTION]: onTwoStacks });
+
+    renderStacks();
+
+    expect(await screen.findByRole("link", { name: /^2 stacks need attention/ })).toHaveAttribute("data-tone", "failed");
+  });
+
+  it("marks the summary waiting when nothing failed", async () => {
+    routesWith({ [ATTENTION]: page([buildAttention("waiting_approval")]) });
+
+    renderStacks();
+
+    expect(await screen.findByRole("link", { name: /^1 stack needs attention/ })).toHaveAttribute("data-tone", "attention");
+  });
+
   it("shows no summary when nothing needs attention", async () => {
     routesWith();
     renderStacks();
