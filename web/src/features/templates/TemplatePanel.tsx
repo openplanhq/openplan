@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { BookMarked, Folder, GitBranch, GitCommitHorizontal, Trash2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { Outlet, useLocation, useNavigate, useParams } from "react-router";
 import { apiErrorMessage, classifyQueryError, isProblem } from "../../api/problems";
 import { queryKeys } from "../../api/queryKeys";
@@ -8,15 +9,18 @@ import { useDeleteTemplateMutation, useTemplateRevisionsQuery, useTemplatesQuery
 import { problemTypes } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
+import Breadcrumb from "../../shared/Breadcrumb";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorPanel from "../../shared/ErrorPanel";
 import ExternalLink from "../../shared/ExternalLink";
 import InlineConfirm from "../../shared/InlineConfirm";
+import PageHeader from "../../shared/PageHeader";
+import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import UnderlineTabs from "../../shared/UnderlineTabs";
 import { TemplateContext } from "./templateContext";
 import { githubLinks, rootPathOf } from "./templateLinks";
 import { TemplateRefStep, useTemplateRefChange } from "./TemplateRefStep";
-import { templatePath, templateTabOf } from "./templateRoutes";
+import { templatePath, templatesTrail, templateTabOf } from "./templateRoutes";
 import type { TemplatesLocationState } from "./templatesPageOutlet";
 import TemplateSync from "./TemplateSync";
 import { shortCommitSHA, templateDisplayName, templateLatest } from "./templateWorkflow";
@@ -26,22 +30,26 @@ import Tag from "../../shared/Tag";
 import LoadingLine from "../../shared/LoadingLine";
 import { cn } from "@/lib/utils";
 
-// A template's page, inside its card: the template, and its latest revision
-// for the commit and the variables. People who can publish get Delete, Change
-// ref and Sync on the name's line. Its name, where it lives on GitHub (the
-// source line), what it is for, then its Variables and Revisions tabs, which
-// the route below draws into <Outlet />.
+const cardClass = "overflow-clip rounded-panel border bg-card";
+
+// A template's page: its header (the trail back to Templates, the name, where
+// it lives on GitHub, and, for people who can publish, Delete, Change ref and
+// Sync), then a card with what it is for, its latest sync, and its Variables
+// and Revisions tabs, which the route below draws into <Outlet />. Delete and
+// Change ref open their steps at the top of the card, under the header.
 //
-// TemplateScreen has loaded the templates before the panel renders, so the
-// template is read from cache; its revisions are read here. The screen keys
-// the panel on the template, so a tab's local state never carries over to
-// another, and each template's panel reads the list and its revisions afresh
-// on mounting: a Sync or a registration the person walked away from shows its
-// commit when they come back.
+// The page reads the templates, so a link straight to it says it is loading
+// rather than that the template is missing, and the template's revisions,
+// for its commit and variables. TemplateScreen keys it on the template, so
+// each template's page reads both afresh on mounting: a Sync or a
+// registration the person walked away from shows its commit when they come
+// back.
 export default function TemplatePanel() {
   const tenantID = useTenantID();
   const id = useParams<{ templateId: string }>().templateId ?? "";
-  const template = useTemplatesQuery(tenantID).data?.find((candidate) => candidate.id === id) ?? null;
+  const templatesQuery = useTemplatesQuery(tenantID);
+  const boundary = useQueryErrorBoundary(templatesQuery.error);
+  const template = templatesQuery.data?.find((candidate) => candidate.id === id) ?? null;
   const revisionsQuery = useTemplateRevisionsQuery(tenantID, template?.id ?? "");
   const revisions = revisionsQuery.data ?? [];
   const latest = (template && templateLatest(template, revisions)) ?? undefined;
@@ -49,31 +57,41 @@ export default function TemplatePanel() {
   const remove = useTemplateDelete(id);
   const refChange = useTemplateRefChange(id);
 
-  if (template !== null && revisionsQuery.isPending) {
+  if (templatesQuery.isError && boundary !== null) {
+    return <>{boundary}</>;
+  }
+
+  const current = template ? templateDisplayName(template) : undefined;
+  if (templatesQuery.isPending || (template !== null && revisionsQuery.isPending)) {
     return (
-      <LoadingLine className="px-7 py-6">Loading template…</LoadingLine>
+      <TemplateNote current={current}>
+        <LoadingLine className="px-7 py-6">Loading template…</LoadingLine>
+      </TemplateNote>
     );
   }
 
-  if (revisionsQuery.isError) {
+  const failedQuery = templatesQuery.isError ? templatesQuery : revisionsQuery.isError ? revisionsQuery : null;
+  if (failedQuery !== null) {
     return (
-      <LoadError className="px-7 py-6" error={revisionsQuery.error} onRetry={() => void revisionsQuery.refetch()}>
-        Something went wrong while loading this template.
-      </LoadError>
+      <TemplateNote current={current}>
+        <LoadError className="px-7 py-6" error={failedQuery.error} onRetry={() => void failedQuery.refetch()}>
+          Something went wrong while loading this template.
+        </LoadError>
+      </TemplateNote>
     );
   }
 
   if (template === null) {
     return (
-      <p className="px-7 py-6 text-meta text-muted-foreground">
-        That template is not registered.
-      </p>
+      <TemplateNote>
+        <p className="px-7 py-6 text-meta text-muted-foreground">That template is not registered.</p>
+      </TemplateNote>
     );
   }
 
   // Registered, but no sync has recorded a revision yet: its first sync is
   // still running, or it failed. There is no commit, description, variable or
-  // revision to show, so the panel is its header alone, and TemplateSync says
+  // revision to show, so the card holds only what TemplateSync says about
   // why, from the template's latest_sync.
   const description = template.description.trim();
   // The ref and the folder are the template's, which may have moved on from
@@ -82,11 +100,10 @@ export default function TemplatePanel() {
   const rootPath = rootPathOf(template.root_path);
 
   const name = templateDisplayName(template);
-  const heading = <h2 className="min-w-0 font-heading text-title wrap-anywhere">{name}</h2>;
-  // Delete and Change ref sit on the name's line just before Sync, Small
-  // Subtle buttons like it. All three are for people who can publish, so they
-  // come and go together. Each opens its step under the source line, one at
-  // a time.
+  // Delete and Change ref sit just before Sync, at the right of the header,
+  // Small Subtle buttons like it. All three are for people who can publish,
+  // so they come and go together. Each opens its step at the top of the
+  // card, one at a time.
   const actions = (
     <RequireCapability capability="can_manage_templates">
       <button
@@ -126,8 +143,8 @@ export default function TemplatePanel() {
       onCancel={refChange.cancel}
     />
   ) : null;
-  // The question, or why the server refused, under the source line: close
-  // to Delete, and above the description it would otherwise push away.
+  // The question, or why the server refused, at the top of the card: just
+  // under Delete, and above the description it would otherwise push away.
   const deleteStep = remove.open ? (
     <InlineConfirm
       question={`Delete ${name}?`}
@@ -151,7 +168,7 @@ export default function TemplatePanel() {
       <SourceFact icon={BookMarked} term="Repository" href={links.repository}>
         {`${template.repo_owner}/${template.repo_name}`}
       </SourceFact>
-      <SourceFact icon={Folder} term="Root path" href={links.tree} mono={rootPath !== null}>
+      <SourceFact icon={Folder} term="Path" href={links.tree} mono={rootPath !== null}>
         {rootPath ?? "repository root"}
       </SourceFact>
       <SourceFact icon={GitBranch} term="Ref" href={links.ref}>
@@ -165,68 +182,89 @@ export default function TemplatePanel() {
     </ul>
   );
   // Before a revision there is no template.yaml read yet, so no
-  // description to miss. A first sync that failed on a mistyped ref is
-  // mended with Change ref, so its step comes either way.
-  const steps = (
-    <>
-      {deleteStep}
-      {refStep}
-    </>
-  );
-  const about = !latest ? (
-    steps
-  ) : (
-    <>
-      {steps}
-      {description !== "" ? (
-        <p className="max-w-170 text-meta text-foreground">
-          {description}
-        </p>
-      ) : (
-        <RequireCapability capability="can_manage_templates">
-          <p className="text-caption text-muted-foreground">
-            No description
-          </p>
-        </RequireCapability>
-      )}
-      {template.tags.length > 0 && (
+  // description to miss.
+  const descriptionLine =
+    description !== "" ? (
+      <p className="max-w-170 text-meta text-foreground">{description}</p>
+    ) : (
+      <RequireCapability capability="can_manage_templates">
+        <p className="text-caption text-muted-foreground">No description</p>
+      </RequireCapability>
+    );
+  const about =
+    latest &&
+    (template.tags.length > 0 ? (
+      <div className="flex flex-col gap-3">
+        {descriptionLine}
         <div className="flex flex-wrap gap-2">
           {template.tags.map((tag) => (
-            <Tag key={tag}>
-              {tag}
-            </Tag>
+            <Tag key={tag}>{tag}</Tag>
           ))}
         </div>
-      )}
-    </>
-  );
+      </div>
+    ) : (
+      descriptionLine
+    ));
 
   // One tree whether or not there is a revision yet, so TemplateSync stays
   // mounted when a first sync lands one, and its outcome stays in view.
   return (
     <TemplateContext.Provider value={latest ? { template, revisions, latest } : null}>
-      <div className="flex min-w-0 flex-col">
-        <div className={cn("flex flex-col gap-5 px-7 pt-6", latest ? "border-b border-divider" : "pb-7")}>
-          {/* The name with Sync on its line, the source line under it, then
-              what the template is for. */}
-          <TemplateSync template={template} heading={heading} actions={actions} source={source} about={about} />
-          {latest && (
-            <UnderlineTabs
-              label="Template sections"
-              tabs={[
-                { to: templatePath(id, "variables"), label: "Variables", current: tab === "variables" },
-                { to: templatePath(id, "revisions"), label: "Revisions", current: tab === "revisions" }
-              ]}
-            />
-          )}
-        </div>
-        {latest && (
-          <div className="flex min-w-0 flex-col gap-3 px-7 pt-5 pb-7">
-            <Outlet />
-          </div>
+      <TemplateSync template={template}>
+        {(sync) => (
+          <>
+            <PageHeader
+              title={name}
+              trail={templatesTrail}
+              action={
+                // The actions, then Sync, 4px apart. Pulled out by their own
+                // padding, so Sync's words end on the content's edge.
+                <div className="-mr-2.5 flex shrink-0 items-start gap-1">
+                  {actions}
+                  {sync.button}
+                </div>
+              }
+            >
+              {source}
+            </PageHeader>
+            <div className={cardClass}>
+              <div className={cn("flex flex-col gap-5 px-7 pt-6", latest ? "border-b border-divider" : "pb-7")}>
+                {deleteStep}
+                {refStep}
+                {about}
+                {sync.outcome}
+                {latest && (
+                  <UnderlineTabs
+                    label="Template sections"
+                    tabs={[
+                      { to: templatePath(id, "variables"), label: "Variables", current: tab === "variables" },
+                      { to: templatePath(id, "revisions"), label: "Revisions", current: tab === "revisions" }
+                    ]}
+                  />
+                )}
+              </div>
+              {latest && (
+                <div className="flex min-w-0 flex-col gap-3 px-7 pt-5 pb-7">
+                  <Outlet />
+                </div>
+              )}
+            </div>
+          </>
         )}
-      </div>
+      </TemplateSync>
     </TemplateContext.Provider>
+  );
+}
+
+// A template page with only a line to show yet (loading, a failure, a
+// template that isn't there): the trail back to the list, over a card
+// holding the line.
+function TemplateNote({ current = "Template", children }: { current?: string; children: ReactNode }) {
+  return (
+    <>
+      <Breadcrumb crumbs={templatesTrail} current={current} className="mb-5" />
+      <div className={cardClass}>{children}</div>
+    </>
   );
 }
 

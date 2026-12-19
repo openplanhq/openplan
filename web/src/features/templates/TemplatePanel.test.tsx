@@ -7,8 +7,9 @@ import { inTurn, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
 import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf, viewer } from "./templatesPageTesting";
 
-// A template's panel (TemplatePanel): its header and source line, its tabs,
-// and Delete and Change ref (TemplateRefStep). Sync has its own tests.
+// A template's page (TemplatePanel): its header (the name, the source line,
+// Delete, Change ref and Sync), its tabs, and Delete and Change ref
+// (TemplateRefStep). Sync has its own tests.
 
 const vpc = buildTemplate({
   id: "tpl-1",
@@ -59,7 +60,7 @@ function openVpc(me = publisher) {
 }
 
 function heading() {
-  return screen.findByRole("heading", { level: 2, name: "vpc" });
+  return screen.findByRole("heading", { level: 1, name: "vpc" });
 }
 
 function sourceLink(term: string) {
@@ -104,10 +105,11 @@ describe("TemplatePanel", () => {
       routesWith();
       openVpc();
 
-      const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
+      await heading();
+      const trail = screen.getByRole("navigation", { name: "Breadcrumb" });
 
       expect(within(trail).getByRole("link", { name: "Templates" })).toHaveAttribute("href", "/templates");
-      expect(await within(trail).findByText("vpc")).toBeInTheDocument();
+      expect(within(trail).getByText("vpc")).toBeInTheDocument();
     });
 
     it("says it is loading the template while the templates load, not that it is missing", () => {
@@ -175,7 +177,7 @@ describe("TemplatePanel", () => {
     expect(await heading()).toBeInTheDocument();
   });
 
-  it("names the template", async () => {
+  it("heads the page with the template's name", async () => {
     routesWith();
 
     openVpc();
@@ -188,7 +190,7 @@ describe("TemplatePanel", () => {
 
     openVpc();
 
-    expect(await screen.findByRole("heading", { level: 2, name: "modules/vpc" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "modules/vpc" })).toBeInTheDocument();
   });
 
   it("says what the template is for", async () => {
@@ -235,13 +237,13 @@ describe("TemplatePanel", () => {
       expect(sourceLink("Repository")).toHaveAttribute("href", "https://github.com/acme/network");
     });
 
-    it("links the root path to its folder at the ref", async () => {
+    it("links the path to its folder at the ref", async () => {
       routesWith();
       openVpc();
 
       await heading();
 
-      expect(sourceLink("Root path")).toHaveAttribute("href", "https://github.com/acme/network/tree/main/modules/vpc");
+      expect(sourceLink("Path")).toHaveAttribute("href", "https://github.com/acme/network/tree/main/modules/vpc");
     });
 
     it("says a module at the root of its repository is at the repository root", async () => {
@@ -250,7 +252,7 @@ describe("TemplatePanel", () => {
 
       await heading();
 
-      expect(sourceLink("Root path")).toHaveTextContent("repository root");
+      expect(sourceLink("Path")).toHaveTextContent("repository root");
     });
 
     it("links the ref to GitHub", async () => {
@@ -475,7 +477,7 @@ describe("TemplatePanel", () => {
       await confirmDelete();
 
       await screen.findByRole("alert");
-      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("vpc");
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("vpc");
     });
 
     it("returns focus to Delete when the delete is refused", async () => {
@@ -627,7 +629,7 @@ describe("TemplatePanel", () => {
       // Back and forward can move the page from one template to another.
       await act(() => router.navigate("/templates/tpl-2/variables"));
 
-      await screen.findByRole("heading", { level: 2, name: "dns" });
+      await screen.findByRole("heading", { level: 1, name: "dns" });
       expect(screen.queryByRole("form", { name: "Change ref" })).not.toBeInTheDocument();
     });
   });

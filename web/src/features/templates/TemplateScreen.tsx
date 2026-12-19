@@ -1,54 +1,29 @@
-import type { ReactNode } from "react";
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { useTemplatesQuery } from "../../api/queries";
 import { useTenantID } from "../../auth/useTenantID";
-import Breadcrumb from "../../shared/Breadcrumb";
+import { buttonClass } from "../../shared/buttonClass";
 import LoadError from "../../shared/LoadError";
-import LoadingLine from "../../shared/LoadingLine";
+import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
+import { cn } from "@/lib/utils";
 import RegisterTemplatePanel from "./RegisterTemplatePanel";
 import TemplatePanel from "./TemplatePanel";
-import { templateDisplayName } from "./templateWorkflow";
+import { templatesTrail } from "./templateRoutes";
 
-const TRAIL = [{ label: "Templates", to: "/templates" }];
-
-// /templates/:templateId/*: one template, as a page of its own under the
-// trail back to the list. The panel reads its template from the list, so the
-// page waits for the list: a link straight to it says it is loading rather
-// than that the template is missing. Keyed on the template, so moving to
-// another (back and forward can) starts its page afresh: open steps close,
-// and the list and revisions are read again on mounting, so a change made
-// elsewhere shows.
+// /templates/:templateId/*: one template's page. Keyed on the template, so
+// moving to another (back and forward can) starts its page afresh: open
+// steps close, a sync never follows the person, and the list and revisions
+// are read again on mounting, so a change made elsewhere shows.
 export default function TemplateScreen() {
   const { templateId = "" } = useParams<{ templateId: string }>();
-  const template = useTemplatesQuery(useTenantID()).data?.find((candidate) => candidate.id === templateId);
-
-  return (
-    <TemplatesTrailPage
-      current={template ? templateDisplayName(template) : "Template"}
-      loading="Loading template…"
-      failed="Something went wrong while loading this template."
-    >
-      <TemplatePanel key={templateId} />
-    </TemplatesTrailPage>
-  );
+  return <TemplatePanel key={templateId} />;
 }
 
-// /templates/new: Register template as a page of its own, under the same
-// trail. It opens the new template once the list holds it, so a list that
-// can't be read says so here rather than leave the form registering on.
+// /templates/new: Register template as a page of its own, its header (name,
+// the trail back and Cancel) over the form's card. It opens the new template
+// once the list holds it, so a list that can't be read says so, with Retry,
+// in place of the form rather than leave it registering on.
 export function RegisterTemplateScreen() {
-  return (
-    <TemplatesTrailPage current="Register template" failed="Something went wrong while loading templates.">
-      <RegisterTemplatePanel />
-    </TemplatesTrailPage>
-  );
-}
-
-// A page below /templates: the trail back to the list over the page's card,
-// whose contents give way to the list's error, with Retry, and, for a page
-// that waits for the list, to a loading line.
-function TemplatesTrailPage({ current, loading, failed, children }: { current: string; loading?: string; failed: string; children: ReactNode }) {
   const templatesQuery = useTemplatesQuery(useTenantID());
   const boundary = useQueryErrorBoundary(templatesQuery.error);
   if (templatesQuery.status === "error" && boundary !== null) {
@@ -57,16 +32,24 @@ function TemplatesTrailPage({ current, loading, failed, children }: { current: s
 
   return (
     <>
-      <Breadcrumb crumbs={TRAIL} current={current} className="mb-5" />
+      <PageHeader
+        title="Register template"
+        trail={templatesTrail}
+        action={
+          <Link to="/templates" className={cn(buttonClass("outline", "lg"), "pointer-coarse:h-11")}>
+            Cancel
+          </Link>
+        }
+      >
+        <p className="text-meta text-muted-foreground">from a Git repository</p>
+      </PageHeader>
       <div className="overflow-clip rounded-panel border bg-card">
         {templatesQuery.status === "error" ? (
           <LoadError className="px-7 py-6" error={templatesQuery.error} onRetry={() => void templatesQuery.refetch()}>
-            {failed}
+            Something went wrong while loading templates.
           </LoadError>
-        ) : templatesQuery.status === "pending" && loading !== undefined ? (
-          <LoadingLine className="px-7 py-6">{loading}</LoadingLine>
         ) : (
-          children
+          <RegisterTemplatePanel />
         )}
       </div>
     </>

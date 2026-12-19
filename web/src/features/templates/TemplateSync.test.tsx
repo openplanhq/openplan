@@ -10,7 +10,14 @@ import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, se
 // it queues, and every way that sync ends; and, before anyone presses it, the
 // latest sync the list reports.
 
-const vpc = buildTemplate({ id: "tpl-1", name: "vpc", repo_owner: "acme", repo_name: "network", latest_template_revision_id: "rev-1" });
+const vpc = buildTemplate({
+  id: "tpl-1",
+  name: "vpc",
+  repo_owner: "acme",
+  repo_name: "network",
+  latest_template_revision_id: "rev-1",
+  latest_commit_sha: "1111111000000000000000000000000000000000"
+});
 const vpcRevision = buildRevision({ id: "rev-1", template_id: "tpl-1", resolved_commit_sha: "1111111000000000000000000000000000000000" });
 
 // Requested at 09:13 UTC on 14 March; any outcome ends at 09:14.
@@ -153,14 +160,39 @@ describe("TemplateSync", () => {
     await waitFor(() => expect(latestCommit()).toHaveTextContent("2222222"));
   });
 
-  it("says a sync that found no new commit left the template up to date", async () => {
+  it("says a sync that found no new commit left the template up to date, at its commit", async () => {
     atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("up_to_date"))) });
     openVpc();
 
     await pressSync();
 
-    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date · 6 minutes ago");
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · 6 minutes ago");
+  });
+
+  it("names the subject of the commit a sync found", async () => {
+    atTwentyPast();
+    // The list already holds the revision that sync recorded.
+    const synced = {
+      ...vpc,
+      latest_commit_sha: "2222222000000000000000000000000000000000",
+      latest_commit_subject: "Add the private subnets",
+      latest_sync: sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" })
+    };
+    routesWith({ templates: page([synced]) });
+
+    openVpc();
+
+    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · Add the private subnets · 6 minutes ago");
+  });
+
+  it("names the subject of the commit a template is up to date at", async () => {
+    atTwentyPast();
+    routesWith({ templates: page([{ ...vpc, latest_commit_subject: "Add the network", latest_sync: sync("up_to_date") }]) });
+
+    openVpc();
+
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · Add the network · 6 minutes ago");
   });
 
   it("names an invalid sync's time as a failure", async () => {
@@ -486,7 +518,7 @@ describe("TemplateSync", () => {
       routesWith();
       openVpc(viewer);
 
-      await screen.findByRole("heading", { level: 2, name: "vpc" });
+      await screen.findByRole("heading", { level: 1, name: "vpc" });
 
       expect(screen.queryByRole("button", { name: "Sync" })).not.toBeInTheDocument();
     });
