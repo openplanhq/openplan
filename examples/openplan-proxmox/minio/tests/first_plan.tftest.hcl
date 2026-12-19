@@ -28,8 +28,7 @@ run "manifests_known_at_first_plan" {
 }
 
 run "storage_size_needs_a_unit" {
-  # A bare number reached CloudNativePG as a number on the owner's bring-up
-  # ("cannot unmarshal number ... storage.size"), and asks MinIO for bytes.
+  # A bare number would ask for a volume of that many bytes.
   command = plan
 
   variables {

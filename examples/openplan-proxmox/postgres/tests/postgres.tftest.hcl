@@ -188,7 +188,7 @@ run "waits_for_a_cold_pull" {
 
 run "storage_size_needs_a_unit" {
   # A bare number reached CloudNativePG as a number on the owner's bring-up
-  # ("cannot unmarshal number ... storage.size"), and asks MinIO for bytes.
+  # ("cannot unmarshal number ... storage.size").
   command = plan
 
   variables {
