@@ -1,52 +1,121 @@
 import { fireEvent, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import type { Template } from "../../api/types";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Template, TemplateLatestSync } from "../../api/types";
 import { buildRevision, buildTemplate } from "../../test/builders";
 import { inTurn, problem, stubRoutes } from "../../test/fetch";
 import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, variablesOf, viewer } from "./templatesPageTesting";
 
-// /templates: the list on the left (TemplateList), and on the right the
-// selected template's panel, or with none in the URL the first one's
-// (TemplatesIndexPanel).
+// /templates: every registered template in one table, by name. A row says
+// which template it is (its name, a tag when another shares the name, and
+// owner/repo/path), the branch it follows and the commit it is on, and when
+// it last synced or what is wrong with its sync. The name links to the
+// template's page.
 
-const vpc = buildTemplate({ id: "tpl-1", name: "vpc", repo_owner: "acme", repo_name: "network", source_ref: "main", latest_template_revision_id: "rev-1" });
-const dns = buildTemplate({ id: "tpl-2", name: "dns", repo_owner: "acme", repo_name: "edge", source_ref: "v2", latest_template_revision_id: "rev-2", tags: ["route53"] });
-const cache = buildTemplate({ id: "tpl-3", name: "cache", repo_owner: "acme", repo_name: "data", latest_template_revision_id: "rev-3", description: "Redis for a service" });
+const OP = { repo_owner: "openplanhq", repo_name: "openplan" };
+const synced = (at: string): TemplateLatestSync => ({
+  status: "up_to_date",
+  source_ref: "",
+  error_code: "",
+  error_summary: "",
+  resolved_commit_sha: "",
+  requested_at: at,
+  completed_at: at
+});
+const sync = (status: TemplateLatestSync["status"]): TemplateLatestSync => ({
+  status,
+  source_ref: "",
+  error_code: "",
+  error_summary: "",
+  resolved_commit_sha: "",
+  requested_at: "2026-12-19T09:00:00Z"
+});
+
+const certManager = buildTemplate({
+  id: "tpl-1",
+  name: "cert-manager",
+  ...OP,
+  root_path: "examples/openplan-proxmox/cert-manager",
+  source_ref: "feat/proxmox-instance-chart",
+  latest_template_revision_id: "rev-1",
+  latest_commit_sha: "97a093aedbc61e1c8ed7fd781f3d44c6bed220c9",
+  latest_sync: synced("2026-12-19T09:00:00Z"),
+  tags: ["tls"],
+  description: "Certificates from Let's Encrypt"
+});
+const dns = buildTemplate({
+  id: "tpl-2",
+  name: "dns",
+  ...OP,
+  root_path: "examples/openplan-lightsail/dns",
+  source_ref: "feat/example-openplan-lightsail",
+  latest_template_revision_id: "rev-2",
+  latest_commit_sha: "7949c69df95529d704f0ae43e41710b9853b2240"
+});
+const lightsail = buildTemplate({
+  id: "tpl-3",
+  name: "openplan",
+  ...OP,
+  root_path: "examples/openplan-lightsail/openplan",
+  source_ref: "feat/example-openplan-lightsail",
+  latest_template_revision_id: "rev-3",
+  latest_commit_sha: "7949c69df95529d704f0ae43e41710b9853b2240"
+});
+const proxmox = buildTemplate({
+  id: "tpl-4",
+  name: "openplan",
+  ...OP,
+  root_path: "examples/openplan-proxmox/openplan",
+  source_ref: "develop",
+  latest_template_revision_id: "rev-4",
+  latest_commit_sha: "996131d83d3db3e19deb239c9fe3b50f7c49a571"
+});
+const vpc = buildTemplate({
+  id: "tpl-5",
+  name: "vpc",
+  repo_owner: "vishu42",
+  repo_name: "terraform-templates",
+  root_path: ".",
+  source_ref: "main",
+  latest_template_revision_id: "rev-5",
+  latest_commit_sha: "e5d8b71c0ffee00000000000000000000000000a"
+});
 
 type Answer = Response | (() => Response | Promise<Response>);
 
 /** The templates as the API lists them, each with one revision taking no variables. */
-function routesWith(templates: Answer = page<Template>([vpc, dns, cache])) {
+function routesWith(templates: Answer = page<Template>([vpc, proxmox, lightsail, dns, certManager])) {
   return stubRoutes({
     [TEMPLATES]: templates,
-    [revisionsOf("tpl-1")]: page([buildRevision({ id: "rev-1", template_id: "tpl-1" })]),
-    [revisionsOf("tpl-2")]: page([buildRevision({ id: "rev-2", template_id: "tpl-2" })]),
-    [revisionsOf("tpl-3")]: page([buildRevision({ id: "rev-3", template_id: "tpl-3" })]),
-    [revisionsOf("tpl-9")]: page([]),
-    [variablesOf("rev-1")]: page([]),
-    [variablesOf("rev-2")]: page([]),
-    [variablesOf("rev-3")]: page([])
+    ...Object.fromEntries(
+      ["1", "2", "3", "4", "5"].flatMap((n) => [
+        [revisionsOf(`tpl-${n}`), page([buildRevision({ id: `rev-${n}`, template_id: `tpl-${n}` })])],
+        [variablesOf(`rev-${n}`), page([])]
+      ])
+    )
   });
 }
 
-function templateList() {
-  return screen.findByRole("list", { name: "Templates" });
+function templatesTable() {
+  return screen.findByRole("table");
 }
 
+/** The row of the template whose link's name starts with name. */
 function row(name: string) {
-  return within(screen.getByRole("list", { name: "Templates" })).getByRole("link", { name: new RegExp(`^${name}`) });
+  const links = within(screen.getByRole("table")).getAllByRole("link");
+  const link = links.find((candidate) => candidate.textContent?.startsWith(name));
+  if (!link) throw new Error(`no row for ${name}`);
+  return link.closest("tr")!;
 }
 
 function filter(query: string) {
   fireEvent.change(screen.getByRole("searchbox", { name: "Filter templates" }), { target: { value: query } });
 }
 
-/** The panel's heading: the template it shows. */
-function panelHeading() {
-  return screen.findByRole("heading", { level: 2 });
-}
-
 describe("TemplatesPage", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("says it is loading the templates until they arrive", () => {
     routesWith(never);
 
@@ -71,22 +140,14 @@ describe("TemplatesPage", () => {
     expect(screen.getByRole("link", { name: "Register template" })).toBeInTheDocument();
   });
 
-  it("keeps Register template in the header when the templates fail to load", async () => {
-    routesWith(serverError());
-    renderTemplatesPage("/templates", publisher);
-
+  it("loads the templates again on Retry", async () => {
+    routesWith(inTurn(serverError() as Response, page([dns]) as Response));
+    renderTemplatesPage("/templates");
     await screen.findByText("Something went wrong while loading templates.");
 
-    expect(screen.getByRole("link", { name: "Register template" })).toBeInTheDocument();
-  });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
-  it("loads the templates again on Retry", async () => {
-    routesWith(inTurn(serverError(), page([vpc])));
-    renderTemplatesPage("/templates");
-
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-
-    expect(await templateList()).toHaveTextContent("vpc");
+    expect(await screen.findByRole("link", { name: /^dns/ })).toBeInTheDocument();
   });
 
   it("says the person is not permitted when the API refuses them the templates", async () => {
@@ -97,169 +158,216 @@ describe("TemplatesPage", () => {
     expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
   });
 
-  it("lists the templates by name", async () => {
+  it("lists the templates by name, each linking to its page", async () => {
     routesWith();
     renderTemplatesPage("/templates");
 
-    const list = await templateList();
+    const table = await templatesTable();
 
-    // vpc, dns, cache as the API gives them; cache, dns, vpc by name.
-    expect(within(list).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
-      "/templates/tpl-3/variables",
+    // As the API gives them: vpc, openplan (proxmox), openplan (lightsail),
+    // dns, cert-manager. By name, ties in the API's order.
+    expect(within(table).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "/templates/tpl-1/variables",
       "/templates/tpl-2/variables",
-      "/templates/tpl-1/variables"
+      "/templates/tpl-4/variables",
+      "/templates/tpl-3/variables",
+      "/templates/tpl-5/variables"
     ]);
   });
 
-  it("shows each template's repository and the ref it follows", async () => {
+  it("shows where a template's code lives as owner, repository and path", async () => {
     routesWith();
     renderTemplatesPage("/templates");
 
-    await templateList();
+    await templatesTable();
 
-    expect(row("dns")).toHaveTextContent("acme/edge·v2");
+    expect(row("cert-manager")).toHaveTextContent("openplanhq/openplan/examples/openplan-proxmox/cert-manager");
   });
 
-  it("draws the first template by name on /templates itself", async () => {
-    routesWith();
-
-    renderTemplatesPage("/templates");
-
-    expect(await panelHeading()).toHaveTextContent("cache");
-  });
-
-  it("marks the first template as selected on /templates itself", async () => {
+  it("shows a template at its repository's root by the repository alone", async () => {
     routesWith();
     renderTemplatesPage("/templates");
 
-    await templateList();
+    await templatesTable();
 
-    expect(row("cache")).toHaveAttribute("aria-current", "true");
+    expect(within(row("vpc")).getByTitle("vishu42/terraform-templates")).toBeInTheDocument();
   });
 
-  it("opens the template a row names", async () => {
+  it("shows the branch a template follows and the commit it is on", async () => {
     routesWith();
     renderTemplatesPage("/templates");
-    await templateList();
 
-    fireEvent.click(row("vpc"));
+    await templatesTable();
 
-    expect(await screen.findByRole("heading", { level: 2, name: "vpc" })).toBeInTheDocument();
+    // The commit cut to its first seven characters.
+    expect(row("cert-manager")).toHaveTextContent(/feat\/proxmox-instance-chart.*97a093a/);
   });
 
-  it("marks the template in the URL as selected", async () => {
+  it("tells two templates of one name apart with a tag", async () => {
     routesWith();
-    renderTemplatesPage("/templates/tpl-2/variables");
+    renderTemplatesPage("/templates");
 
-    await templateList();
+    await templatesTable();
 
-    expect(row("dns")).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("link", { name: "openplan openplan-lightsail" })).toHaveAttribute("href", "/templates/tpl-3/variables");
+    expect(screen.getByRole("link", { name: "openplan openplan-proxmox" })).toHaveAttribute("href", "/templates/tpl-4/variables");
   });
 
-  it("links each row to the tab the page is on", async () => {
+  it("gives a name no other template has no tag", async () => {
     routesWith();
-    renderTemplatesPage("/templates/tpl-2/revisions");
+    renderTemplatesPage("/templates");
 
-    await templateList();
+    await templatesTable();
 
-    expect(row("vpc")).toHaveAttribute("href", "/templates/tpl-1/revisions");
+    expect(screen.getByRole("link", { name: "dns" })).toBeInTheDocument();
+  });
+
+  it("says when each template last synced", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-12-19T12:00:00Z"));
+    routesWith();
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    // Synced at 09:00, three hours before now.
+    expect(row("cert-manager")).toHaveTextContent("3 hours ago");
+  });
+
+  it("shows a failed sync in place of the time", async () => {
+    routesWith(page([{ ...dns, latest_sync: sync("failed") }]));
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(row("dns")).toHaveTextContent("sync failed");
+  });
+
+  it("shows a sync that produced an invalid module as a failed sync", async () => {
+    routesWith(page([{ ...dns, latest_sync: sync("invalid") }]));
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(row("dns")).toHaveTextContent("sync failed");
+  });
+
+  it("shows a sync that stalled", async () => {
+    routesWith(page([{ ...dns, latest_sync: sync("stalled") }]));
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(row("dns")).toHaveTextContent("sync stalled");
+  });
+
+  it("shows a sync that is running", async () => {
+    routesWith(page([{ ...dns, latest_sync: sync("syncing") }]));
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(row("dns")).toHaveTextContent("syncing");
+  });
+
+  it("shows a template registered a moment ago, before any sync, as having no revision and no commit", async () => {
+    routesWith(page([{ ...dns, latest_template_revision_id: "", latest_commit_sha: "", latest_sync: null }]));
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(row("dns")).toHaveTextContent("no revision");
+    expect(row("dns")).not.toHaveTextContent("7949c69");
+  });
+
+  it("says only that the sync failed for a template without a revision whose first sync failed", async () => {
+    routesWith(page([{ ...dns, latest_template_revision_id: "", latest_commit_sha: "", latest_sync: sync("failed") }]));
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(row("dns")).not.toHaveTextContent("no revision");
+  });
+
+  it("shows a ref change's new branch with the commit the template is still on", async () => {
+    // Changed to develop; the sync of develop is still running, so the
+    // template is on the lightsail branch's commit until it lands.
+    routesWith(page([{ ...dns, source_ref: "develop", latest_sync: sync("syncing") }]));
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(row("dns")).toHaveTextContent(/develop.*7949c69.*syncing/);
+  });
+
+  it("opens a template's page from its row", async () => {
+    routesWith();
+    const router = renderTemplatesPage("/templates");
+    await templatesTable();
+
+    fireEvent.click(screen.getByRole("link", { name: "dns" }));
+
+    expect(router.state.location.pathname).toBe("/templates/tpl-2/variables");
   });
 
   it("narrows the list to the templates whose name matches the filter", async () => {
     routesWith();
     renderTemplatesPage("/templates");
-    const list = await templateList();
+    await templatesTable();
 
-    filter("VP");
+    filter("cert");
 
-    expect(within(list).getAllByRole("link").map((link) => link.textContent)).toEqual([expect.stringMatching(/^vpc/)]);
+    expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.textContent)).toEqual(["cert-manager"]);
   });
 
-  it("matches the filter against a template's repository", async () => {
+  it("keeps the templates whose branch matches the filter", async () => {
     routesWith();
     renderTemplatesPage("/templates");
-    const list = await templateList();
+    await templatesTable();
 
-    filter("acme/edge");
+    filter("feat/");
 
-    expect(within(list).getAllByRole("link").map((link) => link.textContent)).toEqual([expect.stringMatching(/^dns/)]);
+    // cert-manager's branch is feat/proxmox-…; dns's and the lightsail
+    // openplan's feat/example-…
+    expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "/templates/tpl-1/variables",
+      "/templates/tpl-2/variables",
+      "/templates/tpl-3/variables"
+    ]);
   });
 
-  it("matches the filter against a template's tags", async () => {
+  it("marks where the filter matched a template's path", async () => {
     routesWith();
     renderTemplatesPage("/templates");
-    const list = await templateList();
+    await templatesTable();
 
-    filter("route53");
+    filter("lightsail");
 
-    expect(within(list).getAllByRole("link").map((link) => link.textContent)).toEqual([expect.stringMatching(/^dns/)]);
+    expect(within(row("dns")).getAllByText("lightsail", { selector: "mark" }).length).toBeGreaterThan(0);
   });
 
-  it("matches the filter against a template's description", async () => {
+  it.each([
+    ["repository", "terraform-templates", "vpc"],
+    ["tags", "tls", "cert-manager"],
+    ["description", "let's encrypt", "cert-manager"]
+  ])("matches the filter against a template's %s", async (_, query, name) => {
     routesWith();
     renderTemplatesPage("/templates");
-    const list = await templateList();
+    await templatesTable();
 
-    filter("redis");
+    filter(query);
 
-    expect(within(list).getAllByRole("link").map((link) => link.textContent)).toEqual([expect.stringMatching(/^cache/)]);
+    expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.textContent)).toEqual([name]);
   });
 
   it("says no template matches a filter that matches none", async () => {
     routesWith();
     renderTemplatesPage("/templates");
-    await templateList();
+    await templatesTable();
 
-    filter("kafka");
+    filter("redis");
 
     expect(screen.getByText("No templates match this filter.")).toBeInTheDocument();
-  });
-
-  it("marks a template whose latest sync failed", async () => {
-    routesWith(page([{ ...vpc, latest_sync: { status: "failed", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z" } }]));
-    renderTemplatesPage("/templates");
-
-    await templateList();
-
-    expect(row("vpc")).toHaveTextContent("sync failed");
-  });
-
-  it("marks a template whose latest sync produced an invalid module as a failed sync", async () => {
-    routesWith(page([{ ...vpc, latest_sync: { status: "invalid", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z" } }]));
-    renderTemplatesPage("/templates");
-
-    await templateList();
-
-    expect(row("vpc")).toHaveTextContent("sync failed");
-  });
-
-  it("marks a template whose latest sync stalled", async () => {
-    routesWith(page([{ ...vpc, latest_sync: { status: "stalled", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z" } }]));
-    renderTemplatesPage("/templates");
-
-    await templateList();
-
-    expect(row("vpc")).toHaveTextContent("sync stalled");
-  });
-
-  it("says a template no sync has produced a revision for has no revision", async () => {
-    routesWith(page([{ ...vpc, latest_template_revision_id: "" }]));
-    renderTemplatesPage("/templates");
-
-    await templateList();
-
-    expect(row("vpc")).toHaveTextContent("no revision");
-  });
-
-  it("says only that the sync failed for a template without a revision whose first sync failed", async () => {
-    routesWith(
-      page([{ ...vpc, latest_template_revision_id: "", latest_sync: { status: "failed", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z" } }])
-    );
-    renderTemplatesPage("/templates");
-
-    await templateList();
-
-    expect(row("vpc")).not.toHaveTextContent("no revision");
   });
 
   it("offers Register template to someone who can publish", async () => {
@@ -274,35 +382,27 @@ describe("TemplatesPage", () => {
     routesWith();
     renderTemplatesPage("/templates", viewer);
 
-    await templateList();
+    await templatesTable();
 
     expect(screen.queryByRole("link", { name: "Register template" })).not.toBeInTheDocument();
   });
 
   describe("with no templates", () => {
-    it("says there are none in the list", async () => {
+    it("says there are none yet", async () => {
       routesWith(page([]));
 
       renderTemplatesPage("/templates");
 
-      expect(await screen.findByText("No templates yet.")).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "No templates yet" })).toBeInTheDocument();
     });
 
-    it("tells someone who can publish to register one", async () => {
-      routesWith(page([]));
-
-      renderTemplatesPage("/templates", publisher);
-
-      expect(await screen.findByText("Register a Terraform module from a Git repository to make it available to your stacks.")).toBeInTheDocument();
-    });
-
-    it("offers someone who can publish Register template in the panel too", async () => {
+    it("tells someone who can publish to register one, and offers it", async () => {
       routesWith(page([]));
       renderTemplatesPage("/templates", publisher);
 
-      await screen.findByRole("heading", { name: "No templates yet" });
+      await screen.findByText("Register a Terraform module from a Git repository to make it available to your stacks.");
 
-      // The header's and the empty panel's.
+      // The header's and the empty state's.
       expect(screen.getAllByRole("link", { name: "Register template" })).toHaveLength(2);
     });
 
@@ -313,26 +413,5 @@ describe("TemplatesPage", () => {
 
       expect(await screen.findByText("Templates appear here once someone who can publish registers one.")).toBeInTheDocument();
     });
-  });
-
-  it("says a template in the URL that is not in the list is not registered", async () => {
-    routesWith();
-
-    renderTemplatesPage("/templates/tpl-9/variables");
-
-    expect(await screen.findByText("That template is not registered.")).toBeInTheDocument();
-  });
-
-  it("reads the list again when the panel moves to another template, so a change made elsewhere shows", async () => {
-    let dnsDescription = "";
-    routesWith(() => page([vpc, { ...dns, description: dnsDescription }]));
-    renderTemplatesPage("/templates/tpl-1/variables");
-    // Once vpc's panel has loaded, someone describes dns elsewhere.
-    await screen.findByText("This template takes no variables.");
-    dnsDescription = "Zones and records";
-
-    fireEvent.click(row("dns"));
-
-    expect(await screen.findByText("Zones and records")).toBeInTheDocument();
   });
 });

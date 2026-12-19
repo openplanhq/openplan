@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { problemTypes } from "../../api/types";
 import type { Template } from "../../api/types";
@@ -382,23 +382,13 @@ describe("TemplatePanel", () => {
       await waitFor(() => expect(screen.getByText("Deleted vpc.").closest("p")).toHaveFocus());
     });
 
-    it("shows the first template left once the template is deleted", async () => {
-      openVpcAfterDelete();
-
-      await confirmDelete();
-
-      expect(await screen.findByRole("heading", { level: 2, name: "dns" })).toBeInTheDocument();
-    });
-
-    it("leaves the list without the deleted template", async () => {
+    it("lands on the list without the deleted template", async () => {
       openVpcAfterDelete();
 
       await confirmDelete();
 
       await screen.findByText("Deleted vpc.");
-      expect(within(screen.getByRole("list", { name: "Templates" })).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
-        "/templates/tpl-2/variables"
-      ]);
+      expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/templates/tpl-2/variables"]);
     });
 
     it("ends where a delete does when someone else deleted the template first", async () => {
@@ -580,10 +570,11 @@ describe("TemplatePanel", () => {
 
     it("is closed on another template", async () => {
       routesWith();
-      openVpc();
+      const router = openVpc();
       await openChangeRef();
 
-      fireEvent.click(within(screen.getByRole("list", { name: "Templates" })).getByRole("link", { name: /^dns/ }));
+      // Back and forward can move the page from one template to another.
+      await act(() => router.navigate("/templates/tpl-2/variables"));
 
       await screen.findByRole("heading", { level: 2, name: "dns" });
       expect(screen.queryByRole("form", { name: "Change ref" })).not.toBeInTheDocument();

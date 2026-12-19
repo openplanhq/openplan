@@ -206,22 +206,12 @@ describe("RegisterTemplatePanel", () => {
       expect(screen.getByRole("button", { name: "Register template" })).toBeDisabled();
     });
 
-    it("lists the new template at once", async () => {
-      routesWith();
-      openRegister();
-
-      await registerVpc();
-
-      await waitFor(() => expect(within(screen.getByRole("list", { name: "Templates" })).getByRole("link", { name: /^vpc/ })).toBeInTheDocument());
-    });
-
     it("stays on the form while the list does not yet hold the revision the sync recorded", async () => {
       routesWith({ follow: json(recorded), listsRevision: false });
       openRegister();
 
       await registerVpc();
 
-      await waitFor(() => expect(screen.getByRole("list", { name: "Templates" })).toHaveTextContent("vpc"));
       expect(await progress()).toBeInTheDocument();
     });
   });

@@ -23,7 +23,6 @@ import TemplateCloudCredentialsTab from "../features/stacks/TemplateCloudCredent
 import RegisterTemplatePanel from "../features/templates/RegisterTemplatePanel";
 import RevisionsTab from "../features/templates/RevisionsTab";
 import RegistryTemplatePanel from "../features/templates/TemplatePanel";
-import TemplatesIndexPanel from "../features/templates/TemplatesIndexPanel";
 import TemplatesPage from "../features/templates/TemplatesPage";
 import { templatePath } from "../features/templates/templateRoutes";
 import RegistryVariablesTab from "../features/templates/VariablesTab";
@@ -148,15 +147,14 @@ const routeConfig: RouteObject[] = [
               }
             ]
           },
-          // Every registered template, and the selected one's panel, which
-          // each route below draws into. "new" is a static segment, so it is
-          // matched before a template id.
+          // Every registered template in a list, and a page for each and for
+          // registering one. "new" is a static segment, so it is matched
+          // before a template id.
           {
             path: "templates",
-            element: <TemplatesPage />,
             handle: canvas,
             children: [
-              { index: true, element: <TemplatesIndexPanel /> },
+              { index: true, element: <TemplatesPage /> },
               {
                 path: "new",
                 element: <RequireCapability capability="can_manage_templates" mode="route" />,

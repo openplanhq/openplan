@@ -91,6 +91,26 @@ export function matchesTemplateFilter(template: Template, query: string): boolea
   );
 }
 
+/**
+ * Where a filter query is found in text, as the indices of every matching
+ * character, so the list can mark what made a row match. Case and the spaces
+ * around the query are ignored, as matchesTemplateFilter ignores them.
+ */
+export function filterHits(text: string, query: string): number[] {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") {
+    return [];
+  }
+  const haystack = text.toLowerCase();
+  const hits: number[] = [];
+  for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {
+    for (let index = at; index < at + needle.length; index++) {
+      hits.push(index);
+    }
+  }
+  return hits;
+}
+
 /** A template found by searchTemplates, and which characters of it matched. */
 export interface TemplateSearchMatch {
   template: Template;

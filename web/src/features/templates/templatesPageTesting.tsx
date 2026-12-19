@@ -10,7 +10,6 @@ import { testQueryClient } from "../../test/render";
 import RegisterTemplatePanel from "./RegisterTemplatePanel";
 import RevisionsTab from "./RevisionsTab";
 import TemplatePanel from "./TemplatePanel";
-import TemplatesIndexPanel from "./TemplatesIndexPanel";
 import TemplatesPage from "./TemplatesPage";
 import VariablesTab from "./VariablesTab";
 
@@ -39,9 +38,8 @@ export function renderTemplatesPage(url: string, me: Me = viewer) {
     [
       {
         path: "/templates",
-        element: <TemplatesPage />,
         children: [
-          { index: true, element: <TemplatesIndexPanel /> },
+          { index: true, element: <TemplatesPage /> },
           {
             path: "new",
             element: <RequireCapability capability="can_manage_templates" mode="route" />,

@@ -3,6 +3,7 @@ import { buildRevision, buildTemplate } from "../../test/builders";
 import {
   activeRevisions,
   defaultRevision,
+  filterHits,
   templateLatest,
   matchesTemplateFilter,
   revisionSourceLabel,
@@ -300,5 +301,18 @@ describe("sharedNameTags", () => {
     const tags = sharedNameTags([at("a", "dns", "acme", "infra", "dns"), at("b", "vpc", "acme", "infra", "vpc")]);
 
     expect(tags.has("a")).toBe(false);
+  });
+});
+
+describe("filterHits", () => {
+  it("marks every place the query is found, ignoring case and the spaces around it", () => {
+    // "Lightsail" at 18-26 and "lightsail" at 37-45 of the path.
+    expect(filterHits("examples/openplan-Lightsail/openplan-lightsail", " lightsail ")).toEqual([
+      18, 19, 20, 21, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 43, 44, 45
+    ]);
+  });
+
+  it("marks nothing for an empty query", () => {
+    expect(filterHits("examples/s3", "  ")).toEqual([]);
   });
 });
