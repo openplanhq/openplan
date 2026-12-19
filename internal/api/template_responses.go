@@ -158,10 +158,10 @@ type templateRunLogResponse struct {
 	UploadedAt  time.Time `json:"uploaded_at,omitzero"`
 }
 
-// templateResponse is a registered source. Name, description and tags are
-// its latest revision's; before the first sync records one, the name is the
-// fallback the sync would use and the revision id is "". LatestSync is null
-// until a sync is requested.
+// templateResponse is a registered source. Name, description, tags, commit
+// and subject are its latest revision's; before the first sync records one,
+// the name is the fallback the sync would use and the revision id, commit and
+// subject are "". LatestSync is null until a sync is requested.
 type templateResponse struct {
 	ID                       string              `json:"id"`
 	TenantID                 string              `json:"tenant_id"`
@@ -173,6 +173,8 @@ type templateResponse struct {
 	Description              string              `json:"description"`
 	Tags                     []string            `json:"tags"`
 	LatestTemplateRevisionID string              `json:"latest_template_revision_id"`
+	LatestCommitSHA          string              `json:"latest_commit_sha"`
+	LatestCommitSubject      string              `json:"latest_commit_subject"`
 	LatestSync               *latestSyncResponse `json:"latest_sync"`
 	CreatedAt                time.Time           `json:"created_at"`
 }
@@ -313,6 +315,8 @@ func newTemplateResponse(template domain.Template, now time.Time) templateRespon
 		Description:              template.Description,
 		Tags:                     tags,
 		LatestTemplateRevisionID: string(template.LatestTemplateRevisionID),
+		LatestCommitSHA:          template.LatestCommitSHA,
+		LatestCommitSubject:      template.LatestCommitSubject,
 		LatestSync:               newLatestSyncResponse(template.LatestSync, now),
 		CreatedAt:                template.CreatedAt,
 	}
