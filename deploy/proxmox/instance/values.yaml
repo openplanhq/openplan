@@ -1,0 +1,55 @@
+# Required. The instance's name: prod, or pr<N> for a preview. It names the
+# namespace (openplan-<instance>), the Postgres role and databases, the MinIO
+# user and bucket, so it's lowercase letters and digits only.
+instance: ""
+
+# A preview owns its namespace and is cleaned up when deleted; prod is
+# neither.
+preview: false
+
+# openplan's own chart. Three of these follow the instance and are passed by
+# Argo CD's Application, which this chart checks: ingress.host,
+# oidc.issuerURL (https://<host>/dex) and s3.bucket (openplan-<instance>).
+# The rest are the same for every instance on the cluster.
+openplan:
+  image:
+    # Required: the commit's image tag. openplan's chart would fall back to
+    # its appVersion, 0.0.0-dev, which isn't published.
+    tag: ""
+  temporal:
+    address: temporal:7233
+  postgres:
+    urlSecret: {name: openplan-instance, key: postgres-url}
+  valkey:
+    api:
+      urlSecret: {name: openplan-instance, key: valkey-api-url}
+    executor:
+      urlSecret: {name: openplan-instance, key: valkey-executor-url}
+  s3:
+    bucket: ""
+    region: us-east-1
+    endpoint: http://minio.minio.svc.cluster.local:9000
+    forcePathStyle: true
+    accessKeyIDSecret: {name: openplan-instance, key: s3-access-key-id}
+    secretAccessKeySecret: {name: openplan-instance, key: s3-secret-access-key}
+  oidc:
+    issuerURL: ""
+    clientID: openplan-api
+    clientSecretSecret: {name: openplan-instance, key: oidc-client-secret}
+  api:
+    # The OIDC sub of Dex's admin@openplan.local (userID
+    # 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47, connector local), the same in
+    # every instance's Dex.
+    rootSubject: CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
+    sessionEncryptionKeySecret: {name: openplan-instance, key: session-key}
+    credentialEncryptionKeySecret: {name: openplan-instance, key: credential-key}
+    # No requests or limits (owner, 2026-12-17): the instances sit idle, and
+    # the chart's 2 CPU and 2Gi each would fit only a few on the cluster.
+    resources: null
+  executor:
+    resources: null
+  ingress:
+    className: traefik
+    host: ""
+    # Empty: Traefik's default certificate, *.live.openplan.run, serves it.
+    tlsSecretName: ""

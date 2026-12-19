@@ -175,6 +175,8 @@ ingress:
   # https://<host>, so it must match the redirect URL registered with the
   # OIDC provider.
   host: ""
-  # Required. An existing kubernetes.io/tls Secret for the host. Production
-  # mode refuses plain HTTP, so there is no Ingress without TLS.
+  # An existing kubernetes.io/tls Secret for the host. Leave it empty only when
+  # the ingress controller's default certificate is valid for the host (a
+  # wildcard one, say): most controllers' own default is self-signed, and some
+  # (Contour) serve no HTTPS at all for a host without a Secret.
   tlsSecretName: ""

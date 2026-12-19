@@ -1,0 +1,132 @@
+# openplan instances on the Proxmox cluster
+
+A homelab deployment, not a supported topology. [`instance`](instance) is a
+Helm chart for one openplan instance on the k3s cluster that
+[`examples/openplan-proxmox`](../../examples/openplan-proxmox) builds. Argo
+CD deploys it once for prod and once for each preview.
+
+## What an instance is
+
+Each instance has one name: `prod`, or `pr<N>` for a preview. It gets:
+
+- **The namespace `openplan-<name>`,** with:
+  - openplan's api, executor and web, from openplan's own chart at the same
+    commit, which this chart wraps;
+  - its own Temporal, Valkey and Dex. Only pods in the namespace can reach
+    them, except Dex, which Traefik also reaches, to serve it to browsers;
+  - the Secret `openplan-instance`, which holds every password and key the
+    instance uses.
+- **On the shared Postgres:** the role `openplan_<name>`, and the databases
+  `openplan_<name>`, `temporal_<name>`, `temporal_visibility_<name>` and
+  `dex_<name>`.
+- **On the shared MinIO:** the user and the bucket `openplan-<name>`, and a
+  policy that lets the user reach that bucket alone.
+- **Its address:** `https://<host>`, signed in through Dex at
+  `https://<host>/dex`. Traefik's certificate for `live.openplan.run` and
+  `*.live.openplan.run` serves it.
+
+## Before the first instance
+
+Apply the whole [`examples/openplan-proxmox`](../../examples/openplan-proxmox)
+stack, in the order its README gives, `provisioning` last.
+`provisioning` gives the setup Jobs their credentials and service account.
+
+Argo CD's `default` AppProject allows both things the Applications need:
+hooks in the namespace `openplan-provisioning`, and, for previews, Namespace
+resources. A narrower project must allow both too.
+
+## What the Application passes
+
+No Application is in git yet: create them by hand for now. Each one needs:
+
+- **The destination namespace `openplan-<name>`.** Prod's needs no
+  `CreateNamespace`: the setup Job creates the namespace before anything is
+  put in it.
+- **The finalizer `resources-finalizer.argocd.argoproj.io`.** Without it,
+  deleting a preview's Application leaves its namespace, and its cleanup
+  never runs.
+- **These Helm values:**
+
+| Value | prod | a preview, PR 7 |
+|---|---|---|
+| `instance` | `prod` | `pr7` |
+| `preview` | `false` (the default) | `true` |
+| `openplan.image.tag` | the release's tag | the PR's image tag |
+| `openplan.ingress.host` | `live.openplan.run` | `pr7.live.openplan.run` |
+| `openplan.oidc.issuerURL` | `https://live.openplan.run/dex` | `https://pr7.live.openplan.run/dex` |
+| `openplan.s3.bucket` | `openplan-prod` | `openplan-pr7` |
+
+The rest is in [`values.yaml`](instance/values.yaml) and is the same for
+every instance. The render fails, naming the value, if:
+
+- the name isn't a lowercase letter, then up to 30 lowercase letters and
+  digits;
+- the namespace or bucket doesn't follow the name;
+- the host is empty, or the issuer isn't `https://<host>/dex`;
+- the image tag is empty;
+- a preview isn't named `pr<N>`, or its host doesn't start with its name.
+
+## What a sync does
+
+1. **Wave -2, previews only:** the Namespace, so deleting the Application
+   deletes the Namespace and everything in it.
+2. **Wave -1:** the Job `openplan-<name>-setup`, a Sync hook in
+   `openplan-provisioning`. In order, it:
+   - generates any password or key the Secret doesn't have yet;
+   - creates the role and the databases on Postgres, and the bucket, the
+     user and its policy on MinIO;
+   - writes the Secret.
+
+   On a later sync it reuses the Secret's values, so nothing rotates.
+   Every step can run again, so a setup that failed halfway finishes on the
+   next sync. An automated sync retries a failed setup: Argo CD v3.5 tried
+   five times with no `syncPolicy.retry` set. After that, a failed setup
+   waits for the next commit or a manual sync.
+3. **Wave 0:** Temporal, Valkey, Dex and openplan.
+
+A preview also gets the PostDelete hook `openplan-<name>-cleanup`. Once
+Argo CD has deleted the Application's resources, the hook drops the
+databases, the role, the bucket, the MinIO user and its policy. An error from Postgres or MinIO
+fails the Job, which stays in `openplan-provisioning` to be looked at,
+instead of leaving the data behind unseen. Prod has no cleanup: deleting
+prod's Application leaves its namespace, its Secret and its data.
+
+## Signing in
+
+Sign in as `admin@openplan.local`, openplan's first administrator. Read
+its password with:
+
+```bash
+kubectl -n openplan-<name> get secret openplan-instance -o jsonpath='{.data.dex-admin-password}' | base64 -d
+```
+
+## Limits
+
+- **No backups.** Every instance's databases and bucket sit on the shared
+  Postgres and MinIO, each on one node's disk.
+- **Nothing reserves CPU or memory.** The instances sit idle, so they share
+  the nodes. Under memory pressure, any pod can be killed, prod's included.
+- **A preview's hooks run the PR's code with the cluster's admin
+  credentials.** Its setup and cleanup Jobs render from the PR. They run as
+  a service account that can read every Secret, and they hold the Postgres
+  `provisioner` login and MinIO's root. Previews must not be turned on
+  until this is settled.
+- **Temporal reaches Postgres without TLS,** inside the cluster.
+- **Running a plan is untested on this cluster.** The executor runs each
+  plan in gVisor and sets `appArmorProfile: Unconfined`. Whether a k3s node
+  on Debian honours that is unproven (see openplan's chart
+  [README](../helm/openplan/README.md)). The end-to-end run started the
+  executor but ran no plan.
+
+## Tests
+
+`test.sh` renders the chart and checks what every instance must get. It
+builds the wrapped chart into the chart's folder, so run it on a copy, as
+`make check` does:
+
+```bash
+docker run --rm -v "$PWD:/src:ro" --entrypoint sh alpine/helm:4.1.1 \
+  -c 'mkdir /w && cp -r /src/deploy /w && cd /w && sh deploy/proxmox/instance/test.sh'
+```
+
+CI's helm job runs it, and so does `make check`.

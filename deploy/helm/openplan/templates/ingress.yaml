@@ -10,10 +10,16 @@ spec:
   {{- with .Values.ingress.className }}
   ingressClassName: {{ . }}
   {{- end }}
+  # The host stays under tls with no Secret named: controllers that key HTTPS
+  # on this list (ingress-nginx, the AWS load balancer controller) then serve
+  # it with their default certificate. Traefik ignores a tls entry without a
+  # Secret and serves HTTPS from its entrypoint's TLS instead.
   tls:
     - hosts:
         - {{ $host | quote }}
-      secretName: {{ required "ingress.tlsSecretName is required: production mode refuses plain HTTP" .Values.ingress.tlsSecretName }}
+      {{- with .Values.ingress.tlsSecretName }}
+      secretName: {{ . }}
+      {{- end }}
   # Everything goes to the web server, which proxies /v1 to the api as it does
   # under Compose, so the api has no route of its own.
   rules:
