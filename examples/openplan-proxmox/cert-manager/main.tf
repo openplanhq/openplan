@@ -13,6 +13,11 @@ resource "helm_release" "cert_manager" {
   version    = "v1.21.3"
   namespace  = kubernetes_namespace_v1.cert_manager.metadata[0].name
 
+  # A cold node pulls the chart's images first. Helm's default 5-minute wait
+  # ran out on this cluster for CloudNativePG's operator, seconds before its
+  # pod started, while its node was pulling Argo CD's images.
+  timeout = 900
+
   values = [yamlencode({
     crds = { enabled = true }
   })]

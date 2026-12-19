@@ -30,6 +30,11 @@ resource "helm_release" "operator" {
   chart      = "cloudnative-pg"
   version    = "0.30.0"
   namespace  = kubernetes_namespace_v1.cnpg_system.metadata[0].name
+
+  # A cold node pulls the chart's images first. Helm's default 5-minute wait
+  # ran out for this operator on this cluster, seconds before its pod
+  # started, while its node was pulling Argo CD's images.
+  timeout = 900
 }
 
 resource "kubernetes_namespace_v1" "postgres" {
