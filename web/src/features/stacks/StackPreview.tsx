@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { Link } from "react-router";
 import { useStackQuery } from "../../api/queries";
 import type { AttentionItem, Stack, StackTemplate } from "../../api/types";
@@ -16,6 +16,7 @@ import DataTable, { metaCellClass as cellClass } from "../../shared/DataTable";
 import TimeSince from "../../shared/TimeSince";
 import MiddleCut from "../../shared/MiddleCut";
 import CopyButton from "../../shared/CopyButton";
+import ExternalLink from "../../shared/ExternalLink";
 import { modulePath, moduleTreeURL, templateSource } from "../templates/templateLinks";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
@@ -154,19 +155,15 @@ function TemplateSource({ stackTemplate }: { stackTemplate: StackTemplate }) {
   const source = templateSource(stackTemplate);
   return (
     <span className="flex min-w-0 items-center gap-1">
-      <a
+      <ExternalLink
         href={moduleTreeURL(stackTemplate)}
-        target="_blank"
-        rel="noreferrer"
-        title={source}
-        // Named outright: the cut splits the text into boxes that a screen
-        // reader would read with stray breaks.
-        aria-label={`Repository: ${source}, on GitHub (opens in a new tab)`}
-        className="flex min-w-0 items-baseline font-mono text-caption text-muted-foreground hover:text-primary hover:underline"
+        site="GitHub"
+        term="Repository"
+        label={source}
+        className="flex min-w-0 items-baseline text-caption text-muted-foreground"
       >
         <MiddleCut value={source} />
-        <ArrowUpRight aria-hidden="true" strokeWidth={2.25} className="relative top-px ml-1 size-3 shrink-0 text-subtle-foreground" />
-      </a>
+      </ExternalLink>
       <CopyButton
         value={source}
         label={path ? "Copy repository and folder" : "Copy repository"}

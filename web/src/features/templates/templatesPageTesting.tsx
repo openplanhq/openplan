@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { RouterProvider, createMemoryRouter } from "react-router";
 import { AuthContext } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
@@ -30,6 +30,13 @@ export const serverError = () => problem({ type: "about:blank", title: "Internal
 export const publisher = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: true, can_manage_platform_access: false } });
 /** Someone who can only look. */
 export const viewer = buildMe();
+
+/** The list's links to template pages, leaving out its rows' links out to GitHub. */
+export function templatePageLinks() {
+  return within(screen.getByRole("table"))
+    .getAllByRole("link")
+    .filter((link) => link.getAttribute("href")?.startsWith("/templates/"));
+}
 
 /** /templates at url, signed in as me; returns the router, for where it went. */
 export function renderTemplatesPage(url: string, me: Me = viewer) {

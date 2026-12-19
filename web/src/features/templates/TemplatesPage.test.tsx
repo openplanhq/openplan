@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Template, TemplateLatestSync } from "../../api/types";
 import { buildRevision, buildTemplate } from "../../test/builders";
 import { inTurn, problem, stubRoutes } from "../../test/fetch";
-import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, variablesOf, viewer } from "./templatesPageTesting";
+import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templatePageLinks, variablesOf, viewer } from "./templatesPageTesting";
 
 // /templates: every registered template in one table, by name. A row says
 // which template it is (its name, a tag when another shares the name, and
@@ -99,13 +99,6 @@ function templatesTable() {
   return screen.findByRole("table");
 }
 
-/** The table's links to template pages, leaving out the links out to GitHub. */
-function templateLinks() {
-  return within(screen.getByRole("table"))
-    .getAllByRole("link")
-    .filter((link) => link.getAttribute("href")?.startsWith("/templates/"));
-}
-
 /** A row's link out to GitHub, by the term it names: Path, Ref or Commit. */
 function gitHubLink(name: string, term: string) {
   return within(row(name)).getByRole("link", { name: new RegExp(`^${term}:`) });
@@ -113,7 +106,7 @@ function gitHubLink(name: string, term: string) {
 
 /** The row of the template whose link's name starts with name. */
 function row(name: string) {
-  const links = templateLinks();
+  const links = templatePageLinks();
   const link = links.find((candidate) => candidate.textContent?.startsWith(name));
   if (!link) throw new Error(`no row for ${name}`);
   return link.closest("tr")!;
@@ -178,7 +171,7 @@ describe("TemplatesPage", () => {
 
     // As the API gives them: vpc, openplan (proxmox), openplan (lightsail),
     // dns, cert-manager. By name, ties in the API's order.
-    expect(templateLinks().map((link) => link.getAttribute("href"))).toEqual([
+    expect(templatePageLinks().map((link) => link.getAttribute("href"))).toEqual([
       "/templates/tpl-1/variables",
       "/templates/tpl-2/variables",
       "/templates/tpl-4/variables",
@@ -324,6 +317,18 @@ describe("TemplatesPage", () => {
     );
   });
 
+  it("reads a row's path whole to a screen reader", async () => {
+    routesWith();
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    // Named outright: the cut in the middle splits the text into boxes.
+    expect(
+      within(row("cert-manager")).getByRole("link", { name: "Path: openplanhq/openplan/examples/openplan-proxmox/cert-manager, on GitHub (opens in a new tab)" })
+    ).toBeInTheDocument();
+  });
+
   it("links the branch a template follows to GitHub", async () => {
     routesWith();
     renderTemplatesPage("/templates");
@@ -371,7 +376,7 @@ describe("TemplatesPage", () => {
 
     filter("cert");
 
-    expect(templateLinks().map((link) => link.textContent)).toEqual(["cert-manager"]);
+    expect(templatePageLinks().map((link) => link.textContent)).toEqual(["cert-manager"]);
   });
 
   it("keeps the templates whose branch matches the filter", async () => {
@@ -383,7 +388,7 @@ describe("TemplatesPage", () => {
 
     // cert-manager's branch is feat/proxmox-…; dns's and the lightsail
     // openplan's feat/example-…
-    expect(templateLinks().map((link) => link.getAttribute("href"))).toEqual([
+    expect(templatePageLinks().map((link) => link.getAttribute("href"))).toEqual([
       "/templates/tpl-1/variables",
       "/templates/tpl-2/variables",
       "/templates/tpl-3/variables"
@@ -449,7 +454,7 @@ describe("TemplatesPage", () => {
 
     filter(query);
 
-    expect(templateLinks().map((link) => link.textContent)).toEqual([name]);
+    expect(templatePageLinks().map((link) => link.textContent)).toEqual([name]);
   });
 
   it("says no template matches a filter that matches none", async () => {

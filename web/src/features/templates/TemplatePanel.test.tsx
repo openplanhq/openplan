@@ -5,7 +5,7 @@ import type { Template } from "../../api/types";
 import { buildRevision, buildTemplate } from "../../test/builders";
 import { inTurn, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf, viewer } from "./templatesPageTesting";
+import { never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, templatePageLinks, TEMPLATES, variablesOf, viewer } from "./templatesPageTesting";
 
 // A template's page (TemplatePanel): its header (the name, the source line,
 // Delete, Change ref and Sync), its tabs, and Delete and Change ref
@@ -423,12 +423,7 @@ describe("TemplatePanel", () => {
       await confirmDelete();
 
       await screen.findByText("Deleted vpc.");
-      // The template pages the list links to; its rows also link out to GitHub.
-      const pages = within(screen.getByRole("table"))
-        .getAllByRole("link")
-        .map((link) => link.getAttribute("href"))
-        .filter((href) => href?.startsWith("/templates/"));
-      expect(pages).toEqual(["/templates/tpl-2/variables"]);
+      expect(templatePageLinks().map((link) => link.getAttribute("href"))).toEqual(["/templates/tpl-2/variables"]);
     });
 
     it("ends where a delete does when someone else deleted the template first", async () => {

@@ -96,27 +96,34 @@ function TemplateRow({ template, tag, filter }: { template: Template; tag: strin
               )}
             </Link>
           </span>
-          <span className="flex min-w-0 items-center gap-1.5 font-mono text-caption text-muted-foreground">
+          <span className="flex min-w-0 items-center gap-1.5">
             <SourceIcon aria-hidden="true" strokeWidth={2.25} className={iconClass} />
-            <ExternalLink href={moduleTreeURL(template)} site="GitHub" term="Path" arrow={false} className={cn(valueLinkClass, "text-muted-foreground")}>
+            <ExternalLink
+              href={moduleTreeURL(template)}
+              site="GitHub"
+              term="Path"
+              label={source}
+              arrow={false}
+              className={cn(valueLinkClass, "text-muted-foreground")}
+            >
               <MiddleCut value={source} hits={filterHits(source, filter)} />
             </ExternalLink>
           </span>
         </div>
       </TableCell>
       <TableCell className={cellClass}>
-        <div className="flex min-w-0 flex-col gap-0.5 font-mono text-caption">
+        <div className="flex min-w-0 flex-col gap-0.5">
           {/* Centred in the 20px line, 12px mono text sits a pixel above the
               name's 14px baseline; a pixel down puts them on one line
               (measured at 1280). */}
-          <span className="flex h-5 min-w-0 items-center gap-1.5 pt-px text-foreground">
+          <span className="flex h-5 min-w-0 items-center gap-1.5 pt-px">
             <GitBranch aria-hidden="true" strokeWidth={2.25} className={iconClass} />
-            <ExternalLink href={refURL(template)} site="GitHub" term="Ref" arrow={false} className={cn(valueLinkClass, "text-foreground")}>
+            <ExternalLink href={refURL(template)} site="GitHub" term="Ref" label={template.source_ref} arrow={false} className={valueLinkClass}>
               <MiddleCut value={template.source_ref} hits={filterHits(template.source_ref, filter)} />
             </ExternalLink>
           </span>
           {template.latest_commit_sha !== "" && (
-            <span className="flex items-center gap-1.5 text-subtle-foreground" title={`commit ${template.latest_commit_sha}`}>
+            <span className="flex items-center gap-1.5" title={`commit ${template.latest_commit_sha}`}>
               <GitCommitHorizontal aria-hidden="true" strokeWidth={2.25} className={iconClass} />
               <ExternalLink
                 href={commitURL({ ...template, resolved_commit_sha: template.latest_commit_sha })}
