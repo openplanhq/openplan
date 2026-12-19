@@ -6,9 +6,7 @@ import {
   attentionMarks,
   attentionRunPath,
   attentionSummary,
-  failedOperation,
-  runFailedChipLabel,
-  waitingChipLabel
+  failedOperation
 } from "./attention";
 
 const payments = { id: "stack-1", name: "Payments", slug: "payments" };
@@ -125,30 +123,6 @@ describe("attentionMarks", () => {
     const labels = attentionMarks({ waiting: 1, destroyFailed: 1, planFailed: 0, applyFailed: 0 }, true).map((mark) => mark.label);
 
     expect(labels).toEqual(["destroy failed", "plan to approve"]);
-  });
-});
-
-describe("waitingChipLabel", () => {
-  it("counts one plan to approve", () => {
-    expect(waitingChipLabel(1)).toBe("1 plan to approve");
-  });
-
-  it("counts several plans to approve", () => {
-    expect(waitingChipLabel(3)).toBe("3 plans to approve");
-  });
-});
-
-describe("runFailedChipLabel", () => {
-  it("says the word alone for one", () => {
-    expect(runFailedChipLabel("destroy", 1)).toBe("destroy failed");
-  });
-
-  it("counts several applies as applies", () => {
-    expect(runFailedChipLabel("apply", 2)).toBe("2 applies failed");
-  });
-
-  it("counts several plans with a plain s", () => {
-    expect(runFailedChipLabel("plan", 3)).toBe("3 plans failed");
   });
 });
 

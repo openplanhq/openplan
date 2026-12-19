@@ -101,13 +101,13 @@ export function attentionSummary(items: AttentionItem[]): { lead: string; breakd
 }
 
 /** A list row's chip text for its waiting plans. */
-export function waitingChipLabel(waiting: number): string {
+function waitingChipLabel(waiting: number): string {
   return `${pluralCount(waiting, "plan", "plans")} to approve`;
 }
 
 /** A list row's chip text for its failed plans, applies or destroys: the
     word alone for one. */
-export function runFailedChipLabel(operation: "plan" | "apply" | "destroy", failed: number): string {
+function runFailedChipLabel(operation: "plan" | "apply" | "destroy", failed: number): string {
   if (failed === 1) {
     return `${operation} failed`;
   }
