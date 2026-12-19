@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus } from "lucide-react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import { isSyncSettled } from "../../api/polling";
 import { apiErrorMessage } from "../../api/problems";
 import { queryKeys } from "../../api/queryKeys";
@@ -22,7 +22,8 @@ import { templatePath } from "./templateRoutes";
 
 const DEFAULTS = { owner: "hashicorp", repo: "", ref: "main", path: "." };
 
-// /templates/new: Register template, in its page's card. Registration is asynchronous: the POST returns the
+// /templates/new: Register template's form, in its page's card, under the
+// header RegisterTemplateScreen draws. Registration is asynchronous: the POST returns the
 // template, whose latest_sync is followed until it settles. While it runs the
 // fields are locked and a status row says what is happening. When it
 // succeeds, the template opens once the refreshed list holds it with a
@@ -142,17 +143,11 @@ export default function RegisterTemplatePanel() {
   }
 
   return (
-    <section className="flex min-w-0 flex-col" data-unsaved={hasUnsaved ? "true" : undefined}>
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-b border-divider px-7 py-6">
-        <div className="flex min-w-0 flex-col gap-2">
-          <h2 className="font-heading text-title">Register template</h2>
-          <p className="text-meta text-muted-foreground">from a Git repository</p>
-        </div>
-        <Link to="/templates" className={cn(buttonClass("outline", "lg"), "pointer-coarse:h-11")}>
-          Cancel
-        </Link>
-      </div>
-      <form className="flex max-w-140 min-w-0 flex-col gap-5 px-7 pt-5 pb-7" onSubmit={(event) => void handleRegister(event)}>
+    <form
+      className="flex max-w-140 min-w-0 flex-col gap-5 px-7 pt-6 pb-7"
+      data-unsaved={hasUnsaved ? "true" : undefined}
+      onSubmit={(event) => void handleRegister(event)}
+    >
         <p className="text-meta text-muted-foreground">
           openplan clones the repository, reads the module's variables and its <span className="font-mono text-code-foreground">template.yaml</span>, and
           registers the commit the ref points at.
@@ -207,7 +202,6 @@ export default function RegisterTemplatePanel() {
             {unchecked ? "It may still finish. Reload the page before registering it again." : (words?.next ?? "Check the fields and register it again.")}
           </ErrorPanel>
         )}
-      </form>
-    </section>
+    </form>
   );
 }

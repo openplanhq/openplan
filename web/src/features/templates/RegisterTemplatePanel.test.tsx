@@ -130,6 +130,14 @@ describe("RegisterTemplatePanel", () => {
     expect(within(trail).getByText("Register template")).toBeInTheDocument();
   });
 
+  it("heads its page with its name", async () => {
+    routesWith();
+    openRegister();
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Register template" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 2, name: "Register template" })).not.toBeInTheDocument();
+  });
+
   it("starts from hashicorp's repositories at main, at the repository root", async () => {
     routesWith();
     openRegister();
@@ -235,7 +243,7 @@ describe("RegisterTemplatePanel", () => {
 
       await registerVpc();
 
-      expect(await screen.findByRole("heading", { level: 2, name: "vpc" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { level: 1, name: "vpc" })).toBeInTheDocument();
     });
 
     it("opens it on its Variables tab, in place of the form", async () => {
@@ -351,7 +359,7 @@ describe("RegisterTemplatePanel", () => {
       await registerVpc();
 
       await screen.findByRole("alert");
-      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Register template");
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Register template");
     });
 
     // The panel says nothing was registered, so nothing may be left behind:

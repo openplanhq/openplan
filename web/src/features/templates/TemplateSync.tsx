@@ -14,18 +14,20 @@ import ErrorPanel from "../../shared/ErrorPanel";
 import StatusLabel from "../../shared/StatusLabel";
 import TimeSince from "../../shared/TimeSince";
 import BusyIcon from "../../shared/BusyIcon";
+import RevisionSubject from "./RevisionSubject";
 import { syncFailureWords } from "./syncFailure";
 import { shortCommitSHA } from "./templateWorkflow";
 
 // Sync asks the server to read the template's ref again, so a branch it
 // tracks picks up a new commit.
 //
-// It sits at the right of the template's name, a small subtle button over
-// the source line (source) and the description and tags (about): it keeps the
-// template current, but the header is about the template. Once pressed, it
-// follows the template's latest_sync until it settles, then says what
-// happened under them: the commit it synced, that nothing was new, or, in an
-// ErrorPanel, that it failed: headed by its cause and followed by the next
+// It hands the page two pieces (children): the button, a small subtle one
+// the page puts at the right of its header, and the outcome, which the page
+// puts in its card under the description. Once pressed, Sync follows the
+// template's latest_sync until it settles, and the outcome says what
+// happened: the commit it synced, or the commit the template stayed at when
+// nothing was new, each with the commit's subject where it is known; or, in
+// an ErrorPanel, that it failed: headed by its cause and followed by the next
 // step where the sync named one, the server's words behind Show details. The
 // server tells a new commit from a known one (synced or up_to_date).
 //
@@ -40,23 +42,17 @@ import { shortCommitSHA } from "./templateWorkflow";
 //
 // Sync is hidden rather than disabled for people who cannot publish: the
 // POST would be refused, so there is nothing anyone could do to make it
-// work. They still see the latest sync's outcome. The template's other
-// actions (Delete) come in as actions, and sit just before Sync.
+// work. They still see the latest sync's outcome. The page puts the
+// template's other actions (Delete, Change ref) just before it.
 //
-// The panel mounts one per template (key), so a sync never follows the person
+// The page mounts one per template (key), so a sync never follows the person
 // to another template.
 export default function TemplateSync({
   template,
-  heading,
-  actions,
-  source,
-  about
+  children
 }: {
   template: Template;
-  heading: ReactNode;
-  actions?: ReactNode;
-  source: ReactNode;
-  about: ReactNode;
+  children: (sync: { button: ReactNode; outcome: ReactNode }) => ReactNode;
 }) {
   const tenantID = useTenantID();
   const queryClient = useQueryClient();
@@ -83,7 +79,10 @@ export default function TemplateSync({
 
   // Until the first read answers, the list's copy of the template says where
   // its sync stood, so a failed first sync never flashes "syncing".
-  const sync = following ? (templateQuery.data ?? template).latest_sync : pressed ? null : template.latest_sync;
+  // The template as last read: the followed copy while a sync is followed,
+  // so its latest commit and subject are the sync's own as soon as it lands.
+  const shown = following ? (templateQuery.data ?? template) : template;
+  const sync = following ? shown.latest_sync : pressed ? null : template.latest_sync;
   const status = sync?.status ?? null;
   const settled = status !== null && isSyncSettled(status);
   // React Query keeps the last syncing data through a failing poll, so
@@ -93,6 +92,9 @@ export default function TemplateSync({
   const completed = status === "synced" || status === "up_to_date";
   const somethingNew = status === "synced";
   const otherRef = sync && sync.source_ref !== template.source_ref ? sync.source_ref : null;
+  // The commit a completed sync read, new or not; the server records it on
+  // both.
+  const found = sync?.resolved_commit_sha ?? "";
   // Stalled is a failure too: the sync did not finish, and pressing Sync
   // again is the way on.
   const failed = settled && !completed;
@@ -137,41 +139,22 @@ export default function TemplateSync({
     }
   }
 
-  // One place for every outcome, under the template's name, source line,
-  // description and tags, so the Latest commit it may have changed is in view. The status
-  // region is mounted empty, so its words are announced when they arrive; its
-  // negative margin cancels the header's gap while it is empty.
-  return (
+  // While a sync runs Sync stays focusable, marked aria-disabled, and
+  // ignores presses: disabling it would drop a keyboard user's focus.
+  const button = (
+    <RequireCapability capability="can_manage_templates">
+      <button type="button" className={buttonClass("subtle", "sm")} aria-disabled={syncing ? "true" : undefined} onClick={() => void handleSync()}>
+        <BusyIcon busy={syncing} icon={RefreshCw} strokeWidth={2.42} className="size-3.25" />
+        Sync
+      </button>
+    </RequireCapability>
+  );
+
+  // One place for every outcome, under the template's description and tags.
+  // The status region is mounted empty, so its words are announced when they
+  // arrive; its negative margin cancels the card's gap while it is empty.
+  const outcome = (
     <>
-      <div className="flex min-w-0 flex-col gap-3">
-        <div className="flex min-w-0 flex-col gap-2.5">
-          <div className="flex min-w-0 items-start justify-between gap-6">
-            {heading}
-            {/* The actions, then Sync, 4px apart, at the small size, so they
-                sit on the name's line without outgrowing it. Pulled out by
-                their own padding, so Sync's words end on the content's edge
-                and the name's line keeps its height. While a sync runs Sync
-                stays focusable, marked aria-disabled, and ignores presses:
-                disabling it would drop a keyboard user's focus. */}
-            <div className="-my-px -mr-2.5 flex shrink-0 items-start gap-1">
-              {actions}
-              <RequireCapability capability="can_manage_templates">
-                <button
-                  type="button"
-                  className={buttonClass("subtle", "sm")}
-                  aria-disabled={syncing ? "true" : undefined}
-                  onClick={() => void handleSync()}
-                >
-                  <BusyIcon busy={syncing} icon={RefreshCw} strokeWidth={2.42} className="size-3.25" />
-                  Sync
-                </button>
-              </RequireCapability>
-            </div>
-          </div>
-          {source}
-        </div>
-        {about}
-      </div>
       <div className="-mt-5 flex flex-col" role="status" aria-live="polite">
         {syncing ? (
           <p className="mt-5">
@@ -190,22 +173,22 @@ export default function TemplateSync({
               <span>
                 {/* A sync of another branch registered into the template
                     (#747) names it, so it never reads as the template's own. */}
-                {somethingNew ? (
+                {otherRef && !somethingNew ? (
                   <>
-                    synced commit <span className="font-mono text-foreground">{shortCommitSHA(sync?.resolved_commit_sha ?? "")}</span>
+                    <span className="font-mono text-foreground">{otherRef}</span> up to date
+                  </>
+                ) : (
+                  <>
+                    {somethingNew ? "synced commit" : "up to date at commit"} <span className="font-mono text-foreground">{shortCommitSHA(found)}</span>
                     {otherRef && (
                       <>
                         {" "}
                         from <span className="font-mono text-foreground">{otherRef}</span>
                       </>
                     )}
+                    {/* The subject is the template's latest commit's, so only that commit gets it. */}
+                    {found === shown.latest_commit_sha && <Subject text={shown.latest_commit_subject} />}
                   </>
-                ) : otherRef ? (
-                  <>
-                    <span className="font-mono text-foreground">{otherRef}</span> up to date
-                  </>
-                ) : (
-                  "up to date"
                 )}
                 <When at={when} />
               </span>
@@ -253,6 +236,24 @@ export default function TemplateSync({
           ) : undefined}
         </ErrorPanel>
       )}
+    </>
+  );
+
+  return children({ button, outcome });
+}
+
+// A commit's subject after its SHA, " · Add the network", cut to the line as
+// the Revisions tab cuts it (whole on hover), so a long merge subject never
+// pushes the time onto a second line; nothing for a commit whose subject
+// isn't known.
+function Subject({ text }: { text: string }) {
+  if (text === "") {
+    return null;
+  }
+  return (
+    <>
+      {" · "}
+      <RevisionSubject subject={text} className="inline-block max-w-120 align-bottom text-caption font-normal" />
     </>
   );
 }
