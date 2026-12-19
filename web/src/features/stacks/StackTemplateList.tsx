@@ -1,7 +1,7 @@
 import { ArrowLeft, Plus } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router";
 import type { AttentionItem, StackTemplate } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";
 import { listItemClass } from "../../shared/listItemClass";

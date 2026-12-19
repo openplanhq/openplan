@@ -1,12 +1,18 @@
 package postgres_test
 
 import (
+	"context"
+	"crypto/rand"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/domain"
@@ -168,6 +174,15 @@ func (f fixture) snapshots(id domain.StackTemplateID) snapshots {
 	return s
 }
 
+// stamp reads one of a stack template's timestamps, column, a constant of
+// the caller's, in UTC.
+func (f fixture) stamp(column string, id domain.StackTemplateID) time.Time {
+	f.t.Helper()
+	var at time.Time
+	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), `select `+column+` from stack_templates where id = $1`, id).Scan(&at))
+	return at.UTC()
+}
+
 func (f fixture) runStatus(id domain.TemplateRunID) string {
 	f.t.Helper()
 	var status string
@@ -199,4 +214,74 @@ func requireRefused(t *testing.T, err error, sqlState string) {
 	var pgErr *pgconn.PgError
 	require.True(t, errors.As(err, &pgErr), "want SQLSTATE %s, got %v", sqlState, err)
 	require.Equal(t, sqlState, pgErr.Code)
+}
+
+// The helpers below race writers against each other: hold the row they
+// write, start them on a named store, wait until each is queued on the row,
+// then let go.
+
+// namedStore is a store on f's schema, built with options, whose connections
+// carry a name of their own, returned, so pg_stat_activity can pick them out.
+func (f fixture) namedStore(options ...postgres.Option) (*postgres.Store, string) {
+	f.t.Helper()
+	name := "racing-" + rand.Text()
+	config := f.pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = name
+	return postgres.NewStore(poolOnSchema(f.t, config), options...), name
+}
+
+// begin opens a transaction for the test to write in while racing writers
+// wait on it. The test's end rolls it back unless the test committed it, so a
+// failed wait does not hold what it wrote.
+func (f fixture) begin() pgx.Tx {
+	f.t.Helper()
+	tx, err := f.pool.Begin(f.t.Context())
+	require.NoError(f.t, err)
+	f.t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+// execIn makes a write of the caller's in tx.
+func (f fixture) execIn(tx pgx.Tx, sql string, args ...any) {
+	f.t.Helper()
+	_, err := tx.Exec(f.t.Context(), sql, args...)
+	require.NoError(f.t, err)
+}
+
+// holdRow locks tenant A's row id in table for no key update, the lock an
+// update takes, until the returned release.
+func (f fixture) holdRow(table, id string) func() {
+	f.t.Helper()
+	tx := f.begin()
+	f.execIn(tx, `select 1 from `+table+` where tenant_id = $1 and id = $2 for no key update`, tenantA, id)
+	return func() { _ = tx.Rollback(context.Background()) }
+}
+
+// racingStart starts run on a store of its own and returns once the start
+// waits on a lock, with a wait for what the start returns.
+func (f fixture) racingStart(run domain.TemplateRun) func() (int, error) {
+	f.t.Helper()
+	store, name := f.namedStore()
+	var number int
+	var err error
+	var wg sync.WaitGroup
+	wg.Go(func() { number, err = store.CreateTemplateRun(f.t.Context(), run) })
+	f.waitForLockWaiters(name, 1)
+	return func() (int, error) {
+		wg.Wait()
+		return number, err
+	}
+}
+
+// waitForLockWaiters holds the test until n of the connections named name
+// wait on a lock.
+func (f fixture) waitForLockWaiters(name string, n int) {
+	f.t.Helper()
+	require.EventuallyWithT(f.t, func(c *assert.CollectT) {
+		var waiting int
+		require.NoError(c, f.pool.QueryRow(f.t.Context(), `
+			select count(*) from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'
+		`, name).Scan(&waiting))
+		assert.Equal(c, n, waiting)
+	}, 10*time.Second, 10*time.Millisecond, "the racing writers never all waited on a lock")
 }

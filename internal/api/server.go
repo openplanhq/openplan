@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +24,9 @@ import (
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/encryption"
+	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/queue"
+	"github.com/vishu42/openplan/internal/strval"
 	"github.com/vishu42/openplan/internal/workloadidentity"
 )
 
@@ -30,8 +35,10 @@ type Server struct {
 	tenantID domain.TenantID
 	queue    queue.Reader
 	liveLogs LiveLogSubscriber
-	// liveLogStates is the live streams' shared re-check of each log's state.
-	liveLogStates *liveLogStateCache
+	// liveLogTicks starts the interval on which an open live stream
+	// re-checks its viewer and its log, returning its ticks and how to stop
+	// it.
+	liveLogTicks func() (<-chan time.Time, func())
 	// liveStreamsClosing closes when the process is stopping, which ends
 	// every open live stream: http.Server.Shutdown waits for handlers, and a
 	// stream otherwise lasts as long as its viewer.
@@ -41,7 +48,11 @@ type Server struct {
 	identity           *workloadidentity.Issuer
 	mux                *http.ServeMux
 	handler            http.Handler
-	debug              bool
+	// What /readyz checks, and how long it may take; see WithReadiness.
+	dependencies     []Dependency
+	readinessTimeout time.Duration
+	// newRequestID mints each request's id.
+	newRequestID func() string
 }
 
 // ServerOption configures optional server dependencies.
@@ -148,9 +159,10 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server := &Server{
 		service:            service,
 		tenantID:           tenantID,
-		liveLogStates:      newLiveLogStateCache(),
+		liveLogTicks:       liveLogTicker,
 		liveStreamsClosing: make(chan struct{}),
 		mux:                http.NewServeMux(),
+		newRequestID:       randomRequestID,
 	}
 	for _, option := range options {
 		option(server)
@@ -171,6 +183,8 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	// Health routes.
 	// Reports process liveness for probes and local smoke checks.
 	server.mux.HandleFunc("GET /healthz", server.handleHealth)
+	// Reports whether the api's dependencies answer, for readiness probes.
+	server.mux.HandleFunc("GET /readyz", server.handleReady)
 
 	// Workload identity routes.
 	// The issuer's discovery document and signing keys, which a cloud fetches
@@ -340,10 +354,9 @@ func (response *unroutedResponse) Write(body []byte) (int, error) { return len(b
 func (response *unroutedResponse) WriteHeader(status int)         { response.status = status }
 
 // NewAuthenticatedServer requires a session on every route except the health
-// probe, the sign-in routes and the workload identity issuer's documents.
-func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debug bool, options ...ServerOption) *Server {
+// probes, the sign-in routes and the workload identity issuer's documents.
+func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, options ...ServerOption) *Server {
 	server := NewServer(service, tenantID, options...)
-	server.debug = debug
 	// No verifier here. The middleware authenticates against the session store
 	// alone, so the only place a token is verified is the OIDC callback, which
 	// reaches its verifier through server.auth. This used to take a verifier of
@@ -354,9 +367,9 @@ func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, debu
 		server.auth.SessionIdleTTL,
 		// One clock for the whole server: sessions age by the time handlers stamp.
 		server.service.Clock.Now,
-		// Sign-in has to be reachable before there is a session, and a cloud
-		// checking a run's token has none.
-		"/healthz", "/v1/auth/login", "/v1/auth/callback", "/v1/auth/logout", "/v1/auth/backchannel-logout",
+		// Sign-in has to be reachable before there is a session, and neither
+		// a probe nor a cloud checking a run's token has one.
+		"/healthz", "/readyz", "/v1/auth/login", "/v1/auth/callback", "/v1/auth/logout", "/v1/auth/backchannel-logout",
 		workloadIdentityDiscoveryPath, workloadIdentityJWKSPath,
 	)(server.handler)
 	return server
@@ -378,33 +391,57 @@ func (server *Server) handleMe(response http.ResponseWriter, request *http.Reque
 	writeJSON(response, http.StatusOK, meFromPrincipal(principal, server.tenantID, globalCapabilities(capabilities)))
 }
 
+// loggedPathIDs are the path IDs a tenant route puts on its context, so each
+// line it logs names the tenant and what it acted on.
+var loggedPathIDs = []string{"tenant_id", "stack_id", "stack_template_id", "template_id", "run_id"}
+
 // tenantPrefix roots every tenant route. handleTenantRoute adds it, so no
 // route can carry the prefix without the configured-tenant check.
 const tenantPrefix = "/v1/tenants/{tenant_id}"
 
+// handleTenantRoute answers 404 before handler runs for another tenant, and for
+// a path ID Postgres text can't hold (%00 or %ff decoded): no row has one, and
+// the store would fail on it with an encoding error, a 500, rather than find
+// nothing. The decoded path holds every ID in it, so one check covers them all.
+// A query parameter Postgres can't hold is a query that can't be read, a 400,
+// for the same reason: a search would fail on it in the store. Every
+// parameter is checked, read by the route or not, so no list of them is kept.
 func (server *Server) handleTenantRoute(method, path string, handler http.HandlerFunc) {
-	server.mux.Handle(method+" "+tenantPrefix+path, server.requireConfiguredTenant(handler))
-}
-
-func (server *Server) requireConfiguredTenant(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if domain.TenantID(request.PathValue("tenant_id")) != server.tenantID {
+	server.mux.HandleFunc(method+" "+tenantPrefix+path, func(response http.ResponseWriter, request *http.Request) {
+		if domain.TenantID(request.PathValue("tenant_id")) != server.tenantID || !strval.StorableText(request.URL.Path) {
 			writeProblem(response, blankProblem(http.StatusNotFound, notFoundDetail))
 			return
 		}
-		next.ServeHTTP(response, request)
+		if unstorable := unstorableParameters(request.URL.Query()); len(unstorable) > 0 {
+			writeProblem(response, invalidQueryProblem(unstorable))
+			return
+		}
+		var ids []slog.Attr
+		for _, name := range loggedPathIDs {
+			if id := request.PathValue(name); id != "" {
+				ids = append(ids, slog.String(name, id))
+			}
+		}
+		handler(response, request.WithContext(logging.With(request.Context(), ids...)))
 	})
 }
 
-func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Request) {
-	server.debugf("%s %s", request.Method, request.URL.Path)
-	withRequestID(server.handler).ServeHTTP(response, request)
+// unstorableParameters is an entry, in name order, for each query parameter
+// with a value Postgres text can't hold.
+func unstorableParameters(query url.Values) []problemFieldError {
+	var entries []problemFieldError
+	for _, name := range slices.Sorted(maps.Keys(query)) {
+		if slices.ContainsFunc(query[name], func(value string) bool { return !strval.StorableText(value) }) {
+			entries = append(entries, problemFieldError{
+				Parameter: name, Issue: app.IssueInvalidFormat, Detail: name + " can't hold a NUL character or invalid UTF-8",
+			})
+		}
+	}
+	return entries
 }
 
-func (server *Server) debugf(format string, args ...any) {
-	if server.debug {
-		log.Printf("[DEBUG] "+format, args...) //nolint:gosec // callers pass constant formats
-	}
+func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Request) {
+	server.withRequestID(server.handler).ServeHTTP(response, request)
 }
 
 // maxRequestBodyBytes caps every JSON request body. The largest legitimate one
@@ -440,12 +477,54 @@ func decodeRequestBody(response http.ResponseWriter, request *http.Request, dest
 		}
 		return false
 	}
+	if holdsNUL(reflect.ValueOf(destination)) {
+		writeMalformedBody(response, nulInString)
+		return false
+	}
 	return true
+}
+
+// holdsNUL reports whether a string a body decoded into holds a NUL. Postgres
+// text can't store one, so the store would fail on it with an encoding error,
+// a 500, and tofu can't be handed one in an environment variable either.
+// Invalid UTF-8 needs no check: decoding made it U+FFFD. A json.RawMessage is
+// left to its own validation; config's refuses a NUL under the variable that
+// holds it, where a form can show it.
+func holdsNUL(value reflect.Value) bool {
+	switch value.Kind() { //nolint:exhaustive // the other kinds hold no string
+	case reflect.String:
+		return strings.ContainsRune(value.String(), 0)
+	case reflect.Pointer:
+		return !value.IsNil() && holdsNUL(value.Elem())
+	case reflect.Struct:
+		for _, field := range value.Fields() {
+			if holdsNUL(field) {
+				return true
+			}
+		}
+	case reflect.Slice:
+		if value.Type() == reflect.TypeFor[json.RawMessage]() {
+			return false
+		}
+		for i := range value.Len() {
+			if holdsNUL(value.Index(i)) {
+				return true
+			}
+		}
+	case reflect.Map:
+		for key, item := range value.Seq2() {
+			if holdsNUL(key) || holdsNUL(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 const (
 	schemaMismatch = "The request body doesn't match the expected schema: a field is unknown or has the wrong type."
 	notOneObject   = "The request body must be exactly one JSON object."
+	nulInString    = "A string in the request body holds a NUL character, which openplan can't store."
 	notFoundDetail = "The resource doesn't exist, or you can't see it."
 )
 
@@ -482,10 +561,6 @@ func writeRequestTooLarge(response http.ResponseWriter, err error) bool {
 	}
 	writeProblem(response, blankProblem(http.StatusRequestEntityTooLarge, "The request body must not exceed 1 MiB."))
 	return true
-}
-
-func (server *Server) handleHealth(response http.ResponseWriter, request *http.Request) {
-	writeJSON(response, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // The issuer's documents are served at a fixed path: the default issuer is
@@ -529,7 +604,7 @@ func (server *Server) handleSearchUsers(response http.ResponseWriter, request *h
 		Page:     page,
 	})
 	if err != nil {
-		server.debugf("handleSearchUsers error: %v", err)
+		slog.DebugContext(request.Context(), "handleSearchUsers error", "error", err)
 		writeAppError(response, err)
 		return
 	}
@@ -779,11 +854,11 @@ func (routes scopedRoutes) owner(request *http.Request) (domain.StackID, domain.
 	return "", domain.StackTemplateID(id)
 }
 
-// debugf logs one credential request event, prefixed with the scope and the
-// owner so every line names what it acted on.
-func (routes credentialRoutes) debugf(request *http.Request, event string, format string, args ...any) {
-	routes.server.debugf("credential %s scope=%s tenant_id=%s %s=%s"+format,
-		append([]any{event, routes.scope, request.PathValue("tenant_id"), routes.ownerParam(), request.PathValue(routes.ownerParam())}, args...)...)
+// debug logs one credential request event with its scope; the tenant and the
+// owner come from the route (loggedPathIDs), so every line names what it
+// acted on.
+func (routes credentialRoutes) debug(request *http.Request, event string, args ...any) {
+	slog.DebugContext(request.Context(), "credential "+event, append([]any{"scope", routes.scope}, args...)...)
 }
 
 // create stores a credential value; only a value marked not sensitive comes back.
@@ -792,36 +867,36 @@ func (routes credentialRoutes) create(response http.ResponseWriter, request *htt
 	if !decodeRequestBody(response, request, &body) {
 		return
 	}
-	routes.debugf(request, "create request", " name=%s value_present=%t", body.Name, body.Value != "")
+	routes.debug(request, "create request", "name", body.Name, "value_present", body.Value != "")
 	stackID, stackTemplateID := routes.owner(request)
 	credential, err := routes.server.service.CreateCredential(request.Context(), app.CreateCredentialCommand{
 		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: routes.scope,
 		StackID: stackID, StackTemplateID: stackTemplateID, Name: body.Name, Value: body.Value, Sensitive: body.Sensitive,
 	})
 	if err != nil {
-		routes.debugf(request, "create failed", " name=%s error=%v", body.Name, err)
+		routes.debug(request, "create failed", "name", body.Name, "error", err)
 		writeAppError(response, err)
 		return
 	}
-	routes.debugf(request, "create succeeded", " credential_id=%s name=%s", credential.ID, credential.Name)
+	routes.debug(request, "create succeeded", "credential_id", credential.ID, "name", credential.Name)
 	writeJSON(response, http.StatusCreated, credential)
 }
 
 // list returns credential metadata, with values only for credentials that are
 // not sensitive.
 func (routes credentialRoutes) list(response http.ResponseWriter, request *http.Request) {
-	routes.debugf(request, "list request", "")
+	routes.debug(request, "list request")
 	stackID, stackTemplateID := routes.owner(request)
 	credentials, err := routes.server.service.ListCredentials(request.Context(), app.ListCredentialsCommand{
 		TenantID: domain.TenantID(request.PathValue("tenant_id")), Scope: routes.scope,
 		StackID: stackID, StackTemplateID: stackTemplateID,
 	})
 	if err != nil {
-		routes.debugf(request, "list failed", " error=%v", err)
+		routes.debug(request, "list failed", "error", err)
 		writeAppError(response, err)
 		return
 	}
-	routes.debugf(request, "list succeeded", " count=%d", len(credentials))
+	routes.debug(request, "list succeeded", "count", len(credentials))
 	writeJSON(response, http.StatusOK, newListResponse(credentials, ""))
 }
 
@@ -841,18 +916,18 @@ func (server *Server) handleListStackTemplateCredentials(response http.ResponseW
 // delete deletes one credential after authorization.
 func (routes credentialRoutes) delete(response http.ResponseWriter, request *http.Request) {
 	credentialID := request.PathValue("credential_id")
-	routes.debugf(request, "delete request", " credential_id=%s", credentialID)
+	routes.debug(request, "delete request", "credential_id", credentialID)
 	stackID, stackTemplateID := routes.owner(request)
 	err := routes.server.service.DeleteCredential(request.Context(), app.DeleteCredentialCommand{
 		TenantID: domain.TenantID(request.PathValue("tenant_id")), StackID: stackID, StackTemplateID: stackTemplateID,
 		CredentialID: domain.CredentialID(credentialID),
 	})
 	if err != nil {
-		routes.debugf(request, "delete failed", " credential_id=%s error=%v", credentialID, err)
+		routes.debug(request, "delete failed", "credential_id", credentialID, "error", err)
 		writeAppError(response, err)
 		return
 	}
-	routes.debugf(request, "delete succeeded", " credential_id=%s", credentialID)
+	routes.debug(request, "delete succeeded", "credential_id", credentialID)
 	response.WriteHeader(http.StatusNoContent)
 }
 

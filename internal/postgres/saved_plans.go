@@ -96,6 +96,10 @@ func (store *Store) PlanKey(ctx context.Context, tenantID domain.TenantID, runID
 //
 // Either way a plan with changes stores its resource changes with its counts;
 // nil changes records them as unavailable.
+//
+// Finishing the same plan again is this write retried after its
+// acknowledgement was lost: it answers the same and leaves the same rows,
+// down to when the plan became pending or the run went live.
 func (store *Store) FinishTemplatePlan(ctx context.Context, input domain.FinishPlanActivityInput, changes *domain.PlanChanges) (domain.PlanOutcome, error) {
 	var outcome domain.PlanOutcome
 	err := store.withTx(ctx, "finish plan", func(tx pgx.Tx) error {
@@ -131,9 +135,7 @@ func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityI
 		if input.Operation != domain.OperationDestroy {
 			if _, err := tx.Exec(ctx, `
 				update stack_templates
-				set
-					last_applied_run_id = template_runs.id,
-					last_applied_at = now()
+				set `+setLastApplied+`
 				from template_runs
 				where template_runs.tenant_id = $1
 					and template_runs.id = $2
@@ -163,7 +165,8 @@ func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityI
 			update stack_templates
 			set
 				pending_plan_run_id = template_runs.id,
-				pending_plan_at = now()
+				pending_plan_at = case when stack_templates.pending_plan_run_id = template_runs.id
+					then stack_templates.pending_plan_at else now() end
 			from template_runs
 			where template_runs.tenant_id = $1
 				and template_runs.id = $2
@@ -184,7 +187,7 @@ func finishPlan(ctx context.Context, tx pgx.Tx, input domain.FinishPlanActivityI
 		// run approved, or claimed by its apply, fails and rolls back the
 		// writes above: the run is past waiting, and a running apply is not
 		// the plan's to end.
-		ended, err := finishRunningExecution(ctx, tx, input.TenantID, input.RunID, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded, "", "")
+		ended, err := finishRunningExecution(ctx, tx, input.TenantID, input.RunID, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded, executionFailure{})
 		if err != nil {
 			return "", err
 		}
@@ -255,7 +258,7 @@ func (store *Store) BeginTemplateApply(ctx context.Context, tenantID domain.Tena
 		if !claimed {
 			return nil
 		}
-		_, err = insertWorkflowExecution(ctx, tx, tenantID, runID, domain.RunPhaseApply, workflowID, domain.TemplateRunExecutionRunning, "", "")
+		_, err = insertWorkflowExecution(ctx, tx, tenantID, runID, domain.RunPhaseApply, workflowID, domain.TemplateRunExecutionRunning, executionFailure{})
 		return err
 	})
 	return claimed && err == nil, err
@@ -306,9 +309,10 @@ func discardTemplateRun(ctx context.Context, exec pgxExecutor, discard domain.Te
 // from outside the workflow: the running execution and its step end failed
 // with the summary, whatever phase they are, or a run no workflow ever
 // claimed gets a failed execution of the phase that should have carried it;
-// the run's saved plan is released; a destroy that had begun destroying
-// leaves its stack template failed. Who ended it and when go in the same
-// columns a discard writes.
+// its live logs are lost, the run terminated under them; the run's saved
+// plan is released; a destroy that had begun destroying leaves its stack
+// template failed. Who ended it and when go in the same columns a discard
+// writes.
 //
 // It reports whether it ended the run; false means the run is not queued or
 // running, so it is someone else's to end (discard) or already over. The
@@ -344,7 +348,7 @@ func endTemplateRun(ctx context.Context, exec pgxExecutor, end domain.TemplateRu
 	`, end.TenantID, end.RunID).Scan(&runningPhase)
 	switch {
 	case err == nil:
-		if _, err := finishRunningExecution(ctx, exec, end.TenantID, end.RunID, runningPhase, domain.TemplateRunExecutionFailed, end.Summary, ""); err != nil {
+		if _, err := finishRunningExecution(ctx, exec, end.TenantID, end.RunID, runningPhase, domain.TemplateRunExecutionFailed, executionFailure{summary: end.Summary}); err != nil {
 			return false, err
 		}
 	case errors.Is(err, pgx.ErrNoRows):
@@ -354,7 +358,7 @@ func endTemplateRun(ctx context.Context, exec pgxExecutor, end domain.TemplateRu
 		if autoApprove {
 			phase = domain.RunPhaseApply
 		}
-		if _, err := insertWorkflowExecution(ctx, exec, end.TenantID, end.RunID, phase, end.WorkflowID, domain.TemplateRunExecutionFailed, end.Summary, ""); err != nil {
+		if _, err := insertWorkflowExecution(ctx, exec, end.TenantID, end.RunID, phase, end.WorkflowID, domain.TemplateRunExecutionFailed, executionFailure{summary: end.Summary}); err != nil {
 			return false, err
 		}
 	default:
@@ -372,6 +376,16 @@ func endTemplateRun(ctx context.Context, exec pgxExecutor, end domain.TemplateRu
 		where tenant_id = $5 and id = $6
 	`, domain.TemplateRunFailed, end.EndedBy, end.Reason, end.EndedAt, end.TenantID, end.RunID); err != nil {
 		return false, fmt.Errorf("end run: %w", err)
+	}
+	// The workflow that would have recorded these logs is gone, so they were
+	// cut off. Left live, the failed run would have them read as a final
+	// record that failed, which needs a workflow that ran to the end.
+	if _, err := exec.Exec(ctx, `
+		update template_run_logs
+		set state = $1, lost_reason = $2
+		where tenant_id = $3 and run_id = $4 and state = $5
+	`, domain.TemplateRunLogLost, domain.LogLostRunTerminated, end.TenantID, end.RunID, domain.TemplateRunLogLive); err != nil {
+		return false, fmt.Errorf("end run's live logs: %w", err)
 	}
 	if operation == domain.OperationDestroy {
 		if err := recordInterruptedDestroyLifecycle(ctx, exec, end.TenantID, stackTemplateID); err != nil {

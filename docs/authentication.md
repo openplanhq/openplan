@@ -30,8 +30,10 @@ origin, so no CORS configuration exists anywhere in `internal/api`.
 Compose runs [Dex](https://dexidp.io) v2.45.1 at `http://dex.localhost:5556/dex`,
 configured by `deploy/dex/config.yaml` and stored in its own `dex` database on
 the shared Postgres server. It registers the `openplan-api` client with the
-same `OIDC_CLIENT_SECRET` the API reads, and one static password user,
-`admin@openplan.local` / `admin-local-only`, who is root (see "Root" below).
+same `OIDC_CLIENT_SECRET` the API reads, and two static password users:
+`admin@openplan.local` / `admin-local-only`, who is root (see "Root" below),
+and `member@openplan.local` / `member-local-only`, who has no role, for trying
+access grants on someone other than yourself.
 Local users are Dex's password DB; add more to `staticPasswords` in the config,
 or through Dex's gRPC API, which takes a bcrypt hash and never plaintext.
 
@@ -127,9 +129,18 @@ scopes every request to it, so the frontend has no tenant setting of its own.
 
 Development permits the documented loopback HTTP issuer. Production must be
 selected explicitly with `OPENPLAN_ENVIRONMENT=production`; it requires HTTPS for
-external dependencies and refuses the example `SESSION_ENCRYPTION_KEY` and
-`CREDENTIAL_ENCRYPTION_KEY` that `.env.example` and the compose files ship, in
-any encoding. Unknown modes and unsafe URLs or identifiers stop startup.
+external dependencies and refuses every key and password `.env.example` and the
+compose files ship: the example `SESSION_ENCRYPTION_KEY` and
+`CREDENTIAL_ENCRYPTION_KEY` in any encoding, and the example passwords in
+`OIDC_CLIENT_SECRET`, `S3_SECRET_ACCESS_KEY` and the `POSTGRES_URL` and
+`VALKEY_URL` connection URLs. A published password is refused in any of these,
+not only the one it ships in, and the startup error names every setting at
+fault without quoting a value. The example user names and S3 access key ID are
+identifiers, not secrets, and are accepted. Unknown modes and unsafe URLs or
+identifiers stop startup. The executor reads `OPENPLAN_ENVIRONMENT` too, and in
+production refuses the example passwords in the two of these settings it
+holds, its own `VALKEY_URL` and `S3_SECRET_ACCESS_KEY`; the Helm chart runs it
+in production.
 
 There is nothing to record for OpenFGA. It runs inside the API process, creates
 its tables in the application database, and resolves the store and the
@@ -194,15 +205,19 @@ A non-browser caller therefore wants a credential openplan issues and can revoke
 — personal access tokens, the device authorization flow, or service accounts —
 not a re-used ID token. None of those exist yet.
 
-`/healthz`, the four `/v1/auth/*` routes below and the workload identity
+The two health probes (`/healthz` and `/readyz`; see
+[operations.md](operations.md)), the four `/v1/auth/*` routes below and the workload identity
 issuer's two documents (`/oidc/.well-known/openid-configuration` and
 `/oidc/.well-known/jwks.json`, which a cloud fetches to check a run's token)
 remain public, and they are the only paths that do: every other path needs a session, inside `/v1` or not,
 so a route added under a new prefix is protected by default. A missing,
 unknown, expired, or revoked cookie receives `401` as the API's RFC 9457
 problem document (`application/problem+json`, `"type": "about:blank"`,
-`"status": 401`); tokens,
-claims, and verifier details are never written to logs or responses. When
+`"status": 401`); no response carries a token, a claim or a verifier
+detail, and every failed sign-in gets the same page. The api's log line for a
+failed sign-in (`auth callback`) does say why: which check failed, the
+verifier's verdict, the IdP's error, or the token endpoint's error response.
+No log line holds a token. When
 the session can't be read at all, because Postgres is down or the lookup
 fails, the request gets `503` in the same shape instead. It still fails
 closed, but the browser shows a retryable error rather than sending every
@@ -237,13 +252,14 @@ instead of spending a trip to the provider on every bounce.
 accepts untrusted input, and `authentication.SafeReturnTo` reduces it to a same-origin
 path or `/`. Absolute, protocol-relative (`//host`, `/\host`),
 userinfo-bearing, control-character, and unnormalized paths are all refused. So
-is anything under `/v1`: no API path is a place for a browser to land, and one
-of them is a trap — `return_to=/v1/auth/login` would make the callback restart
-the login it has just finished, and with an SSO session standing the browser
-loops until it gives up. The SPA's own loop guard cannot catch that, because
-server-side redirects never load a page for it to count. `/signin` carries the
-same parameter and applies the same rule to it in the client before handing
-it on, so neither side has to trust the other to have done it.
+is anything under `/v1`, percent-encoded or not: no API path is a place for a
+browser to land, and one of them is a trap — `return_to=/v1/auth/login` would
+make the callback restart the login it has just finished, and with an SSO
+session standing the browser loops until it gives up. The SPA's own loop guard
+cannot catch that, because server-side redirects never load a page for it to
+count. `/signin` carries the same parameter and applies the same rule to it in
+the client before handing it on, so neither side has to trust the other to have
+done it.
 
 Two cookies carry the interactive flow:
 
@@ -315,7 +331,11 @@ a request and would slide the very bound it is checking, so the SPA only
 re-checks when it has made some *other* request since the snapshot. A tab
 nobody is using makes none, so it makes no noise at its expiry either and the
 idle bound is reached — the alternative is a browser that renews itself once an
-hour forever and an idle bound that can never fire.
+hour forever and an idle bound that can never fire. An open live-log stream is
+not activity either: opening it is a request like any other, but its checks
+every 20 seconds that the session is still live
+(`authentication.Reauthenticate`) never slide the bound, and the stream ends
+once the session does.
 `OPENPLAN_SESSION_IDLE_TTL` must not exceed `OPENPLAN_SESSION_ABSOLUTE_TTL` — the
 API refuses to start otherwise, since an unreachable idle bound is a
 configuration mistake, not a permissive setting. Revocation (`RevokedAt`) is
@@ -355,8 +375,14 @@ over a closed range is idempotent — so there is no leader election.
 
 Rotating `SESSION_ENCRYPTION_KEY` therefore invalidates every stored session,
 not only an in-flight login: `SessionByHash` decrypts the stored ID token on
-every lookup, so a session created under the old key fails that decrypt and
-is treated as unauthenticated, the same as if it had been revoked.
+every lookup, and a session created under the old key fails that decrypt. A
+row that won't open under the current key can never become valid again, so
+it is treated as no session: the request gets `401` and the browser goes to
+sign-in, and the row is deleted then rather than at its absolute bound. Only
+a store that can't be read at all is a `503`. Every replica has to change
+the key together: one still on the old key deletes the sessions the others
+create. See "Rotating secrets" in
+[operations.md](operations.md#rotating-secrets).
 
 There is still no refresh token — that part of the design is unchanged.
 Storing and rotating one was evaluated and rejected: correct handling needs a
@@ -524,9 +550,11 @@ out of scope here and in the security architecture.
 
 ## OpenFGA Stack Authorization
 
-The model defines `user` and `stack` types. Only the four direct stack roles can
-be assigned to a user; the permission relations are derived and cannot be
-assigned directly.
+The model defines `user`, `platform` and `stack` types. On a stack, only the
+four direct stack roles can be assigned to a user; the permission relations
+are derived and cannot be assigned directly. The platform roles (`viewer`,
+`editor`, `admin`, `root`) are under "Platform roles" in the
+[security architecture](security-architecture.md#platform-roles).
 
 ### Role and Permission Matrix
 
@@ -540,11 +568,14 @@ assigned directly.
 The roles are a ladder, viewer < operator < approver < owner: each one holds
 every permission of the role below it. The derived relations are exactly:
 
-- `can_manage_access = owner`
+- `can_manage_access = owner or can_administer from parent`
 - `can_manage_credentials = can_manage_access` (Environment secrets and variables)
 - `can_approve = can_manage_access or approver`
 - `can_operate = can_approve or operator`
-- `can_view = can_operate or viewer`
+- `can_view = can_operate or viewer or can_view from parent`
+
+`parent` is the platform, so a platform `admin` or `root` holds every stack
+permission, and a platform `viewer` or `editor` can view every stack.
 
 `operator` always means the per-stack OpenFGA role in this repository. The
 person or pipeline that configures and deploys the services is the deployment
@@ -588,32 +619,46 @@ process at startup; see
 The API enforces permissions in the application layer. Frontend button
 visibility is never an authorization boundary.
 
+Every path below is under `/v1/tenants/{tenant_id}`. `GET /v1/me` needs only
+a session. A stack template, run or Environment entry is authorized through
+the stack it belongs to.
+
 | Route | Required permission |
 |---|---|
-| `POST /v1/tenants/{tenant_id}/templates` | Platform `can_manage_templates` |
-| `GET /v1/tenants/{tenant_id}/templates` | Platform `can_read_template` |
-| `GET /v1/tenants/{tenant_id}/templates/{template_id}` | Platform `can_read_template` |
-| `DELETE /v1/tenants/{tenant_id}/templates/{template_id}` | Platform `can_manage_templates` |
-| `POST /v1/tenants/{tenant_id}/templates/{template_id}/syncs` | Platform `can_manage_templates` |
-| `GET /v1/tenants/{tenant_id}/templates/{template_id}/revisions` | Platform `can_read_template` |
-| `GET /v1/tenants/{tenant_id}/template-revisions/{template_revision_id}/variables` | Platform `can_read_template` |
-| `POST /v1/tenants/{tenant_id}/stacks` | Global `platform-admin` or `stack-creator` |
-| `GET /v1/tenants/{tenant_id}/stacks` | Tenant stack scan with bounded OpenFGA `BatchCheck(can_view)` calls, stopping once the page is full; `platform-admin` bypasses the ordinary stack list check |
-| `GET /v1/tenants/{tenant_id}/stacks/{stack_id}` | `can_view` |
-| `POST /v1/tenants/{tenant_id}/stacks/{stack_id}/templates` | `can_operate` |
-| `PUT /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/config` | Owning stack `can_operate` |
-| `POST /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/change-revision` | Owning stack `can_operate` |
-| `POST /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs` | Owning stack `can_operate` |
-| `GET /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs/{run_number}` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/template-runs/{run_id}` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/template-runs/{run_id}/logs` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/template-runs/{run_id}/logs/{name}` | Owning stack `can_view` |
-| `POST /v1/tenants/{tenant_id}/template-runs/{run_id}/approve` | Owning stack `can_approve` |
-| `POST /v1/tenants/{tenant_id}/template-runs/{run_id}/cancellation` | Owning stack `can_operate` |
-| `GET /v1/tenants/{tenant_id}/stacks/{stack_id}/grants` | `can_manage_access` |
-| `PUT /v1/tenants/{tenant_id}/stacks/{stack_id}/grants/{user_sub}` | `can_manage_access` |
-| `DELETE /v1/tenants/{tenant_id}/stacks/{stack_id}/grants/{user_sub}` | `can_manage_access` |
+| `POST /templates` | Platform `can_manage_templates` |
+| `GET /templates` | Platform `can_read_template` |
+| `GET /templates/{template_id}` | Platform `can_read_template` |
+| `PATCH /templates/{template_id}` | Platform `can_manage_templates` |
+| `DELETE /templates/{template_id}` | Platform `can_manage_templates` |
+| `POST /templates/{template_id}/syncs` | Platform `can_manage_templates` |
+| `GET /templates/{template_id}/revisions` | Platform `can_read_template` |
+| `GET /template-revisions/{template_revision_id}/variables` | Platform `can_read_template` |
+| `POST /stacks` | Platform `can_create_stack` |
+| `GET /stacks` | `can_view`, checked in `BatchCheck` batches until the page is full; a platform `can_administer` skips the per-stack check |
+| `GET /attention` | `can_view`: only the stacks the caller can view are read |
+| `GET /stacks/{stack_id}` | `can_view` |
+| `POST /stacks/{stack_id}/templates` | `can_operate` |
+| `POST`, `GET /stacks/{stack_id}/credentials`; `DELETE /stacks/{stack_id}/credentials/{credential_id}` | `can_manage_credentials` |
+| `GET /stacks/{stack_id}/template-credentials` | `can_manage_credentials` |
+| `GET /stacks/{stack_id}/aws-connection` | `can_view` |
+| `PUT`, `DELETE /stacks/{stack_id}/aws-connection`; `POST .../confirm`; `GET .../identity-provider` | `can_manage_credentials` |
+| `GET /stacks/{stack_id}/template-aws-connections` | `can_view` |
+| `GET /stacks/{stack_id}/grants` | `can_manage_access` |
+| `PUT`, `DELETE /stacks/{stack_id}/grants/{user_sub}` | `can_manage_access` |
+| `PUT /stack-templates/{stack_template_id}/config` | `can_operate` |
+| `POST /stack-templates/{stack_template_id}/change-revision` | `can_operate` |
+| `POST /stack-templates/{stack_template_id}/runs` | `can_operate`; `can_approve` too with `auto_approve` |
+| `GET /stack-templates/{stack_template_id}/runs`, `.../runs/{run_number}` | `can_view` |
+| `POST`, `GET /stack-templates/{stack_template_id}/credentials`; `DELETE .../credentials/{credential_id}` | `can_manage_credentials` |
+| `GET /stack-templates/{stack_template_id}/aws-connection` | `can_view` |
+| `PUT`, `DELETE /stack-templates/{stack_template_id}/aws-connection`; `POST .../confirm`; `GET .../identity-provider` | `can_manage_credentials` |
+| `GET /template-runs/{run_id}`, `.../changes`, `.../logs`, `.../logs/{name}`, `.../logs/{name}/events` | `can_view` |
+| `POST /template-runs/{run_id}/approve` | `can_approve` |
+| `POST /template-runs/{run_id}/discard` | `can_operate` |
+| `POST /template-runs/{run_id}/end` | `can_operate` |
+| `GET /users/search` | `can_operate` on the stack its `stack_id` names; without one, platform `can_manage_platform_access` |
+| `GET /queue` | A session: it lists the caller's own items |
+| `GET /platform/grants`; `PUT`, `DELETE /platform/grants/{user_sub}` | Platform `can_manage_platform_access` |
 
 Stack templates, runs, logs, log artifacts, and credential identifiers returned
 with a stack inherit the owning stack decision. Non-administrator stack lists
@@ -626,9 +671,10 @@ discards the page and returns `500`; a short page is never returned in its
 place, because it would tell the caller they have access to less than they
 do.
 
-Missing and inaccessible inherited reads both return `404 not_found`. Missing
-and inaccessible inherited mutation targets both return `403 forbidden`, so
-stack-template and run identifiers cannot be enumerated by comparing statuses.
+A target that is missing, or on a stack the caller can't view, returns
+`404 not_found`, for a write as for a read, so stack, stack-template and run
+identifiers cannot be enumerated by comparing statuses. Only a caller who can
+view the stack, and may not do what they asked, gets `403 forbidden`.
 An authorization failure -- a database error, a timeout, or a missing runtime
 authorization -- fails closed as `500` and never produces an allowed operation
 or an unfiltered list. A denial stays distinct: it is `(false, nil)` at the

@@ -28,21 +28,32 @@ const (
 	sessionCreationTimeout = 10 * time.Minute
 )
 
-// runNonRetryableErrorTypes are the failures no retry of a run's activity
-// can fix, whichever of the run's retry policies it has.
-var runNonRetryableErrorTypes = []string{"InvalidConfig", "UnsupportedCommand"}
+// controlRetryPolicy is every control-plane activity's. Each is idempotent,
+// so retrying it is safe: run twice with the same input, it answers the same
+// and leaves the same rows, since it writes nothing (the seals) or finds what
+// its first attempt wrote and keeps it (every record, the plan key, the
+// apply's claim). Without retries, one dropped connection after a successful
+// apply fails a run whose infrastructure changed, and skips its stack
+// template's last-applied snapshot. The waits between five attempts add up to
+// about fifteen seconds, which rides out a dropped connection or a database
+// restart, though not a long failover. Past them a failure is handled as it
+// was without retries: a log row's is logged, any other fails the run.
+var controlRetryPolicy = &temporal.RetryPolicy{
+	InitialInterval:    time.Second,
+	BackoffCoefficient: 2.0,
+	MaximumAttempts:    5,
+}
 
-// defaultRunRetryPolicy is the retry policy applied to activities in the
-// template-run workflow when no activity-specific override is set.
-// MaximumAttempts is temporarily pinned to 1 (no automatic retries) — in
-// Temporal, 0 means unlimited attempts, not zero retries, so 1 is the value
-// that disables retries.
-var defaultRunRetryPolicy = &temporal.RetryPolicy{
-	InitialInterval:        30 * time.Second,
-	BackoffCoefficient:     2.0,
-	MaximumInterval:        5 * time.Minute,
-	MaximumAttempts:        1,
-	NonRetryableErrorTypes: runNonRetryableErrorTypes,
+// executorRetryPolicy is every executor activity's but the two that set their
+// own, RunTerraform and UploadLog. MaximumAttempts is temporarily pinned to 1
+// (no automatic retries) — in Temporal, 0 means unlimited attempts, not zero
+// retries, so 1 is the value that disables retries. Only the control plane's
+// activities have been shown safe to repeat.
+var executorRetryPolicy = &temporal.RetryPolicy{
+	InitialInterval:    30 * time.Second,
+	BackoffCoefficient: 2.0,
+	MaximumInterval:    5 * time.Minute,
+	MaximumAttempts:    1,
 }
 
 // terraformRetryPolicy is applied to long-running Terraform commands (plan,
@@ -52,14 +63,13 @@ var defaultRunRetryPolicy = &temporal.RetryPolicy{
 // reuses its input, and the workload identity token sealed in it lives only
 // one command's budget.
 var terraformRetryPolicy = &temporal.RetryPolicy{
-	InitialInterval:        time.Minute,
-	BackoffCoefficient:     2.0,
-	MaximumInterval:        10 * time.Minute,
-	MaximumAttempts:        1,
-	NonRetryableErrorTypes: runNonRetryableErrorTypes,
+	InitialInterval:    time.Minute,
+	BackoffCoefficient: 2.0,
+	MaximumInterval:    10 * time.Minute,
+	MaximumAttempts:    1,
 }
 
-// uploadLogRetryPolicy retries UploadLog where defaultRunRetryPolicy would
+// uploadLogRetryPolicy retries UploadLog where executorRetryPolicy would
 // not: an upload is idempotent (the same spool to the same key), so retrying
 // it is safe, and without retries one blip in the object store loses a log
 // whose command already ran. Five attempts span about half a minute, which
@@ -70,17 +80,6 @@ var uploadLogRetryPolicy = &temporal.RetryPolicy{
 	BackoffCoefficient: 2.0,
 	MaximumInterval:    30 * time.Second,
 	MaximumAttempts:    5,
-}
-
-// recordLogRetryPolicy retries every RecordTemplateRunLog the workflow makes,
-// where defaultRunRetryPolicy would not: the record is an upsert on the log's
-// run, phase and number, so a retry rewrites the same row. It is short because
-// every command waits on its live row before starting, and a row that still
-// cannot be written is logged and the run goes on without it.
-var recordLogRetryPolicy = &temporal.RetryPolicy{
-	InitialInterval:    time.Second,
-	BackoffCoefficient: 2.0,
-	MaximumAttempts:    3,
 }
 
 // planWorkflow is TemplatePlanWorkflow as it carries a run, and applyWorkflow
@@ -144,7 +143,7 @@ func (w *planWorkflow) lifecycle() (err error) {
 	if err := w.carries(); err != nil {
 		return err
 	}
-	if err := w.setStatus(domain.TemplateRunRunning, "", ""); err != nil {
+	if err := w.setStatus(domain.TemplateRunRunning, nil); err != nil {
 		return err
 	}
 	var planned domain.RunTerraformActivityOutput
@@ -173,9 +172,9 @@ func (w *planWorkflow) lifecycle() (err error) {
 				return err
 			}
 		}
-		return w.setStatus(domain.TemplateRunCompleted, "", "")
+		return w.setStatus(domain.TemplateRunCompleted, nil)
 	case domain.PlanOutcomePlanned:
-		return w.setStatus(domain.TemplateRunCompleted, "", "")
+		return w.setStatus(domain.TemplateRunCompleted, nil)
 	case domain.PlanOutcomeWaiting:
 		return nil
 	default:
@@ -214,7 +213,7 @@ func (w *applyWorkflow) lifecycle() (err error) {
 	if err := w.inSession(sessionCreationTimeout, domain.RunPhaseApply, w.apply); err != nil {
 		return err
 	}
-	return w.setStatus(domain.TemplateRunCompleted, "", "")
+	return w.setStatus(domain.TemplateRunCompleted, nil)
 }
 
 // run is what both of a template run's workflows share. It holds the
@@ -234,6 +233,10 @@ type run struct {
 	// logs counts the Terraform commands this workflow has run, which numbers
 	// their logs. Workflow code replays in order, so a replay counts the same.
 	logs int
+	// failedCommand is the Terraform command that failed. A failed command
+	// ends the run, so it is the one the run's failure comes from. The
+	// workflow names it, as it names a log's, rather than the executor.
+	failedCommand domain.TerraformCommandType
 }
 
 // newRun sets the baseline options for every activity the run schedules
@@ -243,33 +246,37 @@ func newRun(ctx workflow.Context, input domain.TemplateRunWorkflowInput, phase d
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:           domain.ControlTaskQueue,
 		StartToCloseTimeout: time.Minute,
-		RetryPolicy:         defaultRunRetryPolicy,
+		RetryPolicy:         controlRetryPolicy,
 	})
 	return &run{ctx: ctx, input: input, phase: phase, workflowID: workflow.GetInfo(ctx).WorkflowExecution.ID}
 }
 
-// setStatus records the run's status. Only the two lifecycles call it, and
-// failOnError for them.
-func (r *run) setStatus(status domain.TemplateRunStatus, errorSummary, commandError string) error {
-	return execute(r.ctx, domain.RecordTemplateRunStatusActivityName, domain.TemplateRunStatusActivityInput{
+// setStatus records the run's status, with failure, the error a failed run
+// failed with. Only the two lifecycles call it, and failOnError for them.
+func (r *run) setStatus(status domain.TemplateRunStatus, failure error) error {
+	input := domain.TemplateRunStatusActivityInput{
 		RunID:           r.input.RunID,
 		TenantID:        r.input.TenantID,
 		StackTemplateID: r.input.StackTemplateID,
 		Operation:       r.input.Operation,
 		Status:          status,
-		ErrorSummary:    errorSummary,
-		CommandError:    commandError,
 		Phase:           r.phase,
 		WorkflowID:      r.workflowID,
-	}, nil)
+	}
+	if failure != nil {
+		input.ErrorSummary = fmt.Sprintf("template run activity failed: %v", failure)
+		// The command titles what it printed, so it goes only beside that.
+		if input.CommandError = commandError(failure); input.CommandError != "" {
+			input.FailedCommand = r.failedCommand
+		}
+	}
+	return execute(r.ctx, domain.RecordTemplateRunStatusActivityName, input, nil)
 }
 
 // failOnError marks the run failed if err is set, and returns it, as
 // recordFailure says; each lifecycle defers it on its result.
 func (r *run) failOnError(err error) error {
-	return recordFailure(err, func() error {
-		return r.setStatus(domain.TemplateRunFailed, fmt.Sprintf("template run activity failed: %v", err), commandError(err))
-	})
+	return recordFailure(err, func() error { return r.setStatus(domain.TemplateRunFailed, err) })
 }
 
 // commandError is what the Terraform command behind err said, when err is a
@@ -444,9 +451,12 @@ type session struct {
 //
 // CreateSession takes its base queue from the context's activity options, so
 // naming the execution queue here is what places the session, and every
-// activity scheduled on its context, on an executor host.
+// activity scheduled on its context, on an executor host. Those activities
+// inherit the rest of the control queue's options too, so the retry policy is
+// named here as well.
 func newSession(r *run, creationTimeout time.Duration) (*session, error) {
-	ctx, err := workflow.CreateSession(workflow.WithTaskQueue(r.ctx, domain.ExecutionTaskQueue), &workflow.SessionOptions{
+	base := workflow.WithRetryPolicy(workflow.WithTaskQueue(r.ctx, domain.ExecutionTaskQueue), *executorRetryPolicy)
+	ctx, err := workflow.CreateSession(base, &workflow.SessionOptions{
 		CreationTimeout:  creationTimeout,
 		ExecutionTimeout: 24 * time.Hour,
 	})
@@ -640,6 +650,7 @@ func (s *session) terraform(command domain.TerraformCommandType) (domain.RunTerr
 	// what the run is about.
 	s.saveLog(logName, seq, command, runErr)
 	if runErr != nil {
+		s.run.failedCommand = command
 		return domain.RunTerraformActivityOutput{}, runErr
 	}
 	return output, nil
@@ -826,9 +837,11 @@ func (r *run) event(event domain.TemplateRunEvent, summary *domain.PlanSummary) 
 }
 
 // log hands a log's row, in whatever state it is in, to the control plane,
-// which owns the database. Every call retries under recordLogRetryPolicy,
-// within a short budget of its own: a row write is quick, and the run waits on
-// it before its command starts.
+// which owns the database. Every call retries under controlRetryPolicy, as
+// any control-plane write does: the row write is an upsert on the log's run,
+// phase and number. It gets a short budget of its own: a row write is quick,
+// and the run waits on it before its command starts; a row that still cannot
+// be written is logged and the run goes on without it.
 //
 // The identity is taken from the workflow's own input, never from the returned
 // metadata. UploadLog runs on the data plane, so everything it returns is
@@ -846,6 +859,5 @@ func (r *run) log(name string, log domain.TemplateRunLog) error {
 	log.RunID = r.input.RunID
 	log.Name = name
 	ctx := workflow.WithStartToCloseTimeout(r.ctx, 30*time.Second)
-	ctx = workflow.WithRetryPolicy(ctx, *recordLogRetryPolicy)
 	return execute(ctx, domain.RecordTemplateRunLogActivityName, log, nil)
 }

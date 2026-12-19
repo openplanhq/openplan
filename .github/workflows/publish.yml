@@ -58,7 +58,9 @@ on:
   push:
     branches: [main, develop]
     tags: ["v*"]
-  # Lets a release be re-published after a packaging fix, without a new commit.
+  # Lets a release be re-published after a fix to this workflow, without a new
+  # release: it builds the release's tag with the workflow of the branch it is
+  # dispatched from.
   workflow_dispatch:
     inputs:
       tag:
@@ -106,6 +108,9 @@ jobs:
       chart_version: ${{ steps.tags.outputs.chart_version }}
       app_version: ${{ steps.tags.outputs.app_version }}
       chart_repo: ${{ steps.tags.outputs.chart_repo }}
+      # What the build and chart jobs check out: the release's tag on a manual
+      # re-publish, and empty, the ref that triggered the run, otherwise.
+      ref: ${{ steps.tags.outputs.ref }}
     steps:
       - name: derive tags
         id: tags
@@ -114,6 +119,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version=""
@@ -135,6 +141,19 @@ jobs:
           if [ -n "$version" ] && ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::version '$version' is not MAJOR.MINOR.PATCH"
             exit 1
+          fi
+
+          # A manual run is dispatched from a branch, develop by default, and
+          # checking that out would publish develop's head under the
+          # release's tags, latest among them. It builds the release's own
+          # tag instead, which has to exist.
+          ref=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --silent; then
+              echo "::error::there is no tag v$version to re-publish"
+              exit 1
+            fi
+            ref="refs/tags/v$version"
           fi
 
           chart_version=""
@@ -171,6 +190,7 @@ jobs:
             echo "chart_version=$chart_version"
             echo "app_version=$app_version"
             echo "chart_repo=$chart_repo"
+            echo "ref=$ref"
           } >> "$GITHUB_OUTPUT"
 
   # Builds one architecture and pushes it under staging tags that record the
@@ -197,6 +217,8 @@ jobs:
             platform: linux/arm64
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
 
       # The executor image bakes in a specific OpenTofu release and the api and
       # web images build with the Go and Node versions their Dockerfiles pin, so
@@ -373,6 +395,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
 
       # The same Helm release ci.yml lints with, so the chart that is pushed is
       # packaged by the Helm that checked it.

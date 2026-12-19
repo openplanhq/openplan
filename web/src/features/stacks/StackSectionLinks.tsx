@@ -1,6 +1,6 @@
 import { Cloud, KeyRound, Users } from "lucide-react";
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import RequireCapability from "../../auth/RequireCapability";
 import { buttonClass } from "../../shared/buttonClass";
 import { cn } from "@/lib/utils";

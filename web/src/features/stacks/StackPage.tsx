@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Outlet, useLocation, useMatch, useParams } from "react-router-dom";
+import { Outlet, useLocation, useMatch, useParams } from "react-router";
 import { useAttentionQuery, useStackQuery } from "../../api/queries";
 import { useTenantID } from "../../auth/useTenantID";
 import PageHeader from "../../shared/PageHeader";

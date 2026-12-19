@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Outlet, useOutletContext, useParams } from "react-router-dom";
+import { Outlet, useOutletContext, useParams } from "react-router";
 import { useStackQuery } from "../api/queries";
 import { useTenantID } from "./useTenantID";
 import { useQueryErrorBoundary } from "../shared/queryErrorBoundary";

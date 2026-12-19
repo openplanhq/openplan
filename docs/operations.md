@@ -2,8 +2,74 @@
 
 What an operator does when something goes wrong. Each section says how to
 recognise the case, what is and isn't at risk, and the steps that recover
-from it. Sections are added as the cases get an answer in the product
-(openplanhq/openplan#320 tracks the rest).
+from it. Setting openplan up for a team is in [deployment.md](deployment.md).
+
+## Is openplan healthy?
+
+The api answers two probes, and neither needs a session:
+
+- `GET /healthz` is liveness. It answers `200` while the process is up and
+  checks nothing else, so a database outage never restarts the api.
+- `GET /readyz` is readiness. It checks Postgres, Temporal and Valkey at
+  once, gives each 2 seconds, and says which ones answered:
+
+  ```json
+  {"status": "degraded", "dependencies": {"postgres": "up", "temporal": "down", "valkey": "up"}}
+  ```
+
+  | `status` | HTTP | What it means |
+  | --- | --- | --- |
+  | `ok` | `200` | Everything answers. |
+  | `degraded` | `200` | Postgres answers, so every page loads, but Temporal or Valkey doesn't. Without Temporal no run or template sync starts or moves on; without Valkey a running command's output stops streaming. The api stays in service. |
+  | `unavailable` | `503` | Postgres doesn't answer, so the api can't serve any request, and a load balancer takes it out of service until it does. |
+
+  The body never says why a check failed. The api's log does, on a line
+  whose message is `readiness: dependency is down` (see [Logs](#logs)).
+
+The web server doesn't proxy `/readyz`, so it can't be reached through
+openplan's public address; ask the api itself.
+
+- **Kubernetes.** The chart's readiness probe is `/readyz` and its
+  liveness probe `/healthz`, so `kubectl -n openplan get pods` shows the
+  api `0/1` ready while Postgres is unreachable, and
+  `kubectl -n openplan describe pod` shows the failing probe. For the body,
+  `kubectl -n openplan port-forward deployment/openplan-api 8081` (the
+  deployment is `<release>-api`), then `curl -s localhost:8081/readyz`.
+- **Compose.** The release compose file's api health check is `/readyz`, so
+  `docker compose ps` shows the api `unhealthy` while Postgres is
+  unreachable. For the body,
+  `docker compose exec api wget -qO- http://127.0.0.1:8081/readyz`. The
+  image's `wget` prints no body for a `503`, only
+  `server returned error: HTTP/1.1 503`, which means Postgres is down.
+
+## Logs
+
+The api and the executor write their log lines to stderr: `docker compose
+logs api`, or `kubectl -n openplan logs deployment/openplan-api` (the
+deployment is `<release>-api`). With `OPENPLAN_ENVIRONMENT=production` each
+line is one JSON object, for a log pipeline to parse; otherwise it is
+`key=value` text, for a person at a terminal. Debug lines (each request the
+api serves, credential requests, the Temporal SDK's detail) are left out
+unless `OPENPLAN_DEBUG=true`.
+
+```json
+{"time":"2026-12-18T10:04:05.1Z","level":"WARN","msg":"api: live log stream: follow","log":"plan-1","error":"dial tcp 10.0.0.7:6379: connection refused","request_id":"6f1c0b9e2d4a4c1f8e3b7a5d9c2e1f04","tenant_id":"default","run_id":"run_0f5d6c1e9a7b4c3d8e2f1a4b5c6d7e8f"}
+```
+
+Every line has `time`, `level` (`DEBUG`, `INFO`, `WARN` or `ERROR`) and
+`msg`, which names what happened and never changes with the values, so it
+is what to search for. `error` holds the error, when there is one. A line
+also carries the fields of the place that logged it:
+
+| Field | On | What it is |
+| --- | --- | --- |
+| `request_id` | every line a request to the api logs | the request's id: its response's `X-Request-Id`, and an error body's `request_id`, so the id a person quotes finds every line about their request. The api always mints it |
+| `inbound_request_id` | every line a request to the api logs, when the request arrived with a plain `X-Request-Id` (letters, digits, `.`, `_` and `-`, at most 128 characters) | the id a proxy in front of the api gave the request, to join its logs to the api's. A caller can set it to anything plain, so it identifies nothing on its own |
+| `tenant_id`, `stack_id`, `stack_template_id`, `template_id`, `run_id` | every line a request to a tenant route logs, each where the route's path names it; `tenant_id` on a queue item's lines too | the tenant and what the request acted on |
+| `queue_kind`, `queue_item_id`, `queue_key` | every line about a queue item, the workflow start it carries included | the item; its key names the run (`run:<tenant id>/<run id>`) or the template sync (`sync:<tenant id>/<sync id>`) it starts |
+| `Namespace`, `TaskQueue`, `WorkflowType`, `WorkflowID`, `RunID`, `ActivityType`, `ActivityID`, `Attempt`, `Error` | the Temporal SDK's lines, in either binary, and what workflows log | Temporal's own fields, in its own casing. A run's `WorkflowID` is `template-run/<tenant id>/<run id>` (`/apply` added for its apply), so it names the openplan run; `RunID` is the Temporal workflow execution's, not the openplan run's |
+
+No log line holds a credential's value, a token, a key or a password.
 
 ## A run stuck in progress
 
@@ -69,7 +135,8 @@ Nothing will ever move this run, so end it:
    optional `{"reason": "..."}` body; see [the API reference](openapi.yaml).
 2. The run ends `failed`. Its summary says an operator ended it and what
    Temporal held of its workflow: "was not found in Temporal", or "had
-   already ended in Temporal (completed)" and so on. Its saved plan, if it
+   already ended in Temporal (completed)" and so on. A log its command was
+   still writing ends lost ("the run was stopped"). Its saved plan, if it
    had one, can no longer be applied, and the template accepts a new run.
 3. **Plan again before trusting the stack.** Ending a run undoes nothing
    it did. If its apply had started, some of the resources may have been
@@ -80,3 +147,130 @@ Nothing will ever move this run, so end it:
 If End run answers `503 workflows-unavailable`, openplan could not ask
 Temporal and changed nothing. Check that the api can reach Temporal
 (`TEMPORAL_ADDRESS`) and try again.
+
+## Work waiting in the queue
+
+Starting a run, approving a plan and syncing a template each write a row to
+the `work_queue` table, in the same transaction as the run or sync itself.
+The api's queue loop then starts the Temporal workflow that carries it
+(`internal/queue`). A row's `kind` is `start_template_plan`,
+`start_template_apply` or `start_template_sync`, and its `resource_key` names
+what it starts: `run:<tenant id>/<run id>` or `sync:<tenant id>/<sync id>`.
+
+A start that fails is tried again, after a wait that doubles from a second
+up to five minutes, and never given up: the row stays pending, with its
+`attempts` and its `last_error`. Until the start goes through, its run
+stays `queued` (`approved`, for an approved plan's apply), and its sync
+`syncing`, then `stalled` after 30 minutes. Starting is idempotent on the
+workflow id, so a start that is repeated finds the workflow it started.
+Delivered rows are deleted a day after delivery.
+
+To see what is waiting:
+
+- **Anyone** sees the work they queued, with each item's state, attempts
+  and last error, at `GET /v1/tenants/default/queue`
+  ([API reference](openapi.yaml)).
+- **An operator** sees all of it in Postgres. Under the release compose,
+  `docker compose exec postgres psql -U openplan -d openplan`; on
+  Kubernetes, the database in `postgres.urlSecret`:
+
+  ```sql
+  select id, kind, resource_key, attempts, last_error, created_at, available_at
+  from work_queue
+  where processed_at is null
+  order by created_at;
+  ```
+
+openplan doesn't log a failed start; `last_error` is the record of it. It
+usually says the api can't reach Temporal: check `temporal` in `/readyz`
+([Is openplan healthy?](#is-openplan-healthy)). Once Temporal answers, the
+next try starts the workflow, within five minutes.
+
+Before you end a `queued` run as one whose workflow is gone (above), look
+for its row here: a run whose start is still pending has no workflow yet,
+and gets one when the start goes through. Don't delete a pending row to
+clear it: nothing else would start its run or sync.
+
+## Upgrading
+
+The steps are in the README ("Upgrading", for Compose) and the chart's
+README ("Running it"). What one release promises the next is in
+CONTRIBUTING.md ("Keeping upgrades working"). What happens during one:
+
+- **The api migrates before it serves.** It applies the application's new
+  migrations (`internal/postgres/migrations`, each in a transaction of its
+  own), then OpenFGA's, then resolves OpenFGA's store and model, and seeds
+  root. The migrations and the store and model each wait for a Postgres
+  advisory lock for the schema (`internal/migrationlock`), so api replicas
+  that start together take turns and the later ones find the work done
+  (#906). The chart still runs one api and replaces it rather than rolling
+  it, so the UI is down while the new one starts and migrates.
+- **A migration that fails stops the start.** The api logs
+  `openplan API failed` with `migrate postgres: apply migration <version>: ...`
+  and exits, and Compose or Kubernetes restarts it into the same failure.
+  The failing migration rolled back, and the ones before it stay applied;
+  `select version, applied_at from schema_migrations order by version` lists
+  them. Fix what the error names, such as rows a migration refuses to carry
+  over, and the next start carries on from there. Migrations only go
+  forward: there are none that undo, and nothing promises that the previous
+  release reads a schema a later one migrated.
+- **Workflows in flight carry on.** The new api's control worker picks up
+  every running workflow where it stopped; CI's `workflow-replay` job checks
+  each change against the last release's workflow histories. Work queued
+  under the old release is started by the new one.
+- **Replacing an executor fails the runs running on it.** A run's workspace
+  and sandbox live in its executor (a tmpfs under Compose, the pod on
+  Kubernetes), and Temporal doesn't move them to another one, so the plan or
+  apply that was running fails. An apply stopped part way can leave its
+  Terraform state locked. A run waiting for approval holds no executor: its
+  plan is in the artifact store, and approving it starts the apply on any
+  executor. To upgrade with nothing running, check that this finds nothing:
+
+  ```sql
+  select id, stack_template_id, run_number, operation, status
+  from template_runs
+  where status in ('queued', 'running', 'approved')
+  order by created_at;
+  ```
+
+Upgrade one release at a time.
+
+## Rotating secrets
+
+What each key protects is under "Secrets" in
+[security-architecture.md](security-architecture.md#secrets). What changing
+each one does today:
+
+| Secret | To change it |
+| --- | --- |
+| `CREDENTIAL_ENCRYPTION_KEY` | Not possible yet (#324). Nothing re-encrypts under a new key, and with one the api refuses to start: the workload identity signing key it made on its first start no longer opens (`decrypt workload identity key (has CREDENTIAL_ENCRYPTION_KEY changed since it was stored?)`). Every stored credential and waiting plan is unreadable with it too. Put the old key back. |
+| `SESSION_ENCRYPTION_KEY` | Set the new key and restart the api, every replica at once: one still on the old key deletes the sessions the others create. Everyone signs in again: every session from before stops working, and a sign-in in progress fails. A browser still holding an old session's cookie is sent to sign in on its next request, and the api deletes that session as it does. |
+| The workload identity signing key | Not possible: the api makes one, the first time it starts with a credential key, and nothing adds or retires another. It is as sensitive as the credential key ([workload-identity.md](workload-identity.md)). |
+| `GITHUB_APP_PRIVATE_KEY` | Generate a new key in the GitHub App's settings, set it (`api.githubApp.privateKeySecret` in the chart), and restart the api; then delete the old key in GitHub. openplan stores nothing made with it: the installation tokens it mints stay in memory and expire within the hour. |
+| `OIDC_CLIENT_SECRET` | Change it at Dex and the api together, and restart both; under the release compose both read it from `.env`. Sessions survive: the secret is used only to exchange a sign-in's code. |
+| Postgres and Valkey passwords (release compose) | Change them in `.env`. A database password reaches Postgres only when its volume is created, so change the role's password in Postgres as well. Valkey's users are defined from the same variables as the URLs, so `docker compose up -d` changes both sides. It recreates Valkey, which holds running commands' output in memory only, and a new executor password recreates the executors, so do it with nothing running (see [Upgrading](#upgrading)). |
+
+## Nobody can administer openplan
+
+Root is a Dex user plus a tuple the api writes for `OPENPLAN_ROOT_SUBJECT`
+at every start when it is missing ([authentication.md](authentication.md)).
+openplan holds no root password, so recovery goes through Dex:
+
+- **Root's password is lost.** Reset it where that user lives: a Dex
+  password user's hash in Dex's config (`staticPasswords`, bcrypt, written
+  base64-encoded in openplan's shipped configs), or the upstream provider
+  for someone who signs in through a connector. openplan's database is not
+  involved.
+- **Root's identity is gone**: the person left, or their connector or Dex
+  user ID changed, which changes their `sub`. Make someone else root. Have
+  them sign in, open `https://<host>/v1/me` and copy its `sub`. Set
+  `OPENPLAN_ROOT_SUBJECT` to it (`api.rootSubject` in the chart; in the
+  release compose file it is written into the api's environment, not read
+  from `.env`) and restart the api. It makes that `sub` root as it starts.
+  The previous root stays root: seeding only adds, and the grant API can't
+  see or revoke root (#922).
+
+## Backup and restore
+
+Not covered yet. Documenting and rehearsing it is #315, deferred until
+after 1.0.

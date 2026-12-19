@@ -1,4 +1,7 @@
-import { matchPath } from "react-router-dom";
+import { matchPath } from "react-router";
+
+/** The trail above every page below /templates, back to the list. */
+export const templatesTrail = [{ label: "Templates", to: "/templates" }];
 
 /** The tabs of a template's panel, each its own route below the template. */
 type TemplateTab = "variables" | "revisions";

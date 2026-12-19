@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Check } from "lucide-react";
-import { Outlet, useParams } from "react-router-dom";
+import { Outlet, useParams } from "react-router";
 import { useAttentionQuery, useStackQuery } from "../../api/queries";
 import type { StackTemplate } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
@@ -12,6 +12,8 @@ import { StackTemplateContext } from "./stackTemplateContext";
 import StackTemplateStatusLabel from "./StackTemplateStatusLabel";
 import { stackTemplateLabel } from "./stackWorkflow";
 import TemplateTabs from "./TemplateTabs";
+import LoadError from "../../shared/LoadError";
+import LoadingLine from "../../shared/LoadingLine";
 import Separator from "../../shared/Separator";
 import { cn } from "@/lib/utils";
 
@@ -28,7 +30,8 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
   const params = useParams<{ stackId: string; stackTemplateId: string }>();
   const stackId = params.stackId ?? "";
   const id = stackTemplateId ?? params.stackTemplateId ?? "";
-  const templates = useStackQuery(tenantID, stackId).data?.templates ?? [];
+  const stackQuery = useStackQuery(tenantID, stackId);
+  const templates = stackQuery.data?.templates ?? [];
   const found = templates.find((candidate) => candidate.id === id) ?? null;
   // A destroy that finishes takes its template out of the stack, while
   // whoever approved it may still be reading its run. A template this panel
@@ -40,16 +43,40 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
   }
   const destroyed = !found && lastSeen?.id === id;
   const stackTemplate = found ?? (destroyed ? lastSeen : null);
+  // A template the cached stack lacks may only be newer than it: one just
+  // added, or added from another tab (#296). So the panel reads the stack
+  // again, once per template, before it says the template is not installed;
+  // a read still under way, or paused offline, settles nothing.
+  const { status, error, refetch } = stackQuery;
+  const settled = stackQuery.fetchStatus === "idle";
+  const [readAgainFor, setReadAgainFor] = useState("");
+  const readAgain = !stackTemplate && readAgainFor !== id && status === "success" && settled;
+  useEffect(() => {
+    if (readAgain) {
+      setReadAgainFor(id);
+      void refetch();
+    }
+  }, [readAgain, id, refetch]);
   // What needs a person on this template, which the status label reads.
   const attention = attentionByStackTemplate(useAttentionQuery(tenantID).data ?? []).get(id);
   useRefreshStackOnRunChange(stackId, stackTemplate?.id ?? "");
 
   if (!stackTemplate) {
-    return (
-      <p className="px-7 py-6 text-meta text-muted-foreground">
-        That template is not installed on this stack.
-      </p>
-    );
+    if (status === "error" && settled) {
+      return (
+        <LoadError live className="px-7 py-6" error={error} onRetry={() => void refetch()}>
+          Something went wrong while loading this stack.
+        </LoadError>
+      );
+    }
+    if (status === "success" && settled && !readAgain) {
+      return (
+        <p className="px-7 py-6 text-meta text-muted-foreground">
+          That template is not installed on this stack.
+        </p>
+      );
+    }
+    return <LoadingLine className="px-7 py-6">Loading template…</LoadingLine>;
   }
 
   return (

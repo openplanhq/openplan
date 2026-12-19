@@ -33,8 +33,8 @@ func TestNewObjectStoreForS3ReturnsAnS3Store(t *testing.T) {
 	store, err := artifacts.NewObjectStore(config.ArtifactStoreConfig{Kind: config.ArtifactStoreS3, S3: config.S3Config{
 		Bucket:          "openplan-artifacts",
 		Region:          "eu-west-1",
-		AccessKeyID:     "AKIAEXAMPLE",
-		SecretAccessKey: "secret-example",
+		AccessKeyID:     config.NewSecret("AKIAEXAMPLE"),
+		SecretAccessKey: config.NewSecret("secret-example"),
 	}})
 
 	require.NoError(t, err)
@@ -48,7 +48,7 @@ func TestNewObjectStoreForS3ReturnsTheS3StoresRefusal(t *testing.T) {
 	_, err := artifacts.NewObjectStore(config.ArtifactStoreConfig{Kind: config.ArtifactStoreS3, S3: config.S3Config{
 		Bucket:      "openplan-artifacts",
 		Region:      "eu-west-1",
-		AccessKeyID: "AKIAEXAMPLE",
+		AccessKeyID: config.NewSecret("AKIAEXAMPLE"),
 	}})
 
 	assert.EqualError(t, err, "s3 access key id and secret access key are required")

@@ -12,16 +12,20 @@ import { cn } from "@/lib/utils";
 // mono under the headline: a second box inside the first read as clutter
 // (owner, 2026-10-21).
 //
-// Today the server only sends its raw error, so callers pass a generic
-// headline and the raw text as details, shown open. Once failures carry a
-// cause and a next step (issue 455), the details move behind "Show details"
-// with detailsCollapsed, and the headline and next step say it in words.
+// A failure whose cause the server names, such as a sync's error_code, is
+// said in words: the cause as the headline, the next step under it, and the
+// details behind "Show details" (detailsCollapsed). Any other gets a generic
+// headline with the raw text as details, shown open, since nothing else says
+// what went wrong.
 //
 // It is announced (role="alert") when it appears, as anything that just
 // happened is; live={false} leaves out the announcement for a record, such as
-// a run's failure, as ErrorLine does.
+// a run's failure, as ErrorLine does. A record that heads a page's section
+// makes its title a heading (titleAs), so heading navigation reaches it.
+// Show details is described by the title, so it says whose details it opens.
 export default function ErrorPanel({
   title,
+  titleAs: Title = "p",
   children,
   output,
   details,
@@ -30,6 +34,8 @@ export default function ErrorPanel({
 }: {
   /** What failed, in a few words: "Sync failed". */
   title: ReactNode;
+  /** The title's element: a heading where the panel heads a section. */
+  titleAs?: "h4" | "p";
   /** The next step, in one or two sentences. */
   children?: ReactNode;
   /**
@@ -45,6 +51,7 @@ export default function ErrorPanel({
   live?: boolean;
 }) {
   const [open, setOpen] = useState(!detailsCollapsed);
+  const titleId = useId();
   const detailsId = useId();
   const hasDetails = details !== undefined && details.trim() !== "";
 
@@ -52,7 +59,9 @@ export default function ErrorPanel({
     <div role={live ? "alert" : undefined} className="flex min-w-0 items-start gap-3 rounded-lg border px-5 py-4">
       <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <p className="text-label text-foreground">{title}</p>
+        <Title id={titleId} className="text-label text-foreground">
+          {title}
+        </Title>
         {children !== undefined && <p className="text-meta text-muted-foreground">{children}</p>}
         {output !== undefined && output.trim() !== "" && (
           <pre className="m-0 mt-1 font-mono text-log whitespace-pre-wrap text-code-foreground wrap-anywhere">{output}</pre>
@@ -63,6 +72,7 @@ export default function ErrorPanel({
             className={cn(buttonClass("quiet"), "mt-1 self-start")}
             aria-expanded={open}
             aria-controls={detailsId}
+            aria-describedby={titleId}
             onClick={() => setOpen((value) => !value)}
           >
             <ChevronRight data-icon="inline-start" aria-hidden="true" className={cn("size-3.5 transition-transform", open && "rotate-90")} />

@@ -1,26 +1,36 @@
 package api_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
+	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/vishu42/openplan/internal/api"
 	"github.com/vishu42/openplan/internal/app/apptest"
+	"github.com/vishu42/openplan/internal/logging"
 )
 
 // The tests here drive the real Server over HTTP, in front of the app
 // service wired to apptest's in-memory repositories and the real
-// authorization engine. Each sends X-Request-Id: req-1, which the server
-// keeps, so a problem body can be asserted as a literal.
+// authorization engine. The server gives every request the id req-1, so a
+// problem body can be asserted as a literal.
 
 // tenantRoot is the prefix of every route of the fixture's tenant.
 const tenantRoot = "/v1/tenants/" + string(apptest.Tenant)
 
-// requestID is the id every request carries in.
+// requestID is the id the server gives every request.
 const requestID = "req-1"
+
+// fixedRequestID is the option that has a server give every request requestID.
+var fixedRequestID = api.WithRequestIDs(func() string { return requestID })
 
 // anonymous sends a request with no principal, as when no session
 // authenticated it.
@@ -34,7 +44,7 @@ type harness struct {
 func newHarness(t *testing.T, options ...api.ServerOption) *harness {
 	t.Helper()
 	world := apptest.NewWorld(t)
-	return &harness{world: world, server: api.NewServer(world.Service, apptest.Tenant, options...)}
+	return &harness{world: world, server: api.NewServer(world.Service, apptest.Tenant, append(options, fixedRequestID)...)}
 }
 
 // call sends method path as sub, who the session middleware would have
@@ -49,9 +59,7 @@ func newRequest(method, path, body string) *http.Request {
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
-	request := httptest.NewRequest(method, path, reader)
-	request.Header.Set(api.RequestIDHeader, requestID)
-	return request
+	return httptest.NewRequest(method, path, reader)
 }
 
 func serve(server http.Handler, sub string, request *http.Request) *httptest.ResponseRecorder {
@@ -69,3 +77,35 @@ const (
 	forbiddenBody    = `{"type":"about:blank","title":"Forbidden","status":403,"detail":"You don't have permission to do this.","request_id":"req-1"}`
 	notFoundBody     = `{"type":"about:blank","title":"Not Found","status":404,"detail":"The resource doesn't exist, or you can't see it.","request_id":"req-1"}`
 )
+
+// captureLogs collects what the process logs for the rest of the test, as
+// the production logger writes it. The logger is the process's, so no test
+// here runs in parallel. Setting it also points the log package at it, which
+// restoring the logger alone would leave in place.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buffer bytes.Buffer
+	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(logging.New(&buffer, logging.Options{JSON: true}))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	})
+	return &buffer
+}
+
+// logLine is the first line logs holds with message msg.
+func logLine(t *testing.T, logs *bytes.Buffer, msg string) map[string]any {
+	t.Helper()
+	decoder := json.NewDecoder(logs)
+	for decoder.More() {
+		var line map[string]any
+		require.NoError(t, decoder.Decode(&line))
+		if line["msg"] == msg {
+			return line
+		}
+	}
+	require.FailNow(t, "no log line with this message", msg)
+	return nil
+}

@@ -9,9 +9,19 @@ import (
 	"github.com/vishu42/openplan/internal/strval"
 )
 
-// maxObjectLength is OpenFGA's limit on an object, in characters, type prefix
-// included. Past it OpenFGA answers with an error rather than a decision.
-const maxObjectLength = 256
+// OpenFGA's limits on a tuple's fields, type prefix included. Past them it
+// answers with an error rather than a decision, so the constructors refuse
+// them first, as invalid input rather than as a server fault.
+//
+// The object and relation limits count characters, as OpenFGA's patterns do.
+// The subject's counts bytes: a check allows 512 characters but a write only
+// 512 bytes, and a subject that could be checked but never granted would fail
+// at the grant, as a server fault.
+const (
+	maxObjectLength   = 256
+	maxSubjectBytes   = 512
+	maxRelationLength = 50
+)
 
 // ErrInvalidInput reports input that could not name a subject, object or
 // relation at all -- a malformed identifier, not a refused request.
@@ -158,10 +168,14 @@ func mustSubject(objectType ObjectType, id string) Subject {
 //	SubjectFromOIDCSub("kc-sub-123")    → Subject{"user:kc-sub-123"}, nil
 //	SubjectFromOIDCSub("alice#member")  → Subject{}, ErrInvalidInput  (userset)
 //	SubjectFromOIDCSub("*")             → Subject{}, ErrInvalidInput  (everyone)
+//	SubjectFromOIDCSub(<508 bytes>)     → Subject{}, ErrInvalidInput  (too long)
 func SubjectFromOIDCSub(sub string) (Subject, error) {
 	ident, err := newIdentifier(TypeUser, sub)
 	if err != nil {
 		return Subject{}, err
+	}
+	if len(ident.String()) > maxSubjectBytes {
+		return Subject{}, fmt.Errorf("%w: subject is too long", ErrInvalidInput)
 	}
 	return Subject{identifier: ident}, nil
 }
@@ -230,14 +244,14 @@ type Grant struct {
 	subject  Subject
 	object   Object
 	relation Relation
-	// structural marks the edge as stored-but-not-access. Only
-	// NewStructuralRelationship sets it, so a grant built the ordinary way can
-	// never carry a structural relation past Valid.
+	// structural marks the edge as one the grant API neither writes nor
+	// lists. Only NewStructuralRelationship sets it, so a grant built the
+	// ordinary way can never carry a structural relation past Valid.
 	structural bool
 }
 
-// Structural reports whether the grant is a stored edge that is not access. A
-// reader answering "who has access" skips these.
+// Structural reports whether the grant is a stored edge the grant API neither
+// writes nor lists. A reader listing grants skips these.
 func (grant Grant) Structural() bool {
 	return grant.structural
 }
@@ -297,9 +311,10 @@ func (grant Grant) Valid() bool {
 	return grant.relation.Grantable()
 }
 
-// NewStructuralRelationship builds a stored edge that is not access: today only
-// {platform:openplan, parent, stack:X}, the edge that carries administrator
-// inheritance onto a stack.
+// NewStructuralRelationship builds a stored edge the grant API neither writes
+// nor lists: {platform:openplan, parent, stack:X}, the edge that carries
+// administrator inheritance onto a stack, and {user:X, root,
+// platform:openplan}, which root seeding writes at boot.
 //
 // It is a separate door from NewGrant on purpose. Grant.Valid requires a
 // grantable relation, and that refusal is the only thing standing between a

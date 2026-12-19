@@ -225,9 +225,13 @@ func templateSyncGone(ctx context.Context, exec pgxExecutor, tenantID domain.Ten
 	return !exists, nil
 }
 
-// RecordTemplateSyncStatus records a status transition. A
-// sync that is gone, deleted with its template, has nothing left to
-// record and succeeds; see templateSyncGone.
+// RecordTemplateSyncStatus records a status transition of a sync that has not
+// finished. A finished sync keeps its record and the write changes nothing:
+// a sync activity retried after its first attempt completed the sync can
+// still fail, and a status write that timed out can still commit, and neither
+// may overwrite what the sync found (#618). A sync that is gone, deleted with
+// its template, has nothing left to record and succeeds too; see
+// templateSyncGone.
 func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.TemplateSyncStatusActivityInput) error {
 	// Only a terminal status completes the sync.
 	_, err := store.pool.Exec(ctx, `
@@ -237,9 +241,11 @@ func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.T
 			template_revision_id = nullif($2, ''),
 			resolved_commit_sha = $3,
 			error_summary = $4,
+			error_code = $8,
 			completed_at = case when $7 then coalesce(completed_at, now()) else completed_at end
 		where tenant_id = $5
 			and id = $6
+			and status in ('pending', 'running')
 	`,
 		input.Status,
 		input.TemplateRevisionID,
@@ -248,6 +254,7 @@ func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.T
 		input.TenantID,
 		input.SyncID,
 		terminalTemplateSyncState(input.Status),
+		input.ErrorCode,
 	)
 	if err != nil {
 		return fmt.Errorf("record template sync status: %w", err)
@@ -298,9 +305,11 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 			}
 		}
 		// The sync is written last, and only while it is unfinished. A second
-		// attempt of the same sync running alongside the first waits on the
-		// revision's unique index until the first commits, then finds the sync
-		// completed here and rolls back, so the first attempt's record stands.
+		// attempt of the same sync running alongside the first waits until the
+		// first commits: on the revision's unique index when both read the same
+		// commit, or on the template's row, which recordLatestTemplateRevision
+		// locks, when they read different ones. It then finds the sync completed
+		// here and rolls back, so the first attempt's record stands.
 		completed, err := tx.Exec(ctx, `
 			update template_syncs
 			set
@@ -383,7 +392,7 @@ func (store *Store) GetTemplateRevisionVariables(ctx context.Context, tenantID d
 	}
 
 	return queryRows(ctx, store.pool, "get template revision variables", scanTemplateVariable, `
-		select`+templateVariableColumns+`
+		select `+strings.Join(templateVariableColumns, ", ")+`
 		from template_variables
 		where template_revision_id = $1
 		order by name
@@ -564,9 +573,10 @@ func keysetAfter[ID ~string](label string, after *app.NewestFirstCursor[ID], lim
 }
 
 // selectTemplatesSQL reads templates with their latest revision's name,
-// description and tags, and their newest sync. The left joins keep a template
-// no sync has produced a revision for, or been requested for, yet. The
-// newest sync is one probe of the template_syncs index per template.
+// description, tags, commit and subject, and their newest sync. The left
+// joins keep a template no sync has produced a revision for, or been
+// requested for, yet. The newest sync is one probe of the template_syncs
+// index per template.
 const selectTemplatesSQL = `
 	select
 		st.id,
@@ -579,11 +589,14 @@ const selectTemplatesSQL = `
 		coalesce(tr.description, ''),
 		coalesce(tr.tags_json, '[]'::jsonb),
 		coalesce(st.latest_template_revision_id, ''),
+		coalesce(tr.resolved_commit_sha, ''),
+		coalesce(tr.commit_subject, ''),
 		st.created_at,
 		st.updated_at,
 		ls.status,
 		ls.source_ref,
 		ls.error_summary,
+		ls.error_code,
 		ls.resolved_commit_sha,
 		ls.requested_at,
 		ls.completed_at,
@@ -597,6 +610,7 @@ const selectTemplatesSQL = `
 			r.status,
 			r.source_ref,
 			r.error_summary,
+			r.error_code,
 			r.resolved_commit_sha,
 			r.requested_at,
 			r.completed_at,
@@ -625,11 +639,14 @@ func scanTemplate(row pgx.Row) (domain.Template, error) {
 		&template.Description,
 		&tagsJSON,
 		&template.LatestTemplateRevisionID,
+		&template.LatestCommitSHA,
+		&template.LatestCommitSubject,
 		&template.CreatedAt,
 		&template.UpdatedAt,
 		&sync.status,
 		&sync.sourceRef,
 		&sync.errorSummary,
+		&sync.errorCode,
 		&sync.resolvedCommitSHA,
 		&sync.requestedAt,
 		&sync.completedAt,
@@ -656,6 +673,7 @@ type latestTemplateSyncColumns struct {
 	status            sql.NullString
 	sourceRef         sql.NullString
 	errorSummary      sql.NullString
+	errorCode         sql.NullString
 	resolvedCommitSHA sql.NullString
 	requestedAt       sql.NullTime
 	completedAt       sql.NullTime
@@ -670,6 +688,7 @@ func (columns latestTemplateSyncColumns) latestSync() *domain.LatestTemplateSync
 		Status:            domain.TemplateSyncState(columns.status.String),
 		SourceRef:         columns.sourceRef.String,
 		ErrorSummary:      columns.errorSummary.String,
+		ErrorCode:         domain.TemplateSyncErrorCode(columns.errorCode.String),
 		ResolvedCommitSHA: columns.resolvedCommitSHA.String,
 		RequestedAt:       columns.requestedAt.Time,
 		CompletedAt:       columns.completedAt.Time,
@@ -1014,7 +1033,9 @@ func (store *Store) CreateTemplateRun(ctx context.Context, run domain.TemplateRu
 // number is max + 1 within the stack template, computed by the insert itself;
 // see migration 0022 for why that needs no counter. A new run has not
 // finished, so it is stored without a completion time, and one with no
-// creation time is given the time it is stored.
+// creation time is given the time it is stored. It is refused while another
+// run is in flight, and when the stack template's lifecycle, as of the
+// commit, doesn't let the run's operation start.
 func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.TemplateRun) (int, error) {
 	var runNumber int
 	err := exec.QueryRow(ctx, `
@@ -1080,6 +1101,36 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 		return 0, fmt.Errorf("create template run: %w", err)
 	}
 
+	// The gate on the stack template's lifecycle, which StartTemplateRun
+	// checked on a read a destroy can end after (#904). Read after the
+	// insert, which waits out the run before, it sees any destroy that has
+	// ended. The row is locked too, the lock an update takes, so a lifecycle
+	// write still in flight is waited for and none lands before this run
+	// commits: today's writers move the lifecycle only while their own run
+	// is in flight, which keeps this one out anyway, but the gate doesn't
+	// lean on that.
+	//
+	// It comes after the insert, not in it: the insert can wait on the run
+	// before, whose end then writes this row, so holding the row while
+	// waiting would deadlock with that end. A refusal leaves the run
+	// inserted for the caller's rollback to take back.
+	var lifecycle domain.StackTemplateLifecycle
+	err = exec.QueryRow(ctx, `
+		select lifecycle
+		from stack_templates
+		where tenant_id = $1
+			and id = $2
+		for no key update
+	`, run.TenantID, run.StackTemplateID).Scan(&lifecycle)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, app.ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read stack template lifecycle: %w", err)
+	}
+	if !lifecycle.CanRun(run.Operation) {
+		return 0, fmt.Errorf("%w: lifecycle is %q", app.ErrStackTemplateNotRunnable, lifecycle)
+	}
 	return runNumber, nil
 }
 
@@ -1089,7 +1140,8 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 //   - step is the latest step of the execution that started last, or none if
 //     that execution has not started one: an apply between its claim and its
 //     first step reads no step, not the plan's last;
-//   - the error is the latest failed execution's;
+//   - the error, and the command it came from, are the latest failed
+//     execution's;
 //   - the counts are the plan execution's if the run has one, and otherwise
 //     the apply's, which an auto-approved run has instead.
 //
@@ -1116,6 +1168,7 @@ const templateRunSelect = `
 		r.completed_at,
 		coalesce(failed.error_summary, ''),
 		coalesce(failed.command_error, ''),
+		coalesce(failed.failed_command, ''),
 		r.run_number,
 		r.auto_approve,
 		counts.resource_add,
@@ -1133,7 +1186,7 @@ const templateRunSelect = `
 		limit 1
 	) latest_step on true
 	left join lateral (
-		select e.error_summary, e.command_error
+		select e.error_summary, e.command_error, e.failed_command
 		from template_run_workflow_executions e
 		where e.tenant_id = r.tenant_id and e.run_id = r.id and e.status = 'failed'
 		order by e.id desc
@@ -1174,6 +1227,7 @@ func scanTemplateRun(row pgx.Row) (domain.TemplateRun, error) {
 		&completedAt,
 		&run.ErrorSummary,
 		&run.CommandError,
+		&run.FailedCommand,
 		&run.RunNumber,
 		&run.AutoApprove,
 		&add,
@@ -1531,7 +1585,7 @@ func (store *Store) RecordTemplateRunStatus(ctx context.Context, input domain.Te
 			// Running is the only status recorded here, and only the plan
 			// workflow records it: an apply claims its run with
 			// BeginTemplateApply. The plan's execution starts with it.
-			_, err := insertWorkflowExecution(ctx, tx, input.TenantID, input.RunID, input.Phase, input.WorkflowID, domain.TemplateRunExecutionRunning, "", "")
+			_, err := insertWorkflowExecution(ctx, tx, input.TenantID, input.RunID, input.Phase, input.WorkflowID, domain.TemplateRunExecutionRunning, executionFailure{})
 			return err
 		}
 
@@ -1593,15 +1647,21 @@ type stackTemplateLifecycleWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// setLastApplied is the set clause that makes template_runs the stack
+// template's last apply. Recording the same run again is a write retried
+// after its acknowledgement was lost, so it keeps when the run went live.
+const setLastApplied = `
+	last_applied_run_id = template_runs.id,
+	last_applied_at = case when stack_templates.last_applied_run_id = template_runs.id
+		then stack_templates.last_applied_at else now() end`
+
 // recordStackTemplateLastApplied makes the run the stack template's live
 // state. runStatus is the status the run must be in, so a run that has
 // already moved on cannot become live.
 func recordStackTemplateLastApplied(ctx context.Context, writer stackTemplateLastAppliedWriter, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID, runID domain.TemplateRunID, runStatus domain.TemplateRunStatus) error {
 	commandTag, err := writer.Exec(ctx, `
 		update stack_templates
-		set
-			last_applied_run_id = template_runs.id,
-			last_applied_at = now()
+		set `+setLastApplied+`
 		from template_runs
 		where stack_templates.tenant_id = $1
 			and stack_templates.id = $2
@@ -1639,6 +1699,10 @@ func recordStackTemplateLifecycle(ctx context.Context, writer stackTemplateLastA
 	return nil
 }
 
+// recordInterruptedDestroyLifecycle leaves an install failed when its destroy
+// run ends failed after it began destroying. One that fails before leaves the
+// lifecycle as it was: active for a first destroy, which destroyed nothing,
+// and failed for a destroy after a failed one, whose damage is still there.
 func recordInterruptedDestroyLifecycle(ctx context.Context, writer stackTemplateLifecycleWriter, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) error {
 	var lifecycle domain.StackTemplateLifecycle
 	err := writer.QueryRow(ctx, `
@@ -1718,16 +1782,16 @@ const templateRunLogColumns = `
 // templateVariableColumns are a template_variables row's columns in the
 // order scanTemplateVariable scans them and insertTemplateVariables writes
 // them.
-const templateVariableColumns = `
-	template_revision_id,
-	name,
-	type_expression,
-	description,
-	required,
-	has_default,
-	sensitive,
-	has_validation
-`
+var templateVariableColumns = []string{
+	"template_revision_id",
+	"name",
+	"type_expression",
+	"description",
+	"required",
+	"has_default",
+	"sensitive",
+	"has_validation",
+}
 
 // templateRevisionColumns are a template_revisions row's columns in the order
 // scanTemplateRevision scans them, for a select list or a returning clause.
@@ -1919,6 +1983,11 @@ func foreignKeyViolation(err error, constraint string) bool {
 // It reports whether latest moved: a sync of a commit already recorded still
 // found something new when it made that commit latest, as when the template's
 // ref fast-forwards onto a commit a feature branch's sync recorded (#747).
+//
+// The row lock is no key update, the lock the update takes anyway: a sync
+// that stored a new revision holds a key share on the template from that
+// revision's foreign key, and a full for update would wait on every other
+// sync's share while they wait on its own, a deadlock.
 func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision domain.TemplateRevision, syncRef string) (bool, error) {
 	var moved bool
 	err := tx.QueryRow(ctx, `
@@ -1927,7 +1996,7 @@ func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevisi
 			from templates
 			where tenant_id = $2
 				and id = $3
-			for update
+			for no key update
 		)
 		update templates
 		set
@@ -1972,26 +2041,20 @@ func nullJSON(input json.RawMessage) any {
 	return input
 }
 
-// insertTemplateVariables records a new revision's variables. A reused
+// insertTemplateVariables records a new revision's variables in one COPY, so
+// the round trips stay the same however many a template declares. A reused
 // revision already has them, so callers write them only on insert.
 func insertTemplateVariables(ctx context.Context, tx pgx.Tx, revisionID domain.TemplateRevisionID, variables []domain.TemplateVariable) error {
-	for _, variable := range variables {
-		if _, err := tx.Exec(ctx, `
-			insert into template_variables (`+templateVariableColumns+`) values ($1, $2, $3, $4, $5, $6, $7, $8)
-		`,
-			revisionID,
-			variable.Name,
-			variable.TypeExpression,
-			variable.Description,
-			variable.Required,
-			variable.HasDefault,
-			variable.Sensitive,
-			variable.HasValidation,
-		); err != nil {
-			return fmt.Errorf("insert template revision variable %q: %w", variable.Name, err)
+	rows := make([][]any, len(variables))
+	for i, variable := range variables {
+		rows[i] = []any{
+			revisionID, variable.Name, variable.TypeExpression, variable.Description,
+			variable.Required, variable.HasDefault, variable.Sensitive, variable.HasValidation,
 		}
 	}
-
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"template_variables"}, templateVariableColumns, pgx.CopyFromRows(rows)); err != nil {
+		return fmt.Errorf("insert template revision variables: %w", err)
+	}
 	return nil
 }
 

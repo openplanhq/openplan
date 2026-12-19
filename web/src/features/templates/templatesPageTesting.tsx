@@ -1,17 +1,15 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
-import { RouterProvider, createMemoryRouter } from "react-router-dom";
+import { RouterProvider, createMemoryRouter } from "react-router";
 import { AuthContext } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
 import type { Me } from "../../auth/types";
 import { buildMe } from "../../test/builders";
 import { json, problem } from "../../test/fetch";
 import { testQueryClient } from "../../test/render";
-import RegisterTemplatePanel from "./RegisterTemplatePanel";
 import RevisionsTab from "./RevisionsTab";
-import TemplatePanel from "./TemplatePanel";
-import TemplatesIndexPanel from "./TemplatesIndexPanel";
-import TemplatesPage from "./TemplatesPage";
+import TemplateScreen, { RegisterTemplateScreen } from "./TemplateScreen";
+import TemplatesPage, { TemplatesLayout } from "./TemplatesPage";
 import VariablesTab from "./VariablesTab";
 
 // The templates screens' tests share this: the API paths they read, and the
@@ -39,17 +37,17 @@ export function renderTemplatesPage(url: string, me: Me = viewer) {
     [
       {
         path: "/templates",
-        element: <TemplatesPage />,
+        element: <TemplatesLayout />,
         children: [
-          { index: true, element: <TemplatesIndexPanel /> },
+          { index: true, element: <TemplatesPage /> },
           {
             path: "new",
             element: <RequireCapability capability="can_manage_templates" mode="route" />,
-            children: [{ index: true, element: <RegisterTemplatePanel /> }]
+            children: [{ index: true, element: <RegisterTemplateScreen /> }]
           },
           {
             path: ":templateId",
-            element: <TemplatePanel />,
+            element: <TemplateScreen />,
             children: [
               { path: "variables", element: <VariablesTab /> },
               { path: "revisions", element: <RevisionsTab /> }

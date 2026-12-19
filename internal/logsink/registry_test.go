@@ -160,6 +160,36 @@ func TestSubscribeAfterAnIDDeliversOnlyTheEntriesAfterIt(t *testing.T) {
 	assert.Equal(t, []logsink.Entry{piece(6, "second\n"), endComplete}, got)
 }
 
+func TestSubscribeAfterTheEndEntryClosesAtOnce(t *testing.T) {
+	// The client has seen the end, so nothing is left to send it (#714).
+	valkey := newValkey()
+	valkey.add(logKey, piece(0, "first\n"))
+	end := valkey.add(logKey, endComplete)
+
+	got := drain(t, subscribe(t, logsink.NewRegistry(valkey), logKey, end))
+
+	assert.Empty(t, got)
+}
+
+func TestSubscribersAfterTheEndEntryHoldNoTailerSlots(t *testing.T) {
+	// A tailer started for them would wait on entries that never come, and
+	// keep its slot until the viewer left (#714).
+	valkey := newValkey()
+	reg := logsink.NewRegistry(valkey)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	for i := range logsink.MaxTailers {
+		key := fmt.Sprintf("runlog:{ended-%d}:plan-1", i)
+		end := valkey.add(key, endComplete)
+		_, err := reg.Subscribe(ctx, key, end)
+		require.NoError(t, err)
+	}
+
+	_, err := reg.Subscribe(ctx, "runlog:{run-new}:plan-1", "")
+
+	assert.NoError(t, err)
+}
+
 func TestSubscribeAfterAnIDThatIsNotAStreamIDReplaysTheLog(t *testing.T) {
 	valkey := newValkey()
 	valkey.add(logKey, piece(0, "first\n"))

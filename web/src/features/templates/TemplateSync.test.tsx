@@ -10,14 +10,24 @@ import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, se
 // it queues, and every way that sync ends; and, before anyone presses it, the
 // latest sync the list reports.
 
-const vpc = buildTemplate({ id: "tpl-1", name: "vpc", repo_owner: "acme", repo_name: "network", latest_template_revision_id: "rev-1" });
+const vpc = buildTemplate({
+  id: "tpl-1",
+  name: "vpc",
+  repo_owner: "acme",
+  repo_name: "network",
+  latest_template_revision_id: "rev-1",
+  latest_commit_sha: "1111111000000000000000000000000000000000"
+});
 const vpcRevision = buildRevision({ id: "rev-1", template_id: "tpl-1", resolved_commit_sha: "1111111000000000000000000000000000000000" });
 
 // Requested at 09:13 UTC on 14 March; any outcome ends at 09:14.
 function sync(status: TemplateLatestSync["status"], overrides: Partial<TemplateLatestSync> = {}): TemplateLatestSync {
   const ended = status === "syncing" || status === "stalled" ? {} : { completed_at: "2026-03-14T09:14:00Z" };
+  // A sync that completes records the commit it read, as the server does:
+  // vpc's, unless an override names another.
+  const found = status === "synced" || status === "up_to_date" ? "1111111000000000000000000000000000000000" : "";
   // Of vpc's own ref unless an override names another branch.
-  return { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z", ...ended, ...overrides };
+  return { status, source_ref: "main", error_code: "", error_summary: "", resolved_commit_sha: found, requested_at: "2026-03-14T09:13:00Z", ...ended, ...overrides };
 }
 
 // The clock at 09:20 that day, seven minutes after the request and six after
@@ -78,10 +88,6 @@ function sent(requests: RecordedRequest[]) {
   });
 }
 
-function latestCommit() {
-  return within(screen.getByRole("list", { name: "Source on GitHub" })).getByRole("link", { name: /^Latest commit:/ });
-}
-
 describe("TemplateSync", () => {
   it("asks the server to sync the template", async () => {
     const requests = routesWith();
@@ -134,33 +140,69 @@ describe("TemplateSync", () => {
     expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · 6 minutes ago");
   });
 
-  it("shows the commit a sync found as the template's latest commit", async () => {
-    // The server records rev-2 once the sync it follows has synced: the list
-    // and the revisions read after that hold it.
-    let recorded = false;
+  it("names the subject of the commit a pressed sync found as soon as it lands", async () => {
+    atTwentyPast();
+    // The template as followed already holds the revision the sync recorded;
+    // the list, read before, does not.
     routesWith({
-      templates: () => page([recorded ? { ...vpc, latest_template_revision_id: "rev-2" } : vpc]),
-      revisions: () => page(recorded ? [buildRevision({ id: "rev-2", resolved_commit_sha: "2222222000000000000000000000000000000000" }), vpcRevision] : [vpcRevision]),
-      follow: () => {
-        recorded = true;
-        return json(withSync(vpc, sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" })));
-      }
+      follow: json({
+        ...vpc,
+        latest_commit_sha: "2222222000000000000000000000000000000000",
+        latest_commit_subject: "Add the private subnets",
+        latest_sync: sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" })
+      })
     });
     openVpc();
 
     await pressSync();
 
-    await waitFor(() => expect(latestCommit()).toHaveTextContent("2222222"));
+    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · Add the private subnets · 6 minutes ago");
   });
 
-  it("says a sync that found no new commit left the template up to date", async () => {
+  it("says a sync that found no new commit left the template up to date, at its commit", async () => {
     atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("up_to_date"))) });
     openVpc();
 
     await pressSync();
 
-    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date · 6 minutes ago");
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · 6 minutes ago");
+  });
+
+  it("names the subject of the commit a sync found", async () => {
+    atTwentyPast();
+    // The list already holds the revision that sync recorded.
+    const synced = {
+      ...vpc,
+      latest_commit_sha: "2222222000000000000000000000000000000000",
+      latest_commit_subject: "Add the private subnets",
+      latest_sync: sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" })
+    };
+    routesWith({ templates: page([synced]) });
+
+    openVpc();
+
+    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · Add the private subnets · 6 minutes ago");
+  });
+
+  it("names the commit an up-to-date sync found, though another sync moved the template past it since", async () => {
+    atTwentyPast();
+    // This sync found 1111111 current; one that ran beside it recorded 2222222.
+    const movedOn = { ...vpc, latest_commit_sha: "2222222000000000000000000000000000000000", latest_commit_subject: "Add the private subnets" };
+    routesWith({ templates: page([withSync(movedOn, sync("up_to_date"))]) });
+
+    openVpc();
+
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · 6 minutes ago");
+  });
+
+  it("names the subject of the commit a template is up to date at", async () => {
+    atTwentyPast();
+    routesWith({ templates: page([{ ...vpc, latest_commit_subject: "Add the network", latest_sync: sync("up_to_date") }]) });
+
+    openVpc();
+
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · Add the network · 6 minutes ago");
   });
 
   it("names an invalid sync's time as a failure", async () => {
@@ -221,6 +263,105 @@ describe("TemplateSync", () => {
     await pressSync();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Sync failed");
+  });
+
+  // A sync that failed for a common cause names it (#455): the cause heads
+  // the panel, the next step follows, and the server's words wait behind
+  // Show details. vpc's module is at modules/vpc here.
+  describe("when the sync names its cause", () => {
+    const inModule = { ...vpc, root_path: "modules/vpc" };
+    const causes = [
+      {
+        code: "ref_not_found",
+        ref: "mian",
+        cause: "acme/network has no branch or tag mian",
+        next: "Push it to GitHub, or change the template's ref."
+      },
+      {
+        code: "repo_not_found",
+        ref: "main",
+        cause: "openplan can't find acme/network on GitHub",
+        next: "If it's private, ask a GitHub organization admin to install the openplan GitHub App on it. If it was renamed, register it under its new name."
+      },
+      {
+        code: "root_path_not_found",
+        ref: "main",
+        cause: "acme/network has no directory modules/vpc at main",
+        next: "Restore it on main, or register the module at its new path."
+      },
+      {
+        code: "module_invalid",
+        ref: "main",
+        cause: "The module in modules/vpc has an error",
+        next: "Show details says where. Fix it on main and sync again."
+      }
+    ];
+    /** vpc at modules/vpc, whose sync fails with code at ref. */
+    const failingWith = (code: string, ref: string) =>
+      routesWith({
+        templates: page([inModule]),
+        press: json(withSync(inModule, sync("syncing"))),
+        follow: json(withSync(inModule, sync("invalid", { source_ref: ref, error_code: code, error_summary: "clone repository acme/network: exit status 128" })))
+      });
+
+    // Only the headline carries the time.
+    it.each(causes)("heads a sync that failed with $code with its cause", async ({ code, ref, cause }) => {
+      atTwentyPast();
+      failingWith(code, ref);
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(`${cause} · 6 minutes ago`);
+    });
+
+    it.each(causes)("says what to do next about a sync that failed with $code", async ({ code, ref, next }) => {
+      failingWith(code, ref);
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(next);
+    });
+
+    it("keeps the server's reason behind Show details", async () => {
+      failingWith("ref_not_found", "mian");
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).not.toHaveTextContent("exit status 128");
+    });
+
+    it("gives the server's reason once Show details is pressed", async () => {
+      failingWith("ref_not_found", "mian");
+      openVpc();
+
+      await pressSync();
+      fireEvent.click(await screen.findByRole("button", { name: "Show details" }));
+
+      expect(screen.getByRole("alert")).toHaveTextContent("clone repository acme/network: exit status 128");
+    });
+
+    // Codes are added over time: one this client doesn't know reads as no
+    // code, the generic headline over the server's reason, open.
+    it("heads a sync with a code it does not know as a sync that failed", async () => {
+      failingWith("token_expired", "main");
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Sync failed");
+    });
+
+    it("gives the reason of a sync with a code it does not know at once", async () => {
+      failingWith("token_expired", "main");
+      openVpc();
+
+      await pressSync();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("clone repository acme/network: exit status 128");
+    });
   });
 
   it("says a sync stalled, and when it started", async () => {
@@ -331,6 +472,16 @@ describe("TemplateSync", () => {
       expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0 from feat/karpenter · 6 minutes ago");
     });
 
+    it("gives no subject for the other branch's commit", async () => {
+      atTwentyPast();
+      const withSubject = { ...vpc, latest_commit_subject: "Add the network" };
+      routesWith({ templates: page([withSync(withSubject, sync("synced", { source_ref: "feat/karpenter", resolved_commit_sha: "c41f8a0000000000000000000000000000000000" }))]) });
+
+      openVpc();
+
+      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0 from feat/karpenter · 6 minutes ago");
+    });
+
     it("names the branch it found nothing new on", async () => {
     atTwentyPast();
       routesWith({ templates: page([withSync(vpc, sync("up_to_date", { source_ref: "feat/karpenter" }))]) });
@@ -387,7 +538,7 @@ describe("TemplateSync", () => {
       routesWith();
       openVpc(viewer);
 
-      await screen.findByRole("heading", { level: 2, name: "vpc" });
+      await screen.findByRole("heading", { level: 1, name: "vpc" });
 
       expect(screen.queryByRole("button", { name: "Sync" })).not.toBeInTheDocument();
     });
@@ -430,6 +581,18 @@ describe("TemplateSync", () => {
       openVpc();
 
       expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 1111111");
+    });
+
+    it("offers the template's tabs once its first sync lands a revision", async () => {
+      routesWith({
+        templates: inTurn(page([withSync(unsynced, sync("syncing"))]), page([withSync(vpc, sync("synced"))])),
+        revisions: inTurn(page([]), page([vpcRevision])),
+        follow: json(withSync(vpc, sync("synced")))
+      });
+
+      openVpc();
+
+      expect(await screen.findByRole("navigation", { name: "Template sections" })).toBeInTheDocument();
     });
   });
 });

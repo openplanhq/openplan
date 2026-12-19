@@ -1,7 +1,7 @@
 import { ArrowRight, ArrowUpRight } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { useStackQuery } from "../../api/queries";
-import type { AttentionItem, StackListItem, StackTemplate } from "../../api/types";
+import type { AttentionItem, Stack, StackTemplate } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import { attentionRunPath } from "./attention";
@@ -16,7 +16,7 @@ import DataTable, { metaCellClass as cellClass } from "../../shared/DataTable";
 import TimeSince from "../../shared/TimeSince";
 import MiddleCut from "../../shared/MiddleCut";
 import CopyButton from "../../shared/CopyButton";
-import { modulePath, moduleTreeURL } from "../templates/templateLinks";
+import { modulePath, moduleTreeURL, templateSource } from "../templates/templateLinks";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
@@ -34,12 +34,13 @@ const TIME_WIDTH = "w-29";
 // openplan UI's PreviewPanel: the right side of the stacks index, the
 // selected stack at a glance, with links into its sections and its own page.
 // The header comes from the list row, so it shows at once; the templates wait
-// for the stack's own read.
+// for the stack's own read. A stack a link named beyond the loaded pages has
+// no row, so its header waits for that read too.
 export default function StackPreview({
   stack,
   attention
 }: {
-  stack: StackListItem;
+  stack: Stack;
   /** Items keyed by stack template id, for the waiting plans' run links. */
   attention: Map<string, AttentionItem>;
 }) {
@@ -150,7 +151,7 @@ function TemplateSource({ stackTemplate }: { stackTemplate: StackTemplate }) {
     return null;
   }
   const path = modulePath(stackTemplate.root_path);
-  const source = `${stackTemplate.repo_owner}/${stackTemplate.repo_name}${path ? `/${path}` : ""}`;
+  const source = templateSource(stackTemplate);
   return (
     <span className="flex min-w-0 items-center gap-1">
       <a

@@ -1,8 +1,7 @@
 # openplan Architecture
 
-The authentication and authorization trust boundaries, identity propagation,
-role semantics, failure contracts, and threat model are defined in the
-[Authentication and Authorization Security Architecture](security-architecture.md).
+openplan's trust boundaries, roles, failure contracts, audit trail, secrets
+and threat model are in the [security architecture](security-architecture.md).
 
 This document describes openplan's current MVP product model, system architecture, execution workflows, persistence boundaries, security posture, and deferred design topics. For setup and local development, see the [project README](../README.md).
 
@@ -30,16 +29,16 @@ This document describes openplan's current MVP product model, system architectur
 
 ## Architecture
 
-The MVP uses Temporal OSS as the durable workflow engine, Postgres as the application product database, S3-compatible object storage for logs/artifacts, Valkey to carry a running command's output to the UI, and Vault or another secret store for execution credentials. Temporal also has its own persistence database for workflow history, timers, task queues, signals, and retry state.
+The MVP uses Temporal OSS as the durable workflow engine, Postgres as the application product database, S3-compatible object storage for logs/artifacts, Valkey to carry a running command's output to the UI. Execution credentials are stored in Postgres, encrypted with the api's credential key (see Credentials). Temporal also has its own persistence database for workflow history, timers, task queues, signals, and retry state.
 
 The architecture also defines a pluggable `EventBus` interface for system events and future pub/sub needs, which can start as a no-op and later swap in Redis, NATS JetStream, Kafka, or another broker without changing API or workflow semantics. Live log output does not go through it: Valkey carries it between processes (see Logs).
 
-The system is split into a control plane and a data plane. The API process is the control plane: it serves HTTP, owns the database and every key, runs the queue loop that turns committed intents into workflow starts and signals, and polls Temporal's `control` task queue for workflow tasks and the activities that write product state. The executor process is the data plane: it polls only the `execution` task queue and runs workspace preparation, source checkout, and Terraform. It holds no database URL and no key. Neither process calls the other; every exchange goes through Temporal, except a running command's output, which the executor appends to Valkey for the API to read (see Logs). [Apply run sequence](apply-run-sequence.md) walks an apply through every round trip.
+The system is split into a control plane and a data plane. The API process is the control plane: it serves HTTP, owns the database and every key, runs the queue loop that turns committed intents into workflow starts, and polls Temporal's `control` task queue for workflow tasks and the activities that write product state. The executor process is the data plane: it polls only the `execution` task queue and runs workspace preparation, source checkout, and Terraform. It holds no database URL and no encryption key, only its artifact store and Valkey credentials. Neither process calls the other; every exchange goes through Temporal, except a running command's output, which the executor appends to Valkey for the API to read (see Logs). [Apply run sequence](apply-run-sequence.md) walks an apply through every round trip.
 
 ```text
 UI --> openplan-api  (control plane)                      Temporal Server
          HTTP                                                 ^       ^
-         queue loop ---------- start workflow / signal -------+       |
+         queue loop ---------- start workflow ----------------+       |
          worker on "control" -- poll / respond ---------------+       |
            workflows, status and log writes,                          |
            template sync, credential sealing                          |
@@ -102,7 +101,7 @@ The API does not execute Terraform and does not communicate directly with the ex
 
 ### Temporal
 
-Temporal is the execution coordinator. It owns workflow durability, task queues, retries, timers, cancellation, and approval waits.
+Temporal is the execution coordinator. It owns workflow durability, task queues, retries and timers. It doesn't hold approval waits: a plan waiting for approval is a database row, and no workflow runs while it waits.
 
 Work is split across two task queues, named by constants in `internal/domain`:
 
@@ -117,17 +116,25 @@ Operation type is represented in run metadata:
 plan | apply | destroy
 ```
 
-Every executor replica enables Temporal Session Workers. A `TemplateRun` creates
-one session for its filesystem-dependent work, so workspace preparation, source
-checkout, and Terraform activities stay on the same executor replica. The session
-also remains owned by that replica while an apply or destroy workflow waits for
-approval before continuing. The session has a 10-minute creation timeout and a
-24-hour execution timeout; the execution timeout bounds the entire session,
-including any approval wait. Status activities can run independently. Run
-metadata and status are persisted in Postgres, while completed logs and
-artifacts are uploaded to the configured S3-compatible artifact store. The
-live workspace and phase-log spool remain executor-local until the activity
-completes, so an executor crash can lose in-flight local output.
+Every executor replica enables Temporal Session Workers. A `TemplateRun` is
+carried by up to two workflows, `TemplatePlanWorkflow` and
+`TemplateApplyWorkflow` (`internal/workflows/template_run.go`), and each opens
+a session of its own for its filesystem-dependent work, so workspace
+preparation, source checkout, and Terraform activities stay on the same
+executor replica within that phase. The plan's session ends with the plan: an
+apply or destroy run's plan with changes is saved, encrypted, to the artifact
+store, and the plan workflow ends there, releasing its executor while the run
+waits for approval. Approving starts the apply workflow, whose session usually
+lands on a different executor: it fetches the same commit again, restores the
+saved plan and its lock file, runs init, and applies that plan. An
+auto-approved apply has only the apply workflow, which plans and applies in
+one session. Each session has a 10-minute creation timeout, which is how long
+a phase waits for a free executor, and a 24-hour execution timeout, which
+bounds that phase. Status activities can run independently. Run metadata and
+status are persisted in Postgres, while completed logs and saved plans are
+uploaded to the configured artifact store. The live workspace and phase-log
+spool remain executor-local until the activity completes, so an executor crash
+can lose in-flight local output.
 
 Each Terraform command inside that session is bounded separately by
 `OPENPLAN_TERRAFORM_TIMEOUT` (default 45 minutes), read by the API and stamped
@@ -198,7 +205,7 @@ What it does not cover:
 - Disk: a workspace has no quota.
 - Escaping gVisor: code that escapes lands as root in the executor container, which runs with `SYS_ADMIN` and with Docker's seccomp and AppArmor profiles off.
 
-`SECURITY.md` (#321) should list these gaps once it exists.
+[SECURITY.md](../SECURITY.md) lists these gaps with openplan's others.
 
 MVP executor deployments should use the following guardrails:
 
@@ -404,15 +411,18 @@ A `StackTemplate` is one installed template inside one stack.
 ```text
 StackTemplate
   stack_id
+  key
   template_id
-  source_ref
+  desired_template_revision_id
+  desired_config_json
+  installed_config_json
   workspace_name
-  config_json
-  last_applied_run_id
-  last_applied_ref
-  last_applied_at
-  lifecycle state
+  pending_plan_run_id, pending_plan_at
+  last_applied_run_id, last_applied_at
+  lifecycle
 ```
+
+"StackTemplate State" below says what these mean together.
 
 The `StackTemplate` is the Terraform state boundary.
 
@@ -437,6 +447,83 @@ The workspace name is:
 - injected into every Terraform run
 
 MVP requires workspace-compatible templates. The runner fails early if it cannot select or create the assigned Terraform workspace.
+
+## StackTemplate State
+
+What an installed template reports about itself is derived in one place,
+`internal/domain/stack_template.go`, from its own row and the runs it points
+at. People decide to apply from it, so it fails closed: anything it can't
+verify reads as work still to do.
+
+### Lifecycle
+
+Whether the template can run at all (`StackTemplateLifecycle.CanRun`):
+
+| Lifecycle | Runs it allows | Written by |
+|---|---|---|
+| `active` | any | the install |
+| `destroying` | none | a destroy run's `destroying` event |
+| `destroyed` | none; it lets go of its template, which can then be deleted | the `destroyed` event |
+| `failed` | a destroy, which plans what is left (#576, #901) | a destroy run that fails after `destroying` |
+| `orphaned` | none | nothing yet: the value is allowed, not written |
+
+The app checks `CanRun` before it starts a run, and the store checks it again
+in the transaction that inserts the run, with the template's row locked, so
+no run is stored on a template a destroy has just ended (#907). At most one
+unfinished run exists per template: the unique index
+`template_runs_in_flight_idx` (migration 0021) refuses a second.
+
+### Snapshots
+
+Every state is the distance between two of three `(revision, config)` pairs:
+
+- **desired**: `desired_template_revision_id` and `desired_config_json` on the
+  row, what the next run will use;
+- **the pending plan**: the run `pending_plan_run_id` names, an apply or
+  destroy run whose plan has changes and waits for approval. `FinishPlan`
+  sets it; any way that run ends clears it, along with the saved plan's key
+  (`releaseRunPlan`). A plan run never becomes the pending plan;
+- **the last apply**: the run `last_applied_run_id` names. An apply run's
+  `applied` event sets it, and so does a plan or apply run whose plan found
+  nothing to change, since what is live already matches it. A destroy never
+  does.
+
+The pending plan's and the last apply's revision and config are their runs'
+own, read by primary key (migration 0055, #825), and both pointers are
+foreign keys that keep the run from being deleted (0054). Each write is
+idempotent: a control activity retried after a lost acknowledgement (#902)
+keeps when the plan became pending or the run went live.
+
+### Plan state and live state
+
+Every stack template the API returns carries both:
+
+- **`plan_state`**, the gate on apply: `none` with no pending plan, `matches`
+  while the pending plan's revision and config equal desired, `stale` once
+  either has moved. Approving refuses anything but `matches`
+  (`409 plan-stale`). Configs compare the way jsonb compares them: by key,
+  with numbers by exact value (#693).
+- **`live_state`**: `never` with no last apply, `matches` while the last
+  apply's revision and config equal desired, `differs` once either has
+  moved. It gates nothing.
+
+### Known limits
+
+What the states deliberately don't say. None is a bug; each is a boundary to
+know before building on them (from #187).
+
+1. **They don't say whether a run is in flight.** Nothing the states read
+   looks at a run's status. The web client gets that from the runs query, and
+   the in-flight index keeps anything from starting on top of a running run,
+   but something that reads only the states, such as a scheduler, sees
+   `live: matches` while an apply is running.
+2. **`live: matches` is a claim about intent, not about the
+   infrastructure.** It means the last apply, or a plan that found nothing to
+   change, ran with the desired revision and config. A change made outside
+   openplan, in a cloud console say, moves no snapshot. Even a plan run that
+   shows such a change leaves `live_state` as it was: it records its counts
+   and nothing else. Knowing what is really there takes a refresh and
+   somewhere to record it, which is the drift work (#150, #139, #140).
 
 ## Terraform Backend
 
@@ -512,6 +599,14 @@ Credential
 
 A run gets its stack's credentials with its installed template's on top: a template credential with the same name overrides the stack's.
 
+A credential only ever supplies a credential. Credentials come last in a command's environment, where they win, so saving one under a reserved name is refused with a field error on its name (`app.reservedCredentialName`):
+
+- `TF_LOG` and `TF_LOG_*`: Terraform's debug log writes values redaction can't catch, such as STS tokens and request signatures, into a log stack viewers can read.
+- `TF_CLI_ARGS` and `TF_CLI_ARGS_<command>`: they add arguments to the commands openplan runs. `TF_CLI_ARGS_init` is the exception, as the way a stack passes its state backend's `-backend-config` ([workload identity](workload-identity.md)).
+- What openplan sets itself: `PATH`, `HOME`, `TMPDIR`, `TF_IN_AUTOMATION`, the proxy and CA variables the executor forwards (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` in either case, `SSL_CERT_FILE`, `SSL_CERT_DIR`), `TF_WORKSPACE` (openplan selects the workspace, and tofu refuses to select one while it is set), and the AWS variables workload identity sets (`AWS_ROLE_ARN`, `AWS_ROLE_SESSION_NAME`, `AWS_WEB_IDENTITY_TOKEN_FILE`).
+
+`TF_VAR_*` stays allowed: it is how a sensitive variable gets its value. A credential saved under a reserved name before the rule existed keeps working until it is deleted.
+
 When those turn on AWS workload identity (`OPENPLAN_AWS_PROVIDER_AUTH=true`), the control plane also mints a token for each Terraform command in `SealRunCredentials` (`internal/activities/workload_identity.go`). The token is a JWT signed with openplan's signing key, which is kept in Postgres encrypted with the credential key and never leaves the api. Its `sub` names the stack, the installed template and the phase; it lives the command's Terraform timeout plus a minute. It crosses Temporal sealed with the rest of the run's credentials, and the runner writes it to a file in the sandbox's own `/tmp`, named by `AWS_WEB_IDENTITY_TOKEN_FILE`; the control plane sets `AWS_ROLE_ARN` to the phase's role. The token is redacted from the run's log and errors like any secret. The api publishes the issuer's discovery document and public keys at `/oidc/.well-known/`. See [workload identity](workload-identity.md).
 
 GitHub source access is not modeled as a stack credential. GitHub source access uses the tenant's GitHub App installation.
@@ -549,11 +644,13 @@ repository at all. So a failed resolution never fails the fetch. The clone proce
 credential, which is exactly right for a public repository and fails at git for a private one,
 carrying the reason it was unauthenticated.
 
-What that failure means then depends on the cause. A missing installation is permanent and is
-recorded as an invalid registration for the user to act on. A transient API failure is returned as
-an error instead, so Temporal retries it under `syncRetryPolicy` rather than burning the
-registration on an outage -- an outcome returned with a nil error reads as a successful activity
-and would spend none of the attempts the policy grants.
+What that failure means then depends on the cause. A missing installation is permanent once git
+reports the repository not found: the sync activity fails with a non-retryable `InvalidTemplate`
+error, which the workflow records as an invalid registration for the user to act on. A transient
+API failure is a plain error, so Temporal retries it under `syncRetryPolicy` rather than burning
+the registration on an outage, and so is a clone that fails for a cause git's output does not name,
+such as the network. Every other way a sync can fail is sorted the same way, by the error it
+returns: the sync activity has no second channel for failures.
 
 The installation token reaches git through `GIT_CONFIG_*` environment variables carrying an
 `http.https://github.com/.extraheader` header, never through the clone URL or argv, so it is not
@@ -569,13 +666,13 @@ Selected refs are resolved to immutable commit SHAs during template sync and eve
 
 ## Reliable Template Run Dispatch
 
-Starting a template run uses a transactional outbox instead of an API-side Postgres/Temporal dual write:
+Starting a template run uses a transactional outbox, the `work_queue` table (`internal/queue`), instead of an API-side Postgres/Temporal dual write. Approving a plan and syncing a template start their workflows the same way:
 
 ```text
 API request
   -> Postgres transaction
        -> insert queued template_runs row
-       -> insert workflow_outbox row
+       -> insert work_queue row
   -> commit and return
 
 API queue loop
@@ -584,17 +681,18 @@ API queue loop
   -> mark the row processed, or schedule a retry
 ```
 
-The outbox ID and Temporal workflow ID are both deterministic:
+The queue row's key and the Temporal workflow ID are both deterministic:
 
 ```text
-template-run/{tenant_id}/{run_id}
+run:{tenant_id}/{run_id}              queue key
+template-run/{tenant_id}/{run_id}     workflow ID (/apply appended for the apply)
 ```
 
 Temporal is configured to use an existing running execution and reject a duplicate completed execution. Consequently, dispatch is at least once but workflow creation is idempotent: the queue loop can safely retry after a timeout, crash, or successful Temporal start followed by a failed Postgres completion update.
 
 Dispatchers poll Postgres for eligible rows, claim with `FOR UPDATE SKIP LOCKED`, and store a short lease before calling Temporal. The claim transaction ends before the network call. A failed start clears the lease and defers the next attempt; an abandoned lease becomes claimable after it expires. This lets multiple API replicas drain the same table without a separate message broker or a long-running database transaction.
 
-Migration `0007_workflow_outbox.sql` also backfills existing queued template runs. Replaying a run that was already submitted to Temporal is safe because it targets the same deterministic workflow ID.
+A failed start is retried forever with capped backoff; the [operations runbook](operations.md#work-waiting-in-the-queue) says how to see what is waiting. Replaying a run that was already submitted to Temporal is safe because it targets the same deterministic workflow ID.
 
 ## TemplatePlanWorkflow
 
@@ -631,32 +729,47 @@ What a run does to its stack template is recorded as an event, not a status:
 
 If a destroy run fails after recording `destroying`, its associated
 `StackTemplate` lifecycle transitions from `destroying` to `failed`. This does
-not roll back infrastructure changes; the template is treated as unsafe to run
-again until an explicit recovery or reconciliation flow exists.
+not roll back infrastructure changes, and what the destroy didn't reach is
+still up, so a failed template can run one thing: another destroy, which plans
+what is left and, once approved, removes it (#576). It moves the template
+through `destroying` to `destroyed` as a first destroy does, or back to
+`failed`; one that fails before it begins destroying leaves it `failed`. Plan
+and apply stay refused until it is destroyed.
 
 A run in flight cannot be stopped. A plan waiting for approval can be
 discarded, which ends the run `canceled` in one write and drops the saved
 plan's key; nothing is running at that point, so there is nothing to unwind.
 
-The workflow should acquire a product-level lock before running Terraform so only one active run can target a `StackTemplate` at a time.
+Only one unfinished run can target a `StackTemplate` at a time: the unique index `template_runs_in_flight_idx` refuses a second.
 
 ## Approval
 
-MVP approval is intentionally simple.
+An apply or destroy run applies exactly the plan someone approved.
 
-- Apply runs perform a plan first.
-- Workflow enters `waiting_approval`.
-- UI shows plan logs and summary.
-- Any mock authenticated user in the tenant can approve.
-- API records the approval actor and timestamp.
-- API sends an approval signal to Temporal.
-- Workflow resumes and runs apply.
+- The plan workflow runs `tofu plan -out=tfplan`. A plan with changes is saved:
+  the plan file and the dependency lock file are packed and encrypted
+  (`internal/planbundle`) under a key of the run's own, stored encrypted in
+  Postgres, and uploaded to the artifact store. The run moves to
+  `waiting_approval` as its template's pending plan, and the workflow ends.
+- The UI shows the plan's log and the resources it changes.
+- Approving takes `can_approve` on the stack. The API refuses it with `409`
+  unless the run is waiting for approval, is its template's pending plan, and
+  that plan still matches the template's desired configuration and revision.
+  The approval, its audit event and the queued start of
+  `TemplateApplyWorkflow` commit in one transaction.
+- The apply workflow claims the run, fetches the same resolved commit, restores
+  the saved plan and its lock file, runs init, and runs
+  `tofu apply ... tfplan` (`internal/runner/terraform.go`). Nothing is planned
+  again: what was approved is what runs, and tofu refuses the saved plan if the
+  state has moved since it was written. The run's end drops its plan key, so
+  the uploaded plan can't be opened again.
 
-Apply may re-run planning after approval. MVP does not persist binary `tfplan` files for exact approved-plan apply.
+An auto-approved apply has no approval step: its apply workflow plans, records
+the plan's changes, and applies that plan in one session. A destroy is never
+auto-approved. [security-architecture.md](security-architecture.md#approval)
+has the rules an approval follows.
 
-The UI should communicate that approval is based on the displayed plan, but apply will re-evaluate before execution. The re-evaluation must use the same resolved commit SHA as the approved plan.
-
-A plan's resource changes are what a reviewer reads before approving (#420). The plan's sandbox reads `tofu show -json` with `internal/planchanges` (on HashiCorp's `terraform-json`, which reads OpenTofu's plans too), replaces every value the plan marks sensitive with `(sensitive)`, sorts the changes removals first, and cuts them to `domain.MaxPlanResourceChanges` and `MaxPlanChangesBytes`. Only that list leaves the sandbox, in its result frame; the JSON, with its variable values and prior state, never does. RunTerraform's worker writes it beside the command's log, `UploadLog`'s storage sandbox puts it in the artifact store with the log, and `FinishPlan` checks it again (it came from the sandbox that ran the template's code) and stores it in `template_run_resource_changes` in the transaction that records the plan's counts. Nothing passes through Temporal's history, and the workflow's commands are unchanged. A list that can't be read, such as a plan format major version other than 1, is recorded as unavailable and never fails the plan: the plan log still has every change. `GET .../template-runs/{run_id}/changes` serves the list; the run's `plan_changes` says whether it is complete, truncated or unavailable.
+A plan's resource changes are what a reviewer reads before approving (#420). The plan's sandbox reads `tofu show -json` with `internal/planchanges` (on HashiCorp's `terraform-json`, which reads OpenTofu's plans too), replaces every value the plan marks sensitive with `(sensitive)` and every value the run's log masks with `******` wherever it appears (#920), sorts the changes removals first, and cuts them to `domain.MaxPlanResourceChanges` and `MaxPlanChangesBytes`. Only that list leaves the sandbox, in its result frame; the JSON, with its variable values and prior state, never does. RunTerraform's worker writes it beside the command's log, `UploadLog`'s storage sandbox puts it in the artifact store with the log, and `FinishPlan` checks it again (it came from the sandbox that ran the template's code) and stores it in `template_run_resource_changes` in the transaction that records the plan's counts. Nothing passes through Temporal's history, and the workflow's commands are unchanged. A list that can't be read, such as a plan format major version other than 1, is recorded as unavailable and never fails the plan: the plan log still has every change. `GET .../template-runs/{run_id}/changes` serves the list; the run's `plan_changes` says whether it is complete, truncated or unavailable.
 
 ## Logs
 
@@ -723,7 +836,7 @@ on the control plane only.
 
 **The row.** Postgres holds each log's metadata in `template_run_logs`, never
 its body. A row moves `live -> complete | lost`, and only the run workflow
-moves it:
+moves it, except when an operator ends a run (below):
 
 - It writes `live` before `RunTerraform`, so the run page can open the log
   while the command runs. The page learns of the new command by refetching the
@@ -737,20 +850,24 @@ moves it:
 A lost log does not fail the run: the command's own result stands, and only
 its output is missing. The row says why:
 
-- `upload_failed`: `UploadLog` failed every attempt.
+- `upload_failed`: `UploadLog` failed every attempt, or found no spool, which
+  no retry would find either.
 - `executor_gone`: the executor that ran the command died, and its spool with
   it.
-- `run_terminated`: the row is still `live` but its run is `canceled`, so the
-  workflow was stopped before it could record the log.
+- `run_terminated`: the workflow was stopped before it could record the log.
+  Either the row is still `live` but its run is `canceled`, or an operator
+  ended the run (End run) because its workflow was gone.
 - `record_failed`: the row is still `live` but its run is `completed` or
   `failed`: the commands ran to the end, so the workflow reached the log's
   final record and every attempt at it failed.
 
-The last two are not stored: the api derives them from the run's status when
-it reads a `live` row, which needs no reconciler. The stream, if any, expires
-on its own. A run whose workflow is terminated outside openplan (by hand in
-Temporal, or by a workflow timeout) keeps its status today, so its live rows
-read `live` until that is fixed; it is tracked as a follow-up issue.
+The api derives these two from the run's status when it reads a `live` row,
+which needs no reconciler. The one exception is a run ended by hand: it reads
+`failed`, which would derive `record_failed`, so ending it marks its `live`
+rows `lost` with `run_terminated` in the same transaction. The stream, if any,
+expires on its own. A run whose workflow is terminated outside openplan (by
+hand in Temporal, or by a workflow timeout) keeps its status, and its live
+rows read `live`, until an operator ends it.
 
 **Reading.** The viewer picks its source once, when it opens a log, from the
 row's state:
@@ -758,9 +875,11 @@ row's state:
 - `live`: `GET /v1/tenants/{tenant_id}/template-runs/{run_id}/logs/{name}/events`,
   a Server-Sent Events stream. It sends the log from the stream's start as
   `log` events, then each piece as it arrives, then one `log_end` with the
-  row's final state, and closes. Every 20 seconds it writes a comment, so
-  proxies keep a quiet stream open, and re-reads the row: a row that ended
-  without its end entry landing still ends the stream.
+  row's final state, and closes. Every 20 seconds it checks that the
+  viewer's session is still live and re-reads the row as they would, so a
+  viewer who logged out or lost access stops receiving the log, and a row
+  that ended without its end entry landing still ends the stream; then it
+  writes a comment, so proxies keep a quiet stream open.
 - `complete`: `GET .../logs/{name}` returns the body from S3, once; it never
   changes.
 - `lost`: nothing to show; the row gives the reason.
@@ -780,7 +899,9 @@ log.
 Each api replica runs one tailer per live log that has a viewer on it, which
 blocks on `XREAD` and fans entries out to that replica's viewers, so a log
 watched by many browsers costs one Valkey read per replica, and viewers add no
-load to the executor, Postgres or S3. A replica follows at most 256 live logs
+load to the executor or S3. Each viewer's check every 20 seconds is a few
+Postgres reads and an OpenFGA check, the same as reading the log's row once.
+A replica follows at most 256 live logs
 at once. A viewer it cannot follow, because it is full or Valkey failed, still
 gets a stream: one that asks the browser to reconnect in three seconds.
 
@@ -903,27 +1024,18 @@ Postgres remains the product source of truth for the UI.
 
 Executors scale horizontally as Kubernetes deployments.
 
-Each executor pod has local concurrency limits, for example:
+A run's phase holds one session on one executor, and each executor caps the
+sessions it holds at once with `MaxConcurrentSessionExecutionSize`, set from
+`EXECUTOR_MAX_SESSIONS` (default 20; the Helm chart's `executor.maxSessions`,
+default 1). Total execution capacity is:
 
 ```text
-max concurrent Terraform activities per pod = 2
+executor replicas * EXECUTOR_MAX_SESSIONS
 ```
 
-Total execution capacity is:
-
-```text
-executor replicas * per-pod Terraform concurrency
-```
-
-If all executors are busy, new tasks remain queued in Temporal until an executor has capacity.
-
-Session affinity makes these capacity settings distinct. The ordinary Terraform
-activity concurrency shown above controls activity execution; it is not the
-session limit. Temporal Session Workers have separate session execution
-capacity. This implementation enables session workers but does not set
-`MaxConcurrentSessionExecutionSize`, so that capacity remains at the Temporal Go
-SDK default. An apply or destroy run waiting for approval continues to occupy
-its session until it completes or the 24-hour session execution timeout expires.
+A plan or apply phase that finds every session taken shows "waiting for
+executor" and waits up to the 10-minute session creation timeout for a free
+one; past that, the run fails. A run waiting for approval holds no session.
 Separate workflow runs may be assigned to different replicas while all replicas
 continue polling the shared `execution` task queue. No shared filesystem is
 required for the session's executor-private `EXECUTOR_RUN_ROOT` live workspace while
@@ -1041,18 +1153,15 @@ Future design should answer:
 
 ### StackTemplate Lifecycle States
 
-`StackTemplate` has a lifecycle state, but the full lifecycle state machine is deferred.
+The lifecycle's states, and the runs each allows, are in
+[StackTemplate State](#stacktemplate-state). Future design should answer:
 
-Future design should answer:
-
-- which states exist for active, destroying, destroyed, failed, and orphaned templates
 - whether destroyed templates retain workspace names and history
 - how deletion differs from infrastructure destroy
-- how lifecycle state affects allowed plan, apply, and destroy operations
 
 ### Drift And Refresh Behavior
 
-The MVP supports user-triggered plan, apply, and destroy. Dedicated drift detection and refresh behavior are deferred.
+The MVP supports user-triggered plan, apply, and destroy. Dedicated drift detection and refresh behavior are deferred (#150, #139, #140). What the state model can't say about drift is under "Known limits" in [StackTemplate State](#stacktemplate-state).
 
 Future design should answer:
 

@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { isSyncSettled } from "../../api/polling";
 import { apiErrorMessage } from "../../api/problems";
 import { queryKeys } from "../../api/queryKeys";
 import { useDeleteTemplateMutation, useRegisterTemplateMutation, useTemplateQuery, useTemplatesQuery } from "../../api/queries";
+import type { Template } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorPanel from "../../shared/ErrorPanel";
@@ -15,20 +16,24 @@ import { inputClass } from "../../shared/fieldClass";
 import BusyIcon from "../../shared/BusyIcon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { syncFailureWords } from "./syncFailure";
 import { rootPathOf } from "./templateLinks";
 import { templatePath } from "./templateRoutes";
 
 const DEFAULTS = { owner: "hashicorp", repo: "", ref: "main", path: "." };
 
-// /templates/new: Register template, inside the page's panel, in place of a
-// template's header. Registration is asynchronous: the POST returns the
+// /templates/new: Register template's form, in its page's card, under the
+// header RegisterTemplateScreen draws. Registration is asynchronous: the POST returns the
 // template, whose latest_sync is followed until it settles. While it runs the
 // fields are locked and a status row says what is happening. When it
 // succeeds, the template opens once the refreshed list holds it with a
 // revision; registering a source again syncs it again and opens the same
 // template. A failure keeps the fields as typed and says so in an
-// ErrorPanel, the server's reason as written in it. Since that says nothing
-// was registered, a failed sync's template that has no revision is deleted:
+// ErrorPanel: headed by its cause and followed by the next step where the
+// sync named one, as Sync words it on a template, the server's reason behind
+// Show details; otherwise a generic headline over the server's reason. Since
+// that says nothing was registered, a failed sync's template that has no
+// revision is deleted:
 // left in the list, registering again with a root path fixed would add a
 // second template beside it, the path being what identifies one (#820).
 export default function RegisterTemplatePanel() {
@@ -39,9 +44,9 @@ export default function RegisterTemplatePanel() {
   const [rootPath, setRootPath] = useState(DEFAULTS.path);
   // The template the last attempt registered, followed while its sync runs,
   // or why it failed when nothing is left to read that from: the server's
-  // refusal, or the reason of a sync whose template was deleted. One state,
-  // so the panel never follows a template it deleted.
-  const [attempt, setAttempt] = useState({ templateID: "", error: "" });
+  // refusal, or the template as last read, whose sync failed, once it is
+  // deleted. One state, so the panel never follows a template it deleted.
+  const [attempt, setAttempt] = useState<{ templateID: string; error: string; deleted: Template | null }>({ templateID: "", error: "", deleted: null });
   const { templateID } = attempt;
 
   const navigate = useNavigate();
@@ -63,14 +68,18 @@ export default function RegisterTemplatePanel() {
   //
   // One refetch is enough to end it. The sync records its revision and
   // itself done in one transaction, so a list fetched after this poll reads
-  // synced holds it. A refetch that fails puts the list query in error, and TemplatesPage
-  // draws its error and Retry in place of this panel.
+  // synced holds it. A refetch that fails puts the list query in error, and
+  // RegisterTemplateScreen draws its error and Retry in place of this panel.
   const opening = succeeded && !opened;
 
   const busy = registerTemplateMutation.isPending || (templateID !== "" && !settled && pollError === "") || opening;
   // Stalled counts as failed: the sync did not finish.
   const failed = settled && !succeeded;
-  const syncError = failed ? sync?.error_summary || "Registration failed" : "";
+  // The template whose sync failed, read while it is followed or kept once
+  // it is deleted.
+  const failedTemplate = attempt.deleted ?? (failed ? (templateQuery.data ?? null) : null);
+  const failedSync = failedTemplate?.latest_sync ?? null;
+  const syncError = failedTemplate ? failedSync?.error_summary || "Registration failed" : "";
   // Without a revision, no stack can have installed it; a stalled sync still
   // running across the delete finds its template gone and ends.
   const leftover = failed && templateQuery.data?.latest_template_revision_id === "";
@@ -81,6 +90,7 @@ export default function RegisterTemplatePanel() {
   // A poll that fails says nothing about the registration itself, which may
   // still finish; registering again now could race it.
   const unchecked = attempt.error === "" && pollError !== "";
+  const words = failedTemplate && failedSync && !unchecked && attempt.error === "" ? syncFailureWords(failedTemplate, failedSync, "register") : null;
 
   useEffect(() => {
     if (templateID === "") {
@@ -97,10 +107,10 @@ export default function RegisterTemplatePanel() {
       return;
     }
     // Stop following the template first, so its poll never reads the 404
-    // (retried for seconds with the form locked), and keep the reason, which
-    // goes with it. A delete that fails leaves the template listed as sync
-    // failed, for its own page's Delete.
-    setAttempt({ templateID: "", error: syncError });
+    // (retried for seconds with the form locked), and keep its failed sync,
+    // which goes with it. A delete that fails leaves the template listed as
+    // sync failed, for its own page's Delete.
+    setAttempt({ templateID: "", error: "", deleted: templateQuery.data ?? null });
     deleteTemplateMutation.mutate(templateID);
   }, [leftover]);
 
@@ -123,27 +133,21 @@ export default function RegisterTemplatePanel() {
       return;
     }
     // Drop any earlier attempt, so a retry follows its own sync.
-    setAttempt({ templateID: "", error: "" });
+    setAttempt({ templateID: "", error: "", deleted: null });
     try {
       const registered = await registerTemplateMutation.mutateAsync({ repo_owner: repoOwner, repo_name: repoName, source_ref: sourceRef, root_path: rootPath });
-      setAttempt({ templateID: registered.id, error: "" });
+      setAttempt({ templateID: registered.id, error: "", deleted: null });
     } catch (error) {
-      setAttempt({ templateID: "", error: apiErrorMessage(error, "Request failed") });
+      setAttempt({ templateID: "", error: apiErrorMessage(error, "Request failed"), deleted: null });
     }
   }
 
   return (
-    <section className="flex min-w-0 flex-col" data-unsaved={hasUnsaved ? "true" : undefined}>
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-b border-divider px-7 py-6">
-        <div className="flex min-w-0 flex-col gap-2">
-          <h2 className="font-heading text-title">Register template</h2>
-          <p className="text-meta text-muted-foreground">from a Git repository</p>
-        </div>
-        <Link to="/templates" className={cn(buttonClass("outline", "lg"), "pointer-coarse:h-11")}>
-          Cancel
-        </Link>
-      </div>
-      <form className="flex max-w-140 min-w-0 flex-col gap-5 px-7 pt-5 pb-7" onSubmit={(event) => void handleRegister(event)}>
+    <form
+      className="flex max-w-140 min-w-0 flex-col gap-5 px-7 pt-6 pb-7"
+      data-unsaved={hasUnsaved ? "true" : undefined}
+      onSubmit={(event) => void handleRegister(event)}
+    >
         <p className="text-meta text-muted-foreground">
           openplan clones the repository, reads the module's variables and its <span className="font-mono text-code-foreground">template.yaml</span>, and
           registers the commit the ref points at.
@@ -191,13 +195,13 @@ export default function RegisterTemplatePanel() {
         </div>
         {failure !== "" && !busy && (
           <ErrorPanel
-            title={unchecked ? "Could not check on this registration" : "Could not register this template"}
+            title={unchecked ? "Could not check on this registration" : (words?.cause ?? "Could not register this template")}
             details={failure}
+            detailsCollapsed={words !== null}
           >
-            {unchecked ? "It may still finish. Reload the page before registering it again." : "Check the fields and register it again."}
+            {unchecked ? "It may still finish. Reload the page before registering it again." : (words?.next ?? "Check the fields and register it again.")}
           </ErrorPanel>
         )}
-      </form>
-    </section>
+    </form>
   );
 }

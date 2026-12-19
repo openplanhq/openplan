@@ -1,6 +1,10 @@
 package authorization
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
 
 // grantableRelations is the port's one genuine refusal — the only hazard
 // OpenFGA does not reject on the write path.
@@ -28,10 +32,13 @@ var grantableRelations = map[string]bool{
 	"editor":   true,
 }
 
-// structuralRelations are the relations OpenFGA will actually store that are
-// not access. They exist to wire the model together -- `parent` links a stack
-// to the platform singleton so admins inherit stack permissions, `root` marks
-// the bootstrap identity -- and a reader listing "who has access" skips them.
+// structuralRelations are the relations OpenFGA will actually store that the
+// grant API neither writes nor lists, so a reader listing grants skips them.
+// `parent` is not access at all: it links a stack to the platform singleton so
+// platform admins inherit stack permissions. `root` is access -- the model
+// folds it into can_administer -- but it is not granted: it comes from
+// OPENPLAN_ROOT_SUBJECT at boot (#215), so it is not granted, revoked or
+// listed through this API.
 //
 // The distinction that matters here is storability, not grantability. A
 // derived relation such as can_view is also not grantable, but OpenFGA refuses
@@ -56,16 +63,22 @@ type Relation struct {
 // OpenFGA evaluates whatever relation it is asked about and rejects one that
 // does not exist on the object's type. Use this for CheckRequest.
 //
+// Well-formed is OpenFGA's own rule for a relation name, which is stricter
+// than an identifier's: no "@" and at most 50 characters. A name it would
+// refuse fails the whole request rather than one answer, so it is refused here.
+//
 //	NewRelation("can_view")  → Relation{"can_view"}, nil
 //	NewRelation("owner")     → Relation{"owner"}, nil
 //	NewRelation("parent")    → Relation{"parent"}, nil   (checkable, not grantable)
 //	NewRelation("can view")  → Relation{}, ErrInvalidInput
+//	NewRelation("own@er")    → Relation{}, ErrInvalidInput
 //	NewRelation("")          → Relation{}, ErrInvalidInput
 func NewRelation(name string) (Relation, error) {
-	if !safeTupleToken(name) {
+	relation := Relation{value: name}
+	if !relation.Valid() {
 		return Relation{}, fmt.Errorf("%w: invalid relation name", ErrInvalidInput)
 	}
-	return Relation{value: name}, nil
+	return relation, nil
 }
 
 // GrantRelation admits only relations the grant API may write. It is the write
@@ -103,7 +116,8 @@ func (relation Relation) String() string {
 //	RelationCanView.Valid()  → true
 //	Relation{}.Valid()       → false
 func (relation Relation) Valid() bool {
-	return safeTupleToken(relation.value)
+	name := relation.value
+	return safeTupleToken(name) && !strings.Contains(name, "@") && utf8.RuneCountInString(name) <= maxRelationLength
 }
 
 // Grantable reports whether the grant API may write this relation.
@@ -118,13 +132,14 @@ func (relation Relation) Grantable() bool {
 	return grantableRelations[relation.value]
 }
 
-// Structural reports whether this is a stored relation that is not access. A
-// reader answering "who has access" skips these; it must not skip a relation
-// that is merely non-grantable, because that one cannot legitimately be stored.
+// Structural reports whether this is a stored relation the grant API neither
+// writes nor lists. A reader listing grants skips these; it must not skip a
+// relation that is merely non-grantable, because that one cannot legitimately
+// be stored.
 //
 //	NewRelation("parent") then .Structural()   → true   (stored, not access)
-//	NewRelation("root") then .Structural()     → true
-//	RelationOwner.Structural()                 → false  (stored, and it is access)
+//	NewRelation("root") then .Structural()     → true   (access, seeded at boot)
+//	RelationOwner.Structural()                 → false  (stored, and granted)
 //	RelationCanView.Structural()               → false  (never stored at all)
 //	Relation{}.Structural()                    → false
 func (relation Relation) Structural() bool {
@@ -143,7 +158,7 @@ var (
 	RelationAdmin  = mustGrantRelation("admin")
 	RelationEditor = mustGrantRelation("editor")
 
-	// Structural: stored, but not access, so never grantable.
+	// Structural: stored, but never granted or listed by the grant API.
 	RelationParent = mustRelation("parent")
 	RelationRoot   = mustRelation("root")
 

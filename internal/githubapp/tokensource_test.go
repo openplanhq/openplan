@@ -187,3 +187,20 @@ func TestTokenRetriesAfterAFailedLookup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "token-1", token)
 }
+
+// An installation token reads repositories. One log line that formats a
+// source, added while debugging, must not print the tokens it caches.
+func TestATokenSourceNeverFormatsItsCachedTokens(t *testing.T) {
+	source, _ := tokenSourceServedBy(t, &fakeGitHub{tokenLifetime: time.Hour, installationStatus: http.StatusOK})
+	_, err := source.Token(context.Background(), "acme", "infra")
+	require.NoError(t, err)
+
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		t.Run(verb, func(t *testing.T) {
+			formatted := fmt.Sprintf(verb, source)
+
+			assert.NotContains(t, formatted, "token-1")
+			assert.Contains(t, formatted, "[REDACTED]")
+		})
+	}
+}

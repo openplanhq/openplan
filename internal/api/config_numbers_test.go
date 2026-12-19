@@ -105,6 +105,21 @@ func TestUpdateConfig_StoresALoneSurrogateAsTheReplacementCharacter(t *testing.T
 	assert.Equal(t, "{\"tags\":{\"env\":\"\ufffd\"}}", desiredConfig(h))
 }
 
+// A NUL is the one character cleaning can't make storable, since jsonb
+// refuses \u0000. It is a field error on the variable that holds it, where a
+// form shows it, never a server error from the database (#448).
+func TestUpdateConfig_NULIsAFieldErrorOnTheVariableHoldingIt(t *testing.T) {
+	h := configHarness(t)
+
+	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"tags":{"env":"pro\u0000d"}}}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"tags can't hold a NUL character","request_id":"req-1",`+
+		`"errors":[{"pointer":"#/config/tags","issue":"invalid","detail":"tags can't hold a NUL character"}]}`, response.Body.String())
+	assert.Equal(t, `{"size":"m"}`, desiredConfig(h))
+}
+
 // A key written twice keeps its last value at every depth, as jsonb does.
 func TestUpdateConfig_StoresANestedKeyWrittenTwiceOnce(t *testing.T) {
 	h := configHarness(t)

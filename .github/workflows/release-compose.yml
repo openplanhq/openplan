@@ -92,7 +92,7 @@ jobs:
           set -euo pipefail
           sed -E \
             -e "s#(ghcr\.io/openplanhq/openplan-(api|executor|web)):v[0-9]+\.[0-9]+\.[0-9]+#\1:v${VERSION}#g" \
-            -e "s#openplanhq/openplan/v[0-9]+\.[0-9]+\.[0-9]+/#openplanhq/openplan/v${VERSION}/#g" \
+            -e "s#openplanhq/openplan/releases/download/v[0-9]+\.[0-9]+\.[0-9]+#openplanhq/openplan/releases/download/v${VERSION}#g" \
             -e "s|^# Written against v[0-9]+\.[0-9]+\.[0-9]+\.|# Written against v${VERSION}.|" \
             "$COMPOSE_SOURCE" > docker-compose.pinned.yaml
 
@@ -105,7 +105,7 @@ jobs:
           # on a correct result.
           stale=$(grep -oE 'openplan-(api|executor|web):v[0-9]+\.[0-9]+\.[0-9]+' \
             docker-compose.pinned.yaml | grep -v ":v${VERSION}$" || true)
-          stale_url=$(grep -oE 'openplanhq/openplan/v[0-9]+\.[0-9]+\.[0-9]+' \
+          stale_url=$(grep -oE 'openplanhq/openplan/releases/download/v[0-9]+\.[0-9]+\.[0-9]+' \
             docker-compose.pinned.yaml | grep -v "/v${VERSION}$" || true)
           stale_prose=$(grep -oE '^# Written against v[0-9]+\.[0-9]+\.[0-9]+' \
             docker-compose.pinned.yaml | grep -v "v${VERSION}$" || true)

@@ -1,7 +1,7 @@
 import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, Hourglass, Info, KeyRound, LoaderCircle, Unplug } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { useAwsConnectionWrites } from "../../api/queries";
 import { ApiRequestError } from "../../api/client";

@@ -6,8 +6,9 @@ metadata:
   labels:
     {{- include "openplan.labels" $component | nindent 4 }}
 spec:
-  # One api until #318 makes several safe; Recreate keeps an upgrade from
-  # running the old and the new one side by side.
+  # Several api replicas of one release are safe (#318); the chart runs one.
+  # Recreate keeps an upgrade from running the old and the new one side by
+  # side.
   replicas: 1
   strategy:
     type: Recreate
@@ -74,10 +75,15 @@ spec:
             - name: SSL_CERT_DIR
               value: /etc/openplan/trusted-ca
             {{- end }}
+          # Ready while Postgres answers; Temporal or Valkey down shows in
+          # /readyz's body without taking the UI out of service. Its checks
+          # take up to 2s, so the default 1s timeout would fail it on a slow
+          # one. Liveness checks nothing: a restart brings back no database.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
+            timeoutSeconds: 5
           livenessProbe:
             httpGet:
               path: /healthz

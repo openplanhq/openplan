@@ -53,7 +53,7 @@ var healthyActivities = map[string]any{
 	},
 	domain.RecordAutoApprovedPlanActivityName: func(context.Context, domain.RecordAutoApprovedPlanActivityInput) error { return nil },
 	domain.SyncTemplateActivityName: func(context.Context, domain.TemplateSyncActivityInput) (domain.TemplateSyncActivityOutput, error) {
-		return domain.TemplateSyncActivityOutput{Status: domain.TemplateSyncStateCompleted, Recorded: true}, nil
+		return domain.TemplateSyncActivityOutput{Recorded: true}, nil
 	},
 	domain.PrepareWorkspaceActivityName: func(context.Context, domain.PrepareWorkspaceActivityInput) (domain.PrepareWorkspaceActivityOutput, error) {
 		return domain.PrepareWorkspaceActivityOutput{WorkspacePath: workspacePath, PublicKey: []byte("executor-key")}, nil

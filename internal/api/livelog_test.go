@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,13 +89,19 @@ func logHarness(t *testing.T, state domain.TemplateRunLogState, stream *liveStre
 		options = append(options, api.WithLiveLogs(stream))
 	}
 	h := newHarness(t, options...)
-	h.world.GivenPlanWaitingApproval()
-	h.world.GrantStack("ann", authorization.RelationViewer)
-	h.world.Store.Logs = append(h.world.Store.Logs, domain.TemplateRunLog{
+	givenPlan1Log(h.world, "ann", state)
+	return h
+}
+
+// givenPlan1Log is run #7, which viewer can view, with its plan-1 log in
+// state.
+func givenPlan1Log(w *apptest.World, viewer string, state domain.TemplateRunLogState) {
+	w.GivenPlanWaitingApproval()
+	w.GrantStack(viewer, authorization.RelationViewer)
+	w.Store.Logs = append(w.Store.Logs, domain.TemplateRunLog{
 		TenantID: apptest.Tenant, RunID: apptest.RunID, Name: "plan-1", RunPhase: domain.RunPhasePlan, Seq: 1,
 		Command: domain.TerraformCommandPlan, State: state, ObjectKey: "logs/run-7/plan-1",
 	})
-	return h
 }
 
 const plan1Events = tenantRoot + "/template-runs/run-7/logs/plan-1/events"
@@ -231,6 +238,17 @@ func TestLogEvents_StreamThatCannotBeFollowedAsksTheBrowserToRetry(t *testing.T)
 	assert.Equal(t, "retry: 3000\n\nevent: log_end\ndata: {\"state\":\"live\"}\n\n", response.Body.String())
 }
 
+// docs/operations.md, "Logs": a tenant route's line names the tenant and
+// what it acted on, here the run whose log could not be followed.
+func TestLogEvents_LineAboutAStreamNamesItsTenantAndRun(t *testing.T) {
+	logs := captureLogs(t)
+	h := logHarness(t, domain.TemplateRunLogLive, &liveStream{unreachable: errors.New("valkey: connection refused")})
+
+	h.follow("")
+
+	assert.Subset(t, logLine(t, logs, "api: live log stream: follow"), map[string]any{"tenant_id": "tenant-1", "run_id": "run-7", "log": "plan-1"})
+}
+
 // A channel that closes with no end entry (the subscriber fell behind)
 // leaves the row to say what happened since: here it is still live, so the
 // viewer reconnects.
@@ -290,6 +308,166 @@ func TestLogEvents_CloseLiveStreamsEndsAnOpenStreamAsLive(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "\nevent: log_end\ndata: {\"state\":\"live\"}\n\n", string(rest))
 }
+
+// An open stream re-checks its viewer on every tick of its interval and goes
+// on only while they could still open it: their session still authenticates
+// them and they may still view the stack (docs/security-architecture.md). A
+// stream that stops ends as live, so the browser reconnects and meets the
+// answer any request would: 401 and sign-in, or 404. These run the server
+// as production does, sessions and all, and send the interval's ticks by
+// hand.
+
+// liveViewing is uma, signed in through cookie-1, about to follow run #7's
+// live plan-1 log, which she may view; stream is the live stream, and ticks
+// are its interval's.
+func liveViewing(t *testing.T, stream *liveStream, ticks chan time.Time) *authHarness {
+	t.Helper()
+	h := newAuthHarness(t, nil, api.WithLiveLogs(stream), api.WithLiveLogTicks(ticks))
+	givenPlan1Log(h.world, "uma", domain.TemplateRunLogLive)
+	h.givenSession("cookie-1", "uma", "sid-1")
+	return h
+}
+
+// followAsUma opens the stream with uma's cookie and returns once it ends.
+// One that doesn't end within ten seconds is cut off, so a stream that
+// fails to stop fails its test's assertion instead of hanging it.
+func (h *authHarness) followAsUma(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	request := newRequest(http.MethodGet, plan1Events, "").WithContext(ctx)
+	return h.send(request, &http.Cookie{Name: authentication.SessionCookieName, Value: "cookie-1"})
+}
+
+// oneTick is an interval that has already ticked once, and won't again.
+func oneTick() chan time.Time {
+	ticks := make(chan time.Time, 1)
+	ticks <- apptest.Now
+	return ticks
+}
+
+const endedLive = "event: log_end\ndata: {\"state\":\"live\"}\n\n"
+
+// The tick is sent while the stream waits on its next entry; the comment it
+// writes after the check is what shows the stream went on, until it is
+// closed.
+func TestLogEvents_ViewerWhoMayStillViewIsStreamedPastACheck(t *testing.T) {
+	ticks := make(chan time.Time)
+	h := liveViewing(t, &liveStream{entries: []logsink.Entry{piece("1-0", 0, "hello\n")}, staysOpen: true}, ticks)
+	viewer := httptest.NewServer(h.server)
+	t.Cleanup(viewer.Close)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, viewer.URL+plan1Events, nil)
+	require.NoError(t, err)
+	request.AddCookie(&http.Cookie{Name: authentication.SessionCookieName, Value: "cookie-1"})
+	stream, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Body.Close() })
+	body := bufio.NewReader(stream.Body)
+	readUntil(t, body, "data: ")
+
+	ticks <- apptest.Now
+	h.server.CloseLiveStreams()
+
+	rest, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Equal(t, "\n:\n\n"+endedLive, string(rest))
+}
+
+func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewersRoleIsRevoked(t *testing.T) {
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() {
+		grant, err := authorization.NewGrant(apptest.SubjectOf(t, "uma"), apptest.StackObject(t), authorization.RelationViewer)
+		require.NoError(t, err)
+		require.NoError(t, h.world.Auth.Revoke(context.Background(), grant))
+	}
+
+	response := h.followAsUma(t)
+
+	assert.Equal(t, endedLive, response.Body.String())
+}
+
+func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewerLogsOut(t *testing.T) {
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() {
+		require.NoError(t, h.sessions.RevokeSession(context.Background(), authentication.HashSessionID("cookie-1"), apptest.Now))
+	}
+
+	response := h.followAsUma(t)
+
+	assert.Equal(t, endedLive, response.Body.String())
+}
+
+// uma's session was last seen when the stream opened, and idles out after
+// an hour; an hour on, with no request since, it has.
+func TestLogEvents_StreamEndsAtTheNextCheckOnceTheSessionIdlesOut(t *testing.T) {
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() { h.world.Service.Clock = clockAt(apptest.Now.Add(time.Hour)) }
+
+	response := h.followAsUma(t)
+
+	assert.Equal(t, endedLive, response.Body.String())
+}
+
+// A check that can't be made is no answer, but the stream can't vouch for
+// its viewer either, so it ends; the reconnect meets 503 while the outage
+// lasts.
+func TestLogEvents_StreamEndsAtTheNextCheckWhenTheSessionCannotBeRead(t *testing.T) {
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() { h.sessions.failLookup = errors.New("connection refused") }
+
+	response := h.followAsUma(t)
+
+	assert.Equal(t, endedLive, response.Body.String())
+}
+
+// docs/operations.md, "Logs": an outage that ends streams says so.
+func TestLogEvents_CheckThatCannotBeMadeIsLogged(t *testing.T) {
+	logs := captureLogs(t)
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() { h.sessions.failLookup = errors.New("connection refused") }
+
+	h.followAsUma(t)
+
+	assert.Subset(t, logLine(t, logs, "api: live log stream: re-check"), map[string]any{"log": "plan-1", "error": "connection refused"})
+}
+
+// A viewer whose access ended is the check working, not a fault.
+func TestLogEvents_CheckThatRefusesTheViewerIsNotLogged(t *testing.T) {
+	logs := captureLogs(t)
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() {
+		require.NoError(t, h.sessions.RevokeSession(context.Background(), authentication.HashSessionID("cookie-1"), apptest.Now))
+	}
+
+	h.followAsUma(t)
+
+	assert.NotContains(t, logs.String(), "api: live log stream: re-check")
+}
+
+// The row is written before the end entry is appended, so a check can find
+// the command finished while its end entry never comes: the stream ends
+// with the row's state all the same, once what was queued has gone out.
+func TestLogEvents_StreamWhoseRowEndedEndsWithItsStateAtTheNextCheck(t *testing.T) {
+	api.WithoutLiveLogDrainGrace(t)
+	stream := &liveStream{staysOpen: true}
+	h := liveViewing(t, stream, oneTick())
+	stream.whileFollowed = func() { h.world.Store.Logs[0].State = domain.TemplateRunLogComplete }
+
+	response := h.followAsUma(t)
+
+	assert.Equal(t, ":\n\n"+endedComplete, response.Body.String())
+}
+
+// clockAt is a clock stopped at a moment.
+type clockAt time.Time
+
+func (clock clockAt) Now() time.Time { return time.Time(clock) }
 
 // readUntil reads body up to and including the first line that starts with
 // prefix, failing if the stream ends first.

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Ban, Trash2 } from "lucide-react";
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import {
   useApproveRunMutation,
   useDiscardRunMutation,
@@ -40,7 +40,7 @@ import RunLogsPanel from "./RunLogsPanel";
 import { approvalOf } from "./approval";
 import { defaultRunView } from "./planChanges";
 import type { RunView } from "./planChanges";
-import type { TemplateRun, TemplateRunLog } from "../../api/types";
+import type { TemplateRun } from "../../api/types";
 import SegmentedControl from "../../shared/SegmentedControl";
 import { runIndicator, runProgressTag } from "./runIndicator";
 
@@ -348,7 +348,7 @@ export default function RunDetailScreen() {
             </Detail>
           </DetailList>
           {run.command_error.trim() ? (
-            <CommandErrorPanel run={run} logs={logsQuery.data} />
+            <CommandErrorPanel run={run} />
           ) : (
             run.error_summary && <ErrorLine live={false}>{run.error_summary}</ErrorLine>
           )}
@@ -365,13 +365,13 @@ function destroyTitle(run: TemplateRun): string {
 
 // A run that failed in a command leads with what the command printed, under
 // the command's name; the workflow's wrapper around it waits behind Show
-// details (issue 522). The failed command is the last that ran, so its log is
-// the last one; until the logs load, the title names no command.
-function CommandErrorPanel({ run, logs }: { run: TemplateRun; logs: TemplateRunLog[] | undefined }) {
-  const command = logs?.[logs.length - 1]?.command_line;
+// details (issue 522). A run that failed before openplan recorded the command
+// has no name for it (#536). Its title is a heading under the run's h3.
+function CommandErrorPanel({ run }: { run: TemplateRun }) {
   return (
     <ErrorPanel
-      title={command ? `${command} failed` : "The command failed"}
+      title={run.failed_command_line ? `${run.failed_command_line} failed` : "The command failed"}
+      titleAs="h4"
       output={run.command_error}
       details={run.error_summary}
       detailsCollapsed

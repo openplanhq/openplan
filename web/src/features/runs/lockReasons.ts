@@ -41,15 +41,17 @@ function runInFlightReason(run: TemplateRun, change: string): string {
 
 /**
  * Why a template in this lifecycle cannot make this change, or "" when it
- * can. The server refuses every one for any template that is not active.
+ * can, as the server decides (StackTemplateLifecycle.CanRun for runs): an
+ * active template can make any, and one whose destroy failed can only be
+ * destroyed again, since what that destroy didn't reach is still up (#576).
  */
 export function lifecycleLockReason(lifecycle: string, change: "run" | "destroy" | "config" | "revision"): string {
-  // A destroy is a run, so a failed destroy refuses it as it refuses any run.
-  const what = { run: "start runs", destroy: "start runs", config: "change its config", revision: "change revision" }[change];
-  if (lifecycle === "active") return "";
+  if (lifecycle === "active" || (lifecycle === "failed" && change === "destroy")) return "";
   if (lifecycle === "destroying") return "Destroy in progress.";
+  if (lifecycle === "failed" && change === "run") return "A template whose destroy failed can only be destroyed again, from Settings.";
+  const what = { run: "start runs", destroy: "be destroyed", config: "change its config", revision: "change revision" }[change];
   if (lifecycle === "failed") return `A template whose destroy failed cannot ${what}.`;
-  return `Only an active template can ${change === "destroy" ? "be destroyed" : what}.`;
+  return `Only an active template can ${what}.`;
 }
 
 // What sets one control's lock apart; lockReason runs the same check for all.

@@ -2,7 +2,7 @@ package authentication
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -45,10 +45,10 @@ func ReapSessions(ctx context.Context, sessions SessionStore, interval time.Dura
 			// A failed sweep leaves rows behind and nothing else, so it is
 			// logged and retried on the next tick rather than ending the loop.
 			if ctx.Err() == nil {
-				log.Printf("session reaper: sweep failed: %v", err)
+				slog.ErrorContext(ctx, "session reaper: sweep failed", "error", err)
 			}
 		} else if deleted > 0 {
-			log.Printf("session reaper: deleted %d expired session(s)", deleted)
+			slog.InfoContext(ctx, "session reaper: deleted expired sessions", "count", deleted)
 		}
 
 		select {

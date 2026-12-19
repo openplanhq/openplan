@@ -41,7 +41,7 @@ function hook<R>(use: () => R, queryClient: QueryClient = testQueryClient()) {
 
 function syncing(status: TemplateSyncStatus, overrides: Partial<Template> = {}): Template {
   return buildTemplate({
-    latest_sync: { status, source_ref: "main", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T05:00:00Z" },
+    latest_sync: { status, source_ref: "main", error_code: "", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T05:00:00Z" },
     ...overrides
   });
 }
@@ -293,23 +293,23 @@ describe("mutations", () => {
     expect(isInvalidated(queryClient, queryKeys.stackList(T, "pay"))).toBe(true);
   });
 
-  it("resolve adding a template only once the stack has reloaded with it", async () => {
-    let answerReload: (response: Response) => void = () => {};
-    const reload = new Promise<Response>((resolve) => (answerReload = resolve));
+  // The new template's panel waits for the stack to have it, so the add
+  // need not hold the person on the form while the stack reloads (#296).
+  it("resolve adding a template once the server has it, reading the stack again without waiting", async () => {
     // The stack's first read, the add, then the reload, held open.
-    const requests = stubFetch(json(buildStackView()), json({ id: "st-9" }, { status: 201 }), () => reload);
+    const requests = stubFetch(json(buildStackView()), json({ id: "st-9" }, { status: 201 }), () => new Promise<Response>(() => {}));
     const queryClient = testQueryClient();
     const stack = hook(() => useStackQuery(T, "stack-1"), queryClient);
     await waitFor(() => expect(stack.result.current.data).toBeDefined());
     const { result } = hook(() => useAddTemplateToStackMutation(T, "stack-1"), queryClient);
-    let added = false;
 
-    const adding = result.current.mutateAsync({ template_revision_id: "rev-1", config: {} }).then(() => (added = true));
-    await waitFor(() => expect(requests.length).toBe(3));
+    await act(() => result.current.mutateAsync({ template_revision_id: "rev-1", config: {} }));
 
-    expect(added).toBe(false);
-    answerReload(json(buildStackView()));
-    await act(() => adding);
+    expect(requests.map((request) => `${request.method} ${request.url}`)).toEqual([
+      "GET /v1/tenants/t1/stacks/stack-1",
+      "POST /v1/tenants/t1/stacks/stack-1/templates",
+      "GET /v1/tenants/t1/stacks/stack-1"
+    ]);
   });
 
   it("refresh the stack after a config update", async () => {

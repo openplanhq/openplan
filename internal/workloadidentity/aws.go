@@ -23,6 +23,11 @@ const (
 	// AWSTokenFileVariable is where the AWS SDKs look for a web identity
 	// token, in every provider and in the S3 state backend alike.
 	AWSTokenFileVariable = "AWS_WEB_IDENTITY_TOKEN_FILE" //nolint:gosec // a variable name, not a credential
+	// AWSRoleVariable and AWSSessionNameVariable are the role the SDKs
+	// assume with that token and the session they name, which openplan sets
+	// beside it.
+	AWSRoleVariable        = "AWS_ROLE_ARN"
+	AWSSessionNameVariable = "AWS_ROLE_SESSION_NAME"
 )
 
 // AWSRole is the role a run's phase assumes, and the audience its token is

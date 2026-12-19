@@ -3,7 +3,9 @@
 //
 // Both migrators take it: the application's own (internal/postgres) and
 // OpenFGA's (internal/authorization), which is goose.Up with no lock of its
-// own. A migrator that waits finds the work already done and applies nothing.
+// own. So does resolving OpenFGA's store and model (authorization.New), which
+// creates either when it finds none and would race the same way. A migrator
+// that waits finds the work already done and applies nothing.
 package migrationlock
 
 import (
@@ -20,8 +22,8 @@ import (
 // share a database, wait on each other for no reason.
 const keyExpr = `('x' || substr(md5(current_schema() || '.migrations'), 1, 16))::bit(64)::bigint`
 
-// pollInterval is how often a waiting migrator retries the lock. Migrations
-// run once per release, so a waiter can afford to notice a quarter of a
+// pollInterval is how often a waiting migrator retries the lock. It is only
+// wanted while an api starts, so a waiter can afford to notice a quarter of a
 // second late.
 const pollInterval = 250 * time.Millisecond
 
