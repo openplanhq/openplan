@@ -425,7 +425,12 @@ describe("TemplatePanel", () => {
       await confirmDelete();
 
       await screen.findByText("Deleted vpc.");
-      expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/templates/tpl-2/variables"]);
+      // The template pages the list links to; its rows also link out to GitHub.
+      const pages = within(screen.getByRole("table"))
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href"))
+        .filter((href) => href?.startsWith("/templates/"));
+      expect(pages).toEqual(["/templates/tpl-2/variables"]);
     });
 
     it("ends where a delete does when someone else deleted the template first", async () => {

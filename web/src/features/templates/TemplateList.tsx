@@ -2,6 +2,7 @@ import { BookMarked, Check, Folder, GitBranch, GitCommitHorizontal, LoaderCircle
 import { Link } from "react-router";
 import type { Template, TemplateLatestSync } from "../../api/types";
 import DataTable, { tableCellClass } from "../../shared/DataTable";
+import ExternalLink from "../../shared/ExternalLink";
 import MiddleCut from "../../shared/MiddleCut";
 import { Highlighted } from "../../shared/SearchPicker";
 import SearchField from "../../shared/SearchField";
@@ -10,7 +11,7 @@ import Tag from "../../shared/Tag";
 import TimeSince from "../../shared/TimeSince";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { rootPathOf, templateSource } from "./templateLinks";
+import { commitURL, moduleTreeURL, refURL, rootPathOf, templateSource } from "./templateLinks";
 import { templatePath } from "./templateRoutes";
 import { filterHits, matchesTemplateFilter, sharedNameTags, shortCommitSHA, templateDisplayName } from "./templateWorkflow";
 
@@ -26,13 +27,20 @@ const HEADING_CLASSES = [undefined, undefined, "text-right"];
 // cell's first and second lines share a baseline across the row.
 const cellClass = cn(tableCellClass, "py-2 align-top");
 const iconClass = "size-3.5 shrink-0 text-subtle-foreground";
+// A value that links out to GitHub: above the row's stretched link, so it
+// takes its own clicks and its title shows on hover; a flex box, so a value
+// cut in the middle still cuts.
+const valueLinkClass = "relative z-1 flex min-w-0 text-caption";
 
 // /templates' list: every template on one row, narrowed by the filter.
 // The rows are already in name order. A row says which template it is (its
 // name, a tag when another template shares the name, and where its code
 // lives), what it follows and the commit it is on, and when it last synced or
 // what is wrong with its sync. The name is the row's link, stretched over
-// the whole row.
+// the whole row. Where its code lives, the branch and the commit link out to
+// GitHub (#941), without the arrow a link out has elsewhere, since every row
+// would repeat it; they sit above the row's link, which the rest of the row
+// still is.
 export default function TemplateList({ templates, filter, onFilterChange }: { templates: Template[]; filter: string; onFilterChange: (filter: string) => void }) {
   const visible = templates.filter((template) => matchesTemplateFilter(template, filter));
   // Read from every template, not only the visible ones, so a tag doesn't
@@ -90,7 +98,9 @@ function TemplateRow({ template, tag, filter }: { template: Template; tag: strin
           </span>
           <span className="flex min-w-0 items-center gap-1.5 font-mono text-caption text-muted-foreground">
             <SourceIcon aria-hidden="true" strokeWidth={2.25} className={iconClass} />
-            <MiddleCut value={source} hits={filterHits(source, filter)} />
+            <ExternalLink href={moduleTreeURL(template)} site="GitHub" term="Path" arrow={false} className={cn(valueLinkClass, "text-muted-foreground")}>
+              <MiddleCut value={source} hits={filterHits(source, filter)} />
+            </ExternalLink>
           </span>
         </div>
       </TableCell>
@@ -101,12 +111,22 @@ function TemplateRow({ template, tag, filter }: { template: Template; tag: strin
               (measured at 1280). */}
           <span className="flex h-5 min-w-0 items-center gap-1.5 pt-px text-foreground">
             <GitBranch aria-hidden="true" strokeWidth={2.25} className={iconClass} />
-            <MiddleCut value={template.source_ref} hits={filterHits(template.source_ref, filter)} />
+            <ExternalLink href={refURL(template)} site="GitHub" term="Ref" arrow={false} className={cn(valueLinkClass, "text-foreground")}>
+              <MiddleCut value={template.source_ref} hits={filterHits(template.source_ref, filter)} />
+            </ExternalLink>
           </span>
           {template.latest_commit_sha !== "" && (
             <span className="flex items-center gap-1.5 text-subtle-foreground" title={`commit ${template.latest_commit_sha}`}>
               <GitCommitHorizontal aria-hidden="true" strokeWidth={2.25} className={iconClass} />
-              {shortCommitSHA(template.latest_commit_sha)}
+              <ExternalLink
+                href={commitURL({ ...template, resolved_commit_sha: template.latest_commit_sha })}
+                site="GitHub"
+                term="Commit"
+                arrow={false}
+                className={cn(valueLinkClass, "text-subtle-foreground")}
+              >
+                {shortCommitSHA(template.latest_commit_sha)}
+              </ExternalLink>
             </span>
           )}
         </div>

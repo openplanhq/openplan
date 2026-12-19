@@ -99,9 +99,21 @@ function templatesTable() {
   return screen.findByRole("table");
 }
 
+/** The table's links to template pages, leaving out the links out to GitHub. */
+function templateLinks() {
+  return within(screen.getByRole("table"))
+    .getAllByRole("link")
+    .filter((link) => link.getAttribute("href")?.startsWith("/templates/"));
+}
+
+/** A row's link out to GitHub, by the term it names: Path, Ref or Commit. */
+function gitHubLink(name: string, term: string) {
+  return within(row(name)).getByRole("link", { name: new RegExp(`^${term}:`) });
+}
+
 /** The row of the template whose link's name starts with name. */
 function row(name: string) {
-  const links = within(screen.getByRole("table")).getAllByRole("link");
+  const links = templateLinks();
   const link = links.find((candidate) => candidate.textContent?.startsWith(name));
   if (!link) throw new Error(`no row for ${name}`);
   return link.closest("tr")!;
@@ -162,11 +174,11 @@ describe("TemplatesPage", () => {
     routesWith();
     renderTemplatesPage("/templates");
 
-    const table = await templatesTable();
+    await templatesTable();
 
     // As the API gives them: vpc, openplan (proxmox), openplan (lightsail),
     // dns, cert-manager. By name, ties in the API's order.
-    expect(within(table).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+    expect(templateLinks().map((link) => link.getAttribute("href"))).toEqual([
       "/templates/tpl-1/variables",
       "/templates/tpl-2/variables",
       "/templates/tpl-4/variables",
@@ -300,6 +312,48 @@ describe("TemplatesPage", () => {
     expect(row("dns")).toHaveTextContent(/develop.*7949c69.*syncing/);
   });
 
+  it("links where a template's code lives to its folder on GitHub", async () => {
+    routesWith();
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(gitHubLink("cert-manager", "Path")).toHaveAttribute(
+      "href",
+      "https://github.com/openplanhq/openplan/tree/feat/proxmox-instance-chart/examples/openplan-proxmox/cert-manager"
+    );
+  });
+
+  it("links the branch a template follows to GitHub", async () => {
+    routesWith();
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(gitHubLink("cert-manager", "Ref")).toHaveAttribute("href", "https://github.com/openplanhq/openplan/tree/feat/proxmox-instance-chart");
+  });
+
+  it("links the commit a template is on to GitHub", async () => {
+    routesWith();
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(gitHubLink("cert-manager", "Commit")).toHaveAttribute(
+      "href",
+      "https://github.com/openplanhq/openplan/commit/97a093aedbc61e1c8ed7fd781f3d44c6bed220c9"
+    );
+  });
+
+  it("gives a template with no revision no commit link", async () => {
+    routesWith(page<Template>([{ ...dns, latest_template_revision_id: "", latest_commit_sha: "" }]));
+    renderTemplatesPage("/templates");
+
+    await templatesTable();
+
+    expect(within(row("dns")).queryByRole("link", { name: /^Commit:/ })).not.toBeInTheDocument();
+  });
+
   it("opens a template's page from its row", async () => {
     routesWith();
     const router = renderTemplatesPage("/templates");
@@ -317,7 +371,7 @@ describe("TemplatesPage", () => {
 
     filter("cert");
 
-    expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.textContent)).toEqual(["cert-manager"]);
+    expect(templateLinks().map((link) => link.textContent)).toEqual(["cert-manager"]);
   });
 
   it("keeps the templates whose branch matches the filter", async () => {
@@ -329,7 +383,7 @@ describe("TemplatesPage", () => {
 
     // cert-manager's branch is feat/proxmox-…; dns's and the lightsail
     // openplan's feat/example-…
-    expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+    expect(templateLinks().map((link) => link.getAttribute("href"))).toEqual([
       "/templates/tpl-1/variables",
       "/templates/tpl-2/variables",
       "/templates/tpl-3/variables"
@@ -395,7 +449,7 @@ describe("TemplatesPage", () => {
 
     filter(query);
 
-    expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.textContent)).toEqual([name]);
+    expect(templateLinks().map((link) => link.textContent)).toEqual([name]);
   });
 
   it("says no template matches a filter that matches none", async () => {
