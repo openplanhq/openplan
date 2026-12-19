@@ -48,30 +48,55 @@ export function attentionByStackTemplate(items: AttentionItem[]): Map<string, At
   return byTemplate;
 }
 
+/** One kind of trouble on a list row: its Chip's tone and words, and how
+    many items it stands for. */
+export interface AttentionMark {
+  tone: "destructive" | "warning";
+  label: string;
+  count: number;
+}
+
 /**
- * The summary line's two halves: how many stacks need attention, and what
- * the items are. Null when nothing does, since an all-clear line is noise.
+ * A stack's (or a template's, `single`) trouble, worst first: a failed apply
+ * or destroy may have changed real resources, a failed plan changed nothing,
+ * and a waiting plan has changed nothing yet. Kinds with none are left out.
+ * A template has at most one plan waiting, so its row gives no count.
  */
-export function attentionSummary(items: AttentionItem[]): { lead: string; breakdown: string } | null {
+export function attentionMarks(attention: StackAttention, single = false): AttentionMark[] {
+  const { waiting, destroyFailed, planFailed, applyFailed } = attention;
+  const marks: AttentionMark[] = [
+    { tone: "destructive", label: runFailedChipLabel("apply", applyFailed), count: applyFailed },
+    { tone: "destructive", label: runFailedChipLabel("destroy", destroyFailed), count: destroyFailed },
+    { tone: "destructive", label: runFailedChipLabel("plan", planFailed), count: planFailed },
+    { tone: "warning", label: single ? "plan to approve" : waitingChipLabel(waiting), count: waiting }
+  ];
+  return marks.filter((mark) => mark.count > 0);
+}
+
+/**
+ * The summary line: how many stacks need attention, then how many things
+ * failed (every kind together; Needs attention tells them apart) and how many
+ * plans wait. `failed` turns the line red. Null when nothing needs attention,
+ * since an all-clear line is noise.
+ */
+export function attentionSummary(items: AttentionItem[]): { lead: string; breakdown: string; failed: boolean } | null {
   if (items.length === 0) {
     return null;
   }
   const stacks = attentionByStack(items);
-  const total: StackAttention = { waiting: 0, destroyFailed: 0, planFailed: 0, applyFailed: 0 };
+  let failed = 0;
+  let waiting = 0;
   for (const counts of stacks.values()) {
-    total.waiting += counts.waiting;
-    total.destroyFailed += counts.destroyFailed;
-    total.planFailed += counts.planFailed;
-    total.applyFailed += counts.applyFailed;
+    failed += counts.applyFailed + counts.destroyFailed + counts.planFailed;
+    waiting += counts.waiting;
   }
   const parts: string[] = [];
-  if (total.waiting > 0) parts.push(`${pluralCount(total.waiting, "plan", "plans")} waiting for approval`);
-  if (total.destroyFailed > 0) parts.push(`${pluralCount(total.destroyFailed, "destroy", "destroys")} failed`);
-  if (total.planFailed > 0) parts.push(`${pluralCount(total.planFailed, "plan", "plans")} failed`);
-  if (total.applyFailed > 0) parts.push(`${pluralCount(total.applyFailed, "apply", "applies")} failed`);
+  if (failed > 0) parts.push(`${failed} failed`);
+  if (waiting > 0) parts.push(waitingChipLabel(waiting));
   return {
     lead: `${pluralCount(stacks.size, "stack needs", "stacks need")} attention`,
-    breakdown: parts.join(", ")
+    breakdown: parts.join(", "),
+    failed: failed > 0
   };
 }
 

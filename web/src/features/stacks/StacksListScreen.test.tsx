@@ -171,12 +171,12 @@ describe("StacksListScreen", () => {
     expect(await screen.findByRole("link", { name: /^2 stacks need attention/ })).toHaveAttribute("href", "/stacks/attention");
   });
 
-  it("says what needs attention, by kind", async () => {
+  it("says how many failed and how many plans wait", async () => {
     routesWith({ [ATTENTION]: onTwoStacks });
 
     renderStacks();
 
-    expect(await screen.findByText("1 plan waiting for approval, 1 destroy failed")).toBeInTheDocument();
+    expect(await screen.findByText("1 failed, 1 plan to approve")).toBeInTheDocument();
   });
 
   it("shows no summary when nothing needs attention", async () => {

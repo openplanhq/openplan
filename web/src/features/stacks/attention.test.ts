@@ -3,6 +3,7 @@ import { buildAttention, buildRun } from "../../test/builders";
 import {
   attentionByStack,
   attentionByStackTemplate,
+  attentionMarks,
   attentionRunPath,
   attentionSummary,
   failedOperation,
@@ -81,7 +82,8 @@ describe("attentionSummary", () => {
     expect(attentionSummary(items)?.lead).toBe("2 stacks need attention");
   });
 
-  it("breaks the items down across stacks, in a fixed order, leaving out kinds with none", () => {
+  it("counts what failed and what waits, across stacks", () => {
+    // One failed apply and one failed destroy make 2 failed; two plans wait.
     const items = [
       buildAttention("run_failed", { stack: search, run: failedApply }),
       buildAttention("waiting_approval", { stack: payments }),
@@ -89,20 +91,40 @@ describe("attentionSummary", () => {
       buildAttention("destroy_failed", { stack: payments })
     ];
 
-    expect(attentionSummary(items)?.breakdown).toBe("2 plans waiting for approval, 1 destroy failed, 1 apply failed");
+    expect(attentionSummary(items)).toMatchObject({ breakdown: "2 failed, 2 plans to approve", failed: true });
   });
 
-  it("pluralizes failed plans, destroys and applies", () => {
-    const items = [
-      buildAttention("run_failed", { run: failedPlan }),
-      buildAttention("run_failed", { run: failedPlan }),
-      buildAttention("destroy_failed"),
-      buildAttention("destroy_failed"),
-      buildAttention("run_failed", { run: failedApply }),
-      buildAttention("run_failed", { run: failedApply })
-    ];
+  it("says only what waits when nothing failed", () => {
+    const items = [buildAttention("waiting_approval", { stack: payments }), buildAttention("waiting_approval", { stack: search })];
 
-    expect(attentionSummary(items)?.breakdown).toBe("2 destroys failed, 2 plans failed, 2 applies failed");
+    expect(attentionSummary(items)).toMatchObject({ breakdown: "2 plans to approve", failed: false });
+  });
+
+  it("says only what failed when nothing waits", () => {
+    expect(attentionSummary([buildAttention("run_failed", { run: failedPlan })])).toMatchObject({ breakdown: "1 failed", failed: true });
+  });
+});
+
+describe("attentionMarks", () => {
+  it("ranks a stack's trouble worst first: applies, destroys, plans, then plans to approve", () => {
+    expect(attentionMarks({ waiting: 3, destroyFailed: 1, planFailed: 2, applyFailed: 4 })).toEqual([
+      { tone: "destructive", label: "4 applies failed", count: 4 },
+      { tone: "destructive", label: "destroy failed", count: 1 },
+      { tone: "destructive", label: "2 plans failed", count: 2 },
+      { tone: "warning", label: "3 plans to approve", count: 3 }
+    ]);
+  });
+
+  it("leaves out kinds with none", () => {
+    expect(attentionMarks({ waiting: 10, destroyFailed: 0, planFailed: 0, applyFailed: 0 })).toEqual([
+      { tone: "warning", label: "10 plans to approve", count: 10 }
+    ]);
+  });
+
+  it("says plan to approve with no count on a template's row", () => {
+    const labels = attentionMarks({ waiting: 1, destroyFailed: 1, planFailed: 0, applyFailed: 0 }, true).map((mark) => mark.label);
+
+    expect(labels).toEqual(["destroy failed", "plan to approve"]);
   });
 });
 
