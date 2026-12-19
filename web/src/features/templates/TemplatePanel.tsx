@@ -10,7 +10,6 @@ import { problemTypes } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import Breadcrumb from "../../shared/Breadcrumb";
-import { Breakable, piecesAfter } from "../../shared/breakAfter";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorPanel from "../../shared/ErrorPanel";
 import ExternalLink from "../../shared/ExternalLink";
@@ -19,7 +18,7 @@ import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import UnderlineTabs from "../../shared/UnderlineTabs";
 import { TemplateContext } from "./templateContext";
-import { moduleTreeURL, repositoryURL, rootPathOf } from "./templateLinks";
+import { moduleTreeURL, refURL, repositoryURL, rootPathOf } from "./templateLinks";
 import { TemplateRefStep, useTemplateRefChange } from "./TemplateRefStep";
 import { templatePath, templatesTrail, templateTabOf } from "./templateRoutes";
 import type { TemplatesLocationState } from "./templatesPageOutlet";
@@ -170,7 +169,7 @@ export default function TemplatePanel() {
       <SourceFact icon={Folder} term="Path" href={moduleTreeURL(template)} mono={rootPath !== null}>
         {rootPath ?? "repository root"}
       </SourceFact>
-      <SourceFact icon={GitBranch} term="Ref">
+      <SourceFact icon={GitBranch} term="Ref" href={refURL(template)}>
         {template.source_ref}
       </SourceFact>
     </ul>
@@ -312,32 +311,21 @@ function useTemplateDelete(id: string) {
 }
 
 // One fact of the source line: an icon saying what it is (its word is in a
-// tooltip, and for a screen reader in the link or ahead of the value), then
-// its value, a link to GitHub when it has one. The ref has none: the path's
-// link already opens the module at it, and the commit is the sync line's and
-// the Revisions tab's (owner's design, 2026-12-18). The facts flow left to
-// right and wrap as whole facts, so a path or a branch reads on one line;
-// only a value wider than the page wraps inside itself, after a "/" or "-",
-// never cut, never mid-name.
-function SourceFact({ icon: Icon, term, href, mono = true, children }: { icon: LucideIcon; term: string; href?: string; mono?: boolean; children: string }) {
+// tooltip and, for a screen reader, in the link), then its value as a link to
+// GitHub (#941: every value that names a place links to it). The commit is
+// the sync line's and the Revisions tab's (owner's design, 2026-12-18). The
+// facts flow left to right and wrap as whole facts, so a path or a branch
+// reads on one line; only a value wider than the page wraps inside itself,
+// after a "/" or "-", never cut, never mid-name.
+function SourceFact({ icon: Icon, term, href, mono = true, children }: { icon: LucideIcon; term: string; href: string; mono?: boolean; children: string }) {
   return (
     <li className="flex min-w-0 items-start gap-1.5">
       <span title={term} className="mt-px flex shrink-0 text-subtle-foreground">
         <Icon aria-hidden="true" className="size-3.5" />
       </span>
-      {href ? (
-        <ExternalLink href={href} site="GitHub" term={term} mono={mono} className="text-caption">
-          {children}
-        </ExternalLink>
-      ) : (
-        <>
-          <span className="sr-only">{term}: </span>
-          {/* Wrapping as a link's value does: only after a "/" or "-". */}
-          <span className={cn("min-w-0 text-caption text-foreground wrap-anywhere", mono && "font-mono")}>
-            <Breakable pieces={piecesAfter(children, "/-")} />
-          </span>
-        </>
-      )}
+      <ExternalLink href={href} site="GitHub" term={term} mono={mono} className="text-caption">
+        {children}
+      </ExternalLink>
     </li>
   );
 }

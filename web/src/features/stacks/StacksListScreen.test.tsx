@@ -578,7 +578,7 @@ describe("StacksListScreen's preview", () => {
 
     const table = await templatesTable();
 
-    expect(within(table).getByRole("link", { name: /^Repository:/ })).toHaveAttribute("title", "acme/infra/modules/vm");
+    expect(within(within(table).getByRole("link", { name: /^Repository:/ })).getByTitle("acme/infra/modules/vm")).toBeInTheDocument();
   });
 
   it("links to the ref itself for a module at the repository root", async () => {

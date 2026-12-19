@@ -159,6 +159,17 @@ describe("TemplateSync", () => {
     expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · Add the private subnets · 6 minutes ago");
   });
 
+  it("links the commit a sync read to GitHub", async () => {
+    routesWith({ templates: page([withSync(vpc, sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" }))]) });
+
+    openVpc();
+
+    expect(await screen.findByRole("link", { name: /^2222222, on GitHub/ })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/network/commit/2222222000000000000000000000000000000000"
+    );
+  });
+
   it("says a sync that found no new commit left the template up to date, at its commit", async () => {
     atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("up_to_date"))) });
@@ -480,6 +491,15 @@ describe("TemplateSync", () => {
       openVpc();
 
       expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0 from feat/karpenter · 6 minutes ago");
+    });
+
+    it("links the other branch's commit, not the branch", async () => {
+      routesWith({ templates: page([withSync(vpc, sync("synced", { source_ref: "feat/karpenter", resolved_commit_sha: "c41f8a0000000000000000000000000000000000" }))]) });
+
+      openVpc();
+
+      expect(await screen.findByRole("link", { name: /^c41f8a0, on GitHub/ })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /feat\/karpenter/ })).not.toBeInTheDocument();
     });
 
     it("names the branch it found nothing new on", async () => {

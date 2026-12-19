@@ -5,7 +5,7 @@ import type { Template } from "../../api/types";
 import { buildRevision, buildTemplate } from "../../test/builders";
 import { inTurn, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf, viewer } from "./templatesPageTesting";
+import { never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, templatePageLinks, TEMPLATES, variablesOf, viewer } from "./templatesPageTesting";
 
 // A template's page (TemplatePanel): its header (the name, the source line,
 // Delete, Change ref and Sync), its tabs, and Delete and Change ref
@@ -264,15 +264,13 @@ describe("TemplatePanel", () => {
       expect(sourceLink("Path")).toHaveTextContent("repository root");
     });
 
-    it("names the ref the template follows, unlinked", async () => {
+    it("links the ref to GitHub", async () => {
       routesWith();
       openVpc();
 
       await heading();
 
-      // The path's link already opens the module at its ref.
-      expect(within(screen.getByRole("list", { name: "Source on GitHub" })).getByText("main")).toBeInTheDocument();
-      expect(within(screen.getByRole("list", { name: "Source on GitHub" })).queryByRole("link", { name: /^Ref:/ })).not.toBeInTheDocument();
+      expect(sourceLink("Ref")).toHaveAttribute("href", "https://github.com/acme/network/tree/main");
     });
 
     it("leaves the commit to the sync line and the Revisions tab", async () => {
@@ -425,7 +423,7 @@ describe("TemplatePanel", () => {
       await confirmDelete();
 
       await screen.findByText("Deleted vpc.");
-      expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/templates/tpl-2/variables"]);
+      expect(templatePageLinks().map((link) => link.getAttribute("href"))).toEqual(["/templates/tpl-2/variables"]);
     });
 
     it("ends where a delete does when someone else deleted the template first", async () => {
@@ -558,7 +556,7 @@ describe("TemplatePanel", () => {
 
       await changeRefTo("release/2");
 
-      expect(await within(screen.getByRole("list", { name: "Source on GitHub" })).findByText("release/2")).toBeInTheDocument();
+      await waitFor(() => expect(sourceLink("Ref")).toHaveTextContent("release/2"));
     });
 
     it("follows the sync the new ref queued", async () => {

@@ -40,7 +40,8 @@ export function repositoryURL(source: Pick<ModuleSource, "repo_owner" | "repo_na
   return `${GITHUB}/${encodeURIComponent(source.repo_owner.trim())}/${encodeURIComponent(source.repo_name.trim())}`;
 }
 
-function refURL(source: ModuleSource): string {
+/** The branch or tag on GitHub. */
+export function refURL(source: ModuleSource): string {
   return `${repositoryURL(source)}/tree/${segments(source.source_ref)}`;
 }
 
