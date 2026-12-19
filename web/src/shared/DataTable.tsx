@@ -27,6 +27,7 @@ const pinnedClass = cn(
 export default function DataTable({
   columns,
   headings,
+  headingClasses = [],
   cellClass = tableCellClass,
   className,
   pinFirstColumn = false,
@@ -36,6 +37,8 @@ export default function DataTable({
   /** Each column's width class; undefined takes the width left over. */
   columns: Array<string | undefined>;
   headings?: string[];
+  /** A class for each heading, as for one over values aligned to the end. */
+  headingClasses?: Array<string | undefined>;
   cellClass?: string;
   /** The table's own classes, such as the width it scrolls below. */
   className?: string;
@@ -74,8 +77,8 @@ export default function DataTable({
           {headings && (
             <TableHeader>
               <TableRow className="border-divider hover:bg-transparent">
-                {headings.map((heading) => (
-                  <TableHead key={heading} scope="col" className={cn(cellClass, "h-10 text-caption font-medium text-muted-foreground")}>
+                {headings.map((heading, index) => (
+                  <TableHead key={heading} scope="col" className={cn(cellClass, "h-10 text-caption font-medium text-muted-foreground", headingClasses[index])}>
                     {heading}
                   </TableHead>
                 ))}

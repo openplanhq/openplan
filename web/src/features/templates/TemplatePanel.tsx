@@ -1,5 +1,3 @@
-import { useEffect, useRef } from "react";
-import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { BookMarked, Folder, GitBranch, GitCommitHorizontal, Trash2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -28,39 +26,21 @@ import Tag from "../../shared/Tag";
 import LoadingLine from "../../shared/LoadingLine";
 import { cn } from "@/lib/utils";
 
-// The right side of /templates: one template, and its latest revision for
-// the commit and the variables. People who can publish get Delete, Change
+// A template's page, inside its card: the template, and its latest revision
+// for the commit and the variables. People who can publish get Delete, Change
 // ref and Sync on the name's line. Its name, where it lives on GitHub (the
-// source line), what it is for, then
-// its Variables and Revisions tabs. The route below draws the tab into <Outlet />, except on
-// /templates itself, which passes the first template's Variables tab as
-// children.
+// source line), what it is for, then its Variables and Revisions tabs, which
+// the route below draws into <Outlet />.
 //
-// TemplatesPage has loaded the templates before any panel renders, so the
-// template is read from cache; its revisions are read here. The content is
-// keyed on the template, so a tab's local state never carries over to
-// another.
-//
-// The list is refetched each time the panel moves to another template, and
-// its revisions are read again. A Sync or a registration only
-// refreshes them while it is on screen, so one the person walked away from can
-// finish unseen; coming back must show its commit.
-export default function TemplatePanel({ templateId, children }: { templateId?: string; children?: ReactNode }) {
+// TemplateScreen has loaded the templates before the panel renders, so the
+// template is read from cache; its revisions are read here. The screen keys
+// the panel on the template, so a tab's local state never carries over to
+// another, and each template's panel reads the list and its revisions afresh
+// on mounting: a Sync or a registration the person walked away from shows its
+// commit when they come back.
+export default function TemplatePanel() {
   const tenantID = useTenantID();
-  const params = useParams<{ templateId: string }>();
-  const id = templateId ?? params.templateId ?? "";
-  const queryClient = useQueryClient();
-  // The template the panel last showed; the first one needs no refetch, as
-  // the page has just loaded the list.
-  const shownId = useRef(id);
-  useEffect(() => {
-    if (shownId.current === id) {
-      return;
-    }
-    shownId.current = id;
-    void queryClient.invalidateQueries({ queryKey: queryKeys.templates(tenantID), exact: true });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.templateRevisions(tenantID, id) });
-  }, [id, queryClient]);
+  const id = useParams<{ templateId: string }>().templateId ?? "";
   const template = useTemplatesQuery(tenantID).data?.find((candidate) => candidate.id === id) ?? null;
   const revisionsQuery = useTemplateRevisionsQuery(tenantID, template?.id ?? "");
   const revisions = revisionsQuery.data ?? [];
@@ -228,9 +208,8 @@ export default function TemplatePanel({ templateId, children }: { templateId?: s
       <div className="flex min-w-0 flex-col">
         <div className={cn("flex flex-col gap-5 px-7 pt-6", latest ? "border-b border-divider" : "pb-7")}>
           {/* The name with Sync on its line, the source line under it, then
-              what the template is for. Keyed on the template, so a sync
-              stays with it. */}
-          <TemplateSync key={id} template={template} heading={heading} actions={actions} source={source} about={about} />
+              what the template is for. */}
+          <TemplateSync template={template} heading={heading} actions={actions} source={source} about={about} />
           {latest && (
             <UnderlineTabs
               label="Template sections"
@@ -242,8 +221,8 @@ export default function TemplatePanel({ templateId, children }: { templateId?: s
           )}
         </div>
         {latest && (
-          <div key={id} className="flex min-w-0 flex-col gap-3 px-7 pt-5 pb-7">
-            {children ?? <Outlet />}
+          <div className="flex min-w-0 flex-col gap-3 px-7 pt-5 pb-7">
+            <Outlet />
           </div>
         )}
       </div>
@@ -254,8 +233,8 @@ export default function TemplatePanel({ templateId, children }: { templateId?: s
 type DeleteRefusal = "in-use" | { message: string };
 
 // Deleting a template: Delete asks first, in place, then calls the server.
-// Gone, it sends the person to /templates, which says what was deleted and
-// shows the first template left. Refused because a stack still has it
+// Gone, it sends the person to /templates, which says what was deleted over
+// the list without it. Refused because a stack still has it
 // installed (409 template-in-use), it says so; nothing on screen could have told, since
 // the API doesn't say whether a stack uses a template. A template someone
 // else deleted first (404) ends where a delete does. The question and the

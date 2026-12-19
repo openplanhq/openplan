@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { problemTypes } from "../../api/types";
 import type { Template } from "../../api/types";
@@ -99,6 +99,57 @@ async function changeRefTo(ref: string) {
 }
 
 describe("TemplatePanel", () => {
+  describe("as a page of its own", () => {
+    it("names the template's page in a trail back to Templates", async () => {
+      routesWith();
+      openVpc();
+
+      const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
+
+      expect(within(trail).getByRole("link", { name: "Templates" })).toHaveAttribute("href", "/templates");
+      expect(await within(trail).findByText("vpc")).toBeInTheDocument();
+    });
+
+    it("says it is loading the template while the templates load, not that it is missing", () => {
+      routesWith({ templates: never });
+
+      openVpc();
+
+      expect(screen.getByRole("status")).toHaveTextContent("Loading template…");
+      expect(screen.queryByText("That template is not registered.")).not.toBeInTheDocument();
+    });
+
+    it("says the template could not load when the templates fail to", async () => {
+      routesWith({ templates: serverError() });
+
+      openVpc();
+
+      expect(await screen.findByText("Something went wrong while loading this template.")).toBeInTheDocument();
+    });
+
+    it("shows a template that doesn't exist as not registered, with the way back to Templates", async () => {
+      routesWith();
+
+      renderTemplatesPage("/templates/tpl-9/variables");
+
+      expect(await screen.findByText("That template is not registered.")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Templates" })).toHaveAttribute("href", "/templates");
+    });
+
+    it("reads the templates again when another template's page opens, so a change made elsewhere shows", async () => {
+      let dnsDescription = "";
+      routesWith({ templates: () => page([vpc, { ...dns, description: dnsDescription }]) });
+      const router = openVpc();
+      // Once vpc's page has loaded, someone describes dns elsewhere.
+      await heading();
+      dnsDescription = "Zones and records";
+
+      await act(() => router.navigate("/templates/tpl-2/variables"));
+
+      expect(await screen.findByText("Zones and records")).toBeInTheDocument();
+    });
+  });
+
   it("says it is loading the template until its revisions arrive", async () => {
     routesWith({ revisions: never });
 
@@ -382,23 +433,13 @@ describe("TemplatePanel", () => {
       await waitFor(() => expect(screen.getByText("Deleted vpc.").closest("p")).toHaveFocus());
     });
 
-    it("shows the first template left once the template is deleted", async () => {
-      openVpcAfterDelete();
-
-      await confirmDelete();
-
-      expect(await screen.findByRole("heading", { level: 2, name: "dns" })).toBeInTheDocument();
-    });
-
-    it("leaves the list without the deleted template", async () => {
+    it("lands on the list without the deleted template", async () => {
       openVpcAfterDelete();
 
       await confirmDelete();
 
       await screen.findByText("Deleted vpc.");
-      expect(within(screen.getByRole("list", { name: "Templates" })).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
-        "/templates/tpl-2/variables"
-      ]);
+      expect(within(screen.getByRole("table")).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/templates/tpl-2/variables"]);
     });
 
     it("ends where a delete does when someone else deleted the template first", async () => {
@@ -580,10 +621,11 @@ describe("TemplatePanel", () => {
 
     it("is closed on another template", async () => {
       routesWith();
-      openVpc();
+      const router = openVpc();
       await openChangeRef();
 
-      fireEvent.click(within(screen.getByRole("list", { name: "Templates" })).getByRole("link", { name: /^dns/ }));
+      // Back and forward can move the page from one template to another.
+      await act(() => router.navigate("/templates/tpl-2/variables"));
 
       await screen.findByRole("heading", { level: 2, name: "dns" });
       expect(screen.queryByRole("form", { name: "Change ref" })).not.toBeInTheDocument();

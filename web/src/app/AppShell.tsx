@@ -70,10 +70,11 @@ export default function AppShell() {
           )}
         </div>
       </header>
-      {/* A canvas page takes the window's width: Stacks, a stack (its
-          sections included) and Templates are split views whose rail undoes
-          this padding to sit flush, and the narrower ones (platform Access,
-          attention, Create stack) cap themselves, loading included. */}
+      {/* A canvas page takes the window's width: Stacks and a stack (its
+          sections included) are split views whose rail undoes this padding
+          to sit flush, Templates' list and pages fill it, and the narrower
+          ones (platform Access, attention, Create stack) cap themselves,
+          loading included. */}
       <main className={cn("mx-auto w-full", canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
         <Outlet />
       </main>
