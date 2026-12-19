@@ -97,11 +97,34 @@ the first apply only: a local-path volume doesn't grow.
 
 ## What a first apply waits for
 
+Each chart's apply waits up to 15 minutes for its pods, because a cold node
+pulls the images first. A node pulling several images at once took almost 5
+minutes for one 40 MB image here.
+
+**A chart whose apply failed must be cleared before the next one.** The helm
+provider doesn't record a release that failed, but the release stays on the
+cluster, so the next apply fails with "cannot re-use a name that is still in
+use". Delete the failed release's record, and the next apply takes over what
+is already running:
+
+```bash
+kubectl -n <namespace> get secrets -l owner=helm
+kubectl -n <namespace> delete secret -l owner=helm,name=<release>,status=failed
+```
+
+| Template | Namespace | Releases |
+|---|---|---|
+| `cert-manager` | `cert-manager` | `cert-manager`, `letsencrypt-issuer` |
+| `tailscale-operator` | `tailscale` | `tailscale-operator` |
+| `traefik` | `traefik` | `certificate`, `traefik` |
+| `argocd` | `argocd` | `argocd` |
+| `postgres` | `cnpg-system`, then `postgres` | `cnpg`, then `postgres` |
+
 In apply order:
 
 - **`traefik` waits for its tailnet address.** Its apply finishes only once
   the operator has given Traefik's Service an address. An apply that times
-  out after five minutes means the operator couldn't: check its logs
+  out after 15 minutes means the operator couldn't: check its logs
   (`kubectl -n tailscale logs deploy/operator`), usually for the OAuth client
   or the tags.
 - **The certificate arrives one to three minutes after `traefik`'s apply.**

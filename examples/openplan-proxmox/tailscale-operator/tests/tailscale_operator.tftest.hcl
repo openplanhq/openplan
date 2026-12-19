@@ -61,3 +61,13 @@ run "missing_tailscale_oauth_client_secret_fails" {
 
   expect_failures = [var.tailscale_oauth_client_secret]
 }
+
+run "waits_for_a_cold_pull" {
+  # Helm's default wait is 5 minutes. On the Proxmox cluster, a node pulling
+  # several images at once took 4m55s for CloudNativePG's 40 MB operator, and
+  # Helm marked the release failed seconds before the pod started.
+  assert {
+    condition     = helm_release.tailscale_operator.timeout == 900
+    error_message = "helm_release.tailscale_operator waits ${helm_release.tailscale_operator.timeout}s, not 900"
+  }
+}
