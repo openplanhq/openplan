@@ -140,6 +140,7 @@ describe("matchesTemplateFilter", () => {
     ["the name, ignoring case", "netw"],
     ["the repository as owner/name", "acme/infra"],
     ["the root path", "modules/"],
+    ["where the code lives, from the repository into the path", "infra/modules"],
     ["the branch", "feat/"],
     ["the description", "shared"],
     ["a tag", "core"]
@@ -295,6 +296,31 @@ describe("sharedNameTags", () => {
     ]);
 
     expect([tags.get("a"), tags.get("b"), tags.get("c")]).toEqual(["a", "b", "c"]);
+  });
+
+  it("tags templates that differ at two levels by both, so no two tags are alike", () => {
+    // aws/prod/vpc shares aws with aws/staging and prod with gcp/prod: only
+    // aws/prod is its alone. vpc ends every one, so no tag repeats it.
+    const tags = sharedNameTags([
+      at("a", "vpc", "acme", "infra", "aws/prod/vpc"),
+      at("b", "vpc", "acme", "infra", "aws/staging/vpc"),
+      at("c", "vpc", "acme", "infra", "gcp/prod/vpc"),
+      at("d", "vpc", "acme", "infra", "gcp/staging/vpc")
+    ]);
+
+    expect([tags.get("a"), tags.get("b"), tags.get("c"), tags.get("d")]).toEqual(["aws/prod", "aws/staging", "gcp/prod", "gcp/staging"]);
+  });
+
+  it("tags a template from the level that tells it apart down to the levels they all end in", () => {
+    // Terragrunt's live/<environment>/<region>/vpc: eu-west-1 is the third's
+    // alone; the first two share us-east-1, so their environment comes too.
+    const tags = sharedNameTags([
+      at("a", "vpc", "acme", "infra", "live/prod/us-east-1/vpc"),
+      at("b", "vpc", "acme", "infra", "live/staging/us-east-1/vpc"),
+      at("c", "vpc", "acme", "infra", "live/prod/eu-west-1/vpc")
+    ]);
+
+    expect([tags.get("a"), tags.get("b"), tags.get("c")]).toEqual(["prod/us-east-1", "staging/us-east-1", "eu-west-1"]);
   });
 
   it("gives no tag to a name no other template has", () => {

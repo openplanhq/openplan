@@ -78,16 +78,17 @@ export function defaultRevision(
 
 /**
  * Whether a template matches what someone typed in the list's filter: its
- * name, repository, root path, description or tags, ignoring case and the
- * spaces around the query. An empty query matches everything.
+ * name, where its code lives (owner/repo/path, as its row shows it), its
+ * branch, description or tags, ignoring case and the spaces around the query.
+ * An empty query matches everything.
  */
 export function matchesTemplateFilter(template: Template, query: string): boolean {
   const needle = query.trim().toLowerCase();
   if (needle === "") {
     return true;
   }
-  return [templateDisplayName(template), `${template.repo_owner}/${template.repo_name}`, template.root_path, template.source_ref, template.description, ...template.tags].some(
-    (text) => text.toLowerCase().includes(needle)
+  return [templateDisplayName(template), templateSource(template), template.source_ref, template.description, ...template.tags].some((text) =>
+    text.toLowerCase().includes(needle)
   );
 }
 
@@ -222,12 +223,15 @@ function scoreWord(word: string, text: string, fuzzy: boolean): { score: number;
 
 /**
  * The tag beside each name that more than one template goes by, keyed by
- * template id: the nearest part of its owner/repo/path, read back from the
- * end, that tells it from every other template of that name. Two templates
- * can share a name but never a repository and path, so a tag always exists.
- * When the part that differs is the owner or the repository, the tag is the
- * repository: openplan-lightsail beside one openplan, acme/infra beside one
- * eks. A name no other template has gets no tag.
+ * template id: the levels of its owner/repo/path from the nearest one that
+ * tells it from every other template of that name, down to the levels they
+ * all end in (often the name's own folder), which tell none apart and are
+ * left out. openplan-lightsail beside one openplan; aws/prod beside one vpc
+ * when aws/staging and gcp/prod are vpc too. Two templates share a name but
+ * never a repository and path, so a tag always exists, and since it is all
+ * of what tells its template apart, no two are alike. The owner and the
+ * repository read only together: acme/infra beside one eks. A name no other
+ * template has gets no tag.
  */
 export function sharedNameTags(templates: Template[]): Map<string, string> {
   const byName = new Map<string, Template[]>();
@@ -235,23 +239,27 @@ export function sharedNameTags(templates: Template[]): Map<string, string> {
     const name = templateDisplayName(template);
     byName.set(name, [...(byName.get(name) ?? []), template]);
   }
+  const ending = (segments: string[], length: number) => segments.slice(-length).join("/");
   const tags = new Map<string, string>();
   for (const group of byName.values()) {
     if (group.length < 2) {
       continue;
     }
     const parts = group.map((template) => templateSource(template).split("/"));
+    let shared = 0;
+    while (parts.every((segments) => segments.length > shared && ending(segments, shared + 1) === ending(parts[0], shared + 1))) {
+      shared++;
+    }
     group.forEach((template, index) => {
       const mine = parts[index];
       const others = parts.filter((_, other) => other !== index);
-      const ending = (segments: string[], length: number) => segments.slice(-length).join("/");
-      let length = 1;
+      let length = shared + 1;
       while (length < mine.length && others.some((other) => ending(other, length) === ending(mine, length))) {
         length++;
       }
       // Segments 0 and 1 are the owner and the repository.
-      const at = mine.length - length;
-      tags.set(template.id, at <= 1 ? `${template.repo_owner}/${template.repo_name}` : mine[at]);
+      const from = mine.length - length;
+      tags.set(template.id, mine.slice(from <= 1 ? 0 : from, Math.max(mine.length - shared, 2)).join("/"));
     });
   }
   return tags;

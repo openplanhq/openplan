@@ -208,9 +208,8 @@ export default function TemplatePanel() {
       <div className="flex min-w-0 flex-col">
         <div className={cn("flex flex-col gap-5 px-7 pt-6", latest ? "border-b border-divider" : "pb-7")}>
           {/* The name with Sync on its line, the source line under it, then
-              what the template is for. Keyed on the template, so a sync
-              stays with it. */}
-          <TemplateSync key={id} template={template} heading={heading} actions={actions} source={source} about={about} />
+              what the template is for. */}
+          <TemplateSync template={template} heading={heading} actions={actions} source={source} about={about} />
           {latest && (
             <UnderlineTabs
               label="Template sections"
@@ -222,7 +221,7 @@ export default function TemplatePanel() {
           )}
         </div>
         {latest && (
-          <div key={id} className="flex min-w-0 flex-col gap-3 px-7 pt-5 pb-7">
+          <div className="flex min-w-0 flex-col gap-3 px-7 pt-5 pb-7">
             <Outlet />
           </div>
         )}
@@ -234,8 +233,8 @@ export default function TemplatePanel() {
 type DeleteRefusal = "in-use" | { message: string };
 
 // Deleting a template: Delete asks first, in place, then calls the server.
-// Gone, it sends the person to /templates, which says what was deleted and
-// shows the first template left. Refused because a stack still has it
+// Gone, it sends the person to /templates, which says what was deleted over
+// the list without it. Refused because a stack still has it
 // installed (409 template-in-use), it says so; nothing on screen could have told, since
 // the API doesn't say whether a stack uses a template. A template someone
 // else deleted first (404) ends where a delete does. The question and the

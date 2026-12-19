@@ -22,8 +22,7 @@ import { templatePath } from "./templateRoutes";
 
 const DEFAULTS = { owner: "hashicorp", repo: "", ref: "main", path: "." };
 
-// /templates/new: Register template, inside the page's panel, in place of a
-// template's header. Registration is asynchronous: the POST returns the
+// /templates/new: Register template, in its page's card. Registration is asynchronous: the POST returns the
 // template, whose latest_sync is followed until it settles. While it runs the
 // fields are locked and a status row says what is happening. When it
 // succeeds, the template opens once the refreshed list holds it with a
@@ -68,8 +67,8 @@ export default function RegisterTemplatePanel() {
   //
   // One refetch is enough to end it. The sync records its revision and
   // itself done in one transaction, so a list fetched after this poll reads
-  // synced holds it. A refetch that fails puts the list query in error, and TemplatesPage
-  // draws its error and Retry in place of this panel.
+  // synced holds it. A refetch that fails puts the list query in error, and
+  // RegisterTemplateScreen draws its error and Retry in place of this panel.
   const opening = succeeded && !opened;
 
   const busy = registerTemplateMutation.isPending || (templateID !== "" && !settled && pollError === "") || opening;

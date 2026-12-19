@@ -21,7 +21,7 @@ import EnvironmentScreen from "../features/stacks/EnvironmentScreen";
 import CloudCredentialsScreen from "../features/stacks/CloudCredentialsScreen";
 import TemplateCloudCredentialsTab from "../features/stacks/TemplateCloudCredentialsTab";
 import RevisionsTab from "../features/templates/RevisionsTab";
-import TemplatesPage from "../features/templates/TemplatesPage";
+import TemplatesPage, { TemplatesLayout } from "../features/templates/TemplatesPage";
 import TemplateScreen, { RegisterTemplateScreen } from "../features/templates/TemplateScreen";
 import { templatePath } from "../features/templates/templateRoutes";
 import RegistryVariablesTab from "../features/templates/VariablesTab";
@@ -151,6 +151,7 @@ const routeConfig: RouteObject[] = [
           // before a template id.
           {
             path: "templates",
+            element: <TemplatesLayout />,
             handle: canvas,
             children: [
               { index: true, element: <TemplatesPage /> },

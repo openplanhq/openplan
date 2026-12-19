@@ -9,7 +9,7 @@ import { json, problem } from "../../test/fetch";
 import { testQueryClient } from "../../test/render";
 import RevisionsTab from "./RevisionsTab";
 import TemplateScreen, { RegisterTemplateScreen } from "./TemplateScreen";
-import TemplatesPage from "./TemplatesPage";
+import TemplatesPage, { TemplatesLayout } from "./TemplatesPage";
 import VariablesTab from "./VariablesTab";
 
 // The templates screens' tests share this: the API paths they read, and the
@@ -37,6 +37,7 @@ export function renderTemplatesPage(url: string, me: Me = viewer) {
     [
       {
         path: "/templates",
+        element: <TemplatesLayout />,
         children: [
           { index: true, element: <TemplatesPage /> },
           {

@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Info, Plus } from "lucide-react";
-import { Link, useLocation } from "react-router";
+import { Link, Outlet, useLocation, useOutletContext } from "react-router";
 import { useTemplatesQuery } from "../../api/queries";
 import { useAuth } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
@@ -13,10 +13,17 @@ import LoadError from "../../shared/LoadError";
 import LoadingLine from "../../shared/LoadingLine";
 import { cn } from "@/lib/utils";
 import TemplateList from "./TemplateList";
-import type { TemplatesLocationState } from "./templatesPageOutlet";
+import type { TemplatesFilter, TemplatesLocationState } from "./templatesPageOutlet";
 import { templatesByName } from "./templateWorkflow";
 
 const registerLinkClass = cn(buttonClass("primary", "lg"), "pointer-coarse:h-11");
+
+// /templates and every page below it. The list's filter is held here, above
+// them, so coming back from a template, by the trail or by Back, finds the
+// list filtered as it was left.
+export function TemplatesLayout() {
+  return <Outlet context={useState("")} />;
+}
 
 // /templates: every registered template, one row each, in a table at the
 // window's width; a row opens its template's page. The header stands while
@@ -27,6 +34,7 @@ export default function TemplatesPage() {
   const tenantID = useTenantID();
   const templatesQuery = useTemplatesQuery(tenantID);
   const boundary = useQueryErrorBoundary(templatesQuery.error);
+  const [filter, setFilter] = useOutletContext<TemplatesFilter>();
   const deleted = (useLocation().state as TemplatesLocationState | null)?.deletedTemplate ?? null;
   const canPublish = useAuth().me?.global_capabilities.can_manage_templates === true;
 
@@ -78,7 +86,7 @@ export default function TemplatesPage() {
       ) : (
         // Every registered template, a first sync still running or failed
         // included: it exists from the moment it is registered.
-        <TemplateList templates={templatesByName(templatesQuery.data)} />
+        <TemplateList templates={templatesByName(templatesQuery.data)} filter={filter} onFilterChange={setFilter} />
       )}
     </>
   );

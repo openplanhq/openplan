@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { BookMarked, Check, Folder, GitBranch, GitCommitHorizontal, LoaderCircle, Minus, TriangleAlert } from "lucide-react";
 import { Link } from "react-router";
 import type { Template, TemplateLatestSync } from "../../api/types";
@@ -16,7 +15,7 @@ import { templatePath } from "./templateRoutes";
 import { filterHits, matchesTemplateFilter, sharedNameTags, shortCommitSHA, templateDisplayName } from "./templateWorkflow";
 
 // Last sync holds a fixed set of strings ("59 minutes ago" and "sync stalled"
-// are its widest, about 110px with their icon); Revision a third of the rest
+// are its widest, about 110px with their icon); Revision a third of the table
 // (a branch cut in the middle, a seven-letter commit); Template the rest, as
 // the column a person looks a template up by.
 const COLUMNS = [undefined, "w-1/3", "w-36"];
@@ -28,14 +27,13 @@ const HEADING_CLASSES = [undefined, undefined, "text-right"];
 const cellClass = cn(tableCellClass, "py-2 align-top");
 const iconClass = "size-3.5 shrink-0 text-subtle-foreground";
 
-// /templates' list: every template on one row, narrowed as the person types.
+// /templates' list: every template on one row, narrowed by the filter.
 // The rows are already in name order. A row says which template it is (its
 // name, a tag when another template shares the name, and where its code
 // lives), what it follows and the commit it is on, and when it last synced or
 // what is wrong with its sync. The name is the row's link, stretched over
 // the whole row.
-export default function TemplateList({ templates }: { templates: Template[] }) {
-  const [filter, setFilter] = useState("");
+export default function TemplateList({ templates, filter, onFilterChange }: { templates: Template[]; filter: string; onFilterChange: (filter: string) => void }) {
   const visible = templates.filter((template) => matchesTemplateFilter(template, filter));
   // Read from every template, not only the visible ones, so a tag doesn't
   // come and go as the filter narrows the list.
@@ -44,7 +42,7 @@ export default function TemplateList({ templates }: { templates: Template[] }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="w-90 max-w-full">
-        <SearchField label="Filter templates" value={filter} onChange={setFilter} />
+        <SearchField label="Filter templates" value={filter} onChange={onFilterChange} />
       </div>
       {visible.length === 0 ? (
         <p className="rounded-lg border bg-card px-4 py-3 text-meta text-muted-foreground">No templates match this filter.</p>

@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Template, TemplateLatestSync } from "../../api/types";
 import { buildRevision, buildTemplate } from "../../test/builders";
@@ -341,13 +341,51 @@ describe("TemplatesPage", () => {
     renderTemplatesPage("/templates");
     await templatesTable();
 
-    filter("lightsail");
+    filter("examples");
 
-    expect(within(row("dns")).getAllByText("lightsail", { selector: "mark" }).length).toBeGreaterThan(0);
+    // Once, in openplanhq/openplan/examples/…; its branch has no "examples".
+    expect(within(row("cert-manager")).getAllByText("examples", { selector: "mark" })).toHaveLength(1);
+  });
+
+  it("marks where the filter matched a template's branch", async () => {
+    routesWith();
+    renderTemplatesPage("/templates");
+    await templatesTable();
+
+    filter("instance");
+
+    // Once, in feat/proxmox-instance-chart; its path has no "instance".
+    expect(within(row("cert-manager")).getAllByText("instance", { selector: "mark" })).toHaveLength(1);
+  });
+
+  it("keeps its filter when the person comes back to the list by the trail", async () => {
+    routesWith();
+    renderTemplatesPage("/templates");
+    await templatesTable();
+    filter("cert");
+    fireEvent.click(screen.getByRole("link", { name: "cert-manager" }));
+
+    fireEvent.click(await screen.findByRole("link", { name: "Templates" }));
+
+    expect(await screen.findByRole("searchbox", { name: "Filter templates" })).toHaveValue("cert");
+  });
+
+  it("keeps its filter when the person goes Back to the list", async () => {
+    routesWith();
+    const router = renderTemplatesPage("/templates");
+    await templatesTable();
+    filter("cert");
+    fireEvent.click(screen.getByRole("link", { name: "cert-manager" }));
+    await screen.findByRole("link", { name: "Templates" });
+
+    await act(() => router.navigate(-1));
+
+    expect(await screen.findByRole("searchbox", { name: "Filter templates" })).toHaveValue("cert");
   });
 
   it.each([
     ["repository", "terraform-templates", "vpc"],
+    ["source, from the repository into the path", "openplan/examples/openplan-proxmox/cert", "cert-manager"],
     ["tags", "tls", "cert-manager"],
     ["description", "let's encrypt", "cert-manager"]
   ])("matches the filter against a template's %s", async (_, query, name) => {

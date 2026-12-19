@@ -40,6 +40,8 @@ interface Server {
   listsRevision?: boolean;
   /** The answer to deleting the new template. */
   remove?: Answer;
+  /** The answer to reading the list once following it answers synced, in place of the list. */
+  listOnceSynced?: Answer;
 }
 
 async function answerWith(answer: Answer): Promise<Response> {
@@ -50,11 +52,11 @@ async function answerWith(answer: Answer): Promise<Response> {
     followed without an answer. The list holds vpc once it is registered, with
     its revision once following it answers synced, and no longer once it is
     deleted, when reading it answers 404. */
-function routesWith({ register = json(registered), follow = never, listsRevision = true, remove = noContent() }: Server = {}) {
+function routesWith({ register = json(registered), follow = never, listsRevision = true, remove = noContent(), listOnceSynced }: Server = {}) {
   let state: "none" | "registered" | "synced" | "deleted" = "none";
   const listed = { none: [dns], registered: [dns, registered], synced: [dns, listsRevision ? recorded : registered], deleted: [dns] };
   return stubRoutes({
-    [TEMPLATES]: () => page(listed[state]),
+    [TEMPLATES]: () => (state === "synced" && listOnceSynced ? answerWith(listOnceSynced) : page(listed[state])),
     [`POST ${TEMPLATES}`]: async () => {
       const answer = await answerWith(register);
       state = answer.ok ? "registered" : state;
@@ -250,6 +252,15 @@ describe("RegisterTemplatePanel", () => {
       await registerVpc();
 
       await waitFor(() => expect(router.state.historyAction).toBe("REPLACE"));
+    });
+
+    it("says the templates could not load when reading the list fails, rather than registering on", async () => {
+      routesWith({ follow: json(recorded), listOnceSynced: serverError() });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByText("Something went wrong while loading templates.")).toBeInTheDocument();
     });
   });
 
