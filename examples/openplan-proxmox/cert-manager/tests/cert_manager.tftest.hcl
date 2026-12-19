@@ -78,3 +78,13 @@ run "missing_cloudflare_api_token_fails" {
 
   expect_failures = [var.cloudflare_api_token]
 }
+
+run "waits_for_a_cold_pull" {
+  # Helm's default wait is 5 minutes. On the Proxmox cluster, a node pulling
+  # several images at once took 4m55s for CloudNativePG's 40 MB operator, and
+  # Helm marked the release failed seconds before the pod started.
+  assert {
+    condition     = helm_release.cert_manager.timeout == 900
+    error_message = "helm_release.cert_manager waits ${helm_release.cert_manager.timeout}s, not 900"
+  }
+}

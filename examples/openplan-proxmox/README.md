@@ -97,11 +97,13 @@ the first apply only: a local-path volume doesn't grow.
 
 ## What a first apply waits for
 
-In apply order:
+Each chart's apply waits up to 15 minutes for its pods, because a cold node
+pulls the images first. A node pulling several images at once took almost 5
+minutes for one 40 MB image here. In apply order:
 
 - **`traefik` waits for its tailnet address.** Its apply finishes only once
   the operator has given Traefik's Service an address. An apply that times
-  out after five minutes means the operator couldn't: check its logs
+  out after 15 minutes means the operator couldn't: check its logs
   (`kubectl -n tailscale logs deploy/operator`), usually for the OAuth client
   or the tags.
 - **The certificate arrives one to three minutes after `traefik`'s apply.**

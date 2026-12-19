@@ -38,6 +38,10 @@ resource "helm_release" "traefik" {
   version    = "41.7.0"
   namespace  = kubernetes_namespace_v1.traefik.metadata[0].name
 
+  # A cold node pulls the chart's images first. Helm's default 5-minute wait
+  # ran out once on this cluster seconds before the pod started.
+  timeout = 900
+
   values = [yamlencode({
     ports = {
       web = {

@@ -113,3 +113,13 @@ run "domain_drives_names" {
     error_message = "the certificate's names don't follow domain"
   }
 }
+
+run "waits_for_a_cold_pull" {
+  # Helm's default wait is 5 minutes. On the Proxmox cluster, a node pulling
+  # several images at once took 4m55s for CloudNativePG's 40 MB operator, and
+  # Helm marked the release failed seconds before the pod started.
+  assert {
+    condition     = helm_release.traefik.timeout == 900
+    error_message = "helm_release.traefik waits ${helm_release.traefik.timeout}s, not 900"
+  }
+}

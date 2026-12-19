@@ -18,6 +18,10 @@ resource "helm_release" "tailscale_operator" {
   version    = "1.106.6"
   namespace  = kubernetes_namespace_v1.tailscale.metadata[0].name
 
+  # A cold node pulls the chart's images first. Helm's default 5-minute wait
+  # ran out once on this cluster seconds before the pod started.
+  timeout = 900
+
   values = [yamlencode({
     # So the operator's own device is recognisable in the admin console.
     operatorConfig = { hostname = "openplan-k8s-operator" }
