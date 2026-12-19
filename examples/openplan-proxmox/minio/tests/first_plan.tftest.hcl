@@ -26,3 +26,22 @@ run "manifests_known_at_first_plan" {
     error_message = "a manifest is unknown at the first plan"
   }
 }
+
+run "storage_size_needs_a_unit" {
+  # A bare number would ask for a volume of that many bytes.
+  command = plan
+
+  variables {
+    storage_size = "20"
+  }
+
+  expect_failures = [var.storage_size]
+}
+
+run "storage_size_with_a_unit" {
+  command = plan
+
+  variables {
+    storage_size = "500Mi"
+  }
+}

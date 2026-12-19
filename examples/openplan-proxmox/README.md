@@ -91,7 +91,7 @@ message that names it.
 | `cert-manager` | `acme_email`: where Let's Encrypt sends notices | (required) |
 | `traefik`, `dns`, `argocd` | `domain` | `live.openplan.run` |
 | `dns` | `zone`: the Cloudflare zone `domain` is in | `openplan.run` |
-| `postgres`, `minio` | `storage_size` | `20Gi` |
+| `postgres`, `minio` | `storage_size`, with a unit (`Mi`, `Gi` or `Ti`); a bare number fails the plan | `20Gi` |
 
 Give `traefik`, `dns` and `argocd` the same `domain`. `storage_size` counts at
 the first apply only: a local-path volume doesn't grow.
