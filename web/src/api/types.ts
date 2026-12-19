@@ -115,11 +115,17 @@ export interface TemplateLatestSync {
   // The ref synced: the template's own, or another ref of its path a
   // register named, whose commit never becomes latest.
   source_ref: string;
+  // Why an invalid sync was rejected, when the cause is a common one; "" for
+  // any other sync. More codes may come: one not in TemplateSyncErrorCode
+  // reads as "".
+  error_code: string;
   error_summary: string;
   resolved_commit_sha: string;
   requested_at: string;
   completed_at?: string;
 }
+
+export type TemplateSyncErrorCode = "ref_not_found" | "repo_not_found" | "root_path_not_found" | "module_invalid";
 
 // A registered source: one repository and root path, following one ref. Name, description
 // and tags are its latest revision's; before a sync records one, the name is
@@ -135,6 +141,11 @@ export interface Template {
   description: string;
   tags: string[];
   latest_template_revision_id: string;
+  // The latest revision's commit and its subject line: what a stack
+  // installing the template gets, even while a later sync fails. Both "" until
+  // a sync records a revision.
+  latest_commit_sha: string;
+  latest_commit_subject: string;
   // Null until a sync is requested.
   latest_sync: TemplateLatestSync | null;
   created_at: string;
@@ -376,9 +387,14 @@ export interface TemplateRun {
   created_at: string;
   completed_at?: string;
   error_summary: string;
-  // What the failed command printed, its first error block: "" when the run
-  // did not fail in a command. error_summary still wraps it.
+  // What the failed command printed, its errors from the first on: "" when the
+  // run did not fail in a command. error_summary still wraps it.
   command_error: string;
+  // The command command_error came from, and it as people read it:
+  // "tofu plan". Both "" when command_error is, and for a run that failed
+  // before openplan recorded them.
+  failed_command: string;
+  failed_command_line: string;
   // Counts runs within one stack template, from 1. Shown as "Run #N".
   run_number: number;
   // An apply run that plans and applies straight away, with no approval.

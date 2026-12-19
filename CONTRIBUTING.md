@@ -67,8 +67,9 @@ npm run build
 `make lint` downloads golangci-lint on first run and caches it after that.
 
 If you changed `docs/openapi.yaml`, run `make postman-collection` too. The
-Postman collection in `postman/` is generated from the spec, and `go test ./...`
-fails while the two disagree.
+Postman collection in `postman/` is generated from the spec, and nothing checks
+that the two agree, so regenerate it by hand. CI lints the spec itself
+(`make api-docs-lint`) whenever it changes.
 
 ### The authorization differential test
 

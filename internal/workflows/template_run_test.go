@@ -98,6 +98,16 @@ func failUploadOf(name string, err error) func(context.Context, domain.UploadLog
 	}
 }
 
+// failFirstEventAttempt fails every event's first attempt.
+func failFirstEventAttempt(err error) func(context.Context, domain.TemplateRunEventActivityInput) error {
+	return func(ctx context.Context, _ domain.TemplateRunEventActivityInput) error {
+		if activity.GetInfo(ctx).Attempt == 1 {
+			return err
+		}
+		return nil
+	}
+}
+
 // failFirstUploadAttempt fails every log's first upload attempt.
 func failFirstUploadAttempt(err error) func(context.Context, domain.UploadLogActivityInput) (domain.TemplateRunLog, error) {
 	return func(ctx context.Context, _ domain.UploadLogActivityInput) (domain.TemplateRunLog, error) {
@@ -562,6 +572,46 @@ func TestFailedCommandFailsTheRunWithWhatTheCommandSaid(t *testing.T) {
 	assert.Zero(t, h.attempts(domain.FinishPlanActivityName))
 }
 
+func TestFailedCommandFailsTheRunNamingTheCommand(t *testing.T) {
+	// The run's page titles what the command said with the command's name,
+	// so the run carries it rather than leave the page to guess it from
+	// whichever command logged last (#536). Init and workspace selection ran
+	// before it and succeeded.
+	h := newHarness(t)
+	h.failCommand(domain.TerraformCommandPlan, commandFailed("Error: Unsupported argument"))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
+
+	require.Error(t, err)
+	assert.Equal(t, domain.TerraformCommandPlan, h.statusWrite(domain.TemplateRunFailed).FailedCommand)
+}
+
+func TestFailedCommandThatSaidNothingLeavesTheFailedCommandEmpty(t *testing.T) {
+	// The command names what it said: with nothing said, the run has no
+	// command error for it to name.
+	h := newHarness(t)
+	h.failCommand(domain.TerraformCommandPlan, errors.New("plan: signal: killed"))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
+
+	require.Error(t, err)
+	assert.Empty(t, h.statusWrite(domain.TemplateRunFailed).FailedCommand)
+}
+
+func TestFailedCommandsSummaryNamesItsExitOnce(t *testing.T) {
+	// Shaped as RunTerraform fails: the wrapper, the command's exit as its
+	// cause, and what the command said as its detail (#540).
+	h := newHarness(t)
+	h.failCommand(domain.TerraformCommandPlan, temporal.NewApplicationErrorWithCause("run terraform: plan: exit status 1",
+		domain.TerraformCommandFailedErrorType, errors.New("plan: exit status 1"),
+		domain.TerraformCommandFailure{Message: "Error: Unsupported argument"}))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
+
+	require.Error(t, err)
+	assert.Equal(t, 1, strings.Count(h.statusWrite(domain.TemplateRunFailed).ErrorSummary, "run terraform: plan: exit status 1"))
+}
+
 func TestFailureThatIsNotACommandsLeavesTheCommandErrorEmpty(t *testing.T) {
 	// Only a Terraform command's failure has command output to show. This
 	// failure carries a detail shaped like a command's, so only its error
@@ -729,6 +779,27 @@ func TestApplyWhoseAppliedEventCannotBeRecordedFailsTheRun(t *testing.T) {
 
 	require.ErrorContains(t, err, "database unavailable")
 	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunFailed}, h.statuses())
+}
+
+func TestApplyWhoseAppliedEventFailsOnceStillCompletesWithItRecorded(t *testing.T) {
+	// The worst moment for a dropped connection: the infrastructure has
+	// changed. The event is idempotent, so it is tried again with the same
+	// snapshot, which the second attempt records, and the run completes
+	// rather than reading failed.
+	h := newHarness(t)
+	h.env.OnActivity(domain.RecordTemplateRunEventActivityName, mock.Anything, mock.Anything).Return(
+		failFirstEventAttempt(errors.New("connection reset")))
+
+	err := h.run(domain.TemplateApplyWorkflowName, runInput(domain.OperationApply))
+
+	require.NoError(t, err)
+	// What healthyActivities' apply did: 2 to add, 1 to change.
+	applied := domain.TemplateRunEventActivityInput{
+		RunID: "run-1", TenantID: "tenant-1", StackTemplateID: "stack-template-1",
+		Operation: domain.OperationApply, Event: domain.TemplateRunApplied, Summary: &domain.PlanSummary{Add: 2, Change: 1},
+	}
+	assert.Equal(t, []domain.TemplateRunEventActivityInput{applied, applied}, h.events())
+	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunCompleted}, h.statuses())
 }
 
 func TestDestroyWhoseTemplateCannotBeMarkedDestroyingNeverRunsTheDestroy(t *testing.T) {
@@ -929,15 +1000,31 @@ func TestTerraformCommandIsNotRetried(t *testing.T) {
 	}, h.commands())
 }
 
-func TestControlPlaneActivityIsNotRetried(t *testing.T) {
-	// defaultRunRetryPolicy pins one attempt for the run's other activities.
+func TestControlPlaneActivityIsRetriedUpToFiveAttempts(t *testing.T) {
+	// Every control-plane activity is idempotent, so controlRetryPolicy
+	// retries it rather than fail the run on one dropped connection; the
+	// retries wait on the test environment's clock.
 	h := newHarness(t)
 	h.env.OnActivity(domain.FinishPlanActivityName, mock.Anything, mock.Anything).Return(domain.PlanOutcome(""), errors.New("connection reset"))
 
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
 
 	require.Error(t, err)
-	assert.Equal(t, 1, h.attempts(domain.FinishPlanActivityName))
+	assert.Equal(t, 5, h.attempts(domain.FinishPlanActivityName))
+}
+
+func TestExecutorActivityIsNotRetried(t *testing.T) {
+	// The control plane's retries stop at the session: executor work keeps
+	// one attempt. The failure here is retryable by type, so only the policy
+	// stops a second attempt.
+	h := newHarness(t)
+	h.env.OnActivity(domain.FetchSourceActivityName, mock.Anything, mock.Anything).Return(
+		domain.FetchSourceActivityOutput{}, errors.New("connection reset"))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
+
+	require.Error(t, err)
+	assert.Equal(t, 1, h.attempts(domain.FetchSourceActivityName))
 }
 
 func TestLogUploadIsRetriedUpToFiveAttempts(t *testing.T) {
@@ -966,9 +1053,9 @@ func TestLogUploadThatSucceedsOnRetryIsRecordedComplete(t *testing.T) {
 	assert.Equal(t, domain.TemplateRunLogComplete, h.finalLogRow("plan-1").State)
 }
 
-func TestLogRowWriteIsRetriedUpToThreeAttempts(t *testing.T) {
-	// recordLogRetryPolicy: the row write is an upsert, so a retry rewrites
-	// the same row.
+func TestLogRowWriteIsRetriedUpToFiveAttempts(t *testing.T) {
+	// The row write is an upsert, so a retry rewrites the same row; it
+	// retries as every control-plane activity does.
 	h := newHarness(t)
 	h.env.OnActivity(domain.RecordTemplateRunLogActivityName, mock.Anything, mock.Anything).Return(errors.New("connection reset"))
 	h.planOutcome(domain.PlanOutcomePlanned)
@@ -976,9 +1063,9 @@ func TestLogRowWriteIsRetriedUpToThreeAttempts(t *testing.T) {
 	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationPlan))
 
 	require.NoError(t, err)
-	// Three commands, each writing a live and a final row, three attempts
+	// Three commands, each writing a live and a final row, five attempts
 	// at each.
-	assert.Equal(t, 18, h.attempts(domain.RecordTemplateRunLogActivityName))
+	assert.Equal(t, 30, h.attempts(domain.RecordTemplateRunLogActivityName))
 }
 
 func TestTerraformCommandsRunWithinTheRunsConfiguredBudgetAndHeartbeat(t *testing.T) {

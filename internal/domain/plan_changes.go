@@ -7,7 +7,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/vishu42/openplan/internal/strval"
 )
 
 // PlanChangeAction is what a plan does to one resource, folded from the
@@ -86,7 +87,8 @@ const (
 // PlanResourceChange is one resource a saved plan changes, as the run's
 // Changes view shows it. Before and After are the resource's values with every
 // sensitive leaf replaced by PlanValueSensitive and every unknown one shown as
-// PlanValueKnownAfter, so they are safe to store and show as they are.
+// PlanValueKnownAfter, and every field has the run's secrets replaced by
+// RedactedValue, so they are safe to store and show as they are.
 type PlanResourceChange struct {
 	// Position is the change's place in its run's reading order, set when
 	// it is read back from the database; the API pages by it.
@@ -184,9 +186,9 @@ func (change PlanResourceChange) validate() error {
 		change.Address, change.PreviousAddress, change.ModuleAddress, change.Mode, change.Type, change.Name,
 		change.ProviderName, change.Deposed, string(change.Action), change.ActionReason, change.ImportingID,
 	} {
-		// Postgres text can't hold a NUL; the parser scrubs them, so one here
-		// was put there by something else.
-		if len(text) > MaxPlanChangeTextBytes || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		// The parser scrubs NULs, so text Postgres can't hold was put here by
+		// something else.
+		if len(text) > MaxPlanChangeTextBytes || !strval.StorableText(text) {
 			return errors.New("a text field is too long, not UTF-8 or holds a NUL")
 		}
 	}
@@ -194,36 +196,29 @@ func (change PlanResourceChange) validate() error {
 		if len(value) == 0 {
 			continue
 		}
-		if len(value) > MaxPlanChangeValueBytes || !json.Valid(value) || holdsNUL(value) {
+		var decoded any
+		if len(value) > MaxPlanChangeValueBytes || json.Unmarshal(value, &decoded) != nil || HoldsNUL(decoded) {
 			return errors.New("a value is too large, not JSON or holds a NUL")
 		}
 	}
 	return nil
 }
 
-// holdsNUL reports whether a JSON value has a NUL in any string or key,
-// which jsonb refuses. It decodes rather than searching for the escape, so
-// a literal backslash followed by u0000 isn't mistaken for one.
-func holdsNUL(value json.RawMessage) bool {
-	var decoded any
-	if json.Unmarshal(value, &decoded) != nil {
-		return true
-	}
-	return anyNUL(decoded)
-}
-
-func anyNUL(value any) bool {
+// HoldsNUL reports whether a decoded JSON value has a NUL in any string or
+// key, which jsonb refuses. Callers decode rather than search for the escape,
+// so a literal backslash followed by u0000 isn't mistaken for one.
+func HoldsNUL(value any) bool {
 	switch typed := value.(type) {
 	case string:
 		return strings.ContainsRune(typed, 0)
 	case map[string]any:
 		for key, child := range typed {
-			if strings.ContainsRune(key, 0) || anyNUL(child) {
+			if strings.ContainsRune(key, 0) || HoldsNUL(child) {
 				return true
 			}
 		}
 	case []any:
-		return slices.ContainsFunc(typed, anyNUL)
+		return slices.ContainsFunc(typed, HoldsNUL)
 	}
 	return false
 }

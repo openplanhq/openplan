@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
-import { RouterProvider } from "react-router-dom";
+import { RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { buildMe, buildStackTemplate, buildStackView } from "../test/builders";
 import { json, stubRoutes } from "../test/fetch";

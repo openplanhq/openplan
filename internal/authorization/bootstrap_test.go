@@ -285,9 +285,13 @@ func copyModel(t *testing.T, datastore storage.OpenFGADatastore, storeID, modelI
 	require.NoError(t, datastore.WriteAuthorizationModel(ctx, storeID, model))
 }
 
+// countModels reads one page, larger than any test fills. The page size is
+// not optional: Postgres's datastore reads no models for a zero one.
 func countModels(t *testing.T, datastore storage.OpenFGADatastore, storeID string) int {
 	t.Helper()
-	models, _, err := datastore.ReadAuthorizationModels(context.Background(), storeID, storage.ReadAuthorizationModelsOptions{})
+	models, _, err := datastore.ReadAuthorizationModels(context.Background(), storeID, storage.ReadAuthorizationModelsOptions{
+		Pagination: storage.NewPaginationOptions(100, ""),
+	})
 	require.NoError(t, err)
 	return len(models)
 }

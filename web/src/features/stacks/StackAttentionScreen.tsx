@@ -1,7 +1,7 @@
 import { Check, Hourglass, TriangleAlert } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { useAttentionQuery } from "../../api/queries";
 import type { AttentionItem } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";

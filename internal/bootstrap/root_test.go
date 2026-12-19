@@ -103,6 +103,20 @@ func TestSeedRootFailsWhenTheRootWriteFails(t *testing.T) {
 	require.ErrorIs(t, err, errWriteRefused)
 }
 
+func TestSeedRootSucceedsWhenAnotherReplicaSeedsRootFirst(t *testing.T) {
+	// Replicas starting together can each find no root and each write it,
+	// and OpenFGA refuses the second write as a duplicate. Root is there,
+	// which is all seeding is for, so the replica that lost must start too.
+	auth, err := authorization.NewWithDatastore(context.Background(), writtenFirstElsewhere{memory.New()}, "openplan")
+	require.NoError(t, err)
+	t.Cleanup(auth.Close)
+
+	err = bootstrap.SeedRoot(context.Background(), auth, "root-sub")
+
+	require.NoError(t, err)
+	assert.True(t, canManagePlatformAccess(t, auth, "root-sub"))
+}
+
 func TestSeededRootSurvivesRevokingEveryPlatformRole(t *testing.T) {
 	// Root is what keeps an install administrable, so the grant API must not
 	// be able to take it away: it has to be the structural root relation,
@@ -179,4 +193,18 @@ type failingWrites struct {
 
 func (failingWrites) Write(context.Context, string, storage.Deletes, storage.Writes, ...storage.TupleWriteOption) error {
 	return errWriteRefused
+}
+
+// writtenFirstElsewhere is a datastore where the same write from another
+// replica lands just before each of this one's, the way the replica that wins
+// a race writes between the loser's check and its write.
+type writtenFirstElsewhere struct {
+	storage.OpenFGADatastore
+}
+
+func (store writtenFirstElsewhere) Write(ctx context.Context, storeID string, deletes storage.Deletes, writes storage.Writes, opts ...storage.TupleWriteOption) error {
+	if err := store.OpenFGADatastore.Write(ctx, storeID, deletes, writes, opts...); err != nil {
+		return err
+	}
+	return store.OpenFGADatastore.Write(ctx, storeID, deletes, writes, opts...)
 }

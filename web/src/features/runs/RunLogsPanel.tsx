@@ -179,7 +179,7 @@ function lostNotice(log: TemplateRunLog): string {
 const LOST_REASONS: Record<TemplateRunLogLostReason, string> = {
   upload_failed: "the upload failed",
   executor_gone: "the executor stopped",
-  run_terminated: "the run was canceled",
+  run_terminated: "the run was stopped",
   record_failed: "its record was never written"
 };
 

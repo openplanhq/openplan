@@ -1,6 +1,8 @@
 package postgres_test
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -166,4 +168,96 @@ func TestARevokedSessionReadsAsRevoked(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.True(t, revokedAt.Equal(read.RevokedAt))
+}
+
+// After SESSION_ENCRYPTION_KEY changes, a session sealed under the old key
+// can never open again (docs/authentication.md, "Browser Session").
+
+// rotated is a store over f's schema whose session key is another one, as
+// the api is after the key changes.
+func (f fixture) rotated() *postgres.Store {
+	f.t.Helper()
+	cipher, err := encryption.NewCipher(strings.Repeat("r", 32))
+	require.NoError(f.t, err)
+	return postgres.NewStore(f.pool, postgres.WithSessionCipher(cipher))
+}
+
+func TestASessionSealedUnderAnotherKeyIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", "sid-1"))
+
+	_, err := f.rotated().SessionByHash(t.Context(), "hash-1")
+
+	assert.ErrorIs(t, err, authentication.ErrSessionNotFound)
+}
+
+func TestReadingASessionSealedUnderAnotherKeyDeletesIt(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", "sid-1"))
+
+	_, _ = f.rotated().SessionByHash(t.Context(), "hash-1")
+
+	assert.Equal(t, 0, f.count(`select count(*) from sessions where id_hash = 'hash-1'`))
+}
+
+// No session key at all is a wiring defect, not a changed key: the session
+// may open fine once the api is configured, so it is an error, and kept.
+func TestReadingASessionWithoutASessionCipherFails(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", "sid-1"))
+
+	_, err := postgres.NewStore(f.pool).SessionByHash(t.Context(), "hash-1")
+
+	assert.ErrorIs(t, err, authentication.ErrSessionEncryptionUnavailable)
+}
+
+func TestReadingASessionWithoutASessionCipherKeepsIt(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-1", "alice", "sid-1"))
+
+	_, _ = postgres.NewStore(f.pool).SessionByHash(t.Context(), "hash-1")
+
+	assert.Equal(t, 1, f.count(`select count(*) from sessions where id_hash = 'hash-1'`))
+}
+
+// What the session middleware answers in front of the real store: a cookie
+// whose session was sealed under the old key goes to sign-in (401), while a
+// store that can't be read at all is still a 503.
+
+// authenticated serves a request carrying cookie through the session
+// middleware in front of store, a minute after signIn.
+func authenticated(store authentication.SessionStore, cookie string) *httptest.ResponseRecorder {
+	clock := func() time.Time { return signIn.Add(time.Minute) }
+	next := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) { response.WriteHeader(http.StatusNoContent) })
+	request := httptest.NewRequest(http.MethodGet, "/v1/me", nil)
+	request.AddCookie(&http.Cookie{Name: authentication.SessionCookieName, Value: cookie})
+	response := httptest.NewRecorder()
+	authentication.RequireAuthentication(store, authentication.DefaultSessionIdleTTL, clock)(next).ServeHTTP(response, request)
+	return response
+}
+
+func TestACookieWhoseSessionWasSealedUnderAnotherKeyIsSentToSignIn(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session(authentication.HashSessionID("cookie-1"), "alice", "sid-1"))
+
+	response := authenticated(f.rotated(), "cookie-1")
+
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+}
+
+func TestASessionStoreThatCannotBeReadIs503(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session(authentication.HashSessionID("cookie-1"), "alice", "sid-1"))
+	// A closed pool fails every query, as a database that went away does.
+	f.pool.Close()
+
+	response := authenticated(f.store, "cookie-1")
+
+	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 }

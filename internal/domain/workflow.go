@@ -124,7 +124,7 @@ const TerraformCommandFailedErrorType = "TerraformCommandFailed"
 // TerraformCommandFailure is what a failed Terraform command said, kept apart
 // from the workflow's wrapper around it so a run can lead with it (issue 522).
 type TerraformCommandFailure struct {
-	// Message is the command's first error block, redacted and capped.
+	// Message is the command's errors, from its first on, redacted and capped.
 	Message string
 }
 
@@ -140,6 +140,10 @@ type TemplateRunStatusActivityInput struct {
 	// CommandError is what the failed Terraform command said, when the run
 	// failed in one that printed an error; ErrorSummary still wraps it.
 	CommandError string
+	// FailedCommand is the command CommandError came from, set exactly when
+	// CommandError is: the run names it rather than leaving its page to work
+	// it out from the logs (#536).
+	FailedCommand TerraformCommandType
 	// Phase is the workflow execution the write belongs to: the one a running
 	// write starts, and the one a failed write records when its workflow
 	// failed before it could claim the run.
@@ -439,8 +443,18 @@ type TemplateSyncActivityInput struct {
 	RootPath   string
 }
 
+// InvalidTemplateErrorType is the Temporal application error type the sync
+// activity fails with when no retry can make the sync succeed: its input, its
+// repository or the template there is wrong. The error is non-retryable, and
+// the workflow records its message as why the sync is invalid.
+const InvalidTemplateErrorType = "InvalidTemplate"
+
 // TemplateSyncActivityOutput reports the sync result for one template source.
 type TemplateSyncActivityOutput struct {
+	// Status and ErrorSummary are set only by releases from before an invalid
+	// template was an InvalidTemplateErrorType error, which reported it here
+	// with a nil error. The workflow still reads them, since such a result can
+	// reach it from history or from an older replica.
 	Status TemplateSyncState
 	// Recorded is true when the activity's store call already completed the
 	// sync with what it found, so the workflow writes no status for it. A
@@ -460,6 +474,8 @@ type TemplateSyncStatusActivityInput struct {
 	TemplateRevisionID TemplateRevisionID
 	ResolvedCommitSHA  string
 	ErrorSummary       string
+	// ErrorCode is an invalid sync's common cause, when it has one.
+	ErrorCode TemplateSyncErrorCode
 }
 
 // TemplateSyncStepActivityInput records the step a running sync has

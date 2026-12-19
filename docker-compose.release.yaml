@@ -1,40 +1,56 @@
-# openplan, self-contained. One file, no .env, no build, no source checkout:
+# openplan from a release. Three files and one command, with no build and no
+# source checkout:
 #
-#   curl -O https://raw.githubusercontent.com/openplanhq/openplan/v0.4.0/docker-compose.release.yaml
+#   url=https://github.com/openplanhq/openplan/releases/download/v0.5.0
+#   curl -LO $url/docker-compose.release.yaml
+#   curl -LO $url/dex.yaml
+#   curl -LO $url/init-databases.sh
 #   docker compose -f docker-compose.release.yaml up -d
 #   open http://localhost:5173 and sign in as
 #   admin@openplan.local / admin-local-only
 #
-# This is the release-pinned form of the project's docker-compose.yaml. Same
-# stack, same defaults, but every image tag is written out and the two files it
-# used to bind-mount from the repository are inlined, so nothing beside this
-# file is needed. It exists because "clone a repo and read the setup section" is
-# a worse first impression than "run this one command".
+# This is the release-pinned form of the project's docker-compose.yaml: the same
+# stack and defaults, with every image tag written out. It bind-mounts the other
+# two files, Dex's config and the script that creates the databases, from
+# beside it, so the three go in one directory; in the repository they are in
+# deploy/release/. deploy/release/compose_test.go checks that what must agree
+# with the project's stack does. It exists because "clone a repo and read the
+# setup section" is a worse first impression than "run this one command".
 #
-# Every credential and key here is a throwaway that matches the project's
-# .env.example, including the encryption keys. That is fine for a local
-# evaluation stack and is not a deployment. To keep an openplan install of your
-# own, replace CREDENTIAL_ENCRYPTION_KEY and SESSION_ENCRYPTION_KEY with fresh
-# values before the first run: `openssl rand -hex 32`, and keep them, because
-# losing the credential key makes every stored Terraform credential unreadable.
-# With OPENPLAN_ENVIRONMENT=production the api refuses to start on these.
-# Valkey's two passwords are throwaways too, refused the same way; set
-# VALKEY_API_PASSWORD and VALKEY_EXECUTOR_PASSWORD in the environment to
-# replace them.
+# Each release attaches its own copy of the three files, with this one's images
+# pinned to that release. Run one of those: the copy in the repository follows
+# develop, and can need images no release has yet.
 #
-# Written against v0.4.0. `latest` moves as releases land, so pin the tag to keep
-# a stack reproducible.
+# Every password and key defaults to a throwaway that matches the project's
+# .env.example, published for anyone to read: fine for a local evaluation
+# stack, and refused by the api's production mode. To keep an install of your
+# own, give each a fresh value in a .env file beside this one before the first
+# run, rather than editing this file, so a new release's files can be
+# downloaded over the old ones:
+#
+#   [ -e .env ] || for name in CREDENTIAL_ENCRYPTION_KEY SESSION_ENCRYPTION_KEY \
+#       OIDC_CLIENT_SECRET OPENPLAN_DB_PASSWORD DEX_DB_PASSWORD \
+#       TEMPORAL_DB_PASSWORD VALKEY_API_PASSWORD VALKEY_EXECUTOR_PASSWORD; do
+#     echo "$name=$(openssl rand -hex 32)"
+#   done > .env
+#
+# Keep that file: losing the credential key makes every stored Terraform
+# credential unreadable. A password of your own goes into a URL or a Valkey
+# rule as it is, so it must avoid spaces and @ / : % #. The database passwords
+# take effect when the Postgres volume is created; on an existing volume,
+# change the role's password in Postgres as well.
+#
+# Written against v0.5.0.
 name: openplan
 
 services:
   # One Postgres for the lot: the application database, Dex's, and Temporal's
-  # two. The api-init service below creates the databases, so this file needs no
-  # host-side script.
+  # two. The postgres-init service below creates them.
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: openplan
-      POSTGRES_PASSWORD: openplan
+      POSTGRES_PASSWORD: ${OPENPLAN_DB_PASSWORD:-openplan}
       POSTGRES_DB: postgres
     volumes:
       - postgres-data:/var/lib/postgresql/data
@@ -44,26 +60,27 @@ services:
       timeout: 5s
       retries: 10
 
-  # Creates the per-component database and role. Inlined because the repository
-  # version of this file is a bind-mount from ./deploy/postgres/init.sh, and a
-  # standalone file has no repository to mount from.
+  # Creates each component's database and role with init-databases.sh, which
+  # reaches Postgres over the network: the project's deploy/postgres/init.sh
+  # runs inside the postgres container instead, on its first start only.
   postgres-init:
     image: postgres:16-alpine
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      PGPASSWORD: openplan
-    # Runs once per volume, not on every `up`: the empty data directory is what
-    # triggers it, which is Postgres's own entrypoint behaviour.
+      PGPASSWORD: ${OPENPLAN_DB_PASSWORD:-openplan}
+      DEX_DB_PASSWORD: ${DEX_DB_PASSWORD:-dex-local-only}
+      TEMPORAL_DB_PASSWORD: ${TEMPORAL_DB_PASSWORD:-temporal}
+    # Runs on every `up`; the script skips what exists already.
     volumes:
       - postgres-data:/var/lib/postgresql/data:ro
       - ./init-databases.sh:/init-databases.sh:ro
     entrypoint: ["/bin/sh", "/init-databases.sh"]
     restart: "no"
 
-  # The identity provider, and the only sign-in path. Config inlined for the
-  # same reason as the init script.
+  # The identity provider, and the only sign-in path, configured by dex.yaml
+  # beside this file.
   dex:
     image: ghcr.io/dexidp/dex:v2.45.1
     command: ["dex", "serve", "/etc/dex/config.yaml"]
@@ -72,8 +89,8 @@ services:
         condition: service_completed_successfully
     environment:
       DEX_DB_USER: dex
-      DEX_DB_PASSWORD: dex-local-only
-      OIDC_CLIENT_SECRET: openplan-api-local-only
+      DEX_DB_PASSWORD: ${DEX_DB_PASSWORD:-dex-local-only}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-openplan-api-local-only}
     volumes:
       - ./dex.yaml:/etc/dex/config.yaml:ro
     ports:
@@ -103,7 +120,7 @@ services:
       DB_PORT: 5432
       POSTGRES_SEEDS: postgres
       POSTGRES_USER: temporal
-      POSTGRES_PWD: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-temporal}
       # temporal and temporal_visibility are created by postgres-init above with
       # the temporal role as owner. That role deliberately has no CREATEDB
       # privilege, so auto-setup must not attempt its own CREATE DATABASE.
@@ -121,8 +138,7 @@ services:
   # log that never ends.
   #
   # Each process signs in as its own user, defined here rather than in an ACL
-  # file so this file needs nothing beside it and the passwords come from the
-  # same variables as the URLs below. The executor's user can only append, and
+  # file so the passwords come from the same variables as the URLs below. The executor's user can only append, and
   # beyond signing in neither user may run more than PING of @connection; the
   # default user is off. A password must avoid spaces, being one word of a
   # rule, and the URL-reserved characters @ / : % #, being part of a URL.
@@ -167,7 +183,7 @@ services:
       retries: 10
 
   api:
-    image: ghcr.io/openplanhq/openplan-api:v0.4.0
+    image: ghcr.io/openplanhq/openplan-api:v0.5.0
     pull_policy: missing
     depends_on:
       postgres:
@@ -182,17 +198,16 @@ services:
         condition: service_healthy
     environment:
       HTTP_ADDRESS: ":8081"
-      POSTGRES_URL: postgres://openplan:openplan@postgres:5432/openplan?sslmode=disable
+      POSTGRES_URL: postgres://openplan:${OPENPLAN_DB_PASSWORD:-openplan}@postgres:5432/openplan?sslmode=disable
       VALKEY_URL: redis://api:${VALKEY_API_PASSWORD:-api-local-only}@valkey:6379/0
       TEMPORAL_ADDRESS: temporal:7233
       OPENPLAN_ENVIRONMENT: development
-      # Local evaluation defaults, duplicated from .env.example. Replace before
-      # keeping anything here.
-      CREDENTIAL_ENCRYPTION_KEY: 717cb4d0fd1db07a30442806c2987599580f6d7c6e63b9bddf509bc183a086d3
-      SESSION_ENCRYPTION_KEY: b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0
+      # Published defaults, the same as .env.example's; see the header.
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-717cb4d0fd1db07a30442806c2987599580f6d7c6e63b9bddf509bc183a086d3}
+      SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:-b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0}
       OIDC_ISSUER_URL: http://dex.localhost:5556/dex
       OIDC_CLIENT_ID: openplan-api
-      OIDC_CLIENT_SECRET: openplan-api-local-only
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-openplan-api-local-only}
       OPENPLAN_PUBLIC_URL: http://localhost:5173
       ARTIFACT_STORE_KIND: filesystem
       ARTIFACT_STORE_FILESYSTEM_ROOT: /var/lib/openplan/artifacts
@@ -202,6 +217,15 @@ services:
       # dex.yaml strands every grant.
       OPENPLAN_ROOT_SUBJECT: CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
     restart: on-failure
+    # Healthy while the api can reach Postgres. Temporal or Valkey down is in
+    # /readyz's body, not in this status; see docs/operations.md.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      # Migrations run before the api listens.
+      start_period: 30s
     # No published port. The browser reaches the api only through the web
     # server, which proxies /v1 and /healthz over the compose network, and Dex
     # posts back-channel logout to api:8081 on that network too. Publishing
@@ -219,7 +243,7 @@ services:
   # and sealing key stay on one executor through a Temporal session, so the
   # run root is a tmpfs of that container's own.
   executor:
-    image: ghcr.io/openplanhq/openplan-executor:v0.4.0
+    image: ghcr.io/openplanhq/openplan-executor:v0.5.0
     pull_policy: missing
     deploy:
       replicas: 2
@@ -263,7 +287,7 @@ services:
       - artifacts:/var/lib/openplan/artifacts
 
   web:
-    image: ghcr.io/openplanhq/openplan-web:v0.4.0
+    image: ghcr.io/openplanhq/openplan-web:v0.5.0
     pull_policy: missing
     depends_on:
       - api

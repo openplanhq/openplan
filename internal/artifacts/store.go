@@ -348,7 +348,7 @@ func NewS3Store(cfg config.S3Config) (*S3Store, error) {
 	if strings.TrimSpace(cfg.Endpoint) == "" {
 		cfg.Endpoint = "https://s3." + cfg.Region + ".amazonaws.com"
 	}
-	if strings.TrimSpace(cfg.AccessKeyID) == "" || strings.TrimSpace(cfg.SecretAccessKey) == "" {
+	if strings.TrimSpace(cfg.AccessKeyID.Value()) == "" || strings.TrimSpace(cfg.SecretAccessKey.Value()) == "" {
 		return nil, fmt.Errorf("s3 access key id and secret access key are required")
 	}
 	endpoint, err := url.Parse(cfg.Endpoint)
@@ -491,11 +491,11 @@ func (store *S3Store) sign(request *http.Request, content []byte) {
 		credentialScope,
 		sha256Hex([]byte(canonicalRequest)),
 	}, "\n")
-	signingKey := s3SigningKey(store.cfg.SecretAccessKey, date, store.cfg.Region)
+	signingKey := s3SigningKey(store.cfg.SecretAccessKey.Value(), date, store.cfg.Region)
 	signature := hex.EncodeToString(hmacSHA256(signingKey, stringToSign))
 	request.Header.Set("Authorization", fmt.Sprintf(
 		"AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		store.cfg.AccessKeyID,
+		store.cfg.AccessKeyID.Value(),
 		credentialScope,
 		signedHeaders,
 		signature,

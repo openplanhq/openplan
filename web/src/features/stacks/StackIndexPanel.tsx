@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import NoTemplatesState from "./NoTemplatesState";
 import TemplatePanel from "./TemplatePanel";
 import { useIndexTemplateId } from "../../shared/indexOutlet";

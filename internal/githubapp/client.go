@@ -39,6 +39,16 @@ type Token struct {
 	ExpiresAt time.Time
 }
 
+// redacted is what a Token or a TokenSource formats as.
+const redacted = "[REDACTED]"
+
+// String and GoString keep an installation token out of any log that formats
+// a Token or a struct holding one in an exported field, as config.Secret and
+// runner.GitCredential keep theirs.
+func (Token) String() string { return redacted }
+
+func (Token) GoString() string { return redacted }
+
 // Client calls the GitHub App endpoints openplan needs: which installation covers
 // a repository, and a token for it.
 type Client struct {

@@ -8,7 +8,7 @@
   "item": [
     {
       "name": "Health",
-      "description": "Liveness, for probes and smoke checks.",
+      "description": "Liveness and readiness, for probes and smoke checks.",
       "item": [
         {
           "name": "Report process liveness",
@@ -36,6 +36,114 @@
               ]
             }
           }
+        },
+        {
+          "name": "Report whether the api's dependencies answer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/readyz",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "readyz"
+              ]
+            },
+            "description": "Readiness, for a Kubernetes readiness probe or a load balancer. It\nchecks Postgres, Temporal and Valkey at once, and gives up on any of\nthem after 2 seconds.\n\nOnly Postgres decides the status. The api reads every session and\nevery authorization answer from it, so without it no request can be\nserved and this answers `503`. Without Temporal no run or sync starts\nor moves on, and without Valkey a running command's output stops\nstreaming, but every page still loads: this answers `200` with\n`status` `degraded`, and the api stays in service.\n\nThe body is the same shape at either status, and is not a problem\ndocument. It says whether each dependency is `up` or `down` and\nnothing else, never an address or an error: the api logs why a check\nfailed.\n\nThe api serves it, but the web server doesn't proxy it, so it can't be\nreached through openplan's public address. `/healthz` is the liveness\nprobe: it checks nothing, so a database outage never restarts the api."
+          },
+          "response": [
+            {
+              "name": "200 ok",
+              "originalRequest": {
+                "header": [],
+                "method": "GET",
+                "url": {
+                  "raw": "{{base_url}}/readyz",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "readyz"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"status\": \"ok\",\n  \"dependencies\": {\n    \"postgres\": \"up\",\n    \"temporal\": \"up\",\n    \"valkey\": \"up\"\n  }\n}"
+            },
+            {
+              "name": "200 degraded",
+              "originalRequest": {
+                "header": [],
+                "method": "GET",
+                "url": {
+                  "raw": "{{base_url}}/readyz",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "readyz"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"status\": \"degraded\",\n  \"dependencies\": {\n    \"postgres\": \"up\",\n    \"temporal\": \"down\",\n    \"valkey\": \"up\"\n  }\n}"
+            },
+            {
+              "name": "503 Service Unavailable",
+              "originalRequest": {
+                "header": [],
+                "method": "GET",
+                "url": {
+                  "raw": "{{base_url}}/readyz",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "readyz"
+                  ]
+                }
+              },
+              "status": "Service Unavailable",
+              "code": 503,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"status\": \"unavailable\",\n  \"dependencies\": {\n    \"postgres\": \"down\",\n    \"temporal\": \"up\",\n    \"valkey\": \"up\"\n  }\n}"
+            }
+          ]
         }
       ]
     },
@@ -1602,7 +1710,7 @@
                 }
               ]
             },
-            "description": "One entry per resource the run's saved plan changes, in reading\norder: replacements, then destroys, updates, creates, then the rest\n(forgets, imports, moves, and any action this openplan doesn't name),\neach kind by address. Reads and no-ops are left out, as tofu's own\nsummary leaves them out.\n\nThe executor reads them from `tofu show -json` inside the plan's\nsandbox and replaces every sensitive value with `(sensitive)` there;\nthe plan JSON itself never leaves the executor. Unknown values read\n`(known after apply)`, and a value over 16 KiB reads\n`(too large to show)`.\n\nThe run's `plan_changes` says what this list is: `complete`,\n`truncated` (the first of `total`; the plan log has the rest) or\n`unavailable` (the plan had changes this openplan couldn't list, such\nas a plan format it doesn't read; the plan log has them). A run whose\nplan has not finished, or had no changes, answers an empty list."
+            "description": "One entry per resource the run's saved plan changes, in reading\norder: replacements, then destroys, updates, creates, then the rest\n(forgets, imports, moves, and any action this openplan doesn't name),\neach kind by address. Reads and no-ops are left out, as tofu's own\nsummary leaves them out.\n\nThe executor reads them from `tofu show -json` inside the plan's\nsandbox and replaces every sensitive value with `(sensitive)` there,\nand every credential value the run's log masks with `******`,\nwherever it appears; the plan JSON itself never leaves the executor.\nUnknown values read `(known after apply)`, and a value over 16 KiB\nreads `(too large to show)`.\n\nThe run's `plan_changes` says what this list is: `complete`,\n`truncated` (the first of `total`; the plan log has the rest) or\n`unavailable` (the plan had changes this openplan couldn't list, such\nas a plan format it doesn't read; the plan log has them). A run whose\nplan has not finished, or had no changes, answers an empty list."
           }
         },
         {
@@ -1708,7 +1816,7 @@
                 "events"
               ]
             },
-            "description": "Streams a running command's output as server-sent events\n(`text/event-stream`), for a browser's `EventSource`. The stream\nreplays the output so far, then follows it as the command writes,\nand ends with one `log_end` event. Three event types, each with a\nJSON `data` line:\n\n- `log`: the next bytes of output. `data` is\n  `{\"offset\": \u003cn\u003e, \"end\": \u003cm\u003e, \"data\": \"\u003ctext\u003e\"}`: `offset` is the\n  first byte's position in the log, `end` the position after the\n  last, counted on the raw bytes, and `text` is the bytes as UTF-8,\n  with any invalid sequence replaced by U+FFFD. Events follow one\n  another without gaps or overlaps, across reconnects too, so a\n  client appends each `text` as it arrives. The event's `id` is what\n  to send back as `Last-Event-ID`.\n- `log_truncated`: the output outgrew what is streamed live, and no\n  more `log` events follow. `data` is `{}`. Read the rest from the\n  log's body once it is `complete`.\n- `log_end`: the last event. `data` is `{\"state\": \"\u003cstate\u003e\"}`:\n  `complete` (read the whole body from the log's body endpoint),\n  `lost` (the output was not stored), or `live` (the command is still\n  running, but this stream stopped following it: reconnect with\n  `Last-Event-ID`). A stream that could not follow the log at all,\n  because the server's live log store failed or this server is\n  following as many logs as it can, sends `retry: 3000` before its\n  `log_end` `live`, so `EventSource` waits three seconds.\n\nA log that is not `live` when the request arrives gets its\n`log_end` straight away. While the command prints nothing, the\nstream carries no event, only a comment line every 20 seconds.\n\nIn a collection run the plan has finished, so the stream is one `log_end` and closes."
+            "description": "Streams a running command's output as server-sent events\n(`text/event-stream`), for a browser's `EventSource`. The stream\nreplays the output so far, then follows it as the command writes,\nand ends with one `log_end` event. Three event types, each with a\nJSON `data` line:\n\n- `log`: the next bytes of output. `data` is\n  `{\"offset\": \u003cn\u003e, \"end\": \u003cm\u003e, \"data\": \"\u003ctext\u003e\"}`: `offset` is the\n  first byte's position in the log, `end` the position after the\n  last, counted on the raw bytes, and `text` is the bytes as UTF-8,\n  with any invalid sequence replaced by U+FFFD. Events follow one\n  another without gaps or overlaps, across reconnects too, so a\n  client appends each `text` as it arrives. The event's `id` is what\n  to send back as `Last-Event-ID`.\n- `log_truncated`: the output outgrew what is streamed live, and no\n  more `log` events follow. `data` is `{}`. Read the rest from the\n  log's body once it is `complete`.\n- `log_end`: the last event. `data` is `{\"state\": \"\u003cstate\u003e\"}`:\n  `complete` (read the whole body from the log's body endpoint),\n  `lost` (the output was not stored), or `live` (the command is still\n  running, but this stream stopped following it: reconnect with\n  `Last-Event-ID`). A stream that could not follow the log at all,\n  because the server's live log store failed or this server is\n  following as many logs as it can, sends `retry: 3000` before its\n  `log_end` `live`, so `EventSource` waits three seconds.\n\nA log that is not `live` when the request arrives gets its\n`log_end` straight away. While the command prints nothing, the\nstream carries no event, only a comment line every 20 seconds.\n\nEvery 20 seconds the stream also checks its viewer again. Once the\nsession has ended or the caller may no longer view the run, or when\nthe check can't be made at all, it ends with `log_end` `live`, and\nthe reconnect gets what any request would: `401`, `404`, `503`, or\nthe stream again.\n\nIn a collection run the plan has finished, so the stream is one `log_end` and closes."
           },
           "response": [
             {
@@ -2032,6 +2140,15 @@
           "name": "Set a person's role on a stack",
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get('user_sub')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
@@ -2073,12 +2190,21 @@
                 "{{user_sub}}"
               ]
             },
-            "description": "Creates the person's grant, or replaces whatever role they already\nheld — one person has at most one role on a stack. Answers `201` when\nthe person held no role before, and `200` when the call changed or\nkept the role they had. The person is named by the path only; a body\nthat also sends `user_sub` is refused as an unknown field (`400\nmalformed-body`).\n\nThe person must have signed in to openplan at least once. openplan is\nnot a directory: a person exists here only once a verified token has\nprojected them. Granting to a subject it has never seen returns `422\nvalidation-failed` with an `errors` entry on `#/user_sub` whose issue\nis `not_signed_in`. Use `GET /v1/tenants/{tenant_id}/users/search` to\nfind one.\n\nThe response is the grant, rendered from the identity lookup the\nrequest already performed. The role is written in the request's own\ntransaction, so it is in effect when the response arrives.\n\nGrants a role to the person the search saved. Needs a second person who has signed in once; without one there is nobody to grant a role to."
+            "description": "Creates the person's grant, or replaces whatever role they already\nheld — one person has at most one role on a stack. Answers `201` when\nthe person held no role before, and `200` when the call changed or\nkept the role they had. The person is named by the path only; a body\nthat also sends `user_sub` is refused as an unknown field (`400\nmalformed-body`).\n\nThe person must have signed in to openplan at least once. openplan is\nnot a directory: a person exists here only once a verified token has\nprojected them. Granting to a subject it has never seen returns `422\nvalidation-failed` with an `errors` entry on `#/user_sub` whose issue\nis `not_signed_in`. Use `GET /v1/tenants/{tenant_id}/users/search` to\nfind one.\n\nThe response is the grant, rendered from the identity lookup the\nrequest already performed. The role is written in the request's own\ntransaction, so it is in effect when the response arrives.\n\nGrants a role to the person the search saved. Skipped until someone other than you has signed in once; on a local install, sign in once as member@openplan.local."
           }
         },
         {
           "name": "Revoke a role on a stack",
           "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get('user_sub')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
             {
               "listen": "test",
               "script": {
@@ -2106,7 +2232,8 @@
                 "grants",
                 "{{user_sub}}"
               ]
-            }
+            },
+            "description": "Revokes the role the request before it granted; skipped with it."
           }
         },
         {
@@ -2605,7 +2732,7 @@
           }
         },
         {
-          "name": "Non-integer max is 400",
+          "name": "Non-integer limit is 400",
           "event": [
             {
               "listen": "test",
@@ -2615,7 +2742,7 @@
                   "pm.test('status is 400', () =\u003e pm.response.to.have.status(400));",
                   "pm.test('is a problem document', () =\u003e pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));",
                   "pm.test('type is https://openplan.run/problems/invalid-query', () =\u003e pm.expect(pm.response.json().type).to.eql('https://openplan.run/problems/invalid-query'));",
-                  "pm.test('first error is on max', () =\u003e pm.expect(pm.response.json().errors[0].parameter).to.eql('max'));"
+                  "pm.test('first error is on limit', () =\u003e pm.expect(pm.response.json().errors[0].parameter).to.eql('limit'));"
                 ]
               }
             }
@@ -2624,7 +2751,7 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/users/search?q=a\u0026max=ten",
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/users/search?q=a\u0026limit=ten",
               "host": [
                 "{{base_url}}"
               ],
@@ -2641,7 +2768,7 @@
                   "value": "a"
                 },
                 {
-                  "key": "max",
+                  "key": "limit",
                   "value": "ten"
                 }
               ]
@@ -2731,7 +2858,7 @@
           }
         },
         {
-          "name": "A proxy's request id is kept",
+          "name": "A caller's request id isn't kept",
           "event": [
             {
               "listen": "prerequest",
@@ -2747,7 +2874,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('the id comes back', () =\u003e pm.expect(pm.response.headers.get('X-Request-Id')).to.eql('postman-check-1'));"
+                  "pm.test('the api mints its own id', () =\u003e pm.expect(pm.response.headers.get('X-Request-Id')).to.not.eql('postman-check-1'));"
                 ]
               }
             }

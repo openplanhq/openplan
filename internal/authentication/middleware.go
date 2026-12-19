@@ -3,7 +3,7 @@ package authentication
 import (
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -49,13 +49,13 @@ func RequireAuthentication(
 
 			principal, err := authenticate(request, sessions, idleTTL, clock)
 			switch {
-			case errors.Is(err, errNoSession):
+			case errors.Is(err, ErrNoSession):
 				writeProblem(response, http.StatusUnauthorized, "Sign in to continue.")
 			case err != nil:
 				// The session may well be live: answering 401 would send every
 				// open tab to sign-in, losing unsaved input, over a database
 				// blip. A 503 fails closed all the same and the page can retry.
-				log.Printf("authentication middleware: session lookup failed: %v", err)
+				slog.ErrorContext(request.Context(), "authentication middleware: session lookup failed", "error", err)
 				writeProblem(response, http.StatusServiceUnavailable, "Your session couldn't be checked. Try again in a moment.")
 			default:
 				next.ServeHTTP(response, request.WithContext(ContextWithPrincipal(request.Context(), principal)))
@@ -64,11 +64,12 @@ func RequireAuthentication(
 	}
 }
 
-// errNoSession is a request with no session that can authenticate it: no
-// cookie, or one naming a session that is unknown, ended or revoked.
-var errNoSession = errors.New("no live session")
+// ErrNoSession is a request with no session that can authenticate it: no
+// cookie, or one naming a session that is unknown, ended or revoked. It is a
+// refusal, where any other error is the session failing to be read.
+var ErrNoSession = errors.New("no live session")
 
-// authenticate returns the principal of the request's session, errNoSession
+// authenticate returns the principal of the request's session, ErrNoSession
 // when it has none, or the store's error when the session couldn't be read.
 func authenticate(
 	request *http.Request,
@@ -76,26 +77,10 @@ func authenticate(
 	idleTTL time.Duration,
 	clock func() time.Time,
 ) (Principal, error) {
-	// A server built without WithAuth has no session store. Cookies cannot
-	// authenticate against nothing, and a nil interface would panic rather
-	// than 401, so treat it as no credential.
-	cookie, err := request.Cookie(SessionCookieName)
-	if err != nil || cookie.Value == "" || sessions == nil {
-		return Principal{}, errNoSession
-	}
-
-	idHash := HashSessionID(cookie.Value)
-	session, err := sessions.SessionByHash(request.Context(), idHash)
-	if errors.Is(err, ErrSessionNotFound) {
-		return Principal{}, errNoSession
-	}
+	now := clock()
+	idHash, session, err := liveSession(request, sessions, idleTTL, now)
 	if err != nil {
 		return Principal{}, err
-	}
-
-	now := clock()
-	if !session.IsLive(now, idleTTL) {
-		return Principal{}, errNoSession
 	}
 	// Slide the idle bound, but only once per interval: writing on every
 	// request would put a database write in front of every read.
@@ -103,7 +88,7 @@ func authenticate(
 		if err := sessions.TouchSession(request.Context(), idHash, now); err != nil {
 			// A failed touch shortens this session, it does not break it, so
 			// the request proceeds.
-			log.Printf("authentication middleware: failed to touch session: %v", err)
+			slog.WarnContext(request.Context(), "authentication middleware: failed to touch session", "error", err)
 		} else {
 			// Report the bound this request just wrote, not the one it read.
 			// /v1/me is how the browser learns when to re-authenticate, and a
@@ -122,6 +107,43 @@ func authenticate(
 		Email:             session.Email,
 		ExpiresAt:         session.ExpiresAt(idleTTL),
 	}, nil
+}
+
+// Reauthenticate re-checks the session that authenticated request, for a
+// response that outlives the middleware's check of it, such as a live log
+// stream. It returns ErrNoSession once the session can no longer
+// authenticate a request (logged out, revoked, past its idle or absolute
+// bound), and the store's error when it can't be read. Unlike the middleware it never slides the idle bound: a response
+// left open is not someone using openplan, and must not keep their session
+// alive.
+func Reauthenticate(request *http.Request, sessions SessionStore, idleTTL time.Duration, now time.Time) error {
+	_, _, err := liveSession(request, sessions, idleTTL, now)
+	return err
+}
+
+// liveSession reads the session the request's cookie names, with the hash it
+// is stored under: ErrNoSession when there is none or it has ended, or the
+// store's error when it couldn't be read.
+func liveSession(request *http.Request, sessions SessionStore, idleTTL time.Duration, now time.Time) (string, Session, error) {
+	// A server built without WithAuth has no session store. Cookies cannot
+	// authenticate against nothing, and a nil interface would panic rather
+	// than 401, so treat it as no credential.
+	cookie, err := request.Cookie(SessionCookieName)
+	if err != nil || cookie.Value == "" || sessions == nil {
+		return "", Session{}, ErrNoSession
+	}
+	idHash := HashSessionID(cookie.Value)
+	session, err := sessions.SessionByHash(request.Context(), idHash)
+	if errors.Is(err, ErrSessionNotFound) {
+		return "", Session{}, ErrNoSession
+	}
+	if err != nil {
+		return "", Session{}, err
+	}
+	if !session.IsLive(now, idleTTL) {
+		return "", Session{}, ErrNoSession
+	}
+	return idHash, session, nil
 }
 
 // writeProblem answers with an about:blank RFC 9457 problem document, the

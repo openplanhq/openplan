@@ -44,6 +44,32 @@ func checkVariableValue(variable domain.TemplateVariable, raw json.RawMessage) e
 	return nil
 }
 
+// maxConfigValues bounds the values a config holds, every element and member
+// at any depth counted, so checkVariableValue's cost stays bounded. To check
+// a list, or a set or map of any, cty unifies its element types by comparing
+// every pair, so the time grows with the square of its length (#736): 10,000
+// numbers took 0.4s as a list(number) and 0.85s as a list(any), 40,000 took
+// 6.7s, and the half million a 1 MiB body holds never finished. The count is
+// across the whole config, not per variable, or a template declaring many
+// lists would multiply it. A real config holds a few hundred values.
+const maxConfigValues = 10_000
+
+// countValues counts the values inside a decoded JSON value, at any depth.
+func countValues(value any) int {
+	count := 0
+	switch value := value.(type) {
+	case []any:
+		for _, item := range value {
+			count += 1 + countValues(item)
+		}
+	case map[string]any:
+		for _, item := range value {
+			count += 1 + countValues(item)
+		}
+	}
+	return count
+}
+
 // variableType parses a variable's type expression. An untyped variable is
 // any, as in Terraform. A type openplan can't parse is reported as not ok,
 // and the value goes unchecked: tofu is the authority on its own syntax and

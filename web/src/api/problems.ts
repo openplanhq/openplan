@@ -54,9 +54,17 @@ type QueryErrorStatus = 401 | 403 | 404 | 503;
 
 const HANDLED_STATUSES: readonly QueryErrorStatus[] = [401, 403, 404, 503];
 
+// A proxy in front of the api answers 502 or 504 when there is no api to
+// reach, as when the api's readiness check takes it out of service while its
+// database is down: to a person that is the api's own 503.
+const PROXY_UNREACHABLE: readonly number[] = [502, 504];
+
 export function classifyQueryError(error: unknown): QueryErrorStatus | null {
   if (!(error instanceof ApiRequestError)) {
     return null;
+  }
+  if (PROXY_UNREACHABLE.includes(error.status)) {
+    return 503;
   }
   return (HANDLED_STATUSES as readonly number[]).includes(error.status) ? (error.status as QueryErrorStatus) : null;
 }

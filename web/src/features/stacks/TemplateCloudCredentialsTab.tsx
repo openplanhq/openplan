@@ -1,7 +1,7 @@
 import { ArrowRight, Check, Cloud, Hourglass } from "lucide-react";
 import { useId } from "react";
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { useAwsConnectionQuery, useCredentials, useStackQuery } from "../../api/queries";
 import type { AWSConnection } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";

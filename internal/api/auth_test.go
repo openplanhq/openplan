@@ -30,6 +30,8 @@ type sessions struct {
 	rows map[string]authentication.Session
 	// failRevoke, when set, fails every revoke, as a database outage would.
 	failRevoke error
+	// failLookup, when set, fails every read, as a database outage would.
+	failLookup error
 }
 
 func (s *sessions) CreateSession(_ context.Context, session authentication.Session) error {
@@ -38,6 +40,9 @@ func (s *sessions) CreateSession(_ context.Context, session authentication.Sessi
 }
 
 func (s *sessions) SessionByHash(_ context.Context, idHash string) (authentication.Session, error) {
+	if s.failLookup != nil {
+		return authentication.Session{}, s.failLookup
+	}
 	session, ok := s.rows[idHash]
 	if !ok {
 		return authentication.Session{}, authentication.ErrSessionNotFound
@@ -154,17 +159,17 @@ type authHarness struct {
 	idp      *idp
 	sealer   *encryption.Cipher
 	sessions *sessions
-	server   http.Handler
+	server   *api.Server
 }
 
-func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier) *authHarness {
+func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier, options ...api.ServerOption) *authHarness {
 	t.Helper()
 	world := apptest.NewWorld(t)
 	sealer, err := encryption.NewCipher(strings.Repeat("k", 32))
 	require.NoError(t, err)
 	provider := &idp{subject: "uma", sid: "sid-1"}
 	store := &sessions{rows: map[string]authentication.Session{}}
-	server := api.NewAuthenticatedServer(world.Service, apptest.Tenant, false, api.WithAuth(api.AuthConfig{
+	server := api.NewAuthenticatedServer(world.Service, apptest.Tenant, append(options, fixedRequestID, api.WithAuth(api.AuthConfig{
 		Flow:                provider,
 		Verifier:            provider,
 		Sealer:              sealer,
@@ -173,7 +178,7 @@ func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier) *authHarness
 		SessionAbsoluteTTL:  8 * time.Hour,
 		SessionIdleTTL:      time.Hour,
 		LogoutTokenVerifier: verifier,
-	}))
+	}))...)
 	return &authHarness{world: world, idp: provider, sealer: sealer, sessions: store, server: server}
 }
 

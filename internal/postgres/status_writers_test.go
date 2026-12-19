@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -223,6 +224,40 @@ func TestFinishPlanRetriedAfterApprovalFailsAndRollsBackItsWrites(t *testing.T) 
 	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
 }
 
+// A write retried after its first attempt committed and the acknowledgement
+// was lost must leave the stack template as the first attempt did, down to
+// when it says the run got there. Each retry test moves that stamp to
+// firstRecorded between the attempts, so a retry that rewrote it would show.
+var firstRecorded = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+func TestFinishPlanWithChangesRetriedKeepsWhenThePlanWasRecorded(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+	_, err := finishPlan(f, domain.OperationApply, true)
+	require.NoError(t, err)
+	f.exec(`update stack_templates set pending_plan_at = $2 where id = $1`, webTemplate, firstRecorded)
+
+	_, err = finishPlan(f, domain.OperationApply, true)
+
+	require.NoError(t, err)
+	assert.Equal(t, firstRecorded, f.stamp("pending_plan_at", webTemplate))
+	assert.Equal(t, string(webRun), f.snapshots(webTemplate).pendingRunID)
+}
+
+func TestFinishPlanWithoutChangesRetriedKeepsWhenTheRunWentLive(t *testing.T) {
+	t.Parallel()
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+	_, err := finishPlan(f, domain.OperationApply, false)
+	require.NoError(t, err)
+	f.exec(`update stack_templates set last_applied_at = $2 where id = $1`, webTemplate, firstRecorded)
+
+	_, err = finishPlan(f, domain.OperationApply, false)
+
+	require.NoError(t, err)
+	assert.Equal(t, firstRecorded, f.stamp("last_applied_at", webTemplate))
+	assert.Equal(t, string(webRun), f.snapshots(webTemplate).appliedRunID)
+}
+
 // applying arranges st-web and st-db, and an apply run on st-web whose apply
 // is running, made with the given revision and config.
 func applying(t *testing.T, revision domain.TemplateRevisionID, config string) fixture {
@@ -311,6 +346,35 @@ func TestAppliedEventOfADestroyRunIsRefusedAndWritesNothing(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
+}
+
+func TestAppliedEventRetriedKeepsWhenTheRunWentLive(t *testing.T) {
+	t.Parallel()
+	f := applying(t, desiredRevision, desiredConfig)
+	require.NoError(t, appliedEvent(f, tenantA, domain.OperationApply))
+	f.exec(`update stack_templates set last_applied_at = $2 where id = $1`, webTemplate, firstRecorded)
+
+	err := appliedEvent(f, tenantA, domain.OperationApply)
+
+	require.NoError(t, err)
+	assert.Equal(t, firstRecorded, f.stamp("last_applied_at", webTemplate))
+	assert.Equal(t, string(webRun), f.snapshots(webTemplate).appliedRunID)
+}
+
+func TestAppliedEventOverAnEarlierApplyStampsWhenThisRunWentLive(t *testing.T) {
+	t.Parallel()
+	// Keeping the stamp is for the same run recorded again only: a run
+	// applied over an earlier one went live now, not when the earlier did.
+	earlier := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	f := applying(t, desiredRevision, desiredConfig)
+	f.run(run{tenant: tenantA, id: "run-web-earlier", stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunCompleted, revision: olderRevision, config: olderConfig, number: 0})
+	f.exec(`update stack_templates set last_applied_run_id = 'run-web-earlier', last_applied_at = $2 where id = $1`, webTemplate, earlier)
+
+	err := appliedEvent(f, tenantA, domain.OperationApply)
+
+	require.NoError(t, err)
+	assert.True(t, f.stamp("last_applied_at", webTemplate).After(earlier), "the earlier apply's stamp was kept")
 }
 
 // awaitingApply arranges st-web whose pending plan is its apply run, which an

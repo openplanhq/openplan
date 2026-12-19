@@ -4,7 +4,7 @@
 // It runs on the executor, inside the sandbox that ran the plan: the JSON
 // holds variable values, the prior state and sensitive values in plaintext,
 // so it never leaves that sandbox. Only what Read returns does, with every
-// sensitive value already replaced.
+// sensitive value and every one of the run's secrets already replaced.
 package planchanges
 
 import (
@@ -37,7 +37,13 @@ type planJSON struct {
 // nil when this openplan can't list the changes, such as a format major
 // version other than 1, which the format's rules say a reader must refuse,
 // and the plan stands without it.
-func Read(body []byte) (domain.PlanSummary, *domain.PlanChanges, error) {
+//
+// The list masks what tofu marks sensitive and, wherever they appear in it,
+// secrets, the run's credential values, longest first as the executor lists
+// them: tofu marks only what a template declares sensitive, so a secret
+// passed through a variable that isn't would otherwise be listed in the
+// clear, though the run's log masks it (#920).
+func Read(body []byte, secrets ...string) (domain.PlanSummary, *domain.PlanChanges, error) {
 	var plan planJSON
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	// Numbers stay as written: a large integer read as a float would show
@@ -46,7 +52,7 @@ func Read(body []byte) (domain.PlanSummary, *domain.PlanChanges, error) {
 	if err := decoder.Decode(&plan); err != nil {
 		return domain.PlanSummary{}, nil, fmt.Errorf("decode saved plan: %w", err)
 	}
-	return summarize(plan.ResourceChanges), list(plan), nil
+	return summarize(plan.ResourceChanges), list(plan, scrubber(secrets)), nil
 }
 
 // summarize counts the changes the way tofu's own "Plan: N to add, N to
@@ -79,7 +85,7 @@ func summarize(resources []*tfjson.ResourceChange) domain.PlanSummary {
 // Reads and no-ops are left out, as tofu's own "Plan:" line leaves them out,
 // except a no-op that imports or moves a resource, which a reviewer should
 // still see.
-func list(plan planJSON) *domain.PlanChanges {
+func list(plan planJSON, scrub scrubber) *domain.PlanChanges {
 	if !supportedFormat(plan.FormatVersion) {
 		return nil
 	}
@@ -88,7 +94,7 @@ func list(plan planJSON) *domain.PlanChanges {
 		if resource == nil || resource.Change == nil {
 			continue
 		}
-		change, ok, err := resourceChange(resource)
+		change, ok, err := resourceChange(resource, scrub)
 		if err != nil {
 			return nil
 		}
@@ -101,20 +107,17 @@ func list(plan planJSON) *domain.PlanChanges {
 	return &fitted
 }
 
-// supportedFormat reports whether version is a plan format version
-// terraform-json reads, which is any 1.x.
+// supportedFormat reports whether version is a 1.x plan format. 0.x is
+// refused although terraform-json reads it: it has no before_sensitive or
+// after_sensitive, so nothing in it says which values to mask.
 func supportedFormat(formatVersion string) bool {
 	parsed, err := version.NewVersion(formatVersion)
-	if err != nil {
-		return false
-	}
-	constraint, err := version.NewConstraint(tfjson.PlanFormatVersionConstraints)
-	return err == nil && constraint.Check(parsed)
+	return err == nil && parsed.Segments()[0] == 1
 }
 
 // resourceChange is one resource's row, or false for a change nobody needs
 // to review.
-func resourceChange(resource *tfjson.ResourceChange) (domain.PlanResourceChange, bool, error) {
+func resourceChange(resource *tfjson.ResourceChange, scrub scrubber) (domain.PlanResourceChange, bool, error) {
 	change := resource.Change
 	words := actionWords(change.Actions)
 	action, createBeforeDestroy := foldActions(words)
@@ -134,30 +137,35 @@ func resourceChange(resource *tfjson.ResourceChange) (domain.PlanResourceChange,
 		}
 	}
 
+	// Mode, action and reason are tofu's own words, never a template's value,
+	// and the list is sorted, filtered and explained by them, so a short
+	// secret that occurs in one (the "e" in "destroy") doesn't mask it: they
+	// are only scrubbed of NULs.
+	var tofusWords scrubber
 	row := domain.PlanResourceChange{
-		Address:             fitText(resource.Address),
-		PreviousAddress:     fitText(resource.PreviousAddress),
-		ModuleAddress:       fitText(resource.ModuleAddress),
-		Mode:                fitText(string(resource.Mode)),
-		Type:                fitText(resource.Type),
-		Name:                fitText(resource.Name),
-		ProviderName:        fitText(resource.ProviderName),
-		Deposed:             fitText(resource.DeposedKey),
-		Action:              domain.PlanChangeAction(fitText(string(action))),
+		Address:             scrub.fitText(resource.Address),
+		PreviousAddress:     scrub.fitText(resource.PreviousAddress),
+		ModuleAddress:       scrub.fitText(resource.ModuleAddress),
+		Mode:                tofusWords.fitText(string(resource.Mode)),
+		Type:                scrub.fitText(resource.Type),
+		Name:                scrub.fitText(resource.Name),
+		ProviderName:        scrub.fitText(resource.ProviderName),
+		Deposed:             scrub.fitText(resource.DeposedKey),
+		Action:              domain.PlanChangeAction(tofusWords.fitText(string(action))),
 		CreateBeforeDestroy: createBeforeDestroy,
-		ActionReason:        fitText(string(resource.ActionReason)),
+		ActionReason:        tofusWords.fitText(string(resource.ActionReason)),
 	}
 	if importing {
-		row.ImportingID = fitText(change.Importing.ID)
+		row.ImportingID = scrub.fitText(change.Importing.ID)
 	}
 	var err error
 	if len(change.ReplacePaths) > 0 {
-		if row.ReplacePaths, err = encodeValue(change.ReplacePaths); err != nil {
+		if row.ReplacePaths, err = scrub.encodeValue(change.ReplacePaths); err != nil {
 			return domain.PlanResourceChange{}, false, err
 		}
 	}
 	if change.Before != nil {
-		if row.Before, err = encodeValue(mask(change.Before, change.BeforeSensitive)); err != nil {
+		if row.Before, err = scrub.encodeValue(mask(change.Before, change.BeforeSensitive)); err != nil {
 			return domain.PlanResourceChange{}, false, err
 		}
 	}
@@ -166,7 +174,7 @@ func resourceChange(resource *tfjson.ResourceChange) (domain.PlanResourceChange,
 	// it is put back, marked, before anything is masked.
 	if change.After != nil || anyMarked(change.AfterUnknown) {
 		after := markUnknown(change.After, change.AfterUnknown)
-		if row.After, err = encodeValue(mask(after, change.AfterSensitive)); err != nil {
+		if row.After, err = scrub.encodeValue(mask(after, change.AfterSensitive)); err != nil {
 			return domain.PlanResourceChange{}, false, err
 		}
 	}
@@ -303,10 +311,51 @@ func anyMarked(marks any) bool {
 	return false
 }
 
-// encodeValue encodes a value for storage, or the too-large mark when it is
-// over the per-value limit.
-func encodeValue(value any) (json.RawMessage, error) {
-	encoded, err := json.Marshal(scrubValue(value))
+// scrubber makes tofu's strings fit to store and show: each of the run's
+// secrets masked, then each NUL, which Postgres refuses, replaced with U+FFFD,
+// the replacement character. A value is scrubbed after tofu's marks are put
+// on it, since they are matched to it by key.
+type scrubber []string
+
+// text is one string scrubbed.
+func (scrub scrubber) text(text string) string {
+	return strings.ReplaceAll(domain.Redact(text, scrub), "\x00", "\uFFFD")
+}
+
+// value is text over every string in a decoded JSON value, keys included.
+func (scrub scrubber) value(value any) any {
+	switch typed := value.(type) {
+	case string:
+		return scrub.text(typed)
+	case json.Number:
+		// The log shows a number as text, so a secret in one is masked as
+		// in any text; masked, it is no number, and is kept as a string.
+		if masked := scrub.text(string(typed)); masked != string(typed) {
+			return masked
+		}
+		return typed
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, child := range typed {
+			out[scrub.text(key)] = scrub.value(child)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, child := range typed {
+			out[i] = scrub.value(child)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+// encodeValue encodes a value for storage, scrubbed, or the too-large mark
+// when it is over the per-value limit, which a mask longer than the secret it
+// replaces can push it past.
+func (scrub scrubber) encodeValue(value any) (json.RawMessage, error) {
+	encoded, err := json.Marshal(scrub.value(value))
 	if err != nil {
 		return nil, err
 	}
@@ -316,13 +365,13 @@ func encodeValue(value any) (json.RawMessage, error) {
 	return encoded, nil
 }
 
-// fitText makes one of tofu's strings storable as a row's text field. A NUL
-// would fail the Postgres insert, so it is scrubbed; and the control plane
-// drops the whole list when any field is over the limit, so one long address
-// (a for_each over PEM certificates, say) is cut here, on a character
-// boundary, rather than hiding every other change.
-func fitText(text string) string {
-	text = scrubText(text)
+// fitText makes one of tofu's strings storable as a row's text field. It is
+// scrubbed first, so a cut never leaves a secret's start behind; and the
+// control plane drops the whole list when any field is over the limit, so one
+// long address (a for_each over PEM certificates, say) is cut here, on a
+// character boundary, rather than hiding every other change.
+func (scrub scrubber) fitText(text string) string {
+	text = scrub.text(text)
 	if len(text) <= domain.MaxPlanChangeTextBytes {
 		return text
 	}
@@ -335,34 +384,6 @@ func fitText(text string) string {
 
 // textCutMarker ends a text field fitText cut.
 const textCutMarker = "…"
-
-// scrubText replaces each NUL with U+FFFD, the replacement character.
-func scrubText(text string) string {
-	return strings.ReplaceAll(text, "\x00", "\uFFFD")
-}
-
-// scrubValue is scrubText over every string in a decoded JSON value, keys
-// included.
-func scrubValue(value any) any {
-	switch typed := value.(type) {
-	case string:
-		return scrubText(typed)
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for key, child := range typed {
-			out[scrubText(key)] = scrubValue(child)
-		}
-		return out
-	case []any:
-		out := make([]any, len(typed))
-		for i, child := range typed {
-			out[i] = scrubValue(child)
-		}
-		return out
-	default:
-		return value
-	}
-}
 
 // fit keeps the head of the sorted changes within the row and byte limits.
 // Sorting first means a cut drops creates before it drops any destroy.

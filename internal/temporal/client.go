@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"go.temporal.io/sdk/client"
+	temporallog "go.temporal.io/sdk/log"
 )
 
 const defaultNamespace = "default"
@@ -38,6 +40,11 @@ func Dial(ctx context.Context, cfg Config) (client.Client, error) {
 	temporalClient, err := client.DialContext(ctx, client.Options{
 		HostPort:  address,
 		Namespace: namespace,
+		// The process's logger, set at startup, rather than Temporal's own
+		// text on stdout: the SDK's lines, and what workflows and activities
+		// log through it with their workflow and activity fields, come out in
+		// the process's one format.
+		Logger: temporallog.NewStructuredLogger(slog.Default()),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("dial temporal: %w", err)

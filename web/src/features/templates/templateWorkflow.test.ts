@@ -3,10 +3,12 @@ import { buildRevision, buildTemplate } from "../../test/builders";
 import {
   activeRevisions,
   defaultRevision,
+  filterHits,
   templateLatest,
   matchesTemplateFilter,
   revisionSourceLabel,
   searchTemplates,
+  sharedNameTags,
   shortCommitSHA,
   templateDisplayName,
   templateRootPathLabel,
@@ -125,6 +127,7 @@ describe("matchesTemplateFilter", () => {
     repo_owner: "acme",
     repo_name: "infra",
     root_path: "modules/vpc",
+    source_ref: "feat/proxmox-instance-chart",
     description: "Shared VPC",
     tags: ["core"]
   });
@@ -137,6 +140,8 @@ describe("matchesTemplateFilter", () => {
     ["the name, ignoring case", "netw"],
     ["the repository as owner/name", "acme/infra"],
     ["the root path", "modules/"],
+    ["where the code lives, from the repository into the path", "infra/modules"],
+    ["the branch", "feat/"],
     ["the description", "shared"],
     ["a tag", "core"]
   ])("matches %s", (_, query) => {
@@ -261,5 +266,79 @@ describe("revisionSourceLabel", () => {
 describe("shortCommitSHA", () => {
   it("is the first seven characters, trimmed", () => {
     expect(shortCommitSHA(" 0123456789abcdef ")).toBe("0123456");
+  });
+});
+
+describe("sharedNameTags", () => {
+  const at = (id: string, name: string, owner: string, repo: string, path: string) =>
+    buildTemplate({ id, name, repo_owner: owner, repo_name: repo, root_path: path });
+
+  it("tags two templates of one name by the folder that tells them apart", () => {
+    const tags = sharedNameTags([
+      at("a", "openplan", "openplanhq", "openplan", "examples/openplan-lightsail/openplan"),
+      at("b", "openplan", "openplanhq", "openplan", "examples/openplan-proxmox/openplan")
+    ]);
+
+    expect([tags.get("a"), tags.get("b")]).toEqual(["openplan-lightsail", "openplan-proxmox"]);
+  });
+
+  it("tags two templates of one path by their repository", () => {
+    const tags = sharedNameTags([at("a", "eks", "acme", "infra", "modules/eks"), at("b", "eks", "acme", "platform", "modules/eks")]);
+
+    expect([tags.get("a"), tags.get("b")]).toEqual(["acme/infra", "acme/platform"]);
+  });
+
+  it("tags each of three templates that share a name", () => {
+    const tags = sharedNameTags([
+      at("a", "vpc", "acme", "infra", "a/vpc"),
+      at("b", "vpc", "acme", "infra", "b/vpc"),
+      at("c", "vpc", "acme", "infra", "c/vpc")
+    ]);
+
+    expect([tags.get("a"), tags.get("b"), tags.get("c")]).toEqual(["a", "b", "c"]);
+  });
+
+  it("tags templates that differ at two levels by both, so no two tags are alike", () => {
+    // aws/prod/vpc shares aws with aws/staging and prod with gcp/prod: only
+    // aws/prod is its alone. vpc ends every one, so no tag repeats it.
+    const tags = sharedNameTags([
+      at("a", "vpc", "acme", "infra", "aws/prod/vpc"),
+      at("b", "vpc", "acme", "infra", "aws/staging/vpc"),
+      at("c", "vpc", "acme", "infra", "gcp/prod/vpc"),
+      at("d", "vpc", "acme", "infra", "gcp/staging/vpc")
+    ]);
+
+    expect([tags.get("a"), tags.get("b"), tags.get("c"), tags.get("d")]).toEqual(["aws/prod", "aws/staging", "gcp/prod", "gcp/staging"]);
+  });
+
+  it("tags a template from the level that tells it apart down to the levels they all end in", () => {
+    // Terragrunt's live/<environment>/<region>/vpc: eu-west-1 is the third's
+    // alone; the first two share us-east-1, so their environment comes too.
+    const tags = sharedNameTags([
+      at("a", "vpc", "acme", "infra", "live/prod/us-east-1/vpc"),
+      at("b", "vpc", "acme", "infra", "live/staging/us-east-1/vpc"),
+      at("c", "vpc", "acme", "infra", "live/prod/eu-west-1/vpc")
+    ]);
+
+    expect([tags.get("a"), tags.get("b"), tags.get("c")]).toEqual(["prod/us-east-1", "staging/us-east-1", "eu-west-1"]);
+  });
+
+  it("gives no tag to a name no other template has", () => {
+    const tags = sharedNameTags([at("a", "dns", "acme", "infra", "dns"), at("b", "vpc", "acme", "infra", "vpc")]);
+
+    expect(tags.has("a")).toBe(false);
+  });
+});
+
+describe("filterHits", () => {
+  it("marks every place the query is found, ignoring case and the spaces around it", () => {
+    // "Lightsail" at 18-26 and "lightsail" at 37-45 of the path.
+    expect(filterHits("examples/openplan-Lightsail/openplan-lightsail", " lightsail ")).toEqual([
+      18, 19, 20, 21, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 43, 44, 45
+    ]);
+  });
+
+  it("marks nothing for an empty query", () => {
+    expect(filterHits("examples/s3", "  ")).toEqual([]);
   });
 });

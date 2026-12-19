@@ -69,3 +69,32 @@ func TestListAttention_AnInstallOnAnotherStackDoesNotShareTheName(t *testing.T) 
 
 	assert.False(t, item.SharesName)
 }
+
+// A template whose destroy failed can be destroyed again (#576), so its
+// newest destroy can be one still in flight. Its item is about the destroy
+// that failed: that is the run it opens, and when it stopped dates it.
+func TestListAttention_AFailedDestroyIsTheDestroyThatFailedNotANewerOne(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	stackTemplate := w.Store.StackTemplates[apptest.StackTemplateID]
+	stackTemplate.Lifecycle = domain.StackTemplateFailed
+	w.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
+	failedAt := apptest.Now.Add(-2 * time.Hour)
+	w.Store.Runs["run-1"] = domain.TemplateRun{
+		ID: "run-1", TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationDestroy,
+		Status: domain.TemplateRunFailed, RunNumber: 1, CreatedAt: failedAt.Add(-time.Hour), CompletedAt: failedAt,
+	}
+	w.Store.Runs["run-2"] = domain.TemplateRun{
+		ID: "run-2", TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationDestroy,
+		Status: domain.TemplateRunQueued, RunNumber: 2, CreatedAt: apptest.Now.Add(-time.Minute),
+	}
+	w.GrantPlatform(reader, authorization.RelationViewer)
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.NotNil(t, items[0].Run)
+	assert.Equal(t, domain.TemplateRunID("run-1"), items[0].Run.ID)
+	assert.Equal(t, failedAt, items[0].At)
+}

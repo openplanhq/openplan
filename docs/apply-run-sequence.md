@@ -264,7 +264,7 @@ event completes it.
 |---|---|
 | Queue loop, control worker wiring | `cmd/api/main.go` (`startControlPlane`, `registerControl`) |
 | Workflows (plan phase, apply phase) | `internal/workflows/template_run.go` |
-| Saved plan bundle and encryption | `internal/planbundle` |
+| Saved plan bundle and its encryption | `internal/planbundle`, over `internal/encryption` |
 | Plan key, finish plan, apply claim | `internal/postgres/saved_plans.go` |
 | Control activities | `internal/activities/control.go` |
 | Execution activities | `internal/activities/template_run.go` |

@@ -38,6 +38,11 @@ resource "helm_release" "traefik" {
   version    = "41.7.0"
   namespace  = kubernetes_namespace_v1.traefik.metadata[0].name
 
+  # A cold node pulls the chart's images first. Helm's default 5-minute wait
+  # ran out on this cluster for CloudNativePG's operator, seconds before its
+  # pod started, while its node was pulling Argo CD's images.
+  timeout = 900
+
   values = [yamlencode({
     ports = {
       web = {

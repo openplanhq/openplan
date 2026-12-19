@@ -206,7 +206,7 @@ func (reg *Registry) position(ctx context.Context, key string, backlog []Entry, 
 	// An empty backlog leaves only the client's afterID, which every viewer
 	// of the log then shares. Past the stream's last entry it would park the
 	// tailer where no generated id ever arrives, so it is clamped to that
-	// entry.
+	// entry; and a client at or past an end has nothing left to wait for.
 	messages, err := reg.reader.XRevRangeN(ctx, key, "+", "-", 1).Result()
 	if err != nil {
 		return "", false, fmt.Errorf("read last entry of %s: %w", key, err)
@@ -215,7 +215,7 @@ func (reg *Registry) position(ctx context.Context, key string, backlog []Entry, 
 		return "0-0", false, nil
 	}
 	last := messages[0]
-	if !idAfter(afterID, last.ID) {
+	if idAfter(last.ID, afterID) {
 		return afterID, false, nil
 	}
 	entry, err := ParseEntry(last)

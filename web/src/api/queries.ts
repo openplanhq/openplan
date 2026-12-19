@@ -398,15 +398,13 @@ export function useAddTemplateToStackMutation(tenantID: string, stackID: string)
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: Parameters<typeof client.addTemplateToStack>[2]) => client.addTemplateToStack(tenantID, stackID, body),
-    onSuccess: async () => {
+    onSuccess: () => {
       // The stacks index counts each stack's templates.
       void queryClient.invalidateQueries({ queryKey: queryKeys.stacks(tenantID) });
-      // The new template's panel opens as soon as this resolves, so wait for
-      // the stack to reload with the template in it. Without it the panel
-      // would say the template is not installed. The add's own response
-      // cannot stand in: it has no display name or ref, so the panel would
-      // show the workspace name until the reload landed.
-      await queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) });
+      // Not awaited: the new template's panel says it is loading until the
+      // stack has the template. The add's own response cannot be cached in
+      // its place: it has no display name or ref.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) });
     }
   });
 }

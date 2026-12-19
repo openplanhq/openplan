@@ -124,7 +124,7 @@ func TestStartRun_Is202WithTheQueuedRunAtItsLocation(t *testing.T) {
 	assert.Equal(t, "/v1/tenants/tenant-1/template-runs/new-run-1", response.Header().Get("Location"))
 	assert.JSONEq(t, `{"id":"new-run-1","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"plan",`+
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"queued","step":"","trigger_actor":"otis","trigger_actor_display_name":"otis",`+
-		`"created_at":"2026-11-29T12:00:00Z","error_summary":"","command_error":"","run_number":1,"auto_approve":false,`+
+		`"created_at":"2026-11-29T12:00:00Z","error_summary":"","command_error":"","failed_command":"","failed_command_line":"","run_number":1,"auto_approve":false,`+
 		`"plan_summary":null,"plan_changes":null}`, response.Body.String())
 }
 
@@ -164,7 +164,7 @@ func TestApproveRun_Is202WithTheApprovedRunAtItsLocation(t *testing.T) {
 	assert.Equal(t, "/v1/tenants/tenant-1/template-runs/run-7", response.Header().Get("Location"))
 	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"approved","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
-		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
+		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","failed_command":"","failed_command_line":"","run_number":7,"auto_approve":false,`+
 		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
 }
 
@@ -225,7 +225,31 @@ func TestGetRun_ViewerGetsTheRunWithItsExecutions(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
-		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
+		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","failed_command":"","failed_command_line":"","run_number":7,"auto_approve":false,`+
+		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
+}
+
+// A run that failed in a command names it beside what it said, as the
+// command and as people read it (#536); the run ended at the fixed clock's
+// now.
+func TestGetRun_FailedRunNamesTheCommandItFailedIn(t *testing.T) {
+	h := waitingPlanHarness(t)
+	h.world.GivenRunStatus(domain.TemplateRunFailed)
+	failed := h.world.Store.Runs[apptest.RunID]
+	failed.ErrorSummary = "template run activity failed: run terraform: plan: exit status 1"
+	failed.CommandError = "Error: Unsupported argument"
+	failed.FailedCommand = domain.TerraformCommandPlan
+	h.world.Store.Runs[apptest.RunID] = failed
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, tenantRoot+"/template-runs/run-7", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
+		`"source_ref":"main","resolved_commit_sha":"abc123","status":"failed","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
+		`"created_at":"2026-11-29T10:00:00Z","completed_at":"2026-11-29T12:00:00Z",`+
+		`"error_summary":"template run activity failed: run terraform: plan: exit status 1","command_error":"Error: Unsupported argument",`+
+		`"failed_command":"plan","failed_command_line":"tofu plan","run_number":7,"auto_approve":false,`+
 		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
 }
 

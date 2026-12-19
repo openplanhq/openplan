@@ -57,6 +57,12 @@ info:
     A JSON request body may be at most 1 MiB; a larger one is rejected with
     `413` before any of it is acted on.
 
+    No string can hold a NUL character (`\u0000`), which openplan can't
+    store: a body with one is rejected with `400 malformed-body`, except in
+    a template's `config`, where it is a field error on the variable that
+    holds it (see `StackTemplateConfig`). Likewise a query parameter holding
+    a NUL or invalid UTF-8 is `400 invalid-query`.
+
     ## Errors
 
     Every error from `/v1` and `/healthz` is an RFC 9457 problem document,
@@ -88,15 +94,21 @@ info:
     sign in again.
 
     A request no route matches gets `404`, or `405` with an `Allow` header for
-    a known path and the wrong method. The sign-in routes are the exception
-    to all of this: their failures are an HTML page for the browser, and
-    back-channel logout answers Dex in plain text.
+    a known path and the wrong method. That takes a session: without one,
+    every path but the few that need none answers `401` before it is routed,
+    so a caller who isn't signed in can't learn which paths exist. The
+    sign-in routes are the exception to all of this: their failures are an
+    HTML page for the browser, and back-channel logout answers Dex in plain
+    text.
 
     Every response carries an `X-Request-Id` header. A `500` says nothing
     about its cause; the API logs the cause under that id, so quote it when
-    reporting one. An id a proxy in front of the API already set is kept when
-    it is plain (letters, digits, `.`, `_` and `-`, at most 128 characters),
-    so both logs share it; any other is replaced.
+    reporting one. The API always gives the request that id itself: an
+    `X-Request-Id` the request arrives with, from a proxy in front of the
+    API, is never reused, since a caller could choose or repeat it. When it
+    is plain (letters, digits, `.`, `_` and `-`, at most 128 characters), the
+    API's log lines carry it beside their own, as `inbound_request_id`, so
+    the proxy's logs and the API's can be joined.
 
     ## Lists
 
@@ -133,7 +145,7 @@ security:
 
 tags:
   - name: Health
-    description: Liveness, for probes and smoke checks.
+    description: Liveness and readiness, for probes and smoke checks.
   - name: Authentication
     description: Signing in and out. Reachable without a session.
   - name: Identity
@@ -188,6 +200,53 @@ paths:
                     type: string
                     const: ok
                 required: [status]
+
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Report whether the api's dependencies answer
+      description: |
+        Readiness, for a Kubernetes readiness probe or a load balancer. It
+        checks Postgres, Temporal and Valkey at once, and gives up on any of
+        them after 2 seconds.
+
+        Only Postgres decides the status. The api reads every session and
+        every authorization answer from it, so without it no request can be
+        served and this answers `503`. Without Temporal no run or sync starts
+        or moves on, and without Valkey a running command's output stops
+        streaming, but every page still loads: this answers `200` with
+        `status` `degraded`, and the api stays in service.
+
+        The body is the same shape at either status, and is not a problem
+        document. It says whether each dependency is `up` or `down` and
+        nothing else, never an address or an error: the api logs why a check
+        failed.
+
+        The api serves it, but the web server doesn't proxy it, so it can't be
+        reached through openplan's public address. `/healthz` is the liveness
+        probe: it checks nothing, so a database outage never restarts the api.
+      operationId: getReadiness
+      security: []
+      servers:
+        - url: http://localhost:8081
+          description: The API process directly. The web server doesn't proxy /readyz.
+      responses:
+        "200":
+          description: Postgres answers. `status` is `degraded` while Temporal or Valkey doesn't.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+              examples:
+                ok:
+                  value: { status: ok, dependencies: { postgres: up, temporal: up, valkey: up } }
+                degraded:
+                  value: { status: degraded, dependencies: { postgres: up, temporal: down, valkey: up } }
+        "503":
+          description: Postgres doesn't answer, so the api can serve no request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+              example: { status: unavailable, dependencies: { postgres: down, temporal: up, valkey: up } }
 
   /v1/auth/login:
     get:
@@ -1641,7 +1700,7 @@ paths:
           description: |
             `run-in-flight` — another run is already active for this installed template.
             `stack-template-not-runnable` — the installed template is being torn down, or has
-            no revision to run.
+            no revision to run. One whose destroy failed can only be destroyed again.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1749,10 +1808,11 @@ paths:
         summary leaves them out.
 
         The executor reads them from `tofu show -json` inside the plan's
-        sandbox and replaces every sensitive value with `(sensitive)` there;
-        the plan JSON itself never leaves the executor. Unknown values read
-        `(known after apply)`, and a value over 16 KiB reads
-        `(too large to show)`.
+        sandbox and replaces every sensitive value with `(sensitive)` there,
+        and every credential value the run's log masks with `******`,
+        wherever it appears; the plan JSON itself never leaves the executor.
+        Unknown values read `(known after apply)`, and a value over 16 KiB
+        reads `(too large to show)`.
 
         The run's `plan_changes` says what this list is: `complete`,
         `truncated` (the first of `total`; the plan log has the rest) or
@@ -1896,6 +1956,12 @@ paths:
         A log that is not `live` when the request arrives gets its
         `log_end` straight away. While the command prints nothing, the
         stream carries no event, only a comment line every 20 seconds.
+
+        Every 20 seconds the stream also checks its viewer again. Once the
+        session has ended or the caller may no longer view the run, or when
+        the check can't be made at all, it ends with `log_end` `live`, and
+        the reconnect gets what any request would: `401`, `404`, `503`, or
+        the stream again.
       operationId: streamTemplateRunLog
       responses:
         "200":
@@ -2343,8 +2409,9 @@ components:
     BadRequest:
       description: |
         The body can't be parsed (`malformed-body`): it isn't one JSON object,
-        has an unknown field or a wrong type, or has trailing data. A client
-        shouldn't send one; treat it as a bug.
+        has an unknown field or a wrong type, has trailing data, or has a
+        string holding a NUL character. A client shouldn't send one; treat it
+        as a bug.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
@@ -2357,7 +2424,8 @@ components:
     InvalidQuery:
       description: |
         A query parameter can't be read (`invalid-query`): a `limit` that
-        isn't an integer, or a `cursor` this list never gave out. One `errors`
+        isn't an integer, a `cursor` this list never gave out, or any
+        parameter holding a NUL character or invalid UTF-8. One `errors`
         entry per parameter.
       content:
         application/problem+json:
@@ -2451,6 +2519,28 @@ components:
           schema: { type: string }
 
   schemas:
+    Readiness:
+      type: object
+      description: Whether the api can serve requests, and the state of each dependency it checked.
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, unavailable]
+          description: |
+            `ok` when every dependency is up, `degraded` when Temporal or
+            Valkey is down, `unavailable` when Postgres is.
+        dependencies:
+          type: object
+          description: Each dependency, by name, and whether it answered within the timeout.
+          properties:
+            postgres: { $ref: "#/components/schemas/DependencyState" }
+            temporal: { $ref: "#/components/schemas/DependencyState" }
+            valkey: { $ref: "#/components/schemas/DependencyState" }
+          required: [postgres, temporal, valkey]
+      required: [status, dependencies]
+    DependencyState:
+      type: string
+      enum: [up, down]
     NextCursor:
       type: [string, "null"]
       description: |
@@ -2568,7 +2658,9 @@ components:
         type: { type: string }
         name: { type: string }
         provider_name: { type: string }
-        deposed: { type: string, description: The deposed object's key, for a change to a deposed object. Empty otherwise. }
+        deposed:
+          type: string
+          description: The deposed object's key, for a change to a deposed object. Empty otherwise.
         action:
           type: string
           description: |
@@ -2652,6 +2744,7 @@ components:
             - https://openplan.run/problems/stack-template-not-editable
             - https://openplan.run/problems/stack-template-revision-not-changeable
             - https://openplan.run/problems/revision-not-installable
+            - https://openplan.run/problems/template-in-use
             - https://openplan.run/problems/duplicate-slug
             - https://openplan.run/problems/duplicate-stack-template-key
             - https://openplan.run/problems/duplicate-credential-name
@@ -2736,7 +2829,7 @@ components:
           type: string
           description: The subject identifier, stable across sign-ins.
         display_name: { type: string }
-        email: { type: string, format: email }
+        email: { type: string, description: "As the identity provider gave it. Omitted when it gave none." }
         global_capabilities:
           type: object
           properties:
@@ -2765,7 +2858,7 @@ components:
       properties:
         sub: { type: string }
         display_name: { type: string }
-        email: { type: string, format: email }
+        email: { type: string, description: "As the identity provider gave it. Empty when it gave none." }
       required: [sub, display_name, email]
 
     RegisterTemplateRevisionRequest:
@@ -2838,6 +2931,19 @@ components:
         latest_template_revision_id:
           type: string
           description: The newest revision a sync recorded. Empty until one has.
+        latest_commit_sha:
+          type: string
+          description: |
+            The commit of the template's latest revision: what a stack
+            installing it gets, even while a later sync fails. Empty until a
+            sync records a revision.
+        latest_commit_subject:
+          type: string
+          description: |
+            That commit's subject line, as the revision records it (see
+            TemplateRevision.commit_subject). Empty until a sync records a
+            revision, when that revision was synced before openplan read
+            subjects, or when the commit has none.
         latest_sync:
           type: [object, "null"]
           description: |
@@ -2852,6 +2958,7 @@ components:
                 The ref synced: the template's own `source_ref`, or another
                 ref of its repository and root path a register named, whose
                 commit never becomes the template's latest.
+            error_code: { $ref: "#/components/schemas/TemplateSyncErrorCode" }
             error_summary:
               type: string
               description: |
@@ -2865,12 +2972,12 @@ components:
               type: string
               format: date-time
               description: Absent until the sync ends.
-          required: [status, source_ref, error_summary, resolved_commit_sha, requested_at]
+          required: [status, source_ref, error_code, error_summary, resolved_commit_sha, requested_at]
         created_at: { type: string, format: date-time }
       required:
         [id, tenant_id, repo_owner, repo_name, source_ref, root_path, name,
-         description, tags, latest_template_revision_id, latest_sync,
-         created_at]
+         description, tags, latest_template_revision_id, latest_commit_sha,
+         latest_commit_subject, latest_sync, created_at]
 
     TemplateSyncStatus:
       type: string
@@ -2888,9 +2995,31 @@ components:
           template's own ref, so nothing changed.
         - `synced`: finished, and recorded a new revision.
         - `invalid`: the source was rejected, for example a root path that
-          does not exist; `error_summary` says why.
+          does not exist; `error_summary` says why, and `error_code` names
+          the cause when it is a common one.
         - `failed`: the sync itself broke, for example a clone that failed;
           `error_summary` says why.
+
+    TemplateSyncErrorCode:
+      type: string
+      description: |
+        Why an `invalid` sync was rejected, when the cause is one a person
+        commonly hits and can fix; empty for any other sync. A client words
+        the code as the failure's headline and next step, and shows
+        `error_summary` as the details. Codes are never renamed or reused,
+        but more may be added: read one you don't know as empty.
+
+        - `ref_not_found`: the repository has no branch or tag named the
+          sync's `source_ref`.
+        - `repo_not_found`: GitHub would not show openplan the repository.
+          It doesn't exist, or it is private and openplan's GitHub App is
+          not installed on it; GitHub answers both alike.
+        - `root_path_not_found`: `root_path` is not a directory at the
+          commit the ref points at.
+        - `module_invalid`: the module at `root_path` can't be read: a file
+          that doesn't parse, a variable declared wrongly or twice, or
+          files over the size cap.
+      examples: ["", ref_not_found, repo_not_found, root_path_not_found, module_invalid]
 
     TemplateRevision:
       type: object
@@ -3161,10 +3290,17 @@ components:
         A value that doesn't fit the variable's declared type is refused with
         `422 validation-failed`, pointer `#/config/<name>` and issue
         `invalid`; the detail says where inside the value it is wrong, as in
-        `subnets[1]: a number is required`. A type openplan can't read is not
-        checked here, and Terraform reports it at plan. `null` is refused:
-        leave a variable out to use its default. The value is stored and
-        passed to the run as sent, not as converted.
+        `subnets[1]: a number is required`. So is a value holding a NUL
+        character (`\u0000`) in any string or key, at any depth, which can't
+        be stored. A type openplan can't read is not checked here, and
+        Terraform reports it at plan. `null` is refused: leave a variable out
+        to use its default. The value is stored and passed to the run as
+        sent, not as converted.
+
+        A config holds at most 10,000 values, every element of its lists and
+        maps counted, at any depth: checking a value against its type takes
+        time that grows with the square of its length. More is refused with
+        `422 validation-failed`, pointer `#/config` and issue `too_long`.
 
         A variable marked `sensitive` takes no value here: config is stored
         in the clear and returned to everyone who can view the stack. A key
@@ -3319,8 +3455,10 @@ components:
       description: |
         Whether what is applied matches what is desired. `never` — nothing
         applied yet. `differs` — desired config or revision has moved ahead of
-        what is live. `matches` — live infrastructure reflects the desired
-        state.
+        what is live. `matches` — the last apply, or a plan that found
+        nothing to change, ran with the desired config and revision. It is a
+        claim about what openplan ran, not about the infrastructure: a change
+        made outside openplan since leaves it `matches`.
 
     StackTemplateLifecycle:
       type: string
@@ -3419,7 +3557,13 @@ components:
           description: |
             The provider environment variable name, such as
             `AWS_SECRET_ACCESS_KEY`. Must be a valid environment variable name
-            and unique within its scope.
+            and unique within its scope. A name that would change how Terraform
+            runs or what it logs, or a variable openplan sets itself, is
+            reserved and refused with issue `invalid`: `TF_LOG` and `TF_LOG_*`,
+            `TF_CLI_ARGS` and `TF_CLI_ARGS_*` other than `TF_CLI_ARGS_init`,
+            `TF_WORKSPACE`, `TF_IN_AUTOMATION`, `PATH`, `HOME`, `TMPDIR`, the
+            proxy variables, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `AWS_ROLE_ARN`,
+            `AWS_ROLE_SESSION_NAME` and `AWS_WEB_IDENTITY_TOKEN_FILE`.
         value:
           type: string
           format: password
@@ -3555,10 +3699,25 @@ components:
         command_error:
           type: string
           description: |
-            The first error the Terraform or OpenTofu command the run failed in
-            printed, as it printed it: redacted, and cut to 4096 bytes. Empty
-            when the run did not fail in a command. `error_summary` still holds
-            the workflow's wrapper around it.
+            The errors the Terraform or OpenTofu command the run failed in
+            printed, from the first on, as it printed them: redacted, and cut
+            to 4096 bytes. Empty when the run did not fail in a command.
+            `error_summary` still holds the workflow's wrapper around it.
+        failed_command:
+          description: |
+            The command `command_error` came from. Empty when `command_error`
+            is, and for a run that failed before openplan recorded the
+            command beside its error.
+          oneOf:
+            - $ref: "#/components/schemas/TerraformCommand"
+            - type: string
+              enum: [""]
+        failed_command_line:
+          type: string
+          description: |
+            `failed_command` as people read it, as a log's `command_line`
+            reads its `command`: `tofu plan`, say. Empty when
+            `failed_command` is.
         run_number:
           type: integer
           minimum: 1
@@ -3613,8 +3772,9 @@ components:
       required:
         [id, tenant_id, stack_template_id, template_revision_id, operation,
          source_ref, resolved_commit_sha, status, step, trigger_actor,
-         trigger_actor_display_name, created_at, error_summary, command_error, run_number,
-         auto_approve, plan_summary, plan_changes]
+         trigger_actor_display_name, created_at, error_summary, command_error,
+         failed_command, failed_command_line, run_number, auto_approve,
+         plan_summary, plan_changes]
 
     TemplateRunStatus:
       type: string
@@ -3686,9 +3846,10 @@ components:
         command_error:
           type: string
           description: |
-            The first error the Terraform or OpenTofu command this execution
-            failed in printed, as it printed it: redacted, and cut to 4096
-            bytes. Empty when this execution did not fail in a command.
+            The errors the Terraform or OpenTofu command this execution failed
+            in printed, from the first on, as it printed them: redacted, and
+            cut to 4096 bytes. Empty when this execution did not fail in a
+            command.
         summary:
           type: [object, "null"]
           description: |
@@ -3776,12 +3937,13 @@ components:
             Present only when `state` is `lost`. `upload_failed` — the
             command finished but its output couldn't be stored.
             `executor_gone` — the executor stopped answering before the
-            output was stored. `run_terminated` — the run was canceled
-            while the log was still live. `record_failed` — the run
+            output was stored. `run_terminated` — the run was stopped
+            while the log was still live: canceled, or ended by an operator
+            because its workflow was gone. `record_failed` — the run
             completed or failed while the log was still live, so its final
-            record was never written. The last two derive from the run's
-            status, so a run whose workflow was terminated outside openplan,
-            which keeps its status today, reports neither.
+            record was never written. A run whose workflow was terminated
+            outside openplan keeps its status, and its live logs stay live,
+            until an operator ends it.
         content_type:
           type: string
           description: Present only when `state` is `complete`.
@@ -3800,11 +3962,11 @@ components:
     TerraformCommand:
       type: string
       description: |
-        The Terraform command that wrote a log. `plan_destroy` is a destroy
-        run's plan; `destroy` applies its saved plan. An auto-approved apply
-        runs `plan`, then `apply` on that plan, in its apply phase; one
-        auto-approved before that ran `apply_auto_approve`, one step that
-        planned and applied.
+        A Terraform command a run ran: the one that wrote a log, or the one a
+        run failed in. `plan_destroy` is a destroy run's plan; `destroy`
+        applies its saved plan. An auto-approved apply runs `plan`, then
+        `apply` on that plan, in its apply phase; one auto-approved before
+        that ran `apply_auto_approve`, one step that planned and applied.
       enum: [init, select_workspace, plan, plan_destroy, apply, destroy, apply_auto_approve]
 
     AssignStackRoleRequest:
@@ -3832,7 +3994,7 @@ components:
         user_sub: { type: string }
         role: { $ref: "#/components/schemas/StackRole" }
         display_name: { type: string }
-        email: { type: string, format: email }
+        email: { type: string, description: "As the person's identity provider last gave it. Empty when there is none." }
       required: [user_sub, role, display_name, email]
 
     AssignPlatformRoleRequest:
@@ -3859,7 +4021,7 @@ components:
         user_sub: { type: string }
         role: { $ref: "#/components/schemas/PlatformRole" }
         display_name: { type: string }
-        email: { type: string, format: email }
+        email: { type: string, description: "As the person's identity provider last gave it. Empty when there is none." }
       required: [user_sub, role, display_name, email]
 
     QueueItem:

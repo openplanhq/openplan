@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,9 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/vishu42/openplan/internal/domain"
@@ -28,8 +27,12 @@ type TerraformCommand struct {
 	// IdentityToken, when set, is written to a file for the command, and its
 	// FileVariable names that file in every process the command runs.
 	IdentityToken *domain.IdentityToken
-	Stdout        io.Writer
-	Stderr        io.Writer
+	// Secrets are the values a plan's change list must not show, longest
+	// first: each is masked wherever it appears in it. The output written to
+	// Stdout and Stderr is the caller's to redact.
+	Secrets []string
+	Stdout  io.Writer
+	Stderr  io.Writer
 }
 
 // LocalTerraformRunner runs OpenTofu as a subprocess via the shared
@@ -64,8 +67,8 @@ type Result struct {
 	// apply, whether it changed anything.
 	HasChanges bool
 	// Summary counts the changes: a plan's from `tofu show -json` on the saved
-	// plan, an apply's from its closing "Apply complete!" or "Destroy
-	// complete!" line. Zero when there are none.
+	// plan, an apply's from the summary in its machine-readable stream. Zero
+	// when there are none.
 	Summary domain.PlanSummary
 	// Changes lists a plan's resource changes, read from the same JSON as
 	// Summary. Nil for an apply, a plan with no changes, or a plan whose
@@ -86,7 +89,7 @@ type Result struct {
 // has moved since it was written. An auto-approved apply plans, then applies
 // that plan the same way; only a run that started before it did so plans and
 // applies in one command, TerraformCommandApplyAutoApprove, with the run's
-// variables. Every apply reports what it did, counted from its closing line.
+// variables. Every apply reports what it did, as tofu counted it.
 func (runner *LocalTerraformRunner) Run(ctx context.Context, input TerraformCommand) (Result, error) {
 	if strings.TrimSpace(input.WorkspacePath) == "" {
 		return Result{}, fmt.Errorf("workspace path is required")
@@ -113,12 +116,12 @@ func (runner *LocalTerraformRunner) Run(ctx context.Context, input TerraformComm
 	case domain.TerraformCommandPlan, domain.TerraformCommandPlanDestroy:
 		return runner.plan(ctx, input)
 	case domain.TerraformCommandApply, domain.TerraformCommandDestroy:
-		return runner.apply(input, func(input TerraformCommand) error {
-			return runner.run(ctx, input, "apply", "-input=false", "-auto-approve", "-no-color", PlanFileName)
+		return runner.apply(input, func(jsonInto string) error {
+			return runner.run(ctx, input, "apply", "-input=false", "-auto-approve", "-no-color", jsonInto, PlanFileName)
 		})
 	case domain.TerraformCommandApplyAutoApprove:
-		return runner.apply(input, func(input TerraformCommand) error {
-			return runner.runWithTerraformVariables(ctx, input, "apply", "-input=false", "-auto-approve", "-no-color")
+		return runner.apply(input, func(jsonInto string) error {
+			return runner.runWithTerraformVariables(ctx, input, "apply", "-input=false", "-auto-approve", "-no-color", jsonInto)
 		})
 	default:
 		return Result{}, fmt.Errorf("unsupported terraform command %q", input.Command)
@@ -149,58 +152,66 @@ func (runner *LocalTerraformRunner) plan(ctx context.Context, input TerraformCom
 	return Result{HasChanges: true, Summary: summary, Changes: changes}, nil
 }
 
-// apply runs an apply and counts what it did from its closing line. The
-// output still goes to the command's writers; the counts are read from a copy.
-func (runner *LocalTerraformRunner) apply(input TerraformCommand, run func(TerraformCommand) error) (Result, error) {
-	var output bytes.Buffer
-	stdout, _ := outputWriters(input)
-	input.Stdout = io.MultiWriter(stdout, &output)
-	if err := run(input); err != nil {
+// apply runs an apply with the -json-into argument run is handed, and counts
+// what it did from the machine-readable stream tofu writes there. Its human
+// output can't be counted from: a template's check messages and output
+// values print there as written, a line like tofu's own summary included,
+// before and after the real one (#702). In the stream each message is a JSON
+// line of its own, the template's text escaped inside it.
+func (runner *LocalTerraformRunner) apply(input TerraformCommand, run func(jsonInto string) error) (Result, error) {
+	path, err := writeTempFile("openplan-apply-*.json", nil)
+	if err != nil {
+		return Result{}, &CommandError{Command: input.Command, Err: fmt.Errorf("apply stream: %w", err)}
+	}
+	defer func() { _ = os.Remove(path) }()
+	if err := run("-json-into=" + path); err != nil {
 		return Result{}, err
 	}
-	summary := summarizeApplyOutput(output.String())
+	summary := appliedSummary(path)
 	return Result{HasChanges: summary != domain.PlanSummary{}, Summary: summary}, nil
 }
 
-// applyCompleteLine is tofu's closing line for a successful apply, such as
-// "Apply complete! Resources: 1 imported, 2 added, 0 changed, 1 destroyed.",
-// or "Destroy complete! Resources: 3 destroyed." when it prints that one for
-// a destroy.
-var applyCompleteLine = regexp.MustCompile(`(?:Apply|Destroy) complete! Resources: ([^\n]*)`)
-
-// applyCount is one "N verb" count on that line.
-var applyCount = regexp.MustCompile(`(\d+) (added|changed|destroyed)`)
-
-// summarizeApplyOutput counts an apply's changes from its "Apply complete!"
-// line. Counts it does not track, such as imported, are ignored, and output
-// without the line counts as no changes.
-func summarizeApplyOutput(output string) domain.PlanSummary {
+// appliedSummary counts what an apply did from the change_summary message
+// tofu ends its stream at path with: the apply's, not the plan's an apply
+// that plans first writes before it. Counts it does not track, such as
+// imported, are ignored. A stream without one, or one that can't be read,
+// counts as no changes: the counts are for the run's events, and by now the
+// apply has happened.
+func appliedSummary(path string) domain.PlanSummary {
+	file, err := os.Open(path) //nolint:gosec // the stream apply created for tofu in TMPDIR
+	if err != nil {
+		return domain.PlanSummary{}
+	}
+	defer func() { _ = file.Close() }()
 	var summary domain.PlanSummary
-	line := applyCompleteLine.FindStringSubmatch(output)
-	if line == nil {
-		return summary
-	}
-	for _, count := range applyCount.FindAllStringSubmatch(line[1], -1) {
-		n, err := strconv.Atoi(count[1])
+	// Lines, not a decoder over the whole stream: one line it can't parse
+	// must not lose the summary after it.
+	stream := bufio.NewReader(file)
+	for {
+		line, err := stream.ReadBytes('\n')
+		var message struct {
+			Type    string `json:"type"`
+			Changes struct {
+				Add       int    `json:"add"`
+				Change    int    `json:"change"`
+				Remove    int    `json:"remove"`
+				Operation string `json:"operation"`
+			} `json:"changes"`
+		}
+		if json.Unmarshal(line, &message) == nil && message.Type == "change_summary" && message.Changes.Operation == "apply" {
+			summary = domain.PlanSummary{Add: message.Changes.Add, Change: message.Changes.Change, Destroy: message.Changes.Remove}
+		}
 		if err != nil {
-			continue
-		}
-		switch count[2] {
-		case "added":
-			summary.Add = n
-		case "changed":
-			summary.Change = n
-		case "destroyed":
-			summary.Destroy = n
+			return summary
 		}
 	}
-	return summary
 }
 
 // summarize reads the saved plan back as JSON, counts its resource changes
 // and lists them. The JSON holds variable values and sensitive attributes in
-// plaintext, so it is parsed here and only the counts and the masked list
-// leave the executor; it is never written to the log.
+// plaintext, so it is parsed here and only the counts and the list, masked of
+// what tofu marks sensitive and of the command's secrets, leave the executor;
+// it is never written to the log.
 //
 // The counts are the plan's: failing to read them fails the plan. The list is
 // the reviewer's: failing to read it, such as a plan format version this
@@ -210,7 +221,7 @@ func (runner *LocalTerraformRunner) summarize(ctx context.Context, input Terrafo
 	if err := runner.executor.Run(ctx, input.WorkspacePath, sortedEnvironment(input.Environment), &stdout, &stderr, terraformExecutable, "show", "-json", "-no-color", PlanFileName); err != nil {
 		return domain.PlanSummary{}, nil, &CommandError{Command: input.Command, Err: fmt.Errorf("show saved plan: %w: %s", err, strings.TrimSpace(stderr.String()))}
 	}
-	summary, changes, err := planchanges.Read(stdout.Bytes())
+	summary, changes, err := planchanges.Read(stdout.Bytes(), input.Secrets...)
 	if err != nil {
 		return domain.PlanSummary{}, nil, &CommandError{Command: input.Command, Err: err}
 	}

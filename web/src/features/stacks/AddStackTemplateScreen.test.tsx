@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Route, Routes } from "react-router-dom";
+import { Route, Routes, useParams } from "react-router";
+import { useStackQuery } from "../../api/queries";
 import { describe, expect, it, vi } from "vitest";
 import type { Template, TemplateVariable } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
@@ -74,15 +75,23 @@ function routesWith({
   });
 }
 
-// The form at /stacks/stack-1/templates/new, and the page an added template opens on.
+// The form at /stacks/stack-1/templates/new, the page an added template opens
+// on, and the stack's page, which Cancel goes back to.
 function renderAddTemplate() {
   return renderPage(
     <Routes>
+      <Route path="/stacks/:stackId" element={<StackPage />} />
       <Route path="/stacks/:stackId/templates/new" element={<AddStackTemplateScreen />} />
       <Route path="/stacks/:stackId/templates/st-9/runs" element={<p>the new template's runs</p>} />
     </Routes>,
     { url: "/stacks/stack-1/templates/new" }
   );
+}
+
+// The stack's page, reading the stack as the real one does.
+function StackPage() {
+  useStackQuery("tenant-1", useParams().stackId ?? "");
+  return <p>the stack's page</p>;
 }
 
 function searchBox() {
@@ -392,6 +401,22 @@ describe("AddStackTemplateScreen", () => {
     await add();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
+  });
+
+  it("leaves someone who went back to the stack there when the add lands", async () => {
+    let answerAdd: (response: Response) => void = () => {};
+    const requests = routesWith({ add: () => new Promise<Response>((resolve) => (answerAdd = resolve)) });
+    renderAddTemplate();
+    await pick("network");
+    await add();
+    fireEvent.click(screen.getByRole("link", { name: "Cancel" }));
+    const sent = requests.length;
+
+    answerAdd(json(buildStackTemplate({ id: "st-9" })));
+
+    // The add, once it lands, reads the stack again.
+    await waitFor(() => expect(requests.slice(sent).map((request) => request.url)).toEqual([STACK]));
+    expect(screen.getByText("the stack's page")).toBeInTheDocument();
   });
 
   it("cannot add twice while an add is out", async () => {

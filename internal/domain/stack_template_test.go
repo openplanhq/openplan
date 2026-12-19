@@ -369,3 +369,40 @@ func TestStackTemplateLifecycle_UnknownStatesAreInvalid(t *testing.T) {
 		})
 	}
 }
+
+// CanRun is the lifecycle's half of StartTemplateRun's gate.
+
+var everyOperation = []domain.OperationType{domain.OperationPlan, domain.OperationApply, domain.OperationDestroy}
+
+func TestStackTemplateLifecycle_ActiveCanRunEveryOperation(t *testing.T) {
+	for _, operation := range everyOperation {
+		t.Run(string(operation), func(t *testing.T) {
+			assert.True(t, domain.StackTemplateActive.CanRun(operation))
+		})
+	}
+}
+
+// What a destroy that failed part way didn't reach is still up, and a second
+// destroy is how it comes down (#576).
+func TestStackTemplateLifecycle_FailedCanRunADestroy(t *testing.T) {
+	assert.True(t, domain.StackTemplateFailed.CanRun(domain.OperationDestroy))
+}
+
+func TestStackTemplateLifecycle_FailedCannotRunAPlanOrAnApply(t *testing.T) {
+	for _, operation := range []domain.OperationType{domain.OperationPlan, domain.OperationApply} {
+		t.Run(string(operation), func(t *testing.T) {
+			assert.False(t, domain.StackTemplateFailed.CanRun(operation))
+		})
+	}
+}
+
+func TestStackTemplateLifecycle_EveryOtherLifecycleCanRunNothing(t *testing.T) {
+	lifecycles := []domain.StackTemplateLifecycle{domain.StackTemplateDestroying, domain.StackTemplateDestroyed, domain.StackTemplateOrphaned, ""}
+	for _, lifecycle := range lifecycles {
+		for _, operation := range everyOperation {
+			t.Run(string(lifecycle)+"/"+string(operation), func(t *testing.T) {
+				assert.False(t, lifecycle.CanRun(operation))
+			})
+		}
+	}
+}

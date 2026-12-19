@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/stretchr/testify/require"
@@ -48,6 +49,9 @@ const (
 	CredentialID    domain.CredentialID       = "cred-1"
 	// SourceRef is the ref the fixture's template follows.
 	SourceRef = "main"
+	// CommitSHA and CommitSubject are rev-2's commit, which run #7 resolved.
+	CommitSHA     = "abc123"
+	CommitSubject = "Add the network"
 )
 
 var Now = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -110,7 +114,8 @@ type Store struct {
 	Variables map[domain.TemplateRevisionID][]domain.TemplateVariable
 	Users     map[string]app.UserProfile
 	// Logs are the runs' log rows, and LogBodies the uploaded logs by object
-	// key: the workflow writes both, the service only reads them.
+	// key: the workflow writes both, and the service only reads them but for
+	// EndTemplateRun, which loses a run's live logs.
 	Logs      []domain.TemplateRunLog
 	LogBodies map[string][]byte
 	// Changes are each run's plan changes, in position order.
@@ -323,7 +328,22 @@ func (s *Store) CreateStackTemplate(_ context.Context, stackTemplate domain.Stac
 	return nil
 }
 
+// refusedByPostgres is the error Postgres answers, rather than no row, when a
+// query binds text its UTF8 encoding can't hold: a NUL or invalid UTF-8
+// (SQLSTATE 22021). The readers a path ID reaches first return it, so a test
+// sees what such an ID does in production. It spells the rule out rather than
+// call strval.StorableText, the predicate those tests are checking.
+func refusedByPostgres(id string) error {
+	if utf8.ValidString(id) && !strings.ContainsRune(id, 0) {
+		return nil
+	}
+	return fmt.Errorf(`fake: invalid byte sequence for encoding "UTF8" in %q (SQLSTATE 22021)`, id)
+}
+
 func (s *Store) GetStackTemplate(_ context.Context, tenantID domain.TenantID, id domain.StackTemplateID) (domain.StackTemplate, error) {
+	if err := refusedByPostgres(string(id)); err != nil {
+		return domain.StackTemplate{}, err
+	}
 	stackTemplate, ok := s.StackTemplates[id]
 	if !ok || stackTemplate.TenantID != tenantID {
 		return domain.StackTemplate{}, app.ErrNotFound
@@ -533,6 +553,9 @@ func (s *Store) CreateTemplateRun(_ context.Context, run domain.TemplateRun) (in
 }
 
 func (s *Store) GetTemplateRun(_ context.Context, tenantID domain.TenantID, id domain.TemplateRunID) (domain.TemplateRun, error) {
+	if err := refusedByPostgres(string(id)); err != nil {
+		return domain.TemplateRun{}, err
+	}
 	run, ok := s.Runs[id]
 	if !ok || run.TenantID != tenantID {
 		return domain.TemplateRun{}, app.ErrNotFound
@@ -613,6 +636,11 @@ func (s *Store) EndTemplateRun(_ context.Context, end domain.TemplateRunEnd) (bo
 	}
 	s.Runs[run.ID] = withStatus(run, domain.TemplateRunFailed)
 	s.Ends = append(s.Ends, end)
+	for i, log := range s.Logs {
+		if log.TenantID == end.TenantID && log.RunID == end.RunID && log.State == domain.TemplateRunLogLive {
+			s.Logs[i].State, s.Logs[i].LostReason = domain.TemplateRunLogLost, domain.LogLostRunTerminated
+		}
+	}
 	return true, nil
 }
 
@@ -1002,11 +1030,12 @@ func (w *World) GivenStackIn(tenantID domain.TenantID, id domain.StackID, name s
 }
 
 // GivenRevision stores an active revision of the fixture's template with the
-// given variables, recorded three days before the fixed clock's now.
+// given variables, recorded three days before the fixed clock's now, on
+// commit abc123 ("Add the network").
 func (w *World) GivenRevision(id domain.TemplateRevisionID, variables ...domain.TemplateVariable) {
 	w.Store.Revisions[id] = domain.TemplateRevision{
 		ID: id, TenantID: Tenant, TemplateID: TemplateID, Name: "network",
-		RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, ResolvedCommitSHA: "abc123",
+		RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, ResolvedCommitSHA: CommitSHA, CommitSubject: CommitSubject,
 		RootPath: ".", Status: domain.TemplateRevisionActive, CreatedAt: Now.Add(-72 * time.Hour),
 	}
 	variables = slices.Clone(variables)
@@ -1029,7 +1058,8 @@ func (w *World) GivenIdleStackTemplate() {
 	// its latest revision, a day later, as the store reads it back.
 	w.Store.Templates[TemplateID] = domain.Template{
 		ID: TemplateID, TenantID: Tenant, RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, RootPath: ".",
-		Name: "network", LatestTemplateRevisionID: RevisionID, CreatedAt: Now.Add(-96 * time.Hour),
+		Name: "network", LatestTemplateRevisionID: RevisionID, LatestCommitSHA: CommitSHA, LatestCommitSubject: CommitSubject,
+		CreatedAt: Now.Add(-96 * time.Hour),
 	}
 	w.Store.StackTemplates[StackTemplateID] = domain.StackTemplate{
 		ID:                        StackTemplateID,
@@ -1062,7 +1092,7 @@ func (w *World) GivenPlanWaitingApproval() {
 		TemplateID:         TemplateID,
 		Operation:          domain.OperationApply,
 		SourceRef:          SourceRef,
-		ResolvedCommitSHA:  "abc123",
+		ResolvedCommitSHA:  CommitSHA,
 		WorkspaceName:      "payments_st1",
 		ConfigJSON:         json.RawMessage(`{"size":"m"}`),
 		Status:             domain.TemplateRunWaitingApproval,

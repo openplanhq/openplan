@@ -32,6 +32,8 @@ type templateRunResponse struct {
 	CompletedAt             time.Time                      `json:"completed_at,omitzero"`
 	ErrorSummary            string                         `json:"error_summary"`
 	CommandError            string                         `json:"command_error"`
+	FailedCommand           string                         `json:"failed_command"`
+	FailedCommandLine       string                         `json:"failed_command_line"`
 	RunNumber               int                            `json:"run_number"`
 	AutoApprove             bool                           `json:"auto_approve"`
 	PlanSummary             *planSummaryResponse           `json:"plan_summary"`
@@ -50,7 +52,8 @@ type planChangesResponse struct {
 
 // planResourceChangeResponse is one resource a run's plan changes. before and
 // after are the resource's values with sensitive ones already replaced by
-// "(sensitive)" and unknown ones by "(known after apply)".
+// "(sensitive)", unknown ones by "(known after apply)", and the run's secrets
+// by "******" wherever they appear.
 type planResourceChangeResponse struct {
 	Address             string          `json:"address"`
 	PreviousAddress     string          `json:"previous_address"`
@@ -155,10 +158,10 @@ type templateRunLogResponse struct {
 	UploadedAt  time.Time `json:"uploaded_at,omitzero"`
 }
 
-// templateResponse is a registered source. Name, description and tags are
-// its latest revision's; before the first sync records one, the name is the
-// fallback the sync would use and the revision id is "". LatestSync is null
-// until a sync is requested.
+// templateResponse is a registered source. Name, description, tags, commit
+// and subject are its latest revision's; before the first sync records one,
+// the name is the fallback the sync would use and the revision id, commit and
+// subject are "". LatestSync is null until a sync is requested.
 type templateResponse struct {
 	ID                       string              `json:"id"`
 	TenantID                 string              `json:"tenant_id"`
@@ -170,6 +173,8 @@ type templateResponse struct {
 	Description              string              `json:"description"`
 	Tags                     []string            `json:"tags"`
 	LatestTemplateRevisionID string              `json:"latest_template_revision_id"`
+	LatestCommitSHA          string              `json:"latest_commit_sha"`
+	LatestCommitSubject      string              `json:"latest_commit_subject"`
 	LatestSync               *latestSyncResponse `json:"latest_sync"`
 	CreatedAt                time.Time           `json:"created_at"`
 }
@@ -180,6 +185,7 @@ type templateResponse struct {
 type latestSyncResponse struct {
 	Status            string    `json:"status"`
 	SourceRef         string    `json:"source_ref"`
+	ErrorCode         string    `json:"error_code"`
 	ErrorSummary      string    `json:"error_summary"`
 	ResolvedCommitSHA string    `json:"resolved_commit_sha"`
 	RequestedAt       time.Time `json:"requested_at"`
@@ -221,6 +227,8 @@ func newTemplateRunResponse(run domain.TemplateRun) templateRunResponse {
 		CompletedAt:             run.CompletedAt,
 		ErrorSummary:            run.ErrorSummary,
 		CommandError:            run.CommandError,
+		FailedCommand:           string(run.FailedCommand),
+		FailedCommandLine:       run.FailedCommand.CommandLine(),
 		RunNumber:               run.RunNumber,
 		AutoApprove:             run.AutoApprove,
 		PlanSummary:             newPlanSummaryResponse(run.PlanSummary),
@@ -307,6 +315,8 @@ func newTemplateResponse(template domain.Template, now time.Time) templateRespon
 		Description:              template.Description,
 		Tags:                     tags,
 		LatestTemplateRevisionID: string(template.LatestTemplateRevisionID),
+		LatestCommitSHA:          template.LatestCommitSHA,
+		LatestCommitSubject:      template.LatestCommitSubject,
 		LatestSync:               newLatestSyncResponse(template.LatestSync, now),
 		CreatedAt:                template.CreatedAt,
 	}
@@ -319,6 +329,7 @@ func newLatestSyncResponse(sync *domain.LatestTemplateSync, now time.Time) *late
 	return &latestSyncResponse{
 		Status:            string(sync.StatusAt(now)),
 		SourceRef:         sync.SourceRef,
+		ErrorCode:         string(sync.ErrorCode),
 		ErrorSummary:      sync.ErrorSummary,
 		ResolvedCommitSHA: sync.ResolvedCommitSHA,
 		RequestedAt:       sync.RequestedAt,

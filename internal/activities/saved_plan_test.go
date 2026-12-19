@@ -2,8 +2,13 @@ package activities_test
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -84,6 +89,77 @@ func TestDownloadPlanRestoresThePlanAndLockFileUploadedByThePlanPhase(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, "the reviewed plan", readFile(t, apply.root, planFile))
 	assert.Equal(t, "providers it was made with", readFile(t, apply.root, lockFile))
+}
+
+// s3Bucket is an S3 bucket in memory, served over HTTP: S3 is a boundary we
+// don't own. It keeps what is put, serves it back, and records each request
+// as "METHOD path signed-by", the access key id its signature names.
+type s3Bucket struct {
+	url      string
+	mu       sync.Mutex
+	objects  map[string][]byte
+	requests []string
+}
+
+func newS3Bucket(t *testing.T) *s3Bucket {
+	t.Helper()
+	bucket := &s3Bucket{objects: map[string][]byte{}}
+	server := httptest.NewServer(http.HandlerFunc(bucket.serve))
+	t.Cleanup(server.Close)
+	bucket.url = server.URL
+	return bucket
+}
+
+func (b *s3Bucket) serve(writer http.ResponseWriter, request *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, credential, _ := strings.Cut(request.Header.Get("Authorization"), "Credential=")
+	keyID, _, _ := strings.Cut(credential, "/")
+	b.requests = append(b.requests, request.Method+" "+request.URL.Path+" "+keyID)
+	switch request.Method {
+	case http.MethodPut:
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			writer.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		b.objects[request.URL.Path] = body
+	case http.MethodGet:
+		body, ok := b.objects[request.URL.Path]
+		if !ok {
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = writer.Write(body)
+	}
+}
+
+// A storage sandbox gets the artifact store's config, S3 keys and all, as
+// JSON in its request, so the keys must survive that crossing. Both are
+// needed: the S3 store refuses to open without either, and every request is
+// signed with the configured key id.
+func TestDownloadPlanRestoresAPlanUploadedThroughS3(t *testing.T) {
+	ctx := context.Background()
+	bucket := newS3Bucket(t)
+	store := config.ArtifactStoreConfig{Kind: config.ArtifactStoreS3, S3: config.S3Config{
+		Bucket: "openplan-artifacts", Region: "eu-west-1", Endpoint: bucket.url, ForcePathStyle: true,
+		AccessKeyID: config.NewSecret("AKIAEXAMPLE"), SecretAccessKey: config.NewSecret("secret-example"),
+	}}
+	control := activities.NewControlActivities(newControlStore(), nil, nil)
+	plan := newSavedPlanRun(t, control, store, run, true)
+	writeFile(t, plan.root, planFile, "the reviewed plan")
+	require.NoError(t, plan.executor.UploadPlan(ctx, plan.input(run)))
+	apply := newSavedPlanRun(t, control, store, run, false)
+
+	err := apply.executor.DownloadPlan(ctx, apply.input(run))
+
+	require.NoError(t, err)
+	assert.Equal(t, "the reviewed plan", readFile(t, apply.root, planFile))
+	// The plan's key in the bucket, as artifacts' own S3 tests spell it.
+	assert.Equal(t, []string{
+		"PUT /openplan-artifacts/tenants/tenant-1/runs/run-1/plan/tfplan.bundle.enc AKIAEXAMPLE",
+		"GET /openplan-artifacts/tenants/tenant-1/runs/run-1/plan/tfplan.bundle.enc AKIAEXAMPLE",
+	}, bucket.requests)
 }
 
 // The store holds the plan sealed with the run's plan key and bound to

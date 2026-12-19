@@ -175,3 +175,33 @@ run "major_version_pinned" {
     error_message = "the sign-in check's psql isn't the cluster's major"
   }
 }
+
+run "waits_for_a_cold_pull" {
+  # Helm's default wait is 5 minutes. On the Proxmox cluster, a node pulling
+  # several images at once took 4m55s for CloudNativePG's 40 MB operator, and
+  # Helm marked the release failed seconds before the pod started.
+  assert {
+    condition     = helm_release.operator.timeout == 900
+    error_message = "helm_release.operator waits ${helm_release.operator.timeout}s, not 900"
+  }
+}
+
+run "storage_size_needs_a_unit" {
+  # A bare number reached CloudNativePG as a number on the owner's bring-up
+  # ("cannot unmarshal number ... storage.size").
+  command = plan
+
+  variables {
+    storage_size = "20"
+  }
+
+  expect_failures = [var.storage_size]
+}
+
+run "storage_size_with_a_unit" {
+  command = plan
+
+  variables {
+    storage_size = "500Mi"
+  }
+}

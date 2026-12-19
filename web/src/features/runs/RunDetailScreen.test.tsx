@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router";
 import { describe, expect, it } from "vitest";
 import { problemTypes } from "../../api/types";
 import type { TemplateRunExecution } from "../../api/types";
@@ -293,16 +293,52 @@ describe("RunDetailScreen: a failed run", () => {
   const failedPlan = buildRun({
     status: "failed",
     command_error: "Error: Invalid region \"mars-1\"",
+    failed_command: "plan",
+    failed_command_line: "tofu plan",
     error_summary: "activity RunTerraform failed: exit status 1"
   });
-  const logs = page([buildRunLog("init-1", { command: "init", command_line: "tofu init" }), buildRunLog("plan-1", { command_line: "tofu plan -out plan.tfplan" })]);
+  const logs = page([buildRunLog("init-1", { command: "init", command_line: "tofu init" }), buildRunLog("plan-1", { command_line: "tofu plan" })]);
 
   it("names the command that failed", async () => {
     serveRun(failedPlan, { logs });
 
     renderRunPage();
 
-    expect(await screen.findByText("tofu plan -out plan.tfplan failed")).toBeInTheDocument();
+    expect(await screen.findByText("tofu plan failed")).toBeInTheDocument();
+  });
+
+  it("names the command that failed even when its log never got a row", async () => {
+    // Both of the plan's row writes failed, so init logged last (#536).
+    serveRun(failedPlan, { logs: page([buildRunLog("init-1", { command: "init", command_line: "tofu init" })]) });
+
+    renderRunPage();
+
+    expect(await screen.findByRole("heading", { level: 4, name: "tofu plan failed" })).toBeInTheDocument();
+  });
+
+  it("names no command for a run that failed before openplan recorded it", async () => {
+    serveRun({ ...failedPlan, failed_command: "", failed_command_line: "" }, { logs });
+
+    renderRunPage();
+
+    expect(await screen.findByRole("heading", { level: 4, name: "The command failed" })).toBeInTheDocument();
+  });
+
+  it("makes the failure a heading under the run's, so heading navigation reaches it", async () => {
+    serveRun(failedPlan, { logs });
+
+    renderRunPage();
+
+    expect(await screen.findByRole("heading", { level: 4, name: "tofu plan failed" })).toBeInTheDocument();
+  });
+
+  it("says which failure Show details belongs to", async () => {
+    serveRun(failedPlan, { logs });
+    renderRunPage();
+
+    const showDetails = await button("Show details");
+
+    await waitFor(() => expect(showDetails).toHaveAccessibleDescription("tofu plan failed"));
   });
 
   it("shows what the failed command printed", async () => {

@@ -162,13 +162,14 @@ func TestPlatformReadRoute_StackOwnerWithNoPlatformRoleIs403(t *testing.T) {
 // #7 was created at 10:00 on the 29th and its plan finished at 11:00.
 
 const (
-	// template1 is tpl-1, named by rev-2, its latest revision.
+	// template1 is tpl-1, named by rev-2, its latest revision, on rev-2's commit.
 	template1 = `{"id":"tpl-1","tenant_id":"tenant-1","repo_owner":"acme","repo_name":"infra","source_ref":"main","root_path":".",` +
-		`"name":"network","description":"","tags":[],"latest_template_revision_id":"rev-2","latest_sync":null,"created_at":"2026-11-25T12:00:00Z"}`
+		`"name":"network","description":"","tags":[],"latest_template_revision_id":"rev-2",` +
+		`"latest_commit_sha":"abc123","latest_commit_subject":"Add the network","latest_sync":null,"created_at":"2026-11-25T12:00:00Z"}`
 	// run7 is run #7 as a list shows it, without executions.
 	run7 = `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",` +
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",` +
-		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,` +
+		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","failed_command":"","failed_command_line":"","run_number":7,"auto_approve":false,` +
 		`"plan_summary":null,"plan_changes":null}`
 	// stack1 is stack-1 as a viewer sees it: they may view and do nothing else.
 	stack1 = `"id":"stack-1","tenant_id":"tenant-1","name":"Payments","slug":"payments","slug_is_derived":true,"status":"ready","tags":{},` +
@@ -196,6 +197,33 @@ func TestGetTemplate_PlatformViewerGetsTheTemplate(t *testing.T) {
 	assert.JSONEq(t, template1, response.Body.String())
 }
 
+// A latest sync that was invalid for a common cause gives its code beside its
+// reason: a client words the code, and shows the reason as the details
+// (#455). It was requested an hour before the fixed clock's noon and ended
+// a minute later.
+func TestGetTemplate_AnInvalidLatestSyncGivesItsCodeAndItsReason(t *testing.T) {
+	h := readHarness(t)
+	h.world.GrantPlatform("vera", authorization.RelationViewer)
+	template := h.world.Store.Templates[apptest.TemplateID]
+	template.LatestSync = &domain.LatestTemplateSync{
+		Status: domain.TemplateSyncStateInvalid, SourceRef: "mian", ErrorCode: domain.TemplateSyncRefNotFound,
+		ErrorSummary: "fatal: Remote branch mian not found in upstream origin",
+		RequestedAt:  apptest.Now.Add(-time.Hour), CompletedAt: apptest.Now.Add(-59 * time.Minute),
+	}
+	h.world.Store.Templates[apptest.TemplateID] = template
+
+	response := h.call("vera", http.MethodGet, tenantRoot+"/templates/tpl-1", "")
+
+	require.Equal(t, http.StatusOK, response.Code)
+	var body struct {
+		LatestSync json.RawMessage `json:"latest_sync"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.JSONEq(t, `{"status":"invalid","source_ref":"mian","error_code":"ref_not_found",`+
+		`"error_summary":"fatal: Remote branch mian not found in upstream origin","resolved_commit_sha":"",`+
+		`"requested_at":"2026-11-29T11:00:00Z","completed_at":"2026-11-29T11:01:00Z"}`, string(body.LatestSync))
+}
+
 func TestListTemplateRevisions_PlatformViewerGetsTheRevisions(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantPlatform("vera", authorization.RelationViewer)
@@ -204,7 +232,7 @@ func TestListTemplateRevisions_PlatformViewerGetsTheRevisions(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"items":[{"id":"rev-2","tenant_id":"tenant-1","template_id":"tpl-1","repo_owner":"acme","repo_name":"infra",`+
-		`"source_ref":"main","resolved_commit_sha":"abc123","commit_subject":"","root_path":".","name":"network","description":"","tags":[],`+
+		`"source_ref":"main","resolved_commit_sha":"abc123","commit_subject":"Add the network","root_path":".","name":"network","description":"","tags":[],`+
 		`"status":"active","created_at":"2026-11-26T12:00:00Z"}],"next_cursor":null}`, response.Body.String())
 }
 
@@ -399,7 +427,7 @@ func TestGetRunByNumber_ViewerGetsTheRunWithItsExecutions(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
-		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","run_number":7,"auto_approve":false,`+
+		`"created_at":"2026-11-29T10:00:00Z","error_summary":"","command_error":"","failed_command":"","failed_command_line":"","run_number":7,"auto_approve":false,`+
 		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
 }
 
