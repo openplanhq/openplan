@@ -118,6 +118,16 @@ function progress() {
 }
 
 describe("RegisterTemplatePanel", () => {
+  it("names its page in a trail back to Templates", async () => {
+    routesWith();
+    openRegister();
+
+    const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
+
+    expect(within(trail).getByRole("link", { name: "Templates" })).toHaveAttribute("href", "/templates");
+    expect(within(trail).getByText("Register template")).toBeInTheDocument();
+  });
+
   it("starts from hashicorp's repositories at main, at the repository root", async () => {
     routesWith();
     openRegister();

@@ -7,9 +7,8 @@ import type { Me } from "../../auth/types";
 import { buildMe } from "../../test/builders";
 import { json, problem } from "../../test/fetch";
 import { testQueryClient } from "../../test/render";
-import RegisterTemplatePanel from "./RegisterTemplatePanel";
 import RevisionsTab from "./RevisionsTab";
-import TemplatePanel from "./TemplatePanel";
+import TemplateScreen, { RegisterTemplateScreen } from "./TemplateScreen";
 import TemplatesPage from "./TemplatesPage";
 import VariablesTab from "./VariablesTab";
 
@@ -43,11 +42,11 @@ export function renderTemplatesPage(url: string, me: Me = viewer) {
           {
             path: "new",
             element: <RequireCapability capability="can_manage_templates" mode="route" />,
-            children: [{ index: true, element: <RegisterTemplatePanel /> }]
+            children: [{ index: true, element: <RegisterTemplateScreen /> }]
           },
           {
             path: ":templateId",
-            element: <TemplatePanel />,
+            element: <TemplateScreen />,
             children: [
               { path: "variables", element: <VariablesTab /> },
               { path: "revisions", element: <RevisionsTab /> }

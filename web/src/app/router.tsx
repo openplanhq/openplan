@@ -20,10 +20,9 @@ import ChangeRevisionScreen from "../features/stacks/ChangeRevisionScreen";
 import EnvironmentScreen from "../features/stacks/EnvironmentScreen";
 import CloudCredentialsScreen from "../features/stacks/CloudCredentialsScreen";
 import TemplateCloudCredentialsTab from "../features/stacks/TemplateCloudCredentialsTab";
-import RegisterTemplatePanel from "../features/templates/RegisterTemplatePanel";
 import RevisionsTab from "../features/templates/RevisionsTab";
-import RegistryTemplatePanel from "../features/templates/TemplatePanel";
 import TemplatesPage from "../features/templates/TemplatesPage";
+import TemplateScreen, { RegisterTemplateScreen } from "../features/templates/TemplateScreen";
 import { templatePath } from "../features/templates/templateRoutes";
 import RegistryVariablesTab from "../features/templates/VariablesTab";
 import RunDetailScreen from "../features/runs/RunDetailScreen";
@@ -158,11 +157,11 @@ const routeConfig: RouteObject[] = [
               {
                 path: "new",
                 element: <RequireCapability capability="can_manage_templates" mode="route" />,
-                children: [{ index: true, element: <RegisterTemplatePanel /> }]
+                children: [{ index: true, element: <RegisterTemplateScreen /> }]
               },
               {
                 path: ":templateId",
-                element: <RegistryTemplatePanel />,
+                element: <TemplateScreen />,
                 children: [
                   // A loader redirect, so the old /templates/:id links land
                   // on Variables before anything renders.

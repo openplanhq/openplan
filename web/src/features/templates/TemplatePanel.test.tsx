@@ -99,6 +99,57 @@ async function changeRefTo(ref: string) {
 }
 
 describe("TemplatePanel", () => {
+  describe("as a page of its own", () => {
+    it("names the template's page in a trail back to Templates", async () => {
+      routesWith();
+      openVpc();
+
+      const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
+
+      expect(within(trail).getByRole("link", { name: "Templates" })).toHaveAttribute("href", "/templates");
+      expect(await within(trail).findByText("vpc")).toBeInTheDocument();
+    });
+
+    it("says it is loading the template while the templates load, not that it is missing", () => {
+      routesWith({ templates: never });
+
+      openVpc();
+
+      expect(screen.getByRole("status")).toHaveTextContent("Loading template…");
+      expect(screen.queryByText("That template is not registered.")).not.toBeInTheDocument();
+    });
+
+    it("says the template could not load when the templates fail to", async () => {
+      routesWith({ templates: serverError() });
+
+      openVpc();
+
+      expect(await screen.findByText("Something went wrong while loading this template.")).toBeInTheDocument();
+    });
+
+    it("shows a template that doesn't exist as not registered, with the way back to Templates", async () => {
+      routesWith();
+
+      renderTemplatesPage("/templates/tpl-9/variables");
+
+      expect(await screen.findByText("That template is not registered.")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Templates" })).toHaveAttribute("href", "/templates");
+    });
+
+    it("reads the templates again when another template's page opens, so a change made elsewhere shows", async () => {
+      let dnsDescription = "";
+      routesWith({ templates: () => page([vpc, { ...dns, description: dnsDescription }]) });
+      const router = openVpc();
+      // Once vpc's page has loaded, someone describes dns elsewhere.
+      await heading();
+      dnsDescription = "Zones and records";
+
+      await act(() => router.navigate("/templates/tpl-2/variables"));
+
+      expect(await screen.findByText("Zones and records")).toBeInTheDocument();
+    });
+  });
+
   it("says it is loading the template until its revisions arrive", async () => {
     routesWith({ revisions: never });
 
