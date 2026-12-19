@@ -14,6 +14,7 @@ import ErrorPanel from "../../shared/ErrorPanel";
 import StatusLabel from "../../shared/StatusLabel";
 import TimeSince from "../../shared/TimeSince";
 import BusyIcon from "../../shared/BusyIcon";
+import RevisionSubject from "./RevisionSubject";
 import { syncFailureWords } from "./syncFailure";
 import { shortCommitSHA } from "./templateWorkflow";
 
@@ -41,8 +42,8 @@ import { shortCommitSHA } from "./templateWorkflow";
 //
 // Sync is hidden rather than disabled for people who cannot publish: the
 // POST would be refused, so there is nothing anyone could do to make it
-// work. They still see the latest sync's outcome. The template's other
-// actions (Delete) come in as actions, and sit just before Sync.
+// work. They still see the latest sync's outcome. The page puts the
+// template's other actions (Delete, Change ref) just before it.
 //
 // The page mounts one per template (key), so a sync never follows the person
 // to another template.
@@ -91,6 +92,9 @@ export default function TemplateSync({
   const completed = status === "synced" || status === "up_to_date";
   const somethingNew = status === "synced";
   const otherRef = sync && sync.source_ref !== template.source_ref ? sync.source_ref : null;
+  // The commit a completed sync read, new or not; the server records it on
+  // both.
+  const found = sync?.resolved_commit_sha ?? "";
   // Stalled is a failure too: the sync did not finish, and pressing Sync
   // again is the way on.
   const failed = settled && !completed;
@@ -169,28 +173,22 @@ export default function TemplateSync({
               <span>
                 {/* A sync of another branch registered into the template
                     (#747) names it, so it never reads as the template's own. */}
-                {somethingNew ? (
+                {otherRef && !somethingNew ? (
                   <>
-                    synced commit <span className="font-mono text-foreground">{shortCommitSHA(sync?.resolved_commit_sha ?? "")}</span>
+                    <span className="font-mono text-foreground">{otherRef}</span> up to date
+                  </>
+                ) : (
+                  <>
+                    {somethingNew ? "synced commit" : "up to date at commit"} <span className="font-mono text-foreground">{shortCommitSHA(found)}</span>
                     {otherRef && (
                       <>
                         {" "}
                         from <span className="font-mono text-foreground">{otherRef}</span>
                       </>
                     )}
-                    {sync?.resolved_commit_sha === shown.latest_commit_sha && <Subject text={shown.latest_commit_subject} />}
+                    {/* The subject is the template's latest commit's, so only that commit gets it. */}
+                    {found === shown.latest_commit_sha && <Subject text={shown.latest_commit_subject} />}
                   </>
-                ) : otherRef ? (
-                  <>
-                    <span className="font-mono text-foreground">{otherRef}</span> up to date
-                  </>
-                ) : shown.latest_commit_sha !== "" ? (
-                  <>
-                    up to date at commit <span className="font-mono text-foreground">{shortCommitSHA(shown.latest_commit_sha)}</span>
-                    <Subject text={shown.latest_commit_subject} />
-                  </>
-                ) : (
-                  "up to date"
                 )}
                 <When at={when} />
               </span>
@@ -244,8 +242,10 @@ export default function TemplateSync({
   return children({ button, outcome });
 }
 
-// A commit's subject after its SHA, " · Add the network", in the commit's
-// colour; nothing for a commit whose subject isn't known.
+// A commit's subject after its SHA, " · Add the network", cut to the line as
+// the Revisions tab cuts it (whole on hover), so a long merge subject never
+// pushes the time onto a second line; nothing for a commit whose subject
+// isn't known.
 function Subject({ text }: { text: string }) {
   if (text === "") {
     return null;
@@ -253,7 +253,7 @@ function Subject({ text }: { text: string }) {
   return (
     <>
       {" · "}
-      <span className="text-foreground">{text}</span>
+      <RevisionSubject subject={text} className="inline-block max-w-120 align-bottom text-caption font-normal" />
     </>
   );
 }

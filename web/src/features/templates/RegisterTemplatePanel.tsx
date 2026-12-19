@@ -143,8 +143,11 @@ export default function RegisterTemplatePanel() {
   }
 
   return (
-    <section className="flex min-w-0 flex-col" data-unsaved={hasUnsaved ? "true" : undefined}>
-      <form className="flex max-w-140 min-w-0 flex-col gap-5 px-7 pt-6 pb-7" onSubmit={(event) => void handleRegister(event)}>
+    <form
+      className="flex max-w-140 min-w-0 flex-col gap-5 px-7 pt-6 pb-7"
+      data-unsaved={hasUnsaved ? "true" : undefined}
+      onSubmit={(event) => void handleRegister(event)}
+    >
         <p className="text-meta text-muted-foreground">
           openplan clones the repository, reads the module's variables and its <span className="font-mono text-code-foreground">template.yaml</span>, and
           registers the commit the ref points at.
@@ -199,7 +202,6 @@ export default function RegisterTemplatePanel() {
             {unchecked ? "It may still finish. Reload the page before registering it again." : (words?.next ?? "Check the fields and register it again.")}
           </ErrorPanel>
         )}
-      </form>
-    </section>
+    </form>
   );
 }

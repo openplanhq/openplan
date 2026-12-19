@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { BookMarked, Folder, GitBranch, GitCommitHorizontal, Trash2 } from "lucide-react";
+import { BookMarked, Folder, GitBranch, Trash2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Outlet, useLocation, useNavigate, useParams } from "react-router";
@@ -10,6 +10,7 @@ import { problemTypes } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import Breadcrumb from "../../shared/Breadcrumb";
+import { Breakable, piecesAfter } from "../../shared/breakAfter";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorPanel from "../../shared/ErrorPanel";
 import ExternalLink from "../../shared/ExternalLink";
@@ -18,12 +19,12 @@ import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import UnderlineTabs from "../../shared/UnderlineTabs";
 import { TemplateContext } from "./templateContext";
-import { githubLinks, rootPathOf } from "./templateLinks";
+import { moduleTreeURL, repositoryURL, rootPathOf } from "./templateLinks";
 import { TemplateRefStep, useTemplateRefChange } from "./TemplateRefStep";
 import { templatePath, templatesTrail, templateTabOf } from "./templateRoutes";
 import type { TemplatesLocationState } from "./templatesPageOutlet";
 import TemplateSync from "./TemplateSync";
-import { shortCommitSHA, templateDisplayName, templateLatest } from "./templateWorkflow";
+import { templateDisplayName, templateLatest } from "./templateWorkflow";
 import { useInlineStep } from "./useInlineStep";
 import LoadError from "../../shared/LoadError";
 import Tag from "../../shared/Tag";
@@ -91,12 +92,10 @@ export default function TemplatePanel() {
 
   // Registered, but no sync has recorded a revision yet: its first sync is
   // still running, or it failed. There is no commit, description, variable or
-  // revision to show, so the card holds only what TemplateSync says about
-  // why, from the template's latest_sync.
+  // revision to show, so the card holds what TemplateSync says about why,
+  // from the template's latest_sync, under any step Delete or Change ref
+  // opened.
   const description = template.description.trim();
-  // The ref and the folder are the template's, which may have moved on from
-  // its latest revision's; only the commit is the revision's.
-  const links = githubLinks({ ...template, resolved_commit_sha: latest?.resolved_commit_sha ?? "" });
   const rootPath = rootPathOf(template.root_path);
 
   const name = templateDisplayName(template);
@@ -165,20 +164,15 @@ export default function TemplatePanel() {
   ) : null;
   const source = (
     <ul aria-label="Source on GitHub" className="flex min-w-0 flex-wrap items-start gap-x-6 gap-y-2 text-caption">
-      <SourceFact icon={BookMarked} term="Repository" href={links.repository}>
+      <SourceFact icon={BookMarked} term="Repository" href={repositoryURL(template)}>
         {`${template.repo_owner}/${template.repo_name}`}
       </SourceFact>
-      <SourceFact icon={Folder} term="Path" href={links.tree} mono={rootPath !== null}>
+      <SourceFact icon={Folder} term="Path" href={moduleTreeURL(template)} mono={rootPath !== null}>
         {rootPath ?? "repository root"}
       </SourceFact>
-      <SourceFact icon={GitBranch} term="Ref" href={links.ref}>
+      <SourceFact icon={GitBranch} term="Ref">
         {template.source_ref}
       </SourceFact>
-      {latest && (
-        <SourceFact icon={GitCommitHorizontal} term="Latest commit" href={links.commit}>
-          {shortCommitSHA(latest.resolved_commit_sha)}
-        </SourceFact>
-      )}
     </ul>
   );
   // Before a revision there is no template.yaml read yet, so no
@@ -318,19 +312,32 @@ function useTemplateDelete(id: string) {
 }
 
 // One fact of the source line: an icon saying what it is (its word is in a
-// tooltip and, for a screen reader, in the link), then its value as a link to
-// GitHub. The four flow left to right and wrap as whole facts, so a path or a
-// branch reads on one line; only a value wider than the panel wraps inside
-// itself, after a "/" or "-", never cut, never mid-name.
-function SourceFact({ icon: Icon, term, href, mono = true, children }: { icon: LucideIcon; term: string; href: string; mono?: boolean; children: string }) {
+// tooltip, and for a screen reader in the link or ahead of the value), then
+// its value, a link to GitHub when it has one. The ref has none: the path's
+// link already opens the module at it, and the commit is the sync line's and
+// the Revisions tab's (owner's design, 2026-12-18). The facts flow left to
+// right and wrap as whole facts, so a path or a branch reads on one line;
+// only a value wider than the page wraps inside itself, after a "/" or "-",
+// never cut, never mid-name.
+function SourceFact({ icon: Icon, term, href, mono = true, children }: { icon: LucideIcon; term: string; href?: string; mono?: boolean; children: string }) {
   return (
     <li className="flex min-w-0 items-start gap-1.5">
       <span title={term} className="mt-px flex shrink-0 text-subtle-foreground">
         <Icon aria-hidden="true" className="size-3.5" />
       </span>
-      <ExternalLink href={href} site="GitHub" term={term} mono={mono} className="text-caption">
-        {children}
-      </ExternalLink>
+      {href ? (
+        <ExternalLink href={href} site="GitHub" term={term} mono={mono} className="text-caption">
+          {children}
+        </ExternalLink>
+      ) : (
+        <>
+          <span className="sr-only">{term}: </span>
+          {/* Wrapping as a link's value does: only after a "/" or "-". */}
+          <span className={cn("min-w-0 text-caption text-foreground wrap-anywhere", mono && "font-mono")}>
+            <Breakable pieces={piecesAfter(children, "/-")} />
+          </span>
+        </>
+      )}
     </li>
   );
 }

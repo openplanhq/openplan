@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { revisionIndicator } from "./revisionIndicator";
 import RevisionSubject from "./RevisionSubject";
 import { useTemplate } from "./templateContext";
-import { githubLinks } from "./templateLinks";
+import { commitURL } from "./templateLinks";
 import { shortCommitSHA } from "./templateWorkflow";
 
 // /templates/:id/revisions: every commit registered, from every branch synced
@@ -46,7 +46,7 @@ export default function RevisionsTab() {
               <TableCell className={cellClass}>
                 <span className="flex items-center gap-1.5">
                   <GitCommitHorizontal aria-hidden="true" className="size-3.5 shrink-0 text-subtle-foreground" />
-                  <ExternalLink href={githubLinks(templateRevision).commit} site="GitHub" term="Commit" className="text-caption">
+                  <ExternalLink href={commitURL(templateRevision)} site="GitHub" term="Commit" className="text-caption">
                     {shortCommitSHA(templateRevision.resolved_commit_sha)}
                   </ExternalLink>
                 </span>

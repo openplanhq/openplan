@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 
-// The state of a step the template panel opens in place, such as Delete's
-// question or Change ref's form, and the refusal it ends on. The panel stays
-// mounted from one template to the next, so both belong to the template they
-// were asked about: the step closes when the template changes, and coming
-// back finds neither. An answer acts only while stillOpen(): one that lands
-// after the person moved on, or opened the other step, leaves them where they
-// are. stillHere() is the weaker check, for an answer that ends the template
-// itself and so outranks whichever step is open.
+// The state of a step a template's page opens in place, such as Delete's
+// question or Change ref's form, and the refusal it ends on. Both belong to
+// the template they were asked about: the step closes when the template
+// changes, and coming back finds neither. An answer acts only while
+// stillOpen(): one that lands after the person moved on (to another
+// template, or off the page, which is keyed on its template and so unmounts),
+// or opened the other step, leaves them where they are. stillHere() is the
+// weaker check, for an answer that ends the template itself and so outranks
+// whichever step is open.
 export function useInlineStep<Refusal>(id: string) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [openFor, setOpenFor] = useState<string | null>(null);
@@ -15,7 +16,7 @@ export function useInlineStep<Refusal>(id: string) {
   const openNow = useRef<string | null>(null);
   const [refusal, setRefusal] = useState<{ id: string; refusal: Refusal } | null>(null);
   // The template on screen now, for the same reason.
-  const idNow = useRef(id);
+  const idNow = useRef<string | null>(id);
 
   function close() {
     openNow.current = null;
@@ -28,6 +29,11 @@ export function useInlineStep<Refusal>(id: string) {
   useEffect(() => {
     idNow.current = id;
     dismiss();
+    // Gone with the page: no template is here, and no step open.
+    return () => {
+      idNow.current = null;
+      openNow.current = null;
+    };
   }, [id]);
 
   return {
