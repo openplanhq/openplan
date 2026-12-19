@@ -2939,7 +2939,11 @@ components:
             sync records a revision.
         latest_commit_subject:
           type: string
-          description: That commit's subject line. Empty when it has none.
+          description: |
+            That commit's subject line, as the revision records it (see
+            TemplateRevision.commit_subject). Empty until a sync records a
+            revision, when that revision was synced before openplan read
+            subjects, or when the commit has none.
         latest_sync:
           type: [object, "null"]
           description: |

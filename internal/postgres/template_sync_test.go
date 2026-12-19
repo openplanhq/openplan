@@ -27,11 +27,12 @@ func (f fixture) sync(id domain.TemplateSyncID, template domain.TemplateID, ref 
 	`, id, tenantA, ref, state, template)
 }
 
-// revisionAt is the revision a sync of ref into tmpl-1 reads at commit sha.
+// revisionAt is the revision a sync of ref into tmpl-1 reads at commit sha,
+// whose subject line is "Add the network".
 func revisionAt(ref, sha string) domain.TemplateRevision {
 	return domain.TemplateRevision{
 		TenantID: tenantA, TemplateID: "tmpl-1", RepoOwner: "acme", RepoName: "infra", SourceRef: ref,
-		RootPath: "web", ResolvedCommitSHA: sha, Name: "infra", Status: domain.TemplateRevisionActive,
+		RootPath: "web", ResolvedCommitSHA: sha, CommitSubject: "Add the network", Name: "infra", Status: domain.TemplateRevisionActive,
 	}
 }
 
@@ -117,23 +118,15 @@ func TestSyncingTheCommitAlreadyLatestIsUpToDate(t *testing.T) {
 	assert.True(t, got.LatestSync.UpToDate)
 }
 
-// syncedWithSubject records a sync of main into tmpl-1 on commit aaa, whose
-// subject line is "Add the network".
-func (f fixture) syncedWithSubject() {
-	f.t.Helper()
-	f.sync("sync-main", "tmpl-1", "main", domain.TemplateSyncStatePending)
-	revision := revisionAt("main", "aaa")
-	revision.CommitSubject = "Add the network"
-	_, err := f.store.RecordSyncedTemplateRevision(f.t.Context(), "sync-main", revision, nil)
-	require.NoError(f.t, err)
-}
-
-func TestATemplatesLatestCommitIsItsLatestRevisionsCommit(t *testing.T) {
+func TestATemplatesLatestCommitIsItsLatestRevisionsNotItsNewest(t *testing.T) {
 	t.Parallel()
+	// feat/x is synced after main: its revision bbb is newer, but only main's
+	// moves latest, so the template is still on aaa.
 	f := newFixture(t)
 	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
 	require.NoError(t, err)
-	f.syncedWithSubject()
+	f.recordSync("sync-main", "main", "aaa")
+	f.recordSync("sync-feat", "feat/x", "bbb")
 
 	got := f.template("tmpl-1")
 
@@ -145,7 +138,7 @@ func TestATemplatesLatestCommitSubjectIsItsLatestRevisionsSubject(t *testing.T) 
 	f := newFixture(t)
 	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
 	require.NoError(t, err)
-	f.syncedWithSubject()
+	f.recordSync("sync-main", "main", "aaa")
 
 	got := f.template("tmpl-1")
 
@@ -158,7 +151,7 @@ func TestATemplateWhoseLatestSyncFailedKeepsItsLatestRevisionsCommit(t *testing.
 	f := newFixture(t)
 	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
 	require.NoError(t, err)
-	f.syncedWithSubject()
+	f.recordSync("sync-main", "main", "aaa")
 	f.sync("sync-later", "tmpl-1", "main", domain.TemplateSyncStateRunning)
 	require.NoError(t, f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
 		SyncID: "sync-later", TenantID: tenantA, Status: domain.TemplateSyncStateFailed, ErrorSummary: "ref not found",

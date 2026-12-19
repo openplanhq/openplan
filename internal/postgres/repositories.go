@@ -573,9 +573,10 @@ func keysetAfter[ID ~string](label string, after *app.NewestFirstCursor[ID], lim
 }
 
 // selectTemplatesSQL reads templates with their latest revision's name,
-// description, tags, commit and subject, and their newest sync. The left joins keep a template
-// no sync has produced a revision for, or been requested for, yet. The
-// newest sync is one probe of the template_syncs index per template.
+// description, tags, commit and subject, and their newest sync. The left
+// joins keep a template no sync has produced a revision for, or been
+// requested for, yet. The newest sync is one probe of the template_syncs
+// index per template.
 const selectTemplatesSQL = `
 	select
 		st.id,

@@ -159,9 +159,9 @@ type templateRunLogResponse struct {
 }
 
 // templateResponse is a registered source. Name, description, tags, commit
-// and subject are its latest revision's; before the first sync records one, the name is the
-// fallback the sync would use and the revision id is "". LatestSync is null
-// until a sync is requested.
+// and subject are its latest revision's; before the first sync records one,
+// the name is the fallback the sync would use and the revision id, commit and
+// subject are "". LatestSync is null until a sync is requested.
 type templateResponse struct {
 	ID                       string              `json:"id"`
 	TenantID                 string              `json:"tenant_id"`
