@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildRevision } from "../../test/builders";
-import { commitURL, moduleTreeURL, repositoryURL, rootPathOf, templateSource } from "./templateLinks";
+import { commitURL, moduleTreeURL, refURL, repositoryURL, rootPathOf, templateSource } from "./templateLinks";
 
 const sha = "0123456789abcdef0123456789abcdef01234567";
 
@@ -9,6 +9,10 @@ describe("GitHub links", () => {
 
   it("links the repository", () => {
     expect(repositoryURL(revision)).toBe("https://github.com/acme/infra");
+  });
+
+  it("links the ref", () => {
+    expect(refURL(revision)).toBe("https://github.com/acme/infra/tree/main");
   });
 
   it("links the module's folder at its ref", () => {
