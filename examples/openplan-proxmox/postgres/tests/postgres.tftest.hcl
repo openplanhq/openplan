@@ -185,3 +185,23 @@ run "waits_for_a_cold_pull" {
     error_message = "helm_release.operator waits ${helm_release.operator.timeout}s, not 900"
   }
 }
+
+run "storage_size_needs_a_unit" {
+  # A bare number reached CloudNativePG as a number on the owner's bring-up
+  # ("cannot unmarshal number ... storage.size"), and asks MinIO for bytes.
+  command = plan
+
+  variables {
+    storage_size = "20"
+  }
+
+  expect_failures = [var.storage_size]
+}
+
+run "storage_size_with_a_unit" {
+  command = plan
+
+  variables {
+    storage_size = "500Mi"
+  }
+}
