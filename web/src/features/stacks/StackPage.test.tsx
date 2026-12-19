@@ -369,6 +369,19 @@ describe("StackPage", () => {
     expect(within(templateRow("dns")).getByText("destroy failed")).toBeInTheDocument();
   });
 
+  it("chips a failed destroy first while its next destroy's plan waits", async () => {
+    routesWith(stackRead([network, buildStackTemplate({ id: "st-2", workspace_name: "dns", lifecycle: "failed" })]), [
+      buildAttention("waiting_approval", { stack_template: { id: "st-2", key: "dns", workspace_name: "dns", display_name: "", shares_name: false } })
+    ]);
+    renderStackPage();
+
+    await templateList();
+
+    expect(await within(templateRow("dns")).findByText("+1")).toBeInTheDocument();
+    expect(within(templateRow("dns")).getByText("destroy failed")).toBeInTheDocument();
+    expect(within(templateRow("dns")).queryByText("plan to approve")).not.toBeInTheDocument();
+  });
+
   it("ignores what needs attention on other stacks", async () => {
     routesWith(stackRead([network, dnsWaiting]), [
       // On this stack, so the list has the attention list once dns is chipped.
