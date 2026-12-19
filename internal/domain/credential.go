@@ -3,6 +3,7 @@ package domain
 // Encrypted credentials and the resources that own them.
 
 import (
+	"strings"
 	"time"
 )
 
@@ -23,7 +24,7 @@ type Credential struct {
 	StackTemplateID StackTemplateID // Optional template owner for template-specific overrides.
 	Name            string          // Provider environment variable name.
 	Ciphertext      string          // Encrypted value; plaintext must never be persisted here.
-	Sensitive       bool            // A sensitive value is never shown back and is redacted from run logs.
+	Sensitive       bool            // A sensitive value is never shown back and is redacted from what a run shows.
 	CreatedAt       time.Time       // Creation timestamp used for metadata display and auditing.
 }
 
@@ -37,6 +38,20 @@ type RunCredentials struct {
 	// IdentityToken is the command's workload identity token, when the
 	// install turned one on. It is a secret, redacted like any.
 	IdentityToken *IdentityToken `json:",omitempty"`
+}
+
+// RedactedValue is what the executor puts in place of a run's secret wherever
+// the run shows it: its log, its error, its plan's change list.
+const RedactedValue = "******"
+
+// Redact replaces every one of secrets in text with RedactedValue, in the
+// order given. Given longest first, as the executor lists them, a secret that
+// contains another is replaced whole.
+func Redact(text string, secrets []string) string {
+	for _, secret := range secrets {
+		text = strings.ReplaceAll(text, secret, RedactedValue)
+	}
+	return text
 }
 
 // IdentityToken is a workload identity token and the environment variable

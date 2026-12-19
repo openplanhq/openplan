@@ -266,6 +266,23 @@ func TestGuardedWrite_RefusalIsAuditedAsAFailedAccessAttempt(t *testing.T) {
 	}
 }
 
+func TestGuardedWrite_RefusalIsAuditedWithTheRequestsID(t *testing.T) {
+	for _, tc := range guardedWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenEveryTarget(w)
+			w.GrantStack(refused, tc.stackRole)
+			w.GrantPlatform(refused, tc.platformRole)
+
+			err := tc.write(app.WithRequestID(apptest.As(refused), "req-1"), w.Service)
+
+			require.Error(t, err)
+			require.Len(t, w.Store.Audit, 1)
+			assert.Equal(t, "req-1", w.Store.Audit[0].CorrelationID)
+		})
+	}
+}
+
 // The rows above refuse for want of permission, not because the fixture is
 // broken: the same write by someone holding the next rung goes through.
 func TestGuardedWrite_NextRungUpIsAllowed(t *testing.T) {

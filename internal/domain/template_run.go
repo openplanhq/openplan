@@ -236,8 +236,8 @@ type TemplateRunWorkflowExecution struct {
 	StartedAt    time.Time `json:"started_at"`
 	FinishedAt   time.Time `json:"finished_at,omitzero"`
 	ErrorSummary string    `json:"error_summary"`
-	// CommandError is what the Terraform command it failed in said, its first
-	// error block; empty when it did not fail in one.
+	// CommandError is what the Terraform command it failed in said, its errors
+	// from the first on; empty when it did not fail in one.
 	CommandError string `json:"command_error"`
 	// Summary is what a plan would change, or what an apply did. Nil for a
 	// plan with no changes, and until it is known.
@@ -292,6 +292,9 @@ type TemplateRun struct {
 	// CommandError is that failed execution's CommandError: what Terraform
 	// said, apart from the workflow's wrapper in ErrorSummary.
 	CommandError string `json:"command_error"`
+	// FailedCommand is that execution's command CommandError came from. Empty
+	// when CommandError is, and for a run that failed before it was recorded.
+	FailedCommand TerraformCommandType `json:"failed_command"`
 	// RunNumber counts runs within one stack template, from 1. It is what
 	// people see and what URLs carry; ID stays the identity everywhere else.
 	RunNumber int `json:"run_number"`
@@ -354,8 +357,9 @@ const (
 	// LogLostExecutorGone is a command whose executor stopped answering
 	// before its output was uploaded.
 	LogLostExecutorGone TemplateRunLogLostReason = "executor_gone"
-	// LogLostRunTerminated is a log still live after its run was canceled:
-	// the workflow was stopped mid-command, so nothing recorded the log.
+	// LogLostRunTerminated is a log whose run's workflow was stopped
+	// mid-command, so nothing recorded the log: the run was canceled, or an
+	// operator ended it because its workflow was gone.
 	LogLostRunTerminated TemplateRunLogLostReason = "run_terminated"
 	// LogLostRecordFailed is a log still live after its run completed or
 	// failed: the run's commands ran to the end, so the workflow reached the

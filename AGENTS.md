@@ -70,8 +70,9 @@ and the router, query client and components stay real.
 **Guard tests** check behaviour that would otherwise fail silently, in
 production: the authorization model matrix and the differential test
 (`internal/authorization`), the sandbox tests (`internal/sandbox/sandboxtest`,
-`make sandbox-test`) and the workflow replay test (`internal/workflows`,
-`make workflow-replay`).
+`make sandbox-test`), the workflow replay test (`internal/workflows`,
+`make workflow-replay`) and the release stack's check against the dev stack
+(`deploy/release`).
 
 Code whose contract is what Postgres does (`internal/postgres`,
 `internal/migrationlock`) is tested against a real Postgres, not a mock of pgx:

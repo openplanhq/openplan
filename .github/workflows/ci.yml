@@ -49,6 +49,7 @@ jobs:
     outputs:
       go: ${{ github.event_name != 'pull_request' || steps.go.outputs.go == 'true' }}
       web: ${{ github.event_name != 'pull_request' || steps.other.outputs.web == 'true' }}
+      api-docs: ${{ github.event_name != 'pull_request' || steps.other.outputs.api-docs == 'true' }}
       site: ${{ github.event_name != 'pull_request' || steps.other.outputs.site == 'true' }}
       helm: ${{ github.event_name != 'pull_request' || steps.other.outputs.helm == 'true' }}
     steps:
@@ -82,6 +83,10 @@ jobs:
             helm:
               - "deploy/helm/**"
               - "scripts/helm-check.sh"
+              - ".github/workflows/ci.yml"
+            api-docs:
+              - "docs/openapi.yaml"
+              - "Makefile"
               - ".github/workflows/ci.yml"
 
   backend:
@@ -193,6 +198,14 @@ jobs:
       - name: test
         run: npm test
 
+      # A high or critical advisory in what ships to the browser fails the job
+      # (#322). --omit=dev leaves out the build and test tooling, which reaches
+      # no browser; its advisories are left to the lockfile refresh. Like
+      # govulncheck, an advisory published tomorrow turns this red on a branch
+      # that changed nothing. `make check` runs the same command.
+      - name: audit
+        run: npm audit --omit=dev --audit-level=high
+
   site:
     name: site (build)
     runs-on: ubuntu-latest
@@ -216,6 +229,32 @@ jobs:
 
       - name: build
         run: npm run build
+
+      # The web job's audit. The site lists every package as a devDependency
+      # today, so this checks nothing until it adds a runtime one.
+      - name: audit
+        run: npm audit --omit=dev --audit-level=high
+
+  # The spec is the API's reference and the Postman collection's source, and
+  # a description cut at a comma once sat in it unnoticed (#450), because
+  # nothing ran the lint. `make api-docs-lint` pins Redocly's exact version.
+  api-docs:
+    name: api docs (lint)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.api-docs == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # npx installs the pinned Redocly without asking.
+      - name: lint
+        env:
+          npm_config_yes: "true"
+        run: make api-docs-lint
 
   helm:
     name: helm (lint, template)

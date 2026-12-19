@@ -94,6 +94,62 @@ func TestRevokeStackRole_RemovingTheLastOwnerWhoAlsoHoldsViewerIsRefused(t *test
 	assert.Equal(t, grants, w.StackGrants())
 }
 
+// The audit records the highest role such a person held, the access the
+// change took away, not whichever role the listing happened to put first.
+
+func TestAssignStackRole_PersonHoldingTwoRolesIsAuditedWithTheHigher(t *testing.T) {
+	// approver is listed before owner, and owner is the higher.
+	w := soleOwnerWorld(t)
+	w.GrantStack(owner, authorization.RelationApprover)
+
+	_, err := w.Service.AssignStackRole(apptest.As(owner), app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: owner, Role: "owner"})
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, "owner", w.Store.Audit[0].OldRole)
+}
+
+func TestRevokeStackRole_PersonHoldingTwoRolesIsAuditedWithTheHigher(t *testing.T) {
+	// viewer is listed after owner, and owner is the higher.
+	w := soleOwnerWorld(t)
+	w.GrantStack("oscar", authorization.RelationOwner)
+	w.GrantStack(owner, authorization.RelationViewer)
+
+	err := w.Service.RevokeStackRole(apptest.As(owner), app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: owner})
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, "owner", w.Store.Audit[0].OldRole)
+}
+
+func TestAssignPlatformRole_PersonHoldingTwoRolesIsAuditedWithTheHigher(t *testing.T) {
+	// The platform's ladder is viewer < editor < admin.
+	w := apptest.NewWorld(t)
+	w.SignedIn("pat", "Pat")
+	w.GrantPlatform("ada", authorization.RelationAdmin)
+	w.GrantPlatform("pat", authorization.RelationViewer)
+	w.GrantPlatform("pat", authorization.RelationEditor)
+
+	_, err := w.Service.AssignPlatformRole(apptest.As("ada"), app.AssignPlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "pat", Role: "admin"})
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, "editor", w.Store.Audit[0].OldRole)
+}
+
+func TestRevokePlatformRole_PersonHoldingTwoRolesIsAuditedWithTheHigher(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GrantPlatform("ada", authorization.RelationAdmin)
+	w.GrantPlatform("pat", authorization.RelationViewer)
+	w.GrantPlatform("pat", authorization.RelationEditor)
+
+	err := w.Service.RevokePlatformRole(apptest.As("ada"), app.RevokePlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "pat"})
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, "editor", w.Store.Audit[0].OldRole)
+}
+
 func TestRevokeStackRole_OwnerWithAnotherOwnerBesideThemCanBeRemoved(t *testing.T) {
 	w := soleOwnerWorld(t)
 	w.GrantStack("oscar", authorization.RelationOwner)
@@ -136,6 +192,19 @@ func TestAssignStackRole_ChangeIsAuditedWithOldAndNewRole(t *testing.T) {
 		ActorSubject: owner, Action: domain.AuditActionGrant, TargetUser: "pat", TenantID: apptest.Tenant, StackID: apptest.StackID,
 		OldRole: "viewer", NewRole: "operator", Outcome: domain.AuditOutcomeSuccess,
 	}}, w.Store.Audit)
+}
+
+func TestAssignStackRole_IsAuditedWithTheRequestsID(t *testing.T) {
+	// The id the API gave the request, so the row can be found from the
+	// response or a log line that carries it.
+	w := soleOwnerWorld(t)
+	ctx := app.WithRequestID(apptest.As(owner), "req-1")
+
+	_, err := w.Service.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "pat", Role: "operator"})
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, "req-1", w.Store.Audit[0].CorrelationID)
 }
 
 func TestAssignStackRole_PlatformRoleIsNotAStackRole(t *testing.T) {

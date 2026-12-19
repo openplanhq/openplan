@@ -2,14 +2,18 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/postgres"
 	"github.com/vishu42/openplan/internal/queue"
 )
 
@@ -23,16 +27,41 @@ func (f fixture) sync(id domain.TemplateSyncID, template domain.TemplateID, ref 
 	`, id, tenantA, ref, state, template)
 }
 
+// revisionAt is the revision a sync of ref into tmpl-1 reads at commit sha,
+// whose subject line is "Add the network".
+func revisionAt(ref, sha string) domain.TemplateRevision {
+	return domain.TemplateRevision{
+		TenantID: tenantA, TemplateID: "tmpl-1", RepoOwner: "acme", RepoName: "infra", SourceRef: ref,
+		RootPath: "web", ResolvedCommitSHA: sha, CommitSubject: "Add the network", Name: "infra", Status: domain.TemplateRevisionActive,
+	}
+}
+
 // recordSync completes a pending sync of ref into tmpl-1 on commit sha.
 func (f fixture) recordSync(id domain.TemplateSyncID, ref, sha string) domain.TemplateRevision {
 	f.t.Helper()
 	f.sync(id, "tmpl-1", ref, domain.TemplateSyncStatePending)
-	revision, err := f.store.RecordSyncedTemplateRevision(f.t.Context(), id, domain.TemplateRevision{
-		TenantID: tenantA, TemplateID: "tmpl-1", RepoOwner: "acme", RepoName: "infra", SourceRef: ref,
-		RootPath: "web", ResolvedCommitSHA: sha, Name: "infra", Status: domain.TemplateRevisionActive,
-	}, nil)
+	revision, err := f.store.RecordSyncedTemplateRevision(f.t.Context(), id, revisionAt(ref, sha), nil)
 	require.NoError(f.t, err)
 	return revision
+}
+
+// syncRecord is what a sync's row holds.
+type syncRecord struct {
+	status     domain.TemplateSyncState
+	revisionID domain.TemplateRevisionID
+	summary    string
+	upToDate   bool
+}
+
+func (f fixture) syncRecord(id domain.TemplateSyncID) syncRecord {
+	f.t.Helper()
+	var record syncRecord
+	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), `
+		select status, coalesce(template_revision_id, ''), error_summary, up_to_date
+		from template_syncs
+		where id = $1
+	`, id).Scan(&record.status, &record.revisionID, &record.summary, &record.upToDate))
+	return record
 }
 
 func (f fixture) template(id domain.TemplateID) domain.Template {
@@ -89,6 +118,61 @@ func TestSyncingTheCommitAlreadyLatestIsUpToDate(t *testing.T) {
 	assert.True(t, got.LatestSync.UpToDate)
 }
 
+func TestATemplatesLatestCommitIsItsLatestRevisionsNotItsNewest(t *testing.T) {
+	t.Parallel()
+	// feat/x is synced after main: its revision bbb is newer, but only main's
+	// moves latest, so the template is still on aaa.
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.recordSync("sync-main", "main", "aaa")
+	f.recordSync("sync-feat", "feat/x", "bbb")
+
+	got := f.template("tmpl-1")
+
+	assert.Equal(t, "aaa", got.LatestCommitSHA)
+}
+
+func TestATemplatesLatestCommitSubjectIsItsLatestRevisionsSubject(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.recordSync("sync-main", "main", "aaa")
+
+	got := f.template("tmpl-1")
+
+	assert.Equal(t, "Add the network", got.LatestCommitSubject)
+}
+
+func TestATemplateWhoseLatestSyncFailedKeepsItsLatestRevisionsCommit(t *testing.T) {
+	t.Parallel()
+	// The failed sync recorded no revision, so aaa is still what stacks get.
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.recordSync("sync-main", "main", "aaa")
+	f.sync("sync-later", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+	require.NoError(t, f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-later", TenantID: tenantA, Status: domain.TemplateSyncStateFailed, ErrorSummary: "ref not found",
+	}))
+
+	got := f.template("tmpl-1")
+
+	assert.Equal(t, "aaa", got.LatestCommitSHA)
+}
+
+func TestATemplateWithNoRevisionHasNoLatestCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+
+	got := f.template("tmpl-1")
+
+	assert.Empty(t, got.LatestCommitSHA)
+}
+
 func TestRegisteringATemplateRecordsItsFirstSyncBeforeAnyRevision(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -126,6 +210,41 @@ func TestRecordingASyncThatFailedBeforeFindingARevisionMarksItFailed(t *testing.
 	assert.Equal(t, domain.TemplateSyncStateFailed, got.LatestSync.Status)
 }
 
+func TestRecordingAnInvalidSyncWithACodeGivesTheTemplatesLatestSyncThatCode(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+
+	err = f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: tenantA, Status: domain.TemplateSyncStateInvalid,
+		ErrorSummary: `root path "web": directory does not exist`, ErrorCode: domain.TemplateSyncRootPathNotFound,
+	})
+
+	require.NoError(t, err)
+	got := f.template("tmpl-1")
+	require.NotNil(t, got.LatestSync)
+	assert.Equal(t, domain.TemplateSyncRootPathNotFound, got.LatestSync.ErrorCode)
+}
+
+// The codes are API contract: one the API does not document never reaches a
+// client.
+func TestRecordingASyncWithACodeTheAPIDoesNotListIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+
+	err = f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: tenantA, Status: domain.TemplateSyncStateInvalid,
+		ErrorSummary: "ref not found", ErrorCode: "branch_missing",
+	})
+
+	assert.ErrorContains(t, err, "template_syncs_error_code_check")
+}
+
 func TestRecordingARevisionForASyncThatAlreadyFailedSaysSo(t *testing.T) {
 	t.Parallel()
 	// A retried activity can arrive after its sync was failed, which recorded
@@ -135,12 +254,200 @@ func TestRecordingARevisionForASyncThatAlreadyFailedSaysSo(t *testing.T) {
 	require.NoError(t, err)
 	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateFailed)
 
-	_, err = f.store.RecordSyncedTemplateRevision(t.Context(), "sync-1", domain.TemplateRevision{
-		TenantID: tenantA, TemplateID: "tmpl-1", RepoOwner: "acme", RepoName: "infra", SourceRef: "main",
-		RootPath: "web", ResolvedCommitSHA: "aaa", Name: "infra", Status: domain.TemplateRevisionActive,
-	}, nil)
+	_, err = f.store.RecordSyncedTemplateRevision(t.Context(), "sync-1", revisionAt("main", "aaa"), nil)
 
 	assert.ErrorContains(t, err, "it is already failed")
+}
+
+// A sync activity whose first attempt completed the sync can still be
+// retried, when its worker died before Temporal heard back, and the retry
+// can fail where the first did not: the ref moved to a commit without the
+// root, or every clone fails. The outcome the workflow then records must not
+// overwrite the sync the first attempt completed (#618).
+func TestAnOutcomeRecordedForASyncAlreadyCompletedLeavesItsRecord(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	first := f.recordSync("sync-1", "main", "aaa")
+
+	err = f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: tenantA, Status: domain.TemplateSyncStateInvalid, ErrorSummary: `root path "web": directory does not exist`,
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, syncRecord{status: domain.TemplateSyncStateCompleted, revisionID: first.ID}, f.syncRecord("sync-1"))
+}
+
+// The write that marks a sync running can time out and still commit, after
+// its retry let the sync run on and complete.
+func TestARunningWriteLandingAfterTheSyncCompletedLeavesItsRecord(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	first := f.recordSync("sync-1", "main", "aaa")
+
+	err = f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: tenantA, Status: domain.TemplateSyncStateRunning,
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, syncRecord{status: domain.TemplateSyncStateCompleted, revisionID: first.ID}, f.syncRecord("sync-1"))
+}
+
+// The retry finds the revision its first attempt stored, which read on its
+// own says the commit was recorded before: up to date. The first attempt found
+// it new, and that stands.
+func TestARetriedSyncOfTheSameCommitKeepsTheFirstAttemptsRecord(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	first := f.recordSync("sync-1", "main", "aaa")
+
+	_, err = f.store.RecordSyncedTemplateRevision(t.Context(), "sync-1", revisionAt("main", "aaa"), nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, syncRecord{status: domain.TemplateSyncStateCompleted, revisionID: first.ID}, f.syncRecord("sync-1"))
+}
+
+// The ref moved between the attempts. The sync recorded what it read when it
+// completed, and the retry is told that, rather than recording a second
+// revision for one sync.
+func TestARetriedSyncOfAMovedRefReturnsTheRevisionItsFirstAttemptRecorded(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	first := f.recordSync("sync-1", "main", "aaa")
+
+	retried, err := f.store.RecordSyncedTemplateRevision(t.Context(), "sync-1", revisionAt("main", "bbb"), nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, retried.ID)
+	assert.Equal(t, 1, f.count(`select count(*) from template_revisions`))
+}
+
+// Two attempts of one sync at once, each with a commit of its own, both past
+// storing their revision before either reaches the template. The one that
+// takes the template's row first records the sync; the other waits for it,
+// finds the sync recorded and gets the first one's revision back.
+func TestTwoAttemptsOfOneSyncAtOnceRecordOneRevision(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+	store, name := f.namedStore()
+	// A sync writing its latest revision locks the template's row this way.
+	// A revision's foreign key only shares the row, so each attempt gets as
+	// far as storing its revision and waits on the template.
+	release := f.holdRow("templates", "tmpl-1")
+	revisions := make([]domain.TemplateRevision, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for attempt, sha := range []string{"aaa", "bbb"} {
+		wg.Go(func() {
+			revisions[attempt], errs[attempt] = store.RecordSyncedTemplateRevision(t.Context(), "sync-1", revisionAt("main", sha), nil)
+		})
+	}
+	f.waitForLockWaiters(name, 2)
+
+	release()
+	wg.Wait()
+
+	assert.Equal(t, []error{nil, nil}, errs)
+	assert.Equal(t, revisions[0].ID, revisions[1].ID)
+	assert.Equal(t, 1, f.count(`select count(*) from template_revisions`))
+}
+
+// variables reads the variables recorded for revision, in name order.
+func (f fixture) variables(revision domain.TemplateRevisionID) []domain.TemplateVariable {
+	f.t.Helper()
+	rows, err := f.pool.Query(f.t.Context(), `
+		select template_revision_id, name, type_expression, description, required, has_default, sensitive, has_validation
+		from template_variables
+		where template_revision_id = $1
+		order by name
+	`, revision)
+	require.NoError(f.t, err)
+	variables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.TemplateVariable, error) {
+		var v domain.TemplateVariable
+		err := row.Scan(&v.TemplateRevisionID, &v.Name, &v.TypeExpression, &v.Description, &v.Required, &v.HasDefault, &v.Sensitive, &v.HasValidation)
+		return v, err
+	})
+	require.NoError(f.t, err)
+	return variables
+}
+
+// recordSyncWithVariables records a pending sync of main into tmpl-1, at
+// commit aaa, that read variables.
+func (f fixture) recordSyncWithVariables(variables []domain.TemplateVariable) (domain.TemplateRevision, error) {
+	f.t.Helper()
+	_, err := f.store.CreateTemplate(f.t.Context(), source("tmpl-1", "main"))
+	require.NoError(f.t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStatePending)
+	return f.store.RecordSyncedTemplateRevision(f.t.Context(), "sync-1", revisionAt("main", "aaa"), variables)
+}
+
+// numberedVariables is n required variables, var_000 on.
+func numberedVariables(n int) []domain.TemplateVariable {
+	variables := make([]domain.TemplateVariable, n)
+	for i := range variables {
+		variables[i] = domain.TemplateVariable{Name: fmt.Sprintf("var_%03d", i), Required: true}
+	}
+	return variables
+}
+
+func TestRecordingASyncedRevisionStoresEachOfItsVariables(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	revision, err := f.recordSyncWithVariables([]domain.TemplateVariable{
+		{Name: "region", TypeExpression: "string", Description: "Where it lives", Required: true, Sensitive: true},
+		{Name: "cidrs", TypeExpression: "list(string)", HasDefault: true, HasValidation: true},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.TemplateVariable{
+		{TemplateRevisionID: revision.ID, Name: "cidrs", TypeExpression: "list(string)", HasDefault: true, HasValidation: true},
+		{TemplateRevisionID: revision.ID, Name: "region", TypeExpression: "string", Description: "Where it lives", Required: true, Sensitive: true},
+	}, f.variables(revision.ID))
+}
+
+func TestRecordingASyncedRevisionStoresAllOfManyVariables(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	revision, err := f.recordSyncWithVariables(numberedVariables(500))
+
+	require.NoError(t, err)
+	assert.Equal(t, 500, f.count(`select count(*) from template_variables where template_revision_id = $1`, revision.ID))
+}
+
+func TestRecordingASyncedRevisionWithoutVariablesCompletesTheSync(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	revision, err := f.recordSyncWithVariables(nil)
+
+	require.NoError(t, err)
+	assert.Empty(t, f.variables(revision.ID))
+	assert.Equal(t, syncRecord{status: domain.TemplateSyncStateCompleted, revisionID: revision.ID}, f.syncRecord("sync-1"))
+}
+
+// Variables are written in the transaction that records the revision and
+// completes the sync, so one the table refuses leaves none of it behind.
+func TestRecordingASyncedRevisionWhoseVariablesCollideRecordsNothing(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	_, err := f.recordSyncWithVariables([]domain.TemplateVariable{{Name: "region"}, {Name: "region"}})
+
+	require.Error(t, err)
+	assert.Equal(t, 0, f.count(`select count(*) from template_revisions`))
+	assert.Equal(t, domain.TemplateSyncStatePending, f.syncRecord("sync-1").status)
 }
 
 func TestListingRevisionsByIDReadsOnlyThoseAskedFor(t *testing.T) {
@@ -154,4 +461,38 @@ func TestListingRevisionsByIDReadsOnlyThoseAskedFor(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, revisions, 1)
 	assert.Equal(t, desiredRevision, revisions[0].ID)
+}
+
+func recordSyncStep(f fixture, id domain.TemplateSyncID) error {
+	return f.store.RecordTemplateSyncStep(f.t.Context(), domain.TemplateSyncStepActivityInput{
+		SyncID: id, TenantID: tenantA, Step: domain.TemplateSyncStepSyncing,
+	})
+}
+
+func TestARunningSyncsStepIsRecorded(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+
+	err = recordSyncStep(f, "sync-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, f.count(`select count(*) from template_syncs where id = 'sync-1' and step = 'syncing'`))
+}
+
+func TestAFinishedSyncTakesNoStep(t *testing.T) {
+	t.Parallel()
+	// A finished sync's step says where it ended; a step written late, by an
+	// activity retried after the sync completed, must not move it.
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.recordSync("sync-1", "main", "aaa")
+
+	err = recordSyncStep(f, "sync-1")
+
+	require.ErrorIs(t, err, postgres.ErrNotFound)
+	assert.Equal(t, 1, f.count(`select count(*) from template_syncs where id = 'sync-1' and step = ''`))
 }

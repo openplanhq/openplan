@@ -33,7 +33,9 @@ mkdir -p "$cache/gomod" "$cache/gocache" "$cache/npm"
 # the run never touches the Compose database, and two runs never share one.
 run=openplan-check-$$
 cleanup() {
-  docker rm -f "$run-pg" >/dev/null 2>&1 || true
+  # -v: the postgres image declares its data directory a volume, so removing
+  # the container alone leaves an anonymous volume behind on every run.
+  docker rm -f -v "$run-pg" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -83,10 +85,13 @@ step "helm (lint, template)"
 docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint sh "$helm_image" scripts/helm-check.sh
 
 step "site (build)"
-in_node site 'npm ci && npm run build'
+in_node site 'npm ci && npm run build && npm audit --omit=dev --audit-level=high'
+
+step "api docs (lint)"
+in_node . 'npm_config_yes=true make api-docs-lint'
 
 step "web (build, test)"
-in_node web 'npm ci && npm run build && npm test'
+in_node web 'npm ci && npm run build && npm test && npm audit --omit=dev --audit-level=high'
 
 step "backend (go build, vet, test)"
 until docker exec "$run-pg" pg_isready -U openplan -d openplan_test >/dev/null 2>&1; do sleep 1; done

@@ -1,7 +1,7 @@
 import type { StackCapabilities } from "../auth/types";
 import type { PlanResourceChange, TemplateRun, TemplateRunLog } from "../api/types";
 import RunDetailScreen from "../features/runs/RunDetailScreen";
-import { buildStackTemplate, buildStackView } from "./builders";
+import { buildMe, buildStackTemplate, buildStackView } from "./builders";
 import { json, noContent, stubRoutes } from "./fetch";
 import { renderTemplateSection } from "./render";
 
@@ -56,6 +56,8 @@ export function serveRun(
 ) {
   const bodyRoutes = Object.fromEntries(Object.entries(bodies).map(([name, body]) => [runPath("logs", name), body]));
   return stubRoutes({
+    // The session, alive, for the check a refused live log makes.
+    "/v1/me": json(buildMe()),
     "/v1/tenants/tenant-1/stacks/stack-1": json(buildStackView(capabilities, [buildStackTemplate()])),
     "/v1/tenants/tenant-1/attention": page([]),
     [TEMPLATE_RUNS]: page(listed),

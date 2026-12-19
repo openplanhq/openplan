@@ -90,8 +90,20 @@ func (store *Store) SessionByHash(ctx context.Context, idHash string) (authentic
 		session.RevokedAt = *revokedAt
 	}
 	idToken, err := store.sessionCipher.Decrypt(ciphertext)
+	// No session key at all is a wiring defect, not a changed key: the row
+	// is kept for an api configured with one.
+	if errors.Is(err, authentication.ErrSessionEncryptionUnavailable) {
+		return authentication.Session{}, fmt.Errorf("session by hash: %w", err)
+	}
 	if err != nil {
-		return authentication.Session{}, fmt.Errorf("session by hash: decrypt id token: %w", err)
+		// Sealed under a key the api no longer has, after
+		// SESSION_ENCRYPTION_KEY changed: the row can never open again, so
+		// it is no session, and it goes now rather than at its absolute
+		// bound.
+		if _, err := store.pool.Exec(ctx, `delete from sessions where id_hash = $1`, idHash); err != nil {
+			return authentication.Session{}, fmt.Errorf("session by hash: delete a session sealed under another key: %w", err)
+		}
+		return authentication.Session{}, authentication.ErrSessionNotFound
 	}
 	session.IDToken = idToken
 	return session, nil

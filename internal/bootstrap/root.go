@@ -4,6 +4,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/vishu42/openplan/internal/authorization"
@@ -39,7 +40,10 @@ func SeedRoot(ctx context.Context, auth *authorization.Authorization, subject st
 	//
 	// Seeding runs at startup, outside any unit of work, so this takes the
 	// datastore's non-transactional path. That path exists for exactly this.
-	held, err := auth.Can(ctx, rootSubject.ID(), authorization.RelationRoot, authorization.Platform)
+	isRoot := func() (bool, error) {
+		return auth.Can(ctx, rootSubject.ID(), authorization.RelationRoot, authorization.Platform)
+	}
+	held, err := isRoot()
 	if err != nil {
 		return fmt.Errorf("seed root: check root relationship: %w", err)
 	}
@@ -56,7 +60,15 @@ func SeedRoot(ctx context.Context, auth *authorization.Authorization, subject st
 		return fmt.Errorf("seed root: build root relationship: %w", err)
 	}
 	if err := auth.Grant(ctx, relationship); err != nil {
-		return fmt.Errorf("seed root: write root relationship: %w", err)
+		// api replicas starting together can each find no root and each
+		// write it, and OpenFGA refuses all but the first write. Root being
+		// there is what seeding is for, whoever wrote it, so a refused write
+		// stops the boot unless a second look finds root there.
+		held, checkErr := isRoot()
+		if checkErr == nil && held {
+			return nil
+		}
+		return fmt.Errorf("seed root: write root relationship: %w", errors.Join(err, checkErr))
 	}
 	return nil
 }

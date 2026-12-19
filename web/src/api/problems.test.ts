@@ -102,6 +102,10 @@ describe("classifyQueryError", () => {
     expect(classifyQueryError(buildProblem({ status }))).toBe(status);
   });
 
+  it.each([502, 504])("classifies a proxy's %i, with no api behind it, as the api being unavailable", (status) => {
+    expect(classifyQueryError(buildProblem({ status }))).toBe(503);
+  });
+
   it.each([400, 409, 500])("leaves a %i problem to the screen", (status) => {
     expect(classifyQueryError(buildProblem({ status }))).toBeNull();
   });

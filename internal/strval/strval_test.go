@@ -89,3 +89,52 @@ func TestSafeOpaqueRejectsLineFeedAfterInvalidUTF8(t *testing.T) {
 	// so a newline hidden behind malformed bytes is still seen.
 	assert.False(t, strval.SafeOpaque("\xff\xfe\nX-Injected: 1"))
 }
+
+// StorableText decides what a path ID may carry to Postgres (internal/api) and
+// what a plan change may store (internal/domain); a false "true" there is an
+// encoding error from the database, which a client sees as a 500.
+func TestStorableTextAcceptsAnyValidUTF8WithoutANUL(t *testing.T) {
+	cases := map[string]string{
+		"empty":                "",
+		"ulid":                 "01H8XVZ3K9QJ5M7N2P4R6T8W0Y",
+		"non-ASCII letters":    "ключ",
+		"astral-plane symbol":  "id\U0001F511",
+		"other control (bell)": "a\x07b",
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.True(t, strval.StorableText(value))
+		})
+	}
+}
+
+func TestStorableTextRejectsANUL(t *testing.T) {
+	// NUL is valid UTF-8, but Postgres text can't store the character with
+	// code zero at all, wherever it sits.
+	cases := map[string]string{
+		"leading":  "\x00abc",
+		"inner":    "a\x00b",
+		"trailing": "abc\x00",
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.False(t, strval.StorableText(value))
+		})
+	}
+}
+
+func TestStorableTextRejectsInvalidUTF8(t *testing.T) {
+	cases := map[string]string{
+		// 0xff never starts or continues a UTF-8 sequence.
+		"a byte UTF-8 never uses": "a\xffb",
+		// 0xe2 0x82 is the start of the three-byte euro sign, cut short.
+		"a truncated sequence": "\xe2\x82",
+		// 0xc0 0xaf would be "/" in two bytes; UTF-8 allows only the shortest form.
+		"an overlong encoding": "\xc0\xaf",
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.False(t, strval.StorableText(value))
+		})
+	}
+}

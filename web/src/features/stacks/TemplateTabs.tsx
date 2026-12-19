@@ -1,4 +1,4 @@
-import { useLocation } from "react-router-dom";
+import { useLocation } from "react-router";
 import { useStackCapabilities } from "../../auth/useStackCapabilities";
 import UnderlineTabs from "../../shared/UnderlineTabs";
 import { stackTemplatePath, templateTabOf } from "./templateSelection";

@@ -1,4 +1,4 @@
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 import { LogIn } from "lucide-react";
 import { ssoLoginURL } from "../api/client";
 import { clearLoginAttempts, loginLoopDetected, recordLoginAttempt } from "./loginAttempts";
@@ -38,23 +38,22 @@ function safeReturnTo(raw: string | null): string {
   // location.assign() a different one.
   if (/[\u0000-\u001f\u007f]/.test(raw)) return defaultReturnTo;
 
-  let parsed: URL;
+  // The server routes on the decoded path, and SafeReturnTo checks that one:
+  // to it /%761/auth/login is /v1/auth/login and ..%2f is a traversal. The URL
+  // parser keeps both encoded, so the path is checked decoded here too, and an
+  // escape that doesn't decode is refused rather than guessed at.
+  let path: string;
   try {
-    parsed = new URL(raw, relativeBase);
+    if (new URL(raw, relativeBase).origin !== relativeBase) return defaultReturnTo;
+    path = decodeURIComponent(raw.split(/[?#]/, 1)[0]);
   } catch {
     return defaultReturnTo;
   }
-  if (parsed.origin !== relativeBase) return defaultReturnTo;
 
-  // A traversal segment makes the path something other than it looks like, and
-  // the /v1 test below reads the path as written. `/stacks/../v1/auth/login` is
-  // the case that joins the two.
-  const rawPath = raw.split(/[?#]/, 1)[0];
-  if (rawPath.split("/").some((segment) => segment === "." || segment === "..")) {
-    return defaultReturnTo;
-  }
-
-  if (parsed.pathname === "/v1" || parsed.pathname.startsWith("/v1/")) return defaultReturnTo;
+  // A traversal segment makes the path something other than it looks like:
+  // `/stacks/../v1/auth/login` is under /v1 once resolved.
+  if (path.split("/").some((segment) => segment === "." || segment === "..")) return defaultReturnTo;
+  if (path === "/v1" || path.startsWith("/v1/")) return defaultReturnTo;
   return raw;
 }
 

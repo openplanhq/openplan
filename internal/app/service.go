@@ -1,12 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,7 +19,10 @@ import (
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/queue"
+	"github.com/vishu42/openplan/internal/runner"
+	"github.com/vishu42/openplan/internal/workloadidentity"
 )
 
 var (
@@ -100,6 +104,12 @@ type TxRepo interface {
 	// has no such template.
 	ChangeTemplateRef(ctx context.Context, tenantID domain.TenantID, id domain.TemplateID, sourceRef string) (domain.Template, error)
 	AppendAuditEvent(ctx context.Context, event domain.SecurityAuditEvent) error
+	// CreateTemplateRun stores the run and returns its number. It is
+	// ErrTemplateRunInFlight while another run of the stack template is,
+	// ErrNotFound when the tenant has no such stack template, and
+	// ErrStackTemplateNotRunnable when its lifecycle doesn't let the run
+	// start. The last two are found after the run is written, so a refusal
+	// must roll the transaction back.
 	CreateTemplateRun(ctx context.Context, run domain.TemplateRun) (int, error)
 	CreateTemplateSync(ctx context.Context, templateSync domain.TemplateSync) error
 	ApproveTemplateRun(ctx context.Context, approval domain.TemplateRunApproval) error
@@ -107,7 +117,8 @@ type TxRepo interface {
 	// not yet claimed by its apply, and reports whether it did.
 	DiscardTemplateRun(ctx context.Context, discard domain.TemplateRunDiscard) (bool, error)
 	// EndTemplateRun ends a queued or running run as failed, by an
-	// operator's hand, and reports whether it did.
+	// operator's hand, and reports whether it did. Its live logs end lost,
+	// with LogLostRunTerminated.
 	EndTemplateRun(ctx context.Context, end domain.TemplateRunEnd) (bool, error)
 }
 
@@ -407,6 +418,24 @@ func NewService(service Service) *Service {
 	return &service
 }
 
+type requestIDKey struct{}
+
+// WithRequestID returns ctx carrying the id the API gave the request it
+// serves. Every audit event recorded under ctx carries it as its correlation
+// id, and every line logged with ctx as request_id, so the row and the lines
+// can be found from the response.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return logging.With(context.WithValue(ctx, requestIDKey{}, id), slog.String("request_id", id))
+}
+
+// appendAuditEvent is how the service appends every audit event, inside a
+// transaction or out of one, so none is recorded without the id of the
+// request that caused it.
+func appendAuditEvent(ctx context.Context, repository AuditRepository, event domain.SecurityAuditEvent) error {
+	event.CorrelationID, _ = ctx.Value(requestIDKey{}).(string)
+	return repository.AppendAuditEvent(ctx, event)
+}
+
 // auditWriteTimeout bounds an audit write now that it no longer ends with the
 // request.
 const auditWriteTimeout = 5 * time.Second
@@ -429,9 +458,9 @@ func (service *Service) auditError(ctx context.Context, event domain.SecurityAud
 	event.StackID = domain.StackID(auditField(string(event.StackID)))
 	event.TargetID = auditField(event.TargetID)
 	event.TargetUser = auditField(event.TargetUser)
-	if err := service.Audit.AppendAuditEvent(ctx, event); err != nil {
-		log.Printf("security audit write failed: action=%s actor=%s outcome=%s err=%v",
-			event.Action, event.ActorSubject, event.Outcome, err)
+	if err := appendAuditEvent(ctx, service.Audit, event); err != nil {
+		slog.ErrorContext(ctx, "security audit write failed",
+			"action", event.Action, "actor", event.ActorSubject, "outcome", event.Outcome, "error", err)
 	}
 }
 
@@ -443,11 +472,10 @@ func (service *Service) auditRejection(ctx context.Context, principal authentica
 	service.auditError(ctx, event)
 }
 
-// auditField makes a caller-controlled value storable. A path ID reaches the app
-// decoded and Postgres text rejects NUL and invalid UTF-8, so without this %00 in
-// a URL would fail the insert and leave no record of the attempt.
+// auditField cuts a caller-controlled value to auditFieldMaxBytes, on a rune
+// boundary. Its bytes are already ones Postgres text can hold: a tenant route
+// answers 404 to a path ID that isn't, before the app sees it.
 func auditField(value string) string {
-	value = strings.ToValidUTF8(strings.ReplaceAll(value, "\x00", ""), "�")
 	if len(value) <= auditFieldMaxBytes {
 		return value
 	}
@@ -778,7 +806,7 @@ func (service *Service) StartTemplateSync(ctx context.Context, command StartTemp
 		return StartedTemplateSync{}, err
 	}
 	actor := domain.UserID(principal.Subject)
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return StartedTemplateSync{}, err
 	}
 
@@ -809,7 +837,7 @@ func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTem
 		return StartedTemplateSync{}, err
 	}
 	actor := domain.UserID(principal.Subject)
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return StartedTemplateSync{}, err
 	}
 	sourceRef := strings.TrimSpace(command.SourceRef)
@@ -934,14 +962,13 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 	}
 
 	auditEvent := domain.SecurityAuditEvent{
-		ActorSubject:  string(actor),
-		Action:        domain.AuditActionGrant,
-		TargetUser:    string(actor),
-		TenantID:      command.TenantID,
-		StackID:       stack.ID,
-		NewRole:       authorization.RelationOwner.String(),
-		Outcome:       domain.AuditOutcomeSuccess,
-		CorrelationID: "",
+		ActorSubject: string(actor),
+		Action:       domain.AuditActionGrant,
+		TargetUser:   string(actor),
+		TenantID:     command.TenantID,
+		StackID:      stack.ID,
+		NewRole:      authorization.RelationOwner.String(),
+		Outcome:      domain.AuditOutcomeSuccess,
 	}
 
 	// One transaction: the stack row, the audit event, and the grants that make
@@ -951,7 +978,7 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 		if err := repository.CreateStack(ctx, stack); err != nil {
 			return err
 		}
-		if err := repository.AppendAuditEvent(ctx, auditEvent); err != nil {
+		if err := appendAuditEvent(ctx, repository, auditEvent); err != nil {
 			return err
 		}
 		return service.Authorization.Grant(ctx, owner, parent)
@@ -1045,7 +1072,9 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 		return domain.TemplateRun{}, err
 	}
 
-	if stackTemplate.Lifecycle != domain.StackTemplateActive {
+	// Refused here before anything is looked up for the run; the store
+	// checks again as it stores the run, since a destroy can end between.
+	if !stackTemplate.Lifecycle.CanRun(command.Operation) {
 		return domain.TemplateRun{}, fmt.Errorf("%w: lifecycle is %q", ErrStackTemplateNotRunnable, stackTemplate.Lifecycle)
 	}
 	// TODO: Reject active StackTemplate records with a missing WorkspaceName,
@@ -1106,7 +1135,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 		}
 		run.RunNumber = runNumber
 		if command.AutoApprove {
-			if err := repository.AppendAuditEvent(ctx, approvalGranted(actor, command.TenantID)); err != nil {
+			if err := appendAuditEvent(ctx, repository, approvalGranted(actor, stackTemplate.StackID, run)); err != nil {
 				return err
 			}
 		}
@@ -1226,7 +1255,7 @@ func (service *Service) ListCredentials(ctx context.Context, command ListCredent
 	if service.Credentials == nil {
 		return nil, ErrCredentialEncryptionUnavailable
 	}
-	if err := validateListCredentialsCommand(command); err != nil {
+	if err := validateCredentialOwner(command.Scope, command.StackID, command.StackTemplateID); err != nil {
 		return nil, err
 	}
 	ownerID := string(command.StackID)
@@ -1255,15 +1284,21 @@ func (service *Service) DeleteCredential(ctx context.Context, command DeleteCred
 		return err
 	}
 	attempt := writeAttempt{Operation: domain.AuditOperationDeleteCredential, TenantID: command.TenantID, TargetID: string(command.CredentialID)}
+	// The scope searched is chosen in the same branch as the guard, so the
+	// object authorized is always the one acted on, whichever fields are set.
+	var scope domain.CredentialScope
+	var ownerID string
 	switch {
 	case command.StackID != "":
 		if _, _, err := service.guardStackWrite(ctx, attempt, command.StackID, authorization.RelationCanManageCredentials); err != nil {
 			return err
 		}
+		scope, ownerID = domain.CredentialScopeStack, string(command.StackID)
 	case command.StackTemplateID != "":
 		if _, _, err := service.guardStackTemplateWrite(ctx, attempt, command.StackTemplateID, authorization.RelationCanManageCredentials); err != nil {
 			return err
 		}
+		scope, ownerID = domain.CredentialScopeStackTemplate, string(command.StackTemplateID)
 	default:
 		return fmt.Errorf("%w: credential scope is required", ErrInvalidCommand)
 	}
@@ -1272,12 +1307,6 @@ func (service *Service) DeleteCredential(ctx context.Context, command DeleteCred
 	}
 	if command.CredentialID == "" {
 		return fmt.Errorf("%w: credential id is required", ErrInvalidCommand)
-	}
-	scope := domain.CredentialScopeStack
-	ownerID := string(command.StackID)
-	if command.StackTemplateID != "" {
-		scope = domain.CredentialScopeStackTemplate
-		ownerID = string(command.StackTemplateID)
 	}
 	credentials, err := service.Credentials.ListCredentials(ctx, command.TenantID, scope, ownerID)
 	if err != nil {
@@ -1539,9 +1568,6 @@ const (
 
 // ListTemplates returns one page of the tenant's templates, newest first.
 func (service *Service) ListTemplates(ctx context.Context, command ListTemplatesCommand) (Page[domain.Template], error) {
-	if command.TenantID == "" {
-		return Page[domain.Template]{}, fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	}
 	if err := command.Page.Validate(); err != nil {
 		return Page[domain.Template]{}, err
 	}
@@ -1564,7 +1590,7 @@ func (service *Service) ListTemplates(ctx context.Context, command ListTemplates
 
 // GetTemplate returns one tenant-owned template.
 func (service *Service) GetTemplate(ctx context.Context, command GetTemplateCommand) (domain.Template, error) {
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return domain.Template{}, err
 	}
 	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
@@ -1586,7 +1612,7 @@ func (service *Service) DeleteTemplate(ctx context.Context, command DeleteTempla
 	if _, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationDeleteTemplate, TenantID: command.TenantID, TargetID: string(command.TemplateID)}, authorization.RelationCanManageTemplates); err != nil {
 		return err
 	}
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return err
 	}
 
@@ -1600,7 +1626,7 @@ func (service *Service) DeleteTemplate(ctx context.Context, command DeleteTempla
 // revisions, newest first. An unknown template is ErrNotFound, not an empty
 // page, so a caller can tell a template with no revision yet from a wrong id.
 func (service *Service) ListTemplateRevisionsForTemplate(ctx context.Context, command ListTemplateRevisionsForTemplateCommand) (Page[domain.TemplateRevision], error) {
-	if err := validateTemplateCommand(command.TenantID, command.TemplateID); err != nil {
+	if err := validateTemplateID(command.TemplateID); err != nil {
 		return Page[domain.TemplateRevision]{}, err
 	}
 	if err := command.Page.Validate(); err != nil {
@@ -1695,9 +1721,6 @@ const maxSearchQueryLength = 200
 // validateSearchUsersCommand checks the query parameters; the handler only
 // parses them, so this is the one place their rules live.
 func validateSearchUsersCommand(command SearchUsersCommand) error {
-	if command.TenantID == "" {
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	}
 	var problems []error
 	switch query := strings.TrimSpace(command.Query); {
 	case query == "":
@@ -1788,30 +1811,21 @@ func (service *Service) grantViews(ctx context.Context, grants []authorization.G
 // request writes nothing: OpenFGA refuses a write of a tuple that exists.
 //
 // guard, when set, sees object's grants and the ones the subject holds before
-// anything changes; an error from it leaves both as they were. The role the
-// subject held before is returned, "" for none.
+// anything changes; an error from it leaves both as they were. The grants the
+// subject held before are returned.
 //
 // Only object's grants are read or changed, so a person's platform role and
 // their stack roles never touch each other.
-func (service *Service) convergeGrant(ctx context.Context, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants, held []authorization.Grant) error) (string, error) {
+func (service *Service) convergeGrant(ctx context.Context, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants, held []authorization.Grant) error) ([]authorization.Grant, error) {
 	grants, err := service.Authorization.ListGrants(ctx, object)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	var held []authorization.Grant
-	currentRole := ""
-	for _, grant := range grants {
-		if grant.Subject().String() == subject.String() {
-			held = append(held, grant)
-			if currentRole == "" {
-				currentRole = grant.Relation().String()
-			}
-		}
-	}
+	held := heldBy(grants, subject)
 	if guard != nil {
 		if err := guard(grants, held); err != nil {
-			return currentRole, err
+			return nil, err
 		}
 	}
 
@@ -1826,19 +1840,45 @@ func (service *Service) convergeGrant(ctx context.Context, object authorization.
 	}
 	if len(stale) > 0 {
 		if err := service.Authorization.Revoke(ctx, stale...); err != nil {
-			return currentRole, err
+			return nil, err
 		}
 	}
 	if !alreadyHeld {
 		grant, err := authorization.NewGrant(subject, object, desired)
 		if err != nil {
-			return currentRole, err
+			return nil, err
 		}
 		if err := service.Authorization.Grant(ctx, grant); err != nil {
-			return currentRole, err
+			return nil, err
 		}
 	}
-	return currentRole, nil
+	return held, nil
+}
+
+// heldBy is the grants, among grants, that subject holds.
+func heldBy(grants []authorization.Grant, subject authorization.Subject) []authorization.Grant {
+	var held []authorization.Grant
+	for _, grant := range grants {
+		if grant.Subject().String() == subject.String() {
+			held = append(held, grant)
+		}
+	}
+	return held
+}
+
+// highestRole is the highest rung of ladder, lowest first, among held, and ""
+// when held holds none. A person holds one role until a race (#422) leaves
+// them two, and the audit records the access a change took away, not
+// whichever role ListGrants, sorted by name, happened to put first.
+func highestRole(held []authorization.Grant, ladder []authorization.Relation) string {
+	highest := -1
+	for _, grant := range held {
+		highest = max(highest, slices.Index(ladder, grant.Relation()))
+	}
+	if highest < 0 {
+		return ""
+	}
+	return ladder[highest].String()
 }
 
 // soleOwner reports whether held, one person's grants on a stack, include
@@ -1911,10 +1951,10 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 	// last-owner guard depends on, so the guard and the write see one state.
 	// #422: under READ COMMITTED that read takes no lock, so two demotions of
 	// different owners can still both pass it.
-	var currentRole string
+	var before []authorization.Grant
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
 		var err error
-		currentRole, err = service.convergeGrant(ctx, object, subject, desired, func(grants, held []authorization.Grant) error {
+		before, err = service.convergeGrant(ctx, object, subject, desired, func(grants, held []authorization.Grant) error {
 			if desired != authorization.RelationOwner && soleOwner(grants, held) {
 				return fmt.Errorf("%w: assign another owner before changing this role", ErrLastOwner)
 			}
@@ -1924,13 +1964,13 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 			return err
 		}
 
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionGrant,
 			TargetUser:   command.UserSub,
 			TenantID:     command.TenantID,
 			StackID:      command.StackID,
-			OldRole:      currentRole,
+			OldRole:      highestRole(before, stackRoles),
 			NewRole:      command.Role,
 			Outcome:      domain.AuditOutcomeSuccess,
 		})
@@ -1963,7 +2003,7 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 		},
 		// From the same in-transaction read the last-owner guard uses, not a
 		// second look after the write.
-		Created: currentRole == "",
+		Created: len(before) == 0,
 	}, nil
 }
 
@@ -1994,15 +2034,7 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 			return err
 		}
 
-		var held []authorization.Grant
-		var targetRole string
-		for _, grant := range currentGrants {
-			if grant.Subject().String() == subject.String() {
-				held = append(held, grant)
-				targetRole = grant.Relation().String()
-			}
-		}
-
+		held := heldBy(currentGrants, subject)
 		if soleOwner(currentGrants, held) {
 			return fmt.Errorf("%w: cannot remove the last owner; assign another owner first", ErrLastOwner)
 		}
@@ -2015,13 +2047,13 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 			}
 		}
 
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionRevoke,
 			TargetUser:   command.UserSub,
 			TenantID:     command.TenantID,
 			StackID:      command.StackID,
-			OldRole:      targetRole,
+			OldRole:      highestRole(held, stackRoles),
 			Outcome:      domain.AuditOutcomeSuccess,
 		})
 	}); err != nil {
@@ -2044,7 +2076,8 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 	return nil
 }
 
-// stackRoles and platformRoles are the roles a stack and the platform grant.
+// stackRoles and platformRoles are the roles a stack and the platform grant,
+// each lowest first, the order the model's ladder ranks them in.
 // GrantRelation admits both sets for either, and OpenFGA would refuse an owner
 // on the platform, or an admin on a stack, only at the write, as a server
 // error; checking here makes it the caller's 422.
@@ -2058,13 +2091,13 @@ var stackRoles = []authorization.Relation{
 // root is not among the platform's roles: it comes from OPENPLAN_ROOT_SUBJECT
 // at boot.
 var platformRoles = []authorization.Relation{
-	authorization.RelationAdmin,
-	authorization.RelationEditor,
 	authorization.RelationViewer,
+	authorization.RelationEditor,
+	authorization.RelationAdmin,
 }
 
 // ListPlatformGrants lists who holds a platform role. Root is not among them:
-// it is structure, not a grant, and ListGrants skips it.
+// it is seeded at boot, not granted, and ListGrants skips it.
 func (service *Service) ListPlatformGrants(ctx context.Context, command ListPlatformGrantsCommand) (ListPlatformGrantsResult, error) {
 	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanManagePlatformAccess); err != nil {
 		return ListPlatformGrantsResult{}, err
@@ -2124,19 +2157,19 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 			"that person hasn't signed in to openplan yet; they need to sign in once before a role can be granted", "user_sub")
 	}
 
-	var currentRole string
+	var before []authorization.Grant
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
 		var err error
-		currentRole, err = service.convergeGrant(ctx, authorization.Platform, subject, desired, nil)
+		before, err = service.convergeGrant(ctx, authorization.Platform, subject, desired, nil)
 		if err != nil {
 			return err
 		}
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionGrant,
 			TargetUser:   command.UserSub,
 			TenantID:     command.TenantID,
-			OldRole:      currentRole,
+			OldRole:      highestRole(before, platformRoles),
 			NewRole:      command.Role,
 			Outcome:      domain.AuditOutcomeSuccess,
 		})
@@ -2151,7 +2184,7 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 			DisplayName: cmp.Or(target.DisplayName, command.UserSub),
 			Email:       target.Email,
 		},
-		Created: currentRole == "",
+		Created: len(before) == 0,
 	}, nil
 }
 
@@ -2176,25 +2209,18 @@ func (service *Service) RevokePlatformRole(ctx context.Context, command RevokePl
 		if err != nil {
 			return err
 		}
-		var held []authorization.Grant
-		for _, grant := range grants {
-			if grant.Subject().String() == subject.String() {
-				held = append(held, grant)
-			}
-		}
-		oldRole := ""
+		held := heldBy(grants, subject)
 		if len(held) > 0 {
 			if err := service.Authorization.Revoke(ctx, held...); err != nil {
 				return err
 			}
-			oldRole = held[0].Relation().String()
 		}
-		return repository.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
 			ActorSubject: principal.Subject,
 			Action:       domain.AuditActionRevoke,
 			TargetUser:   command.UserSub,
 			TenantID:     command.TenantID,
-			OldRole:      oldRole,
+			OldRole:      highestRole(held, platformRoles),
 			Outcome:      domain.AuditOutcomeSuccess,
 		})
 	}); err != nil {
@@ -2252,7 +2278,7 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 		if err := repository.ApproveTemplateRun(ctx, approval); err != nil {
 			return err
 		}
-		if err := repository.AppendAuditEvent(ctx, approvalGranted(actor, command.TenantID)); err != nil {
+		if err := appendAuditEvent(ctx, repository, approvalGranted(actor, stackTemplate.StackID, run)); err != nil {
 			return err
 		}
 		return enqueuer.Enqueue(ctx, request)
@@ -2272,13 +2298,16 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 }
 
 // approvalGranted is the audit event for an approval: an explicit one, or
-// the one a run started with auto-approve gives itself.
-func approvalGranted(actor domain.UserID, tenantID domain.TenantID) domain.SecurityAuditEvent {
+// the one a run started with auto-approve gives itself. It names the run
+// approved and its stack, so the log says what was approved.
+func approvalGranted(actor domain.UserID, stackID domain.StackID, run domain.TemplateRun) domain.SecurityAuditEvent {
 	return domain.SecurityAuditEvent{
 		ActorSubject: string(actor),
 		Action:       domain.AuditActionApprovalGranted,
-		TenantID:     tenantID,
+		TenantID:     run.TenantID,
+		StackID:      stackID,
 		Outcome:      domain.AuditOutcomeSuccess,
+		TargetID:     string(run.ID),
 	}
 }
 
@@ -2475,7 +2504,7 @@ func endedRunSummary(run domain.TemplateRun, carrier domain.TemplateRunWorkflow)
 // that carried it. Only this read loads them: every other run endpoint reads
 // the run for authorization alone.
 func (service *Service) GetTemplateRun(ctx context.Context, command GetTemplateRunCommand) (domain.TemplateRun, error) {
-	if err := validateGetTemplateRunCommand(command); err != nil {
+	if err := validateRunID(command.RunID); err != nil {
 		return domain.TemplateRun{}, err
 	}
 
@@ -2543,8 +2572,6 @@ func (service *Service) ListTemplateRuns(ctx context.Context, command ListTempla
 // view the owning stack can read it; a number with no run is not found.
 func (service *Service) GetTemplateRunByNumber(ctx context.Context, command GetTemplateRunByNumberCommand) (domain.TemplateRun, error) {
 	switch {
-	case command.TenantID == "":
-		return domain.TemplateRun{}, fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
 	case command.StackTemplateID == "":
 		return domain.TemplateRun{}, fmt.Errorf("%w: stack template id is required", ErrInvalidCommand)
 	case command.RunNumber < 1:
@@ -2641,30 +2668,15 @@ func (service *Service) GetTemplateRunLogMetadata(ctx context.Context, command G
 	return deriveTemplateRunLogState(log, run.Status), nil
 }
 
-// TemplateRunLogState is a log's state as GetTemplateRunLogMetadata derives
-// it, without the authorization check. It is for a live log stream re-checking
-// whether its log has ended, after GetTemplateRunLogMetadata authorized the
-// viewer when the stream opened: the stream shares one re-check among every
-// viewer of the log, so the check must not depend on who is asking.
-func (service *Service) TemplateRunLogState(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID, name string) (domain.TemplateRunLogState, error) {
-	run, err := service.TemplateRuns.GetTemplateRun(ctx, tenantID, runID)
-	if err != nil {
-		return "", fmt.Errorf("get template run: %w", err)
-	}
-	log, err := service.TemplateRunLogMetadata.GetTemplateRunLog(ctx, tenantID, runID, name)
-	if err != nil {
-		return "", fmt.Errorf("get template run log metadata: %w", err)
-	}
-	return deriveTemplateRunLogState(log, run.Status).State, nil
-}
-
 // deriveTemplateRunLogState reports a live log of a finished run as lost. Only
-// the workflow moves a row out of live, so a run canceled mid-command, or
-// whose final record never landed, leaves its row live forever; the run's
-// status is what says nobody will finish it, and which of the two it was: a
-// canceled run was cut off, while a completed or failed run ran its commands
-// to the end and reached the record, which then failed. It also fills in the
-// command line, which the row stores only as the command.
+// the workflow moves a row out of live, or EndRun for a run whose workflow is
+// gone, so a run canceled mid-command, or whose final record never landed,
+// leaves its row live forever; the run's status is what says nobody will
+// finish it, and which of the two it was: a canceled run was cut off, while a
+// completed or failed run ran its commands to the end and reached the record,
+// which then failed. A run whose workflow was terminated in Temporal keeps
+// its status, so its rows read live until an operator ends it. It also fills
+// in the command line, which the row stores only as the command.
 func deriveTemplateRunLogState(log domain.TemplateRunLog, status domain.TemplateRunStatus) domain.TemplateRunLog {
 	log.CommandLine = log.Command.CommandLine()
 	if log.State != domain.TemplateRunLogLive || !status.Terminal() {
@@ -2681,7 +2693,7 @@ func deriveTemplateRunLogState(log domain.TemplateRunLog, status domain.Template
 
 // ListTemplateRunLogs returns persisted log metadata after checking that the run belongs to the tenant.
 func (service *Service) ListTemplateRunLogs(ctx context.Context, command ListTemplateRunLogsCommand) ([]domain.TemplateRunLog, error) {
-	if err := validateGetTemplateRunCommand(GetTemplateRunCommand(command)); err != nil {
+	if err := validateRunID(command.RunID); err != nil {
 		return nil, err
 	}
 
@@ -2734,22 +2746,18 @@ func validateCreateCredentialCommand(command CreateCredentialCommand) error {
 		return err
 	}
 	var problems []error
-	if !validCredentialName(command.Name) {
+	switch name := strings.TrimSpace(command.Name); {
+	case !validCredentialName(name):
 		problems = append(problems, fieldError(ErrCredentialNameInvalid, IssueInvalidFormat,
 			"name must be an environment variable name: letters, digits and underscores, not starting with a digit", "name"))
+	case reservedCredentialName(name):
+		problems = append(problems, fieldError(ErrCredentialNameInvalid, IssueInvalid,
+			name+" is reserved: a credential can't turn on Terraform's log, add arguments to the commands openplan runs (TF_CLI_ARGS_init excepted) or replace a variable openplan sets itself", "name"))
 	}
 	if command.Value == "" {
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueRequired, "value is required", "value"))
 	}
 	return errors.Join(problems...)
-}
-
-// validateListCredentialsCommand checks the owner required to list one credential scope.
-func validateListCredentialsCommand(command ListCredentialsCommand) error {
-	if command.TenantID == "" {
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	}
-	return validateCredentialOwner(command.Scope, command.StackID, command.StackTemplateID)
 }
 
 // validateCredentialOwner checks a credential command names a known scope and
@@ -2767,20 +2775,13 @@ func validateCredentialOwner(scope domain.CredentialScope, stackID domain.StackI
 }
 
 func validateGetStackCommand(command GetStackCommand) error {
-	switch {
-	case command.TenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case command.StackID == "":
+	if command.StackID == "" {
 		return fmt.Errorf("%w: stack id is required", ErrInvalidCommand)
-	default:
-		return nil
 	}
+	return nil
 }
 
 func validateListStacksCommand(command ListStacksCommand) error {
-	if command.TenantID == "" {
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	}
 	var problems []error
 	if err := command.Page.Validate(); err != nil {
 		problems = append(problems, err)
@@ -2864,56 +2865,38 @@ func validateRegisterTemplateCommand(command RegisterTemplateCommand) error {
 	return errors.Join(problems...)
 }
 
-// validateTemplateCommand checks the ids every command on one template names.
-func validateTemplateCommand(tenantID domain.TenantID, templateID domain.TemplateID) error {
-	switch {
-	case tenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case templateID == "":
+// validateTemplateID checks the id every command on one template names.
+func validateTemplateID(templateID domain.TemplateID) error {
+	if templateID == "" {
 		return fmt.Errorf("%w: template id is required", ErrInvalidCommand)
-	default:
-		return nil
 	}
+	return nil
 }
 
 func validateGetTemplateRevisionVariablesCommand(command GetTemplateRevisionVariablesCommand) error {
-	switch {
-	case command.TenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case command.TemplateRevisionID == "":
+	if command.TemplateRevisionID == "" {
 		return fmt.Errorf("%w: template revision id is required", ErrInvalidCommand)
-	default:
-		return nil
 	}
+	return nil
 }
 
-func validateGetTemplateRunCommand(command GetTemplateRunCommand) error {
-	switch {
-	case command.TenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case command.RunID == "":
+// validateRunID checks the id every command on one run names.
+func validateRunID(runID domain.TemplateRunID) error {
+	if runID == "" {
 		return fmt.Errorf("%w: run id is required", ErrInvalidCommand)
-	default:
-		return nil
 	}
+	return nil
 }
 
 func validateListTemplateRunsCommand(command ListTemplateRunsCommand) error {
-	switch {
-	case command.TenantID == "":
-		return fmt.Errorf("%w: tenant id is required", ErrInvalidCommand)
-	case command.StackTemplateID == "":
+	if command.StackTemplateID == "" {
 		return fmt.Errorf("%w: stack template id is required", ErrInvalidCommand)
-	default:
-		return command.Page.Validate()
 	}
+	return command.Page.Validate()
 }
 
 func validateGetTemplateRunLogCommand(command GetTemplateRunLogCommand) error {
-	if err := validateGetTemplateRunCommand(GetTemplateRunCommand{
-		TenantID: command.TenantID,
-		RunID:    command.RunID,
-	}); err != nil {
+	if err := validateRunID(command.RunID); err != nil {
 		return err
 	}
 	// Only the name's shape is checked: which logs a run has is the
@@ -2935,6 +2918,17 @@ func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVari
 	var config map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &config); err != nil || config == nil {
 		return nil, fieldError(ErrStackTemplateConfigInvalid, IssueNotObject, "config must be a JSON object", "config")
+	}
+	// Decoded again for the checks that read values rather than type them,
+	// keeping numbers as written so one past float64's range still decodes.
+	var values map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	_ = decoder.Decode(&values) // raw has just decoded as an object
+	// Refused alone, before any value is type-checked: that is the cost it bounds.
+	if countValues(values) > maxConfigValues {
+		return nil, fieldError(ErrStackTemplateConfigInvalid, IssueTooLong,
+			fmt.Sprintf("config can hold at most %d values, counting every element of its lists and maps", maxConfigValues), "config")
 	}
 
 	known := make(map[string]domain.TemplateVariable, len(variables))
@@ -2962,6 +2956,11 @@ func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVari
 				problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueNull,
 					name+" must not be null; leave it out to use its default", "config", name))
 			}
+		// jsonb can't store a NUL, so the store would refuse the whole config
+		// as a server error rather than say which value holds one.
+		case domain.HoldsNUL(values[name]):
+			problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueInvalid,
+				name+" can't hold a NUL character", "config", name))
 		default:
 			if err := checkVariableValue(variable, config[name]); err != nil {
 				problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueInvalid, err.Error(), "config", name))
@@ -3158,6 +3157,37 @@ func validCredentialName(name string) bool {
 		return false
 	}
 	return true
+}
+
+// openplanVariables are the variables openplan sets in a run's environment
+// itself: the sandbox's base environment and the egress settings it forwards
+// (sandbox.baseEnvironment), and the role, session and token file workload
+// identity points the AWS SDKs at. TF_WORKSPACE is one too: openplan selects
+// the run's workspace, and tofu refuses to select one while it is set.
+var openplanVariables = append([]string{
+	"PATH", "HOME", "TMPDIR", "TF_IN_AUTOMATION", "TF_WORKSPACE",
+	workloadidentity.AWSRoleVariable, workloadidentity.AWSSessionNameVariable, workloadidentity.AWSTokenFileVariable,
+}, runner.EgressVariables...)
+
+// reservedCredentialName reports whether a credential named name would do
+// more than supply a credential. Credentials go last in a run's environment,
+// where they win, so these are refused: openplanVariables; TF_LOG and
+// TF_LOG_*, whose debug log writes values redaction can't catch, such as STS
+// tokens and request signatures; and TF_CLI_ARGS and TF_CLI_ARGS_<command>,
+// which add arguments to the commands openplan runs. TF_CLI_ARGS_init stays
+// allowed, as the way a stack passes its state backend's -backend-config
+// (docs/workload-identity.md), and so does TF_VAR_*, the only way a sensitive
+// variable gets its value.
+func reservedCredentialName(name string) bool {
+	switch {
+	case name == "TF_LOG" || strings.HasPrefix(name, "TF_LOG_"):
+		return true
+	case name == "TF_CLI_ARGS_init":
+		return false
+	case name == "TF_CLI_ARGS" || strings.HasPrefix(name, "TF_CLI_ARGS_"):
+		return true
+	}
+	return slices.Contains(openplanVariables, name)
 }
 
 type systemClock struct{}

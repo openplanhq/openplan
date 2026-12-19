@@ -1,6 +1,6 @@
-import { NavLink, Outlet, useMatches } from "react-router-dom";
+import { NavLink, Outlet, useMatches } from "react-router";
 import { useAuth } from "../auth/AuthContext";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { buttonClass } from "../shared/buttonClass";
 import { cn } from "@/lib/utils";
 
 const navItems: { to: string; label: string; manage?: true }[] = [
@@ -17,11 +17,10 @@ const isDebug = import.meta.env.DEV || import.meta.env.VITE_DEBUG === "true";
 // white page until they are redesigned too.
 export type RouteHandle = { canvas?: boolean };
 
-// Preflight leaves a link with the body's colour, so each link sets its own.
-const navLinkClass = cn(
-  buttonVariants({ variant: "ghost", size: "sm" }),
-  "text-muted-foreground pointer-coarse:h-11"
-);
+// The top bar's controls are openplan UI's 28px buttons, so they take its
+// focus outline as every other control does (issue 355). subtle sets the
+// links' muted colour, which preflight would otherwise leave as the body's.
+const navLinkClass = buttonClass("subtle", "sm");
 
 export default function AppShell() {
   const { me, logout, status } = useAuth();
@@ -64,22 +63,18 @@ export default function AppShell() {
               <span className="min-w-0 truncate" title={me.display_name}>
                 {me.display_name}
               </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="pointer-coarse:h-11"
-                onClick={logout}
-              >
+              <button type="button" className={buttonClass("outline", "sm")} onClick={logout}>
                 Log out
-              </Button>
+              </button>
             </>
           )}
         </div>
       </header>
-      {/* A canvas page takes the window's width: Stacks, a stack (its
-          sections included) and Templates are split views whose rail undoes
-          this padding to sit flush, and the narrower ones (platform Access,
-          attention, Create stack) cap themselves, loading included. */}
+      {/* A canvas page takes the window's width: Stacks and a stack (its
+          sections included) are split views whose rail undoes this padding
+          to sit flush, Templates' list and pages fill it, and the narrower
+          ones (platform Access, attention, Create stack) cap themselves,
+          loading included. */}
       <main className={cn("mx-auto w-full", canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
         <Outlet />
       </main>

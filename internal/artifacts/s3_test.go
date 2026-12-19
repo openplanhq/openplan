@@ -42,8 +42,8 @@ func s3StoreAnswering(t *testing.T, status int, body string) (*artifacts.S3Store
 		Bucket:          "openplan-artifacts",
 		Region:          "eu-west-1",
 		Endpoint:        server.URL,
-		AccessKeyID:     "AKIAEXAMPLE",
-		SecretAccessKey: "secret-example",
+		AccessKeyID:     config.NewSecret("AKIAEXAMPLE"),
+		SecretAccessKey: config.NewSecret("secret-example"),
 		ForcePathStyle:  true,
 	})
 	require.NoError(t, err)

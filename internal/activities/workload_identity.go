@@ -72,9 +72,9 @@ func (activities *ControlActivities) attachWorkloadIdentity(ctx context.Context,
 	if err != nil {
 		return err
 	}
-	credentials.Environment["AWS_ROLE_ARN"] = role.ARN
-	credentials.Environment["AWS_ROLE_SESSION_NAME"] = string(input.RunID)
-	for _, name := range []string{"AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME"} {
+	credentials.Environment[workloadidentity.AWSRoleVariable] = role.ARN
+	credentials.Environment[workloadidentity.AWSSessionNameVariable] = string(input.RunID)
+	for _, name := range []string{workloadidentity.AWSRoleVariable, workloadidentity.AWSSessionNameVariable} {
 		if !slices.Contains(credentials.Plain, name) {
 			credentials.Plain = append(credentials.Plain, name)
 		}

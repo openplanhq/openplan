@@ -31,10 +31,17 @@ export default function LoadError({
       {lead}
       <ErrorLine live={live}>{children}</ErrorLine>
       <RequestIdNote error={error} />
-      <button type="button" className={cn(buttonClass("outline"), "pointer-coarse:h-11")} onClick={onRetry}>
-        <RefreshCw data-icon="inline-start" aria-hidden="true" />
-        Retry
-      </button>
+      <RetryButton onClick={onRetry} />
     </Container>
+  );
+}
+
+// openplan UI's Retry: an outline button that tries again what failed.
+export function RetryButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className={buttonClass("outline")} onClick={onClick}>
+      <RefreshCw data-icon="inline-start" aria-hidden="true" />
+      Retry
+    </button>
   );
 }

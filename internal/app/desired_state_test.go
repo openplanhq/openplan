@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -155,6 +156,156 @@ func TestUpdateStackTemplateConfig_ValueTerraformWouldConvertIsAccepted(t *testi
 	require.NoError(t, err)
 }
 
+// jsonb can't store a NUL, so a value holding one used to fail in the store
+// as a server error (#448). Each config below sends one as the JSON escape
+// \u0000, the way a client does.
+func TestUpdateStackTemplateConfig_NULIsRefusedUnderTheVariableHoldingIt(t *testing.T) {
+	configs := map[string]struct {
+		config   string
+		variable string
+	}{
+		"in a string":              {`{"size":"m\u0000"}`, "size"},
+		"in an element of a list":  {`{"zones":["a","b\u0000"]}`, "zones"},
+		"in a key of a nested map": {`{"tags":{"te\u0000am":"x"}}`, "tags"},
+	}
+	for name, sent := range configs {
+		t.Run(name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			w.GivenIdleStackTemplate()
+			w.GivenRevision(apptest.RevisionID, apptest.SizeVariable,
+				domain.TemplateVariable{Name: "zones", TypeExpression: "list(string)"},
+				domain.TemplateVariable{Name: "tags", TypeExpression: "map(string)"},
+			)
+			w.GrantStack(operator, authorization.RelationOperator)
+
+			_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+				TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(sent.config),
+			})
+
+			require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
+			assert.Equal(t, []fieldProblem{{Path: []string{"config", sent.variable}, Issue: app.IssueInvalid}}, fieldProblems(err))
+			assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
+		})
+	}
+}
+
+// \\u0000 is a backslash followed by the text u0000, not a NUL: the value is
+// read as JSON, not searched for the escape.
+func TestUpdateStackTemplateConfig_EscapedBackslashBeforeU0000IsStored(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"size":"m\\u0000"}`),
+	})
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"size":"m\\u0000"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
+}
+
+func TestAddTemplateToStack_NULIsRefusedUnderTheVariableHoldingIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.GivenRevision(apptest.RevisionID, apptest.SizeVariable)
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.AddTemplateToStack(apptest.As(operator), app.AddTemplateToStackCommand{
+		TenantID: apptest.Tenant, StackID: apptest.StackID, TemplateRevisionID: apptest.RevisionID, ConfigJSON: json.RawMessage(`{"size":"m\u0000"}`),
+	})
+
+	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
+	assert.Equal(t, []fieldProblem{{Path: []string{"config", "size"}, Issue: app.IssueInvalid}}, fieldProblems(err))
+	assert.Empty(t, w.Store.StackTemplates)
+}
+
+func TestChangeStackTemplateRevision_NULIsRefusedUnderTheVariableHoldingIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision("rev-3", apptest.SizeVariable)
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.ChangeStackTemplateRevision(apptest.As(operator), app.ChangeStackTemplateRevisionCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: "rev-3",
+		ConfigJSON: json.RawMessage(`{"size":"l\u0000"}`),
+	})
+
+	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
+	assert.Equal(t, []fieldProblem{{Path: []string{"config", "size"}, Issue: app.IssueInvalid}}, fieldProblems(err))
+	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
+}
+
+// A config holds at most 10,000 values, every element and member at any
+// depth counted, because type-checking a list or map takes time quadratic in
+// its length (#736). The count doesn't depend on a variable's type, so the
+// tests at the bound use untyped ones, which type-check fast either way.
+
+// repeated is a JSON array of n copies of element.
+func repeated(element string, n int) string {
+	return "[" + strings.TrimSuffix(strings.Repeat(element+",", n), ",") + "]"
+}
+
+// configBoundWorld is the idle template, its revision declaring ports, a
+// list(number) as in #736, and two untyped variables.
+func configBoundWorld(t *testing.T) *apptest.World {
+	t.Helper()
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision(apptest.RevisionID,
+		domain.TemplateVariable{Name: "ports", TypeExpression: "list(number)"},
+		domain.TemplateVariable{Name: "items"},
+		domain.TemplateVariable{Name: "more"},
+	)
+	w.GrantStack(operator, authorization.RelationOperator)
+	return w
+}
+
+func updateConfig(w *apptest.World, config string) error {
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(config),
+	})
+	return err
+}
+
+func TestUpdateStackTemplateConfig_ConfigOfMoreThan10000ValuesIsRefused(t *testing.T) {
+	w := configBoundWorld(t)
+
+	// ports and its 10,000 elements are 10,001 values.
+	err := updateConfig(w, `{"ports":`+repeated("0", 10_000)+`}`)
+
+	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
+	assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueTooLong}}, fieldProblems(err))
+	assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
+}
+
+func TestUpdateStackTemplateConfig_ConfigOf10000ValuesIsStored(t *testing.T) {
+	w := configBoundWorld(t)
+
+	// items and its 9,999 elements are 10,000 values.
+	err := updateConfig(w, `{"items":`+repeated("0", 9_999)+`}`)
+
+	require.NoError(t, err)
+}
+
+func TestUpdateStackTemplateConfig_ValuesAreCountedAcrossVariables(t *testing.T) {
+	w := configBoundWorld(t)
+
+	// Two variables and their 5,000 and 4,999 elements are 10,001 values,
+	// though neither holds 10,000 on its own.
+	err := updateConfig(w, `{"items":`+repeated("0", 5_000)+`,"more":`+repeated("0", 4_999)+`}`)
+
+	assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueTooLong}}, fieldProblems(err))
+}
+
+func TestUpdateStackTemplateConfig_MembersOfNestedObjectsAreCounted(t *testing.T) {
+	w := configBoundWorld(t)
+
+	// items, its 3,334 objects and their 6,668 members are 10,003 values.
+	err := updateConfig(w, `{"items":`+repeated(`{"a":0,"b":0}`, 3_334)+`}`)
+
+	assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueTooLong}}, fieldProblems(err))
+}
+
 func TestChangeStackTemplateRevision_CarriesOnlyValuesTheTargetStillTakesInTheClear(t *testing.T) {
 	// rev-3 keeps size, drops gone, and makes token sensitive: token's old
 	// plaintext must not survive into a config everyone can read.
@@ -236,7 +387,8 @@ func TestStartTemplateRun_AutoApprovedApplyQueuesTheApplyWithNoPlan(t *testing.T
 }
 
 func TestStartTemplateRun_AutoApprovedApplyIsAuditedAsAnApproval(t *testing.T) {
-	// The approval is given at start, so its record is written at start.
+	// The approval is given at start, so its record is written at start. It
+	// names the run started, new-run-1, the first id the fixture mints.
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()
 	w.GrantStack(approver, authorization.RelationApprover)
@@ -245,7 +397,8 @@ func TestStartTemplateRun_AutoApprovedApplyIsAuditedAsAnApproval(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.SecurityAuditEvent{{
-		ActorSubject: approver, Action: domain.AuditActionApprovalGranted, TenantID: apptest.Tenant, Outcome: domain.AuditOutcomeSuccess,
+		ActorSubject: approver, Action: domain.AuditActionApprovalGranted, TenantID: apptest.Tenant, StackID: apptest.StackID,
+		Outcome: domain.AuditOutcomeSuccess, TargetID: "new-run-1",
 	}}, w.Store.Audit)
 }
 
@@ -315,19 +468,58 @@ func TestAddTemplateToStack_RevisionThatIsNotActiveIsRefused(t *testing.T) {
 	assert.Empty(t, w.Store.StackTemplates)
 }
 
-func TestStartTemplateRun_TemplateThatIsNotActiveIsNotRunnable(t *testing.T) {
-	w := apptest.NewWorld(t)
+// givenIdleStackTemplateIn is the fixture's idle stack template in lifecycle,
+// which operator can run.
+func givenIdleStackTemplateIn(w *apptest.World, lifecycle domain.StackTemplateLifecycle) {
 	w.GivenIdleStackTemplate()
 	stackTemplate := w.Store.StackTemplates[apptest.StackTemplateID]
-	stackTemplate.Lifecycle = domain.StackTemplateDestroyed
+	stackTemplate.Lifecycle = lifecycle
 	w.Store.StackTemplates[apptest.StackTemplateID] = stackTemplate
 	w.GrantStack(operator, authorization.RelationOperator)
+}
 
-	_, err := w.Service.StartTemplateRun(apptest.As(operator), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: domain.OperationPlan})
+func startRun(w *apptest.World, operation domain.OperationType) (domain.TemplateRun, error) {
+	return w.Service.StartTemplateRun(apptest.As(operator), app.StartTemplateRunCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Operation: operation})
+}
+
+func TestStartTemplateRun_TemplateThatIsNotActiveIsNotRunnable(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenIdleStackTemplateIn(w, domain.StackTemplateDestroyed)
+
+	_, err := startRun(w, domain.OperationPlan)
 
 	require.ErrorIs(t, err, app.ErrStackTemplateNotRunnable)
 	assert.Empty(t, w.Store.Runs)
 	assert.Empty(t, w.Store.Enqueued)
+}
+
+// What a destroy that failed part way didn't reach is still up, and a second
+// destroy, planned like the first, is how it comes down (#576).
+func TestStartTemplateRun_TemplateWhoseDestroyFailedStartsADestroyPlan(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenIdleStackTemplateIn(w, domain.StackTemplateFailed)
+
+	started, err := startRun(w, domain.OperationDestroy)
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Enqueued, 1)
+	assert.Equal(t, app.KindStartTemplatePlan, w.Store.Enqueued[0].Kind)
+	assert.Equal(t, started.ID, decodeRunID(t, w.Store.Enqueued[0]))
+}
+
+func TestStartTemplateRun_TemplateWhoseDestroyFailedRunsNothingButADestroy(t *testing.T) {
+	for _, operation := range []domain.OperationType{domain.OperationPlan, domain.OperationApply} {
+		t.Run(string(operation), func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenIdleStackTemplateIn(w, domain.StackTemplateFailed)
+
+			_, err := startRun(w, operation)
+
+			require.ErrorIs(t, err, app.ErrStackTemplateNotRunnable)
+			assert.Empty(t, w.Store.Runs)
+			assert.Empty(t, w.Store.Enqueued)
+		})
+	}
 }
 
 func decodeRunID(t *testing.T, request queue.Request) domain.TemplateRunID {

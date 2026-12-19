@@ -1,107 +1,164 @@
-import { useState } from "react";
-import { Minus, TriangleAlert } from "lucide-react";
-import { Link, useLocation } from "react-router-dom";
-import Chip from "../../shared/Chip";
-import { listItemClass } from "../../shared/listItemClass";
+import { BookMarked, Check, Folder, GitBranch, GitCommitHorizontal, LoaderCircle, Minus, TriangleAlert } from "lucide-react";
+import { Link } from "react-router";
+import type { Template, TemplateLatestSync } from "../../api/types";
+import DataTable, { tableCellClass } from "../../shared/DataTable";
+import MiddleCut from "../../shared/MiddleCut";
+import { Highlighted } from "../../shared/SearchPicker";
 import SearchField from "../../shared/SearchField";
 import StatusLabel from "../../shared/StatusLabel";
+import Tag from "../../shared/Tag";
+import TimeSince from "../../shared/TimeSince";
+import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { templatePath, templateTabOf } from "./templateRoutes";
-import type { Template, TemplateLatestSync } from "../../api/types";
-import { matchesTemplateFilter, templateDisplayName } from "./templateWorkflow";
+import { rootPathOf, templateSource } from "./templateLinks";
+import { templatePath } from "./templateRoutes";
+import { filterHits, matchesTemplateFilter, sharedNameTags, shortCommitSHA, templateDisplayName } from "./templateWorkflow";
 
-// The rail of /templates: every template by name, narrowed as the person
-// types; the rows scroll under the filter. A row links to the same tab of its
-// template, and pushes a history entry: a template is a working page, so the
-// browser's Back returns to the template before.
-export default function TemplateList({ templates, selectedId }: { templates: Template[]; selectedId: string | null }) {
-  const [filter, setFilter] = useState("");
-  const tab = templateTabOf(useLocation().pathname);
+// Last sync holds a fixed set of strings ("59 minutes ago" and "sync stalled"
+// are its widest, about 110px with their icon); Revision a third of the table
+// (a branch cut in the middle, a seven-letter commit); Template the rest, as
+// the column a person looks a template up by.
+const COLUMNS = [undefined, "w-1/3", "w-36"];
+const HEADINGS = ["Template", "Revision", "Last sync"];
+// Last sync's heading sits over its times, at the row's right edge.
+const HEADING_CLASSES = [undefined, undefined, "text-right"];
+// A cell's lines: the first the 20px of a name, the second 16px, so every
+// cell's first and second lines share a baseline across the row.
+const cellClass = cn(tableCellClass, "py-2 align-top");
+const iconClass = "size-3.5 shrink-0 text-subtle-foreground";
+
+// /templates' list: every template on one row, narrowed by the filter.
+// The rows are already in name order. A row says which template it is (its
+// name, a tag when another template shares the name, and where its code
+// lives), what it follows and the commit it is on, and when it last synced or
+// what is wrong with its sync. The name is the row's link, stretched over
+// the whole row.
+export default function TemplateList({ templates, filter, onFilterChange }: { templates: Template[]; filter: string; onFilterChange: (filter: string) => void }) {
   const visible = templates.filter((template) => matchesTemplateFilter(template, filter));
+  // Read from every template, not only the visible ones, so a tag doesn't
+  // come and go as the filter narrows the list.
+  const tags = sharedNameTags(templates);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="border-b border-divider p-3">
-        <SearchField label="Filter templates" value={filter} onChange={setFilter} />
+    <div className="flex flex-col gap-4">
+      <div className="w-90 max-w-full">
+        <SearchField label="Filter templates" value={filter} onChange={onFilterChange} />
       </div>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2">
-        {templates.length === 0 ? (
-          <p className="p-3 text-meta text-muted-foreground">
-            No templates yet.
-          </p>
-        ) : visible.length === 0 ? (
-          <p className="p-3 text-meta text-muted-foreground">
-            No templates match this filter.
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-0.5" aria-label="Templates">
-            {visible.map((template) => (
-              <li key={template.id}>
-                <TemplateRow template={template} to={templatePath(template.id, tab)} selected={template.id === selectedId} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      {visible.length === 0 ? (
+        <p className="rounded-lg border bg-card px-4 py-3 text-meta text-muted-foreground">No templates match this filter.</p>
+      ) : (
+        <DataTable columns={COLUMNS} headings={HEADINGS} headingClasses={HEADING_CLASSES} label="Templates">
+          {visible.map((template) => (
+            <TemplateRow key={template.id} template={template} tag={tags.get(template.id)} filter={filter} />
+          ))}
+        </DataTable>
+      )}
     </div>
   );
 }
 
-// One template: its name, then the repository it comes from and the ref it
-// tracks. Each part is cut with an ellipsis rather than broken, the ref at
-// most half the line so the repository stays readable, and both are whole in
-// the title.
-//
-// A template whose latest sync failed (invalid counts: the panel words it
-// the same) or stalled carries a Chip at the end of its name's line, where
-// "no revision" sits, so every mark in the list lines up and cuts the name at
-// one place, and the repository line keeps its full width. Like a stack's
-// template whose destroy failed, it waits on a platform engineer, who should
-// spot it without opening every template. The words are the panel's headline.
-// Syncing gets no mark: it needs no one and settles by itself, and with the
-// list polling while it runs, a mark would come and go under the reader.
-//
-// A template no sync has recorded a revision for says so at the end of its
-// name's line, "no revision" in the idle tone, as a template never applied
-// does on a stack: it exists, but has nothing to install. When its sync
-// failed or stalled, the Chip says it alone: that is why there is no
-// revision, and two marks would tell one story twice. On the selected row
-// the label takes the muted colour, since the idle one on primary-soft falls
-// under AA.
-function TemplateRow({ template, to, selected }: { template: Template; to: string; selected: boolean }) {
-  const repository = `${template.repo_owner}/${template.repo_name}`;
+function TemplateRow({ template, tag, filter }: { template: Template; tag: string | undefined; filter: string }) {
   const name = templateDisplayName(template);
-  const syncTrouble = syncTroubleOf(template.latest_sync);
-  const unsynced = template.latest_template_revision_id === "" && syncTrouble === null;
+  const source = templateSource(template);
+  // A module at the repository's root is the repository: its book, not a folder.
+  const SourceIcon = rootPathOf(template.root_path) === null ? BookMarked : Folder;
 
   return (
-    <Link to={to} aria-current={selected ? "true" : undefined} className={listItemClass(selected)}>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex h-5 min-w-0 items-baseline justify-between gap-3">
-          <span className={cn("truncate text-label", selected && "text-primary-strong")} title={name}>
-            {name}
+    <TableRow className="relative border-divider hover:bg-primary-tint">
+      <TableCell className={cellClass}>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex h-5 min-w-0 items-center">
+            <Link
+              to={templatePath(template.id)}
+              className={cn(
+                "flex min-w-0 items-center gap-2 text-label text-foreground outline-none",
+                "after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
+              )}
+            >
+              <span className="truncate">
+                <Highlighted text={name} hits={filterHits(name, filter)} markClassName="font-semibold" />
+              </span>
+              {/* A space, so the link reads "openplan openplan-lightsail"
+                  wherever it is read as text; flex lays it out as nothing. */}
+              {tag !== undefined && (
+                <>
+                  {" "}
+                  <Tag>{tag}</Tag>
+                </>
+              )}
+            </Link>
           </span>
-          {unsynced && (
-            <StatusLabel icon={Minus} tone="idle" className={cn("shrink-0", selected && "text-muted-foreground")}>
-              no revision
-            </StatusLabel>
-          )}
-          {syncTrouble && (
-            <span className="flex shrink-0 self-center">
-              <Chip tone="destructive" icon={TriangleAlert}>
-                {syncTrouble}
-              </Chip>
+          <span className="flex min-w-0 items-center gap-1.5 font-mono text-caption text-muted-foreground">
+            <SourceIcon aria-hidden="true" strokeWidth={2.25} className={iconClass} />
+            <MiddleCut value={source} hits={filterHits(source, filter)} />
+          </span>
+        </div>
+      </TableCell>
+      <TableCell className={cellClass}>
+        <div className="flex min-w-0 flex-col gap-0.5 font-mono text-caption">
+          {/* Centred in the 20px line, 12px mono text sits a pixel above the
+              name's 14px baseline; a pixel down puts them on one line
+              (measured at 1280). */}
+          <span className="flex h-5 min-w-0 items-center gap-1.5 pt-px text-foreground">
+            <GitBranch aria-hidden="true" strokeWidth={2.25} className={iconClass} />
+            <MiddleCut value={template.source_ref} hits={filterHits(template.source_ref, filter)} />
+          </span>
+          {template.latest_commit_sha !== "" && (
+            <span className="flex items-center gap-1.5 text-subtle-foreground" title={`commit ${template.latest_commit_sha}`}>
+              <GitCommitHorizontal aria-hidden="true" strokeWidth={2.25} className={iconClass} />
+              {shortCommitSHA(template.latest_commit_sha)}
             </span>
           )}
+        </div>
+      </TableCell>
+      <TableCell className={cn(cellClass, "text-right")}>
+        {/* Above the row's link, so the time's card opens on hover. */}
+        <span className="relative z-1 inline-flex h-5 items-center">
+          <LastSync template={template} />
         </span>
-        <span className="flex min-w-0 gap-1.5 font-mono text-caption text-muted-foreground" title={`${repository} · ${template.source_ref}`}>
-          <span className="min-w-0 truncate">{repository}</span>
-          <span aria-hidden="true">·</span>
-          <span className="max-w-1/2 shrink-0 truncate">{template.source_ref}</span>
-        </span>
-      </span>
-    </Link>
+      </TableCell>
+    </TableRow>
   );
+}
+
+// When the template last synced, or, in its place, what keeps a person from
+// relying on that. A failed or stalled sync waits on a platform engineer and
+// says so first. A template no sync has recorded a revision for has nothing
+// to install, whatever its first sync is doing, so it says that; a template
+// with a revision says when a running sync started, and otherwise when its
+// last one finished.
+function LastSync({ template }: { template: Template }) {
+  const sync = template.latest_sync;
+  const trouble = syncTroubleOf(sync);
+  if (trouble !== null) {
+    return (
+      <StatusLabel icon={TriangleAlert} tone="failed" strong>
+        {trouble}
+      </StatusLabel>
+    );
+  }
+  if (template.latest_template_revision_id === "") {
+    return (
+      <StatusLabel icon={Minus} tone="idle">
+        no revision
+      </StatusLabel>
+    );
+  }
+  if (sync?.status === "syncing") {
+    return (
+      <StatusLabel icon={LoaderCircle} tone="idle">
+        syncing
+      </StatusLabel>
+    );
+  }
+  if (sync?.completed_at) {
+    return (
+      <StatusLabel icon={Check} tone="settled">
+        <TimeSince at={sync.completed_at} event="Synced" />
+      </StatusLabel>
+    );
+  }
+  return null;
 }
 
 // The words for a latest sync that waits on a person, or null.

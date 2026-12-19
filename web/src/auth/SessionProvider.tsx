@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Outlet } from "react-router-dom";
+import { Outlet } from "react-router";
 import { useIsMutating } from "@tanstack/react-query";
 import { apiRequestsMade, goToSignIn, logout as postLogout } from "../api/client";
 import { AuthContext } from "./AuthContext";

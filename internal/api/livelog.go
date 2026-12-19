@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/vishu42/openplan/internal/app"
+	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/logsink"
 )
@@ -25,15 +26,17 @@ type LiveLogSubscriber interface {
 	Entry(ctx context.Context, key, id string) (entry logsink.Entry, found bool, err error)
 }
 
-// liveLogKeepalive is how often a live stream writes a comment, which keeps
-// proxies from closing it while the command is quiet, and re-checks its row.
-// A variable so tests can shorten it.
-var liveLogKeepalive = 20 * time.Second
+// liveLogInterval is how often an open live stream re-checks its viewer and
+// its row, then writes a comment, which keeps proxies from closing it while
+// the command is quiet. It bounds how long a viewer whose access ended keeps
+// receiving the log.
+const liveLogInterval = 20 * time.Second
 
 // liveLogDrainGrace is how long a stream whose row has ended keeps sending
 // what is still on its way before it ends. The row is written before the end
 // entry is appended, so a re-check can see the end while a slow client's
-// last pieces are still queued behind it. A variable so tests can shorten it.
+// last pieces are still queued behind it. A variable so tests can do without
+// it.
 var liveLogDrainGrace = 2 * time.Second
 
 // liveLogRetryMillis is the reconnection delay a stream that could not follow
@@ -42,8 +45,15 @@ const liveLogRetryMillis = 3000
 
 var _ LiveLogSubscriber = (*logsink.Registry)(nil)
 
+// liveLogTicker starts a stream's interval on the clock.
+func liveLogTicker() (<-chan time.Time, func()) {
+	ticker := time.NewTicker(liveLogInterval)
+	return ticker.C, ticker.Stop
+}
+
 // handleStreamTemplateRunLog streams a run log as server-sent events while
-// its command runs. Authorization is the row read's, as for the body.
+// its command runs. Authorization is the row read's, as for the body, made
+// again on every interval while the stream is open.
 func (server *Server) handleStreamTemplateRunLog(response http.ResponseWriter, request *http.Request) {
 	ctx := request.Context()
 	command := app.GetTemplateRunLogCommand{
@@ -90,13 +100,13 @@ func (server *Server) handleStreamTemplateRunLog(response http.ResponseWriter, r
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("api: live log stream: follow %s of run %s: %v", command.Name, command.RunID, err)
+			slog.WarnContext(ctx, "api: live log stream: follow", "log", command.Name, "error", err)
 			_ = stream.retryLater()
 		}
 		return
 	}
 
-	server.streamEntries(ctx, stream, entries, command, sent)
+	server.streamEntries(request, stream, entries, command, sent)
 }
 
 // resumePoint is how much of the log a client resuming after lastEventID
@@ -119,11 +129,12 @@ func (server *Server) resumePoint(ctx context.Context, key, lastEventID string) 
 }
 
 // streamEntries sends each entry as its event until the log ends, the
-// channel closes, or the client goes away. sent is how much of the log the
-// client already holds.
-func (server *Server) streamEntries(ctx context.Context, stream eventStream, entries <-chan logsink.Entry, command app.GetTemplateRunLogCommand, sent int64) {
-	keepalive := time.NewTicker(liveLogKeepalive)
-	defer keepalive.Stop()
+// channel closes, the viewer may no longer follow it, or the client goes
+// away. sent is how much of the log the client already holds.
+func (server *Server) streamEntries(request *http.Request, stream eventStream, entries <-chan logsink.Entry, command app.GetTemplateRunLogCommand, sent int64) {
+	ctx := request.Context()
+	ticks, stop := server.liveLogTicks()
+	defer stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -133,8 +144,8 @@ func (server *Server) streamEntries(ctx context.Context, stream eventStream, ent
 			// to whatever serves next.
 			_ = stream.end(domain.TemplateRunLogLive)
 			return
-		case <-keepalive.C:
-			state, ok := server.keepAlive(ctx, stream, command)
+		case <-ticks:
+			state, ok := server.recheck(request, stream, command)
 			if !ok {
 				return
 			}
@@ -198,89 +209,53 @@ func (server *Server) endClosedStream(ctx context.Context, stream eventStream, c
 	if err != nil {
 		// The 200 is already sent; dropping the connection makes the client
 		// reconnect, which reads the row again.
-		log.Printf("api: live log stream: re-read %s of run %s: %v", command.Name, command.RunID, err)
+		slog.WarnContext(ctx, "api: live log stream: re-read", "log", command.Name, "error", err)
 		return
 	}
 	_ = stream.end(runLog.State)
 }
 
-// keepAlive writes a comment and re-checks the row, returning its state and
-// whether the stream goes on. The row is written before the end entry is
-// appended, so a row that ended while its end entry never landed would
-// otherwise hold the stream open until the client gave up.
+// recheck runs on every interval of an open stream and reports the row's
+// state and whether the stream goes on. The viewer goes on only while they
+// could open it again: their session still authenticates them, and the
+// row's authorized read still lets them view it. Either failing, for any
+// reason, ends the stream as live, so the browser reconnects and meets
+// what a fresh request gets: 401 and sign-in, 404, 503, or the stream
+// again. A check that couldn't be made, rather than one that said no, is
+// logged: it ends streams of viewers who may well still be allowed.
 //
-// The re-check is the replica's, shared by every viewer of the log through
-// liveLogStates, so a log watched by many costs one read per interval. It is
-// not authorized again: the viewer was when the stream opened, as a body read
-// is when it starts.
-func (server *Server) keepAlive(ctx context.Context, stream eventStream, command app.GetTemplateRunLogCommand) (domain.TemplateRunLogState, bool) {
+// The read also notices a row that ended while its end entry never landed
+// (the row is written before the entry is appended), which would otherwise
+// hold the stream open until the client gave up. Then a comment keeps
+// proxies from closing a quiet stream.
+func (server *Server) recheck(request *http.Request, stream eventStream, command app.GetTemplateRunLogCommand) (domain.TemplateRunLogState, bool) {
+	ctx := request.Context()
+	err := authentication.Reauthenticate(request, server.auth.Sessions, server.auth.SessionIdleTTL, server.service.Clock.Now())
+	var runLog domain.TemplateRunLog
+	if err == nil {
+		runLog, err = server.service.GetTemplateRunLogMetadata(ctx, command)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			if !refused(err) {
+				slog.WarnContext(ctx, "api: live log stream: re-check", "log", command.Name, "error", err)
+			}
+			_ = stream.end(domain.TemplateRunLogLive)
+		}
+		return "", false
+	}
 	if err := stream.comment(); err != nil {
 		return "", false
 	}
-	key := string(command.TenantID) + "/" + string(command.RunID) + "/" + command.Name
-	state, err := server.liveLogStates.get(ctx, key, liveLogKeepalive, func(ctx context.Context) (domain.TemplateRunLogState, error) {
-		return server.service.TemplateRunLogState(ctx, command.TenantID, command.RunID, command.Name)
-	})
-	if err != nil {
-		// Asked again next tick; a failed read is no reason to stop
-		// following a log that is likely still live.
-		if ctx.Err() == nil {
-			log.Printf("api: live log stream: re-check %s of run %s: %v", command.Name, command.RunID, err)
-		}
-		return domain.TemplateRunLogLive, ctx.Err() == nil
-	}
-	return state, true
+	return runLog.State, true
 }
 
-// liveLogStateCache holds each live log's last re-checked state for the
-// replica's streams of it, so the re-checks cost reads per log, not per
-// viewer.
-type liveLogStateCache struct {
-	mu      sync.Mutex
-	entries map[string]cachedLogState
-	// now is time.Now; tests replace it.
-	now func() time.Time
-}
-
-type cachedLogState struct {
-	state domain.TemplateRunLogState
-	at    time.Time
-}
-
-func newLiveLogStateCache() *liveLogStateCache {
-	return &liveLogStateCache{entries: map[string]cachedLogState{}, now: time.Now}
-}
-
-// get returns key's state, read by fetch unless a read younger than maxAge is
-// held. A failed read is not kept, so the next caller asks again. Entries no
-// one has asked for in a while are swept as reads are stored, which bounds
-// the map by the logs being watched.
-func (cache *liveLogStateCache) get(ctx context.Context, key string, maxAge time.Duration, fetch func(context.Context) (domain.TemplateRunLogState, error)) (domain.TemplateRunLogState, error) {
-	cache.mu.Lock()
-	cached, ok := cache.entries[key]
-	now := cache.now()
-	cache.mu.Unlock()
-	if ok && now.Sub(cached.at) < maxAge {
-		return cached.state, nil
-	}
-
-	// Read outside the lock: one slow database read must not hold up every
-	// other log's streams. Two viewers whose ticks meet may both read, which
-	// is harmless.
-	state, err := fetch(ctx)
-	if err != nil {
-		return "", err
-	}
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	now = cache.now()
-	for other, entry := range cache.entries {
-		if now.Sub(entry.at) > 3*maxAge {
-			delete(cache.entries, other)
-		}
-	}
-	cache.entries[key] = cachedLogState{state: state, at: now}
-	return state, nil
+// refused reports whether a re-check's error is its answer, no, rather than
+// a failure to give one: the session has ended, or the viewer may no longer
+// see the run.
+func refused(err error) bool {
+	return slices.ContainsFunc([]error{authentication.ErrNoSession, app.ErrUnauthenticated, app.ErrNotFound, app.ErrForbidden},
+		func(refusal error) bool { return errors.Is(err, refusal) })
 }
 
 type logEventData struct {

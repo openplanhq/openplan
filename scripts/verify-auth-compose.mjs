@@ -120,9 +120,14 @@ function protobufString(field, value) {
   assert.ok(bytes.length < 128, "a one-byte length prefix is all this encoder writes");
   return Buffer.concat([Buffer.from([(field << 3) | 2, bytes.length]), bytes]);
 }
-const staticUserIDs = [...dexConfig.matchAll(/^\s+userID: (\S+)$/gm)].map((match) => match[1]);
-assert.equal(staticUserIDs.length, 1, "deploy/dex/config.yaml must hold exactly one static password user");
-const rootSubject = Buffer.concat([protobufString(1, staticUserIDs[0]), protobufString(2, "local")]).toString("base64url");
+// Dex also holds member, a user with no role for trying grants on someone else
+// (#426), so root is found by its username, not by being the only user.
+const staticUsers = dexConfig.split(/^staticPasswords:$/m)[1]?.split(/^\s+- /m).slice(1) ?? [];
+const rootUsers = staticUsers.filter((user) => /^\s*username: admin$/m.test(user));
+assert.equal(rootUsers.length, 1, "deploy/dex/config.yaml must hold exactly one static password user named admin");
+const rootUserID = rootUsers[0].match(/^\s*userID: (\S+)$/m)?.[1];
+assert.ok(rootUserID, "the admin static password user must have a userID");
+const rootSubject = Buffer.concat([protobufString(1, rootUserID), protobufString(2, "local")]).toString("base64url");
 assert.equal(envValue("OPENPLAN_ROOT_SUBJECT"), rootSubject, "OPENPLAN_ROOT_SUBJECT must be the Dex sub of the static root user");
 assert.equal(api.environment?.OPENPLAN_ROOT_SUBJECT, rootSubject, "the api's OPENPLAN_ROOT_SUBJECT default must match .env.example");
 

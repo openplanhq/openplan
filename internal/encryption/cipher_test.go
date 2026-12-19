@@ -3,6 +3,7 @@ package encryption_test
 import (
 	"encoding/base64"
 	"testing"
+	"testing/cryptotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -11,11 +12,13 @@ import (
 )
 
 // The same 32 key bytes, 0x00 through 0x1f, in each encoding DecodeKey
-// accepts. hexKey is the bytes written out; base64Key is
-// `printf '\x00...\x1f' | base64` with its trailing "=" dropped.
+// accepts. hexKey is the bytes written out; paddedBase64Key is
+// `printf '\x00...\x1f' | base64`, the form `openssl rand -base64 32` prints,
+// and base64Key is it with its trailing "=" dropped.
 const (
-	hexKey    = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-	base64Key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	hexKey          = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	base64Key       = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	paddedBase64Key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 	// 32 characters that are neither hex nor 32-byte base64.
 	rawKey = "openplan-test-key-32-bytes-long!"
 	// A valid key that is not hexKey.
@@ -33,6 +36,12 @@ var keyBytes = []byte{
 // with that nonce and base64url-encoded without padding. 12 nonce + 6 value +
 // 16 tag = 34 bytes.
 const sealedSecret = "AAECAwQFBgcICQoLNDG1aaCRJTlhXg9nWTj__3-d-scRQw"
+
+// encryptedBeforeTheByteAPI is "s3cret" as Encrypt wrote it under hexKey
+// before it wrapped Seal, with cryptotest.SetGlobalRandom(t, 1) fixing its
+// nonce. Python's cryptography agrees, worked out as for sealedSecret with the
+// nonce read from its first 12 bytes.
+const encryptedBeforeTheByteAPI = "auZ4P0-96RtuuItzFQvEyFnFi8crIbp6_BZILgtoh8DiIg"
 
 func newCipher(t *testing.T, key string) *encryption.Cipher {
 	t.Helper()
@@ -69,6 +78,20 @@ func TestDecrypt_OpensAValueSealedInTheStoredFormat(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "s3cret", plaintext)
+}
+
+// And what is sealed now is read by every release after: under the nonce the
+// fixture was sealed with, Encrypt writes it byte for byte. Go does not promise
+// a seed's stream across releases, so after a Go upgrade, check the nonce
+// before the format.
+func TestEncrypt_WritesTheStoredFormat(t *testing.T) {
+	cipher := newCipher(t, hexKey)
+	cryptotest.SetGlobalRandom(t, 1)
+
+	sealed, err := cipher.Encrypt("s3cret")
+
+	require.NoError(t, err)
+	assert.Equal(t, encryptedBeforeTheByteAPI, sealed)
 }
 
 func TestEncrypt_ThenDecrypt_ReturnsTheOriginalValue(t *testing.T) {
@@ -162,6 +185,65 @@ func TestDecrypt_RejectsInputItCannotAuthenticate(t *testing.T) {
 	}
 }
 
+func TestSeal_ThenOpen_WithTheSameAdditionalData_ReturnsThePlaintext(t *testing.T) {
+	cipher, err := encryption.NewCipherFromKey(keyBytes)
+	require.NoError(t, err)
+	sealed := cipher.Seal([]byte("plan bytes"), []byte("tenant-a/run-1"))
+
+	plaintext, err := cipher.Open(sealed, []byte("tenant-a/run-1"))
+
+	require.NoError(t, err)
+	assert.Equal(t, []byte("plan bytes"), plaintext)
+}
+
+// Additional data binds a value to what it was sealed for: under the right
+// key it still opens nowhere else, and gives nothing back.
+func TestOpen_WithOtherAdditionalData_Fails(t *testing.T) {
+	cipher, err := encryption.NewCipherFromKey(keyBytes)
+	require.NoError(t, err)
+	sealed := cipher.Seal([]byte("plan bytes"), []byte("tenant-a/run-1"))
+
+	plaintext, err := cipher.Open(sealed, []byte("tenant-a/run-2"))
+
+	require.Error(t, err)
+	assert.Nil(t, plaintext)
+}
+
+// Something shorter than a nonce and a tag was never sealed at all, such as a
+// truncated or empty upload, so the error says that, not that it failed to
+// authenticate, which reads as tampering or the wrong key. 28 bytes is GCM's
+// 12-byte nonce plus its 16-byte tag.
+func TestOpen_InputTooShortToHaveBeenSealed_SaysSo(t *testing.T) {
+	cipher, err := encryption.NewCipherFromKey(keyBytes)
+	require.NoError(t, err)
+
+	for _, size := range []int{0, 27} {
+		plaintext, err := cipher.Open(make([]byte, size), nil)
+
+		require.ErrorContains(t, err, "too short")
+		assert.Nil(t, plaintext)
+	}
+}
+
+// A byte key is used as it is, with no encoding to fall back on, so only
+// exactly 32 bytes will do.
+func TestNewCipherFromKey_RejectsKeysThatAreNot32Bytes(t *testing.T) {
+	cases := map[string][]byte{
+		"empty": nil,
+		// A valid AES-128 key, which must not slip through as a weaker cipher.
+		"16 bytes": keyBytes[:16],
+		"33 bytes": append(append([]byte{}, keyBytes...), 0x20),
+	}
+	for name, key := range cases {
+		t.Run(name, func(t *testing.T) {
+			cipher, err := encryption.NewCipherFromKey(key)
+
+			require.ErrorIs(t, err, encryption.ErrInvalidKey)
+			assert.Nil(t, cipher)
+		})
+	}
+}
+
 func TestDecodeKey_AcceptsEachSupportedEncoding(t *testing.T) {
 	cases := []struct {
 		name string
@@ -170,6 +252,7 @@ func TestDecodeKey_AcceptsEachSupportedEncoding(t *testing.T) {
 	}{
 		{"hex", hexKey, keyBytes},
 		{"unpadded base64", base64Key, keyBytes},
+		{"padded base64", paddedBase64Key, keyBytes},
 		{"raw 32 characters", rawKey, []byte("openplan-test-key-32-bytes-long!")},
 	}
 	for _, tc := range cases {

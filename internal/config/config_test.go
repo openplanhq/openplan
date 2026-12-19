@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"net/netip"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/config"
+	"github.com/vishu42/openplan/internal/logging"
 )
 
 // env is a process environment as the loaders read it: an absent name and
@@ -55,7 +57,8 @@ const (
 )
 
 // productionAPIEnv is a production install that passes every production
-// check: HTTPS URLs, and no key or password from the repository.
+// check: HTTPS URLs, and no key or password from the repository. Its
+// artifacts are in S3, which the chart requires.
 func productionAPIEnv() env {
 	return developmentAPIEnv().
 		with("OPENPLAN_ENVIRONMENT", "production").
@@ -65,7 +68,12 @@ func productionAPIEnv() env {
 		with("OPENPLAN_PUBLIC_URL", "https://openplan.example.com").
 		with("SESSION_ENCRYPTION_KEY", freshSessionKey).
 		with("CREDENTIAL_ENCRYPTION_KEY", freshCredentialKey).
-		with("VALKEY_URL", "rediss://api:a-fresh-password@valkey.example.com:6379/0")
+		with("VALKEY_URL", "rediss://api:a-fresh-password@valkey.example.com:6379/0").
+		with("ARTIFACT_STORE_KIND", "s3").
+		with("S3_BUCKET", "openplan-artifacts").
+		with("S3_REGION", "eu-west-1").
+		with("S3_ACCESS_KEY_ID", "AKIAEXAMPLE").
+		with("S3_SECRET_ACCESS_KEY", "a-fresh-secret-key")
 }
 
 // executorEnv is the least an executor starts with.
@@ -121,8 +129,7 @@ func TestLoadAPIConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
 	assert.Equal(t, time.Hour, cfg.Security.SessionIdleTTL)
 	assert.Equal(t, "openplan", cfg.Security.OpenFGA.StoreName)
 	assert.Equal(t, config.ArtifactStoreFilesystem, cfg.ArtifactStore.Kind)
-	assert.Equal(t, "/tmp/openplan/artifacts", cfg.ArtifactStore.FilesystemRoot)
-	assert.False(t, cfg.Debug)
+	assert.Equal(t, "/var/lib/openplan/artifacts", cfg.ArtifactStore.FilesystemRoot)
 	assert.False(t, cfg.GitHubApp.Enabled())
 }
 
@@ -231,7 +238,28 @@ func TestLoadAPIConfigReadsTheTerraformTimeout(t *testing.T) {
 	assert.Equal(t, 90*time.Minute, cfg.TerraformTimeout)
 }
 
-func TestLoadAPIConfigReadsDebugAsABoolean(t *testing.T) {
+// docs/operations.md, "Logs": JSON in production, text anywhere else.
+func TestLoadLogOptionsIsJSONInProduction(t *testing.T) {
+	options := config.LoadLogOptions(env{"OPENPLAN_ENVIRONMENT": "production"}.getenv)
+
+	assert.True(t, options.JSON)
+}
+
+func TestLoadLogOptionsIsTextWithNoEnvironmentSet(t *testing.T) {
+	options := config.LoadLogOptions(env{}.getenv)
+
+	assert.Equal(t, logging.Options{}, options)
+}
+
+// It runs before the config is loaded, so it cannot refuse an environment;
+// LoadAPIConfig and LoadExecutorConfig do, straight after.
+func TestLoadLogOptionsIsTextForAnEnvironmentItCannotRead(t *testing.T) {
+	options := config.LoadLogOptions(env{"OPENPLAN_ENVIRONMENT": "staging"}.getenv)
+
+	assert.False(t, options.JSON)
+}
+
+func TestLoadLogOptionsReadsDebugAsABoolean(t *testing.T) {
 	cases := []struct {
 		value string
 		want  bool
@@ -247,10 +275,9 @@ func TestLoadAPIConfigReadsDebugAsABoolean(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.value, func(t *testing.T) {
-			cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_DEBUG", tc.value).getenv)
+			options := config.LoadLogOptions(env{"OPENPLAN_DEBUG": tc.value}.getenv)
 
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, cfg.Debug)
+			assert.Equal(t, tc.want, options.Debug)
 		})
 	}
 }
@@ -344,16 +371,33 @@ func TestLoadAPIConfigReadsAnS3ArtifactStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, config.ArtifactStoreConfig{
 		Kind:           config.ArtifactStoreS3,
-		FilesystemRoot: "/tmp/openplan/artifacts",
+		FilesystemRoot: "/var/lib/openplan/artifacts",
 		S3: config.S3Config{
 			Bucket:          "openplan-artifacts",
 			Region:          "eu-west-1",
 			Endpoint:        "http://minio:9000",
-			AccessKeyID:     "AKIAEXAMPLE",
-			SecretAccessKey: "secret-example",
+			AccessKeyID:     config.NewSecret("AKIAEXAMPLE"),
+			SecretAccessKey: config.NewSecret("secret-example"),
 			ForcePathStyle:  true,
 		},
 	}, cfg.ArtifactStore)
+}
+
+// The S3 keys must not reach a log that formats the config, as the other
+// secrets don't (issue #47).
+func TestS3ArtifactStoreFormatsWithoutItsKeys(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(s3Env().getenv)
+	require.NoError(t, err)
+
+	for _, verb := range []string{"%v", "%+v", "%#v"} {
+		t.Run(verb, func(t *testing.T) {
+			formatted := fmt.Sprintf(verb, cfg.ArtifactStore)
+
+			assert.NotContains(t, formatted, "AKIAEXAMPLE")
+			assert.NotContains(t, formatted, "secret-example")
+			assert.Contains(t, formatted, "[REDACTED]")
+		})
+	}
 }
 
 func TestLoadAPIConfigRefusesAnS3ArtifactStoreMissingASetting(t *testing.T) {
@@ -380,10 +424,10 @@ func TestLoadExecutorConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, config.ExecutorConfig{
 		TemporalAddress: "localhost:7233",
-		RunRoot:         "/tmp/openplan/runs",
+		RunRoot:         "/var/lib/openplan/runs",
 		ArtifactStore: config.ArtifactStoreConfig{
 			Kind:           config.ArtifactStoreFilesystem,
-			FilesystemRoot: "/tmp/openplan/artifacts",
+			FilesystemRoot: "/var/lib/openplan/artifacts",
 		},
 		ValkeyURL:   "redis://executor:executor-local-only@localhost:56379/0",
 		MaxSessions: 20,
@@ -429,6 +473,14 @@ func TestLoadExecutorConfigRefusesAMissingRequiredSetting(t *testing.T) {
 			assertRefused(t, err, name+" is required")
 		})
 	}
+}
+
+// As on the api: falling back to development on a typo would switch off the
+// production checks.
+func TestLoadExecutorConfigRefusesAnUnknownEnvironment(t *testing.T) {
+	_, err := config.LoadExecutorConfig(executorEnv().with("OPENPLAN_ENVIRONMENT", "prod").getenv)
+
+	assertRefused(t, err, "OPENPLAN_ENVIRONMENT must be development or production")
 }
 
 func TestLoadExecutorConfigRefusesAnUnknownArtifactStoreKind(t *testing.T) {

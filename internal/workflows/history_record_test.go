@@ -103,10 +103,12 @@ func historySyncScenarios() []syncScenario {
 		// A sync activity from before Recorded existed: the workflow completes the sync.
 		{name: "sync-completed", output: domain.TemplateSyncActivityOutput{TemplateRevisionID: "revision-history", ResolvedCommitSHA: "0123456789abcdef0123456789abcdef01234567"}},
 		{name: "sync-recorded", output: domain.TemplateSyncActivityOutput{Status: domain.TemplateSyncStateCompleted, Recorded: true, TemplateRevisionID: "revision-history", ResolvedCommitSHA: "0123456789abcdef0123456789abcdef01234567"}},
+		// A sync activity from before invalid templates were errors.
 		{name: "sync-invalid", output: domain.TemplateSyncActivityOutput{Status: domain.TemplateSyncStateInvalid, ErrorSummary: "no Terraform files"}},
-		// RepositoryNotFound is one of syncRetryPolicy's non-retryable types,
-		// so the recording does not wait out four attempts.
-		{name: "sync-failed", err: temporal.NewApplicationError("repository not found", "RepositoryNotFound"), wantErr: true},
+		{name: "sync-invalid-template", err: temporal.NewNonRetryableApplicationError("no Terraform files", domain.InvalidTemplateErrorType, nil)},
+		// Non-retryable, so the recording does not wait out syncRetryPolicy;
+		// the history holds only the final failure.
+		{name: "sync-failed", err: temporal.NewNonRetryableApplicationError("database unavailable", "Unavailable", nil), wantErr: true},
 	}
 }
 
