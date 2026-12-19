@@ -1,5 +1,5 @@
 import type { Template, TemplateRevision } from "../../api/types";
-import { rootPathOf } from "./templateLinks";
+import { rootPathOf, templateSource } from "./templateLinks";
 
 /**
  * The templates Add template offers: those a sync has produced a revision
@@ -86,7 +86,7 @@ export function matchesTemplateFilter(template: Template, query: string): boolea
   if (needle === "") {
     return true;
   }
-  return [templateDisplayName(template), `${template.repo_owner}/${template.repo_name}`, template.root_path, template.description, ...template.tags].some(
+  return [templateDisplayName(template), `${template.repo_owner}/${template.repo_name}`, template.root_path, template.source_ref, template.description, ...template.tags].some(
     (text) => text.toLowerCase().includes(needle)
   );
 }
@@ -198,6 +198,43 @@ function scoreWord(word: string, text: string, fuzzy: boolean): { score: number;
     return null;
   }
   return { score: score - (span - word.length) * 0.5, hits };
+}
+
+/**
+ * The tag beside each name that more than one template goes by, keyed by
+ * template id: the nearest part of its owner/repo/path, read back from the
+ * end, that tells it from every other template of that name. Two templates
+ * can share a name but never a repository and path, so a tag always exists.
+ * When the part that differs is the owner or the repository, the tag is the
+ * repository: openplan-lightsail beside one openplan, acme/infra beside one
+ * eks. A name no other template has gets no tag.
+ */
+export function sharedNameTags(templates: Template[]): Map<string, string> {
+  const byName = new Map<string, Template[]>();
+  for (const template of templates) {
+    const name = templateDisplayName(template);
+    byName.set(name, [...(byName.get(name) ?? []), template]);
+  }
+  const tags = new Map<string, string>();
+  for (const group of byName.values()) {
+    if (group.length < 2) {
+      continue;
+    }
+    const parts = group.map((template) => templateSource(template).split("/"));
+    group.forEach((template, index) => {
+      const mine = parts[index];
+      const others = parts.filter((_, other) => other !== index);
+      const ending = (segments: string[], length: number) => segments.slice(-length).join("/");
+      let length = 1;
+      while (length < mine.length && others.some((other) => ending(other, length) === ending(mine, length))) {
+        length++;
+      }
+      // Segments 0 and 1 are the owner and the repository.
+      const at = mine.length - length;
+      tags.set(template.id, at <= 1 ? `${template.repo_owner}/${template.repo_name}` : mine[at]);
+    });
+  }
+  return tags;
 }
 
 /**

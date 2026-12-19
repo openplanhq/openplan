@@ -34,6 +34,16 @@ export function modulePath(rootPath: string): string {
   return pathSegments(rootPath).join("/");
 }
 
+/**
+ * Where a module's code is, as one value: owner/repo/path, or owner/repo for a
+ * module at the repository's root. The stacks preview and the templates list
+ * both write a template's source this way.
+ */
+export function templateSource(source: { repo_owner: string; repo_name: string; root_path: string }): string {
+  const path = modulePath(source.root_path);
+  return `${source.repo_owner}/${source.repo_name}${path ? `/${path}` : ""}`;
+}
+
 function repositoryURL(source: ModuleSource): string {
   return `${GITHUB}/${encodeURIComponent(source.repo_owner.trim())}/${encodeURIComponent(source.repo_name.trim())}`;
 }

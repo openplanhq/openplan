@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildRevision } from "../../test/builders";
-import { githubLinks, rootPathOf } from "./templateLinks";
+import { githubLinks, rootPathOf, templateSource } from "./templateLinks";
 
 const sha = "0123456789abcdef0123456789abcdef01234567";
 
@@ -45,5 +45,15 @@ describe("rootPathOf", () => {
 
   it("is the path as written, trimmed", () => {
     expect(rootPathOf(" modules/eks ")).toBe("modules/eks");
+  });
+});
+
+describe("templateSource", () => {
+  it("writes where a module lives as owner, repository and path", () => {
+    expect(templateSource({ repo_owner: "acme", repo_name: "infra", root_path: "modules/eks" })).toBe("acme/infra/modules/eks");
+  });
+
+  it("writes a module at the repository's root as the repository alone", () => {
+    expect(templateSource({ repo_owner: "acme", repo_name: "infra", root_path: "." })).toBe("acme/infra");
   });
 });
