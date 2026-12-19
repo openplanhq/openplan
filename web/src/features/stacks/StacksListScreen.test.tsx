@@ -157,6 +157,45 @@ describe("StacksListScreen", () => {
     expect(await within(await screen.findByRole("list", { name: "Stacks" })).findByText("1 plan to approve")).toBeInTheDocument();
   });
 
+  const onStaging = { id: "stack-2", name: "Staging", slug: "staging" };
+  const appliedThenFailed = buildRun({ operation: "apply", status: "failed", plan_summary: { add: 1, change: 0, destroy: 0 } });
+
+  it("chips a stack's row with its worst trouble, then how many more", async () => {
+    // Two failed applies lead; the destroy and the two waiting plans make 3 more.
+    routesWith({
+      [ATTENTION]: page([
+        buildAttention("waiting_approval", { stack: onStaging }),
+        buildAttention("run_failed", { stack: onStaging, run: appliedThenFailed }),
+        buildAttention("destroy_failed", { stack: onStaging }),
+        buildAttention("run_failed", { stack: onStaging, run: appliedThenFailed }),
+        buildAttention("waiting_approval", { stack: onStaging })
+      ])
+    });
+    renderStacks();
+
+    const row = await screen.findByRole("link", { name: /^Staging/ });
+    expect(await within(row).findByText("2 applies failed")).toBeInTheDocument();
+    expect(within(row).getByText("+3")).toBeInTheDocument();
+    expect(within(row).queryByText("destroy failed")).not.toBeInTheDocument();
+    expect(within(row).queryByText("2 plans to approve")).not.toBeInTheDocument();
+    expect(row).toHaveAccessibleName(/2 applies failed\s*, destroy failed, 2 plans to approve/);
+    expect(row).not.toHaveAccessibleName(/\+3/);
+  });
+
+  it("shows no count when a row has one kind of trouble", async () => {
+    routesWith({
+      [ATTENTION]: page([
+        buildAttention("run_failed", { stack: onStaging, run: appliedThenFailed }),
+        buildAttention("run_failed", { stack: onStaging, run: appliedThenFailed })
+      ])
+    });
+    renderStacks();
+
+    const row = await screen.findByRole("link", { name: /^Staging/ });
+    expect(await within(row).findByText("2 applies failed")).toBeInTheDocument();
+    expect(within(row).queryByText(/^\+\d/)).not.toBeInTheDocument();
+  });
+
   // Two items on two stacks: one waiting plan on payments, one failed destroy on staging.
   const onTwoStacks = page([
     buildAttention("waiting_approval"),
@@ -171,12 +210,28 @@ describe("StacksListScreen", () => {
     expect(await screen.findByRole("link", { name: /^2 stacks need attention/ })).toHaveAttribute("href", "/stacks/attention");
   });
 
-  it("says what needs attention, by kind", async () => {
+  it("says how many failed and how many plans wait", async () => {
     routesWith({ [ATTENTION]: onTwoStacks });
 
     renderStacks();
 
-    expect(await screen.findByText("1 plan waiting for approval, 1 destroy failed")).toBeInTheDocument();
+    expect(await screen.findByText("1 failed, 1 plan to approve")).toBeInTheDocument();
+  });
+
+  it("marks the summary failed when anything failed", async () => {
+    routesWith({ [ATTENTION]: onTwoStacks });
+
+    renderStacks();
+
+    expect(await screen.findByRole("link", { name: /^2 stacks need attention/ })).toHaveAttribute("data-tone", "failed");
+  });
+
+  it("marks the summary waiting when nothing failed", async () => {
+    routesWith({ [ATTENTION]: page([buildAttention("waiting_approval")]) });
+
+    renderStacks();
+
+    expect(await screen.findByRole("link", { name: /^1 stack needs attention/ })).toHaveAttribute("data-tone", "attention");
   });
 
   it("shows no summary when nothing needs attention", async () => {

@@ -1,4 +1,4 @@
-import { ArrowRight, Hourglass, Layers, Plus } from "lucide-react";
+import { ArrowRight, Hourglass, Layers, Plus, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -218,19 +218,23 @@ function LinkedStackPreview({ query, attention }: { query: ReturnType<typeof use
 }
 
 // One line under the title that says what needs a person, linking to the page
-// that lists it. Nothing at all when nothing does.
+// that lists it: red when anything failed, amber when everything only waits.
+// Nothing at all when nothing needs a person.
 function AttentionSummary({ items }: { items: AttentionItem[] }) {
   const summary = attentionSummary(items);
   if (!summary) {
     return null;
   }
+  const Icon = summary.failed ? TriangleAlert : Hourglass;
+  const tone = summary.failed ? "text-destructive" : "text-warning";
   return (
     <Link
       to="/stacks/attention"
+      data-tone={summary.failed ? "failed" : "attention"}
       className="group inline-flex min-h-7 w-fit flex-wrap items-center gap-x-2 text-body text-muted-foreground"
     >
-      <Hourglass aria-hidden="true" className="size-4 shrink-0 text-warning" />
-      <span className="font-medium text-warning underline-offset-3 group-hover:underline">{summary.lead}</span>
+      <Icon aria-hidden="true" className={cn("size-4 shrink-0", tone)} />
+      <span className={cn("font-medium underline-offset-3 group-hover:underline", tone)}>{summary.lead}</span>
       <Separator />
       <span>{summary.breakdown}</span>
       <ArrowRight
