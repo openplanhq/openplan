@@ -137,7 +137,7 @@ describe("TemplateSync", () => {
 
     await pressSync();
 
-    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · 6 minutes ago");
+    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222, on GitHub (opens in a new tab) · 6 minutes ago");
   });
 
   it("names the subject of the commit a pressed sync found as soon as it lands", async () => {
@@ -156,7 +156,18 @@ describe("TemplateSync", () => {
 
     await pressSync();
 
-    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · Add the private subnets · 6 minutes ago");
+    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222, on GitHub (opens in a new tab) · Add the private subnets · 6 minutes ago");
+  });
+
+  it("links the commit a sync read to GitHub", async () => {
+    routesWith({ templates: page([withSync(vpc, sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" }))]) });
+
+    openVpc();
+
+    expect(await screen.findByRole("link", { name: /^2222222, on GitHub/ })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/network/commit/2222222000000000000000000000000000000000"
+    );
   });
 
   it("says a sync that found no new commit left the template up to date, at its commit", async () => {
@@ -166,7 +177,7 @@ describe("TemplateSync", () => {
 
     await pressSync();
 
-    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · 6 minutes ago");
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111, on GitHub (opens in a new tab) · 6 minutes ago");
   });
 
   it("names the subject of the commit a sync found", async () => {
@@ -182,7 +193,7 @@ describe("TemplateSync", () => {
 
     openVpc();
 
-    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · Add the private subnets · 6 minutes ago");
+    expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222, on GitHub (opens in a new tab) · Add the private subnets · 6 minutes ago");
   });
 
   it("names the commit an up-to-date sync found, though another sync moved the template past it since", async () => {
@@ -193,7 +204,7 @@ describe("TemplateSync", () => {
 
     openVpc();
 
-    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · 6 minutes ago");
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111, on GitHub (opens in a new tab) · 6 minutes ago");
   });
 
   it("names the subject of the commit a template is up to date at", async () => {
@@ -202,7 +213,7 @@ describe("TemplateSync", () => {
 
     openVpc();
 
-    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · Add the network · 6 minutes ago");
+    expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111, on GitHub (opens in a new tab) · Add the network · 6 minutes ago");
   });
 
   it("names an invalid sync's time as a failure", async () => {
@@ -469,7 +480,7 @@ describe("TemplateSync", () => {
 
       openVpc();
 
-      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0 from feat/karpenter · 6 minutes ago");
+      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0, on GitHub (opens in a new tab) from feat/karpenter · 6 minutes ago");
     });
 
     it("gives no subject for the other branch's commit", async () => {
@@ -479,7 +490,16 @@ describe("TemplateSync", () => {
 
       openVpc();
 
-      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0 from feat/karpenter · 6 minutes ago");
+      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit c41f8a0, on GitHub (opens in a new tab) from feat/karpenter · 6 minutes ago");
+    });
+
+    it("links the other branch's commit, not the branch", async () => {
+      routesWith({ templates: page([withSync(vpc, sync("synced", { source_ref: "feat/karpenter", resolved_commit_sha: "c41f8a0000000000000000000000000000000000" }))]) });
+
+      openVpc();
+
+      expect(await screen.findByRole("link", { name: /^c41f8a0, on GitHub/ })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /feat\/karpenter/ })).not.toBeInTheDocument();
     });
 
     it("names the branch it found nothing new on", async () => {
@@ -580,7 +600,7 @@ describe("TemplateSync", () => {
 
       openVpc();
 
-      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 1111111");
+      expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 1111111, on GitHub (opens in a new tab)");
     });
 
     it("offers the template's tabs once its first sync lands a revision", async () => {

@@ -11,11 +11,13 @@ import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorPanel from "../../shared/ErrorPanel";
+import ExternalLink from "../../shared/ExternalLink";
 import StatusLabel from "../../shared/StatusLabel";
 import TimeSince from "../../shared/TimeSince";
 import BusyIcon from "../../shared/BusyIcon";
 import RevisionSubject from "./RevisionSubject";
 import { syncFailureWords } from "./syncFailure";
+import { commitURL } from "./templateLinks";
 import { shortCommitSHA } from "./templateWorkflow";
 
 // Sync asks the server to read the template's ref again, so a branch it
@@ -179,7 +181,11 @@ export default function TemplateSync({
                   </>
                 ) : (
                   <>
-                    {somethingNew ? "synced commit" : "up to date at commit"} <span className="font-mono text-foreground">{shortCommitSHA(found)}</span>
+                    {somethingNew ? "synced commit" : "up to date at commit"}{" "}
+                    {/* The words before it say what it is, so no term. */}
+                    <ExternalLink href={commitURL({ ...template, resolved_commit_sha: found })} site="GitHub" className="text-caption">
+                      {shortCommitSHA(found)}
+                    </ExternalLink>
                     {otherRef && (
                       <>
                         {" "}

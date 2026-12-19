@@ -264,15 +264,13 @@ describe("TemplatePanel", () => {
       expect(sourceLink("Path")).toHaveTextContent("repository root");
     });
 
-    it("names the ref the template follows, unlinked", async () => {
+    it("links the ref to GitHub", async () => {
       routesWith();
       openVpc();
 
       await heading();
 
-      // The path's link already opens the module at its ref.
-      expect(within(screen.getByRole("list", { name: "Source on GitHub" })).getByText("main")).toBeInTheDocument();
-      expect(within(screen.getByRole("list", { name: "Source on GitHub" })).queryByRole("link", { name: /^Ref:/ })).not.toBeInTheDocument();
+      expect(sourceLink("Ref")).toHaveAttribute("href", "https://github.com/acme/network/tree/main");
     });
 
     it("leaves the commit to the sync line and the Revisions tab", async () => {
@@ -563,7 +561,7 @@ describe("TemplatePanel", () => {
 
       await changeRefTo("release/2");
 
-      expect(await within(screen.getByRole("list", { name: "Source on GitHub" })).findByText("release/2")).toBeInTheDocument();
+      await waitFor(() => expect(sourceLink("Ref")).toHaveTextContent("release/2"));
     });
 
     it("follows the sync the new ref queued", async () => {
