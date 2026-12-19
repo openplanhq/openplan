@@ -156,6 +156,10 @@ export function buildTemplate(overrides: Partial<Template> = {}): Template {
     description: "",
     tags: [],
     latest_template_revision_id: "rev-1",
+    // rev-1's commit, as buildRevision has it: a template with a revision
+    // always has its commit.
+    latest_commit_sha: "0000000000000000000000000000000000000000",
+    latest_commit_subject: "",
     latest_sync: null,
     created_at: "2026-03-14T05:21:00Z",
     ...overrides

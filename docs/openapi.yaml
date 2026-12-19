@@ -2931,6 +2931,19 @@ components:
         latest_template_revision_id:
           type: string
           description: The newest revision a sync recorded. Empty until one has.
+        latest_commit_sha:
+          type: string
+          description: |
+            The commit of the template's latest revision: what a stack
+            installing it gets, even while a later sync fails. Empty until a
+            sync records a revision.
+        latest_commit_subject:
+          type: string
+          description: |
+            That commit's subject line, as the revision records it (see
+            TemplateRevision.commit_subject). Empty until a sync records a
+            revision, when that revision was synced before openplan read
+            subjects, or when the commit has none.
         latest_sync:
           type: [object, "null"]
           description: |
@@ -2963,8 +2976,8 @@ components:
         created_at: { type: string, format: date-time }
       required:
         [id, tenant_id, repo_owner, repo_name, source_ref, root_path, name,
-         description, tags, latest_template_revision_id, latest_sync,
-         created_at]
+         description, tags, latest_template_revision_id, latest_commit_sha,
+         latest_commit_subject, latest_sync, created_at]
 
     TemplateSyncStatus:
       type: string

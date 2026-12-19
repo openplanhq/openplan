@@ -16,7 +16,7 @@ import DataTable, { metaCellClass as cellClass } from "../../shared/DataTable";
 import TimeSince from "../../shared/TimeSince";
 import MiddleCut from "../../shared/MiddleCut";
 import CopyButton from "../../shared/CopyButton";
-import { modulePath, moduleTreeURL } from "../templates/templateLinks";
+import { modulePath, moduleTreeURL, templateSource } from "../templates/templateLinks";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
@@ -151,7 +151,7 @@ function TemplateSource({ stackTemplate }: { stackTemplate: StackTemplate }) {
     return null;
   }
   const path = modulePath(stackTemplate.root_path);
-  const source = `${stackTemplate.repo_owner}/${stackTemplate.repo_name}${path ? `/${path}` : ""}`;
+  const source = templateSource(stackTemplate);
   return (
     <span className="flex min-w-0 items-center gap-1">
       <a
