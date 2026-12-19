@@ -1,0 +1,97 @@
+# Builds a PR's images for its preview on the Proxmox cluster (#548), tagged
+# pr<N>-<head commit>, whenever a PR labelled `preview` is opened, pushed to,
+# reopened or labelled. GitHub runs no pull_request workflow while a PR has a
+# merge conflict, so a conflicted PR's pushes build nothing until it's fixed.
+#
+# Only PRs from this repository build. A fork's code would run on the
+# homelab, and a fork's run gets a token that can't push anyway. The label is
+# the switch: a preview costs memory on a small cluster, so only the PRs
+# someone asked to see get one.
+#
+# amd64 only, which is all the cluster runs, so there is no staging tag or
+# multi-arch merge as in publish.yml: each image is pushed once, finished.
+# The tag names the PR's own commit, never the merge commit GitHub checks out
+# by default, so a preview runs exactly what the PR contains.
+name: preview images
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  API_IMAGE: ghcr.io/openplanhq/openplan-api
+  EXECUTOR_IMAGE: ghcr.io/openplanhq/openplan-executor
+  WEB_IMAGE: ghcr.io/openplanhq/openplan-web
+
+jobs:
+  images:
+    name: build preview images
+    # Labelling a PR with anything else would rebuild the same commit, so a
+    # `labeled` event counts only when the label is `preview`.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'preview') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'preview')
+    # A newer push to the PR makes the older build pointless. On the job, not
+    # the workflow: a run joins a workflow-level group before any `if:`, so
+    # adding another label mid-build cancelled the build and then skipped.
+    concurrency:
+      group: preview-images-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TAG: pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: log in to ghcr
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Each build reads publish.yml's amd64 cache, which develop's builds
+      # keep warm, and writes none: a cache per PR push would crowd develop's
+      # out of the repository's cache space.
+      - name: push api
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.api
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ env.API_IMAGE }}:${{ env.TAG }}
+          cache-from: type=gha,scope=api-amd64
+
+      - name: push executor
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.executor
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ env.EXECUTOR_IMAGE }}:${{ env.TAG }}
+          cache-from: type=gha,scope=executor-amd64
+
+      - name: push web
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.web
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ env.WEB_IMAGE }}:${{ env.TAG }}
+          cache-from: type=gha,scope=web-amd64
