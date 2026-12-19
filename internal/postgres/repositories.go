@@ -573,7 +573,7 @@ func keysetAfter[ID ~string](label string, after *app.NewestFirstCursor[ID], lim
 }
 
 // selectTemplatesSQL reads templates with their latest revision's name,
-// description and tags, and their newest sync. The left joins keep a template
+// description, tags, commit and subject, and their newest sync. The left joins keep a template
 // no sync has produced a revision for, or been requested for, yet. The
 // newest sync is one probe of the template_syncs index per template.
 const selectTemplatesSQL = `
@@ -588,6 +588,8 @@ const selectTemplatesSQL = `
 		coalesce(tr.description, ''),
 		coalesce(tr.tags_json, '[]'::jsonb),
 		coalesce(st.latest_template_revision_id, ''),
+		coalesce(tr.resolved_commit_sha, ''),
+		coalesce(tr.commit_subject, ''),
 		st.created_at,
 		st.updated_at,
 		ls.status,
@@ -636,6 +638,8 @@ func scanTemplate(row pgx.Row) (domain.Template, error) {
 		&template.Description,
 		&tagsJSON,
 		&template.LatestTemplateRevisionID,
+		&template.LatestCommitSHA,
+		&template.LatestCommitSubject,
 		&template.CreatedAt,
 		&template.UpdatedAt,
 		&sync.status,

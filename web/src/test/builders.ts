@@ -156,6 +156,8 @@ export function buildTemplate(overrides: Partial<Template> = {}): Template {
     description: "",
     tags: [],
     latest_template_revision_id: "rev-1",
+    latest_commit_sha: "",
+    latest_commit_subject: "",
     latest_sync: null,
     created_at: "2026-03-14T05:21:00Z",
     ...overrides

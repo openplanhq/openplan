@@ -160,8 +160,13 @@ type Template struct {
 	Tags        []string `json:"tags"`
 	// LatestTemplateRevisionID is empty until a sync records a revision.
 	LatestTemplateRevisionID TemplateRevisionID `json:"latest_template_revision_id"`
-	CreatedAt                time.Time          `json:"created_at"`
-	UpdatedAt                time.Time          `json:"updated_at"`
+	// LatestCommitSHA and LatestCommitSubject are the latest revision's commit
+	// and its subject line: what a stack installing the template gets, even
+	// while a later sync fails. Both are empty until a sync records a revision.
+	LatestCommitSHA     string    `json:"latest_commit_sha"`
+	LatestCommitSubject string    `json:"latest_commit_subject"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 	// LatestSync is the newest sync requested for the template, nil until one
 	// is. Not serialised as is: its stored status is not what a reader is
 	// shown (see LatestTemplateSync.StatusAt).

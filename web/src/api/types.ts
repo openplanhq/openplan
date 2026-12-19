@@ -141,6 +141,11 @@ export interface Template {
   description: string;
   tags: string[];
   latest_template_revision_id: string;
+  // The latest revision's commit and its subject line: what a stack
+  // installing the template gets, even while a later sync fails. Both "" until
+  // a sync records a revision.
+  latest_commit_sha: string;
+  latest_commit_subject: string;
   // Null until a sync is requested.
   latest_sync: TemplateLatestSync | null;
   created_at: string;

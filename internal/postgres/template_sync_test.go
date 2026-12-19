@@ -117,6 +117,69 @@ func TestSyncingTheCommitAlreadyLatestIsUpToDate(t *testing.T) {
 	assert.True(t, got.LatestSync.UpToDate)
 }
 
+// syncedWithSubject records a sync of main into tmpl-1 on commit aaa, whose
+// subject line is "Add the network".
+func (f fixture) syncedWithSubject() {
+	f.t.Helper()
+	f.sync("sync-main", "tmpl-1", "main", domain.TemplateSyncStatePending)
+	revision := revisionAt("main", "aaa")
+	revision.CommitSubject = "Add the network"
+	_, err := f.store.RecordSyncedTemplateRevision(f.t.Context(), "sync-main", revision, nil)
+	require.NoError(f.t, err)
+}
+
+func TestATemplatesLatestCommitIsItsLatestRevisionsCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.syncedWithSubject()
+
+	got := f.template("tmpl-1")
+
+	assert.Equal(t, "aaa", got.LatestCommitSHA)
+}
+
+func TestATemplatesLatestCommitSubjectIsItsLatestRevisionsSubject(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.syncedWithSubject()
+
+	got := f.template("tmpl-1")
+
+	assert.Equal(t, "Add the network", got.LatestCommitSubject)
+}
+
+func TestATemplateWhoseLatestSyncFailedKeepsItsLatestRevisionsCommit(t *testing.T) {
+	t.Parallel()
+	// The failed sync recorded no revision, so aaa is still what stacks get.
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.syncedWithSubject()
+	f.sync("sync-later", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+	require.NoError(t, f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-later", TenantID: tenantA, Status: domain.TemplateSyncStateFailed, ErrorSummary: "ref not found",
+	}))
+
+	got := f.template("tmpl-1")
+
+	assert.Equal(t, "aaa", got.LatestCommitSHA)
+}
+
+func TestATemplateWithNoRevisionHasNoLatestCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+
+	got := f.template("tmpl-1")
+
+	assert.Empty(t, got.LatestCommitSHA)
+}
+
 func TestRegisteringATemplateRecordsItsFirstSyncBeforeAnyRevision(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

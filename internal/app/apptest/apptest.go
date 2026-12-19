@@ -49,6 +49,9 @@ const (
 	CredentialID    domain.CredentialID       = "cred-1"
 	// SourceRef is the ref the fixture's template follows.
 	SourceRef = "main"
+	// CommitSHA and CommitSubject are rev-2's commit, which run #7 resolved.
+	CommitSHA     = "abc123"
+	CommitSubject = "Add the network"
 )
 
 var Now = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -1027,11 +1030,12 @@ func (w *World) GivenStackIn(tenantID domain.TenantID, id domain.StackID, name s
 }
 
 // GivenRevision stores an active revision of the fixture's template with the
-// given variables, recorded three days before the fixed clock's now.
+// given variables, recorded three days before the fixed clock's now, on
+// commit abc123 ("Add the network").
 func (w *World) GivenRevision(id domain.TemplateRevisionID, variables ...domain.TemplateVariable) {
 	w.Store.Revisions[id] = domain.TemplateRevision{
 		ID: id, TenantID: Tenant, TemplateID: TemplateID, Name: "network",
-		RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, ResolvedCommitSHA: "abc123",
+		RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, ResolvedCommitSHA: CommitSHA, CommitSubject: CommitSubject,
 		RootPath: ".", Status: domain.TemplateRevisionActive, CreatedAt: Now.Add(-72 * time.Hour),
 	}
 	variables = slices.Clone(variables)
@@ -1054,7 +1058,8 @@ func (w *World) GivenIdleStackTemplate() {
 	// its latest revision, a day later, as the store reads it back.
 	w.Store.Templates[TemplateID] = domain.Template{
 		ID: TemplateID, TenantID: Tenant, RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, RootPath: ".",
-		Name: "network", LatestTemplateRevisionID: RevisionID, CreatedAt: Now.Add(-96 * time.Hour),
+		Name: "network", LatestTemplateRevisionID: RevisionID, LatestCommitSHA: CommitSHA, LatestCommitSubject: CommitSubject,
+		CreatedAt: Now.Add(-96 * time.Hour),
 	}
 	w.Store.StackTemplates[StackTemplateID] = domain.StackTemplate{
 		ID:                        StackTemplateID,
@@ -1087,7 +1092,7 @@ func (w *World) GivenPlanWaitingApproval() {
 		TemplateID:         TemplateID,
 		Operation:          domain.OperationApply,
 		SourceRef:          SourceRef,
-		ResolvedCommitSHA:  "abc123",
+		ResolvedCommitSHA:  CommitSHA,
 		WorkspaceName:      "payments_st1",
 		ConfigJSON:         json.RawMessage(`{"size":"m"}`),
 		Status:             domain.TemplateRunWaitingApproval,
