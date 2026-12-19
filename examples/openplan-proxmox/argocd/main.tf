@@ -7,7 +7,7 @@ resource "kubernetes_namespace_v1" "argocd" {
 }
 
 # Argo CD deploys every openplan instance on the cluster; this installs it and
-# nothing else. Its Applications come later, from git. Settings follow the
+# the one Application below. Every other Application comes from git. Settings follow the
 # Docker Desktop install's (deploy/docker-desktop/argocd/argocd-values.yaml).
 resource "helm_release" "argocd" {
   name       = "argocd"
@@ -43,4 +43,41 @@ resource "helm_release" "argocd" {
       }
     }
   })]
+}
+
+# The root Application: Argo CD can't register its first Application itself,
+# so openplan does, and Argo CD runs whatever deploy/proxmox/argocd/apps holds,
+# prod's Application first. Through a chart, because the Application CRD
+# doesn't exist at a fresh cluster's first plan.
+#
+# No finalizer, here or on prod's: deleting an Application leaves what it
+# deployed running. A destroy removes Argo CD's CRDs with its controller, and
+# a finalizer left waiting on that controller would never clear.
+resource "helm_release" "apps" {
+  name       = "argocd-apps"
+  repository = "https://argoproj.github.io/argo-helm"
+  chart      = "argocd-apps"
+  version    = "2.0.10"
+  namespace  = kubernetes_namespace_v1.argocd.metadata[0].name
+
+  values = [yamlencode({
+    applications = {
+      "openplan-proxmox" = {
+        namespace = "argocd"
+        project   = "default"
+        source = {
+          repoURL        = "https://github.com/openplanhq/openplan.git"
+          targetRevision = var.apps_revision
+          path           = "deploy/proxmox/argocd/apps"
+        }
+        destination = {
+          server    = "https://kubernetes.default.svc"
+          namespace = "argocd"
+        }
+        syncPolicy = { automated = { prune = true, selfHeal = true } }
+      }
+    }
+  })]
+
+  depends_on = [helm_release.argocd]
 }

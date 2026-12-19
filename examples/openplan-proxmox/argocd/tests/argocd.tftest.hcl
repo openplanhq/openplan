@@ -59,6 +59,47 @@ run "domain_drives_host" {
   }
 }
 
+run "root_application" {
+  # The one Application openplan makes: Argo CD can't register its first
+  # Application itself. Everything else it runs comes from this folder in git.
+  assert {
+    condition     = helm_release.apps.repository == "https://argoproj.github.io/argo-helm" && helm_release.apps.chart == "argocd-apps" && helm_release.apps.version == "2.0.10" && helm_release.apps.namespace == "argocd"
+    error_message = "the root Application isn't chart argocd-apps 2.0.10 from argoproj.github.io, in argocd"
+  }
+
+  assert {
+    condition = yamldecode(helm_release.apps.values[0]).applications == {
+      "openplan-proxmox" = {
+        namespace = "argocd"
+        project   = "default"
+        source = {
+          repoURL        = "https://github.com/openplanhq/openplan.git"
+          targetRevision = "develop"
+          path           = "deploy/proxmox/argocd/apps"
+        }
+        destination = {
+          server    = "https://kubernetes.default.svc"
+          namespace = "argocd"
+        }
+        syncPolicy = { automated = { prune = true, selfHeal = true } }
+      }
+    }
+    error_message = "the root Application isn't openplan-proxmox on deploy/proxmox/argocd/apps at develop, syncing itself, with no finalizer"
+  }
+}
+
+run "apps_revision_reaches_the_root" {
+  # How a branch is tried on the cluster before it merges.
+  variables {
+    apps_revision = "feat/proxmox-prod"
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.apps.values[0]).applications["openplan-proxmox"].source.targetRevision == "feat/proxmox-prod"
+    error_message = "apps_revision doesn't reach the root Application"
+  }
+}
+
 run "waits_for_a_cold_pull" {
   # Helm's default wait is 5 minutes. On the Proxmox cluster, a node pulling
   # several images at once took 4m55s for CloudNativePG's 40 MB operator, and
