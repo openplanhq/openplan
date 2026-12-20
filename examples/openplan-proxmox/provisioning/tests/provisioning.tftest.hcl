@@ -249,3 +249,14 @@ run "short_admin_password_refused" {
 
   expect_failures = [var.admin_password]
 }
+
+run "long_admin_password_refused" {
+  # bcrypt reads only 72 bytes, and htpasswd refuses long ones outright.
+  command = plan
+
+  variables {
+    admin_password = "0123456789012345678901234567890123456789012345678901234567890123456789012"
+  }
+
+  expect_failures = [var.admin_password]
+}

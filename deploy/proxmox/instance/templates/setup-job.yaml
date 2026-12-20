@@ -2,8 +2,9 @@
 # Sets the instance up before its workloads start (sync wave -1): its role and
 # databases on the shared Postgres, its user and bucket on MinIO, and the
 # Secret openplan-instance with every value it generated. A rerun reuses that
-# Secret, so it never rotates anything, and every step can run again, so a
-# setup that failed halfway finishes on the next sync.
+# Secret, so it rotates nothing but the shared admin password when that
+# changes, and every step can run again, so a setup that failed halfway
+# finishes on the next sync.
 apiVersion: batch/v1
 kind: Job
 metadata:

@@ -13,8 +13,14 @@ for key in db-user db-password postgres-url valkey-api-password valkey-executor-
 done
 kubectl -n "$ns" create secret generic openplan-instance "$@" --dry-run=client -o yaml | kubectl apply -f -
 
-# A replaced admin hash (hash.sh) reaches Dex only when it restarts. Not on
-# an instance whose Dex isn't there yet: its first start reads the new one.
-if [ -e "$WORK/dex-restart" ] && kubectl -n "$ns" get deployment dex >/dev/null 2>&1; then
-  kubectl -n "$ns" rollout restart deployment/dex
+# Dex reads its admin hash only when it starts, so its pod template carries
+# the hash's fingerprint, stamped on every sync: unchanged, the patch does
+# nothing; changed (the password set or rotated), Dex restarts; missed by a
+# failed sync, the next one stamps it. An instance whose Dex isn't there yet
+# is skipped: it starts with this hash. Any other error from the API fails
+# the Job here, rather than leave Dex on an old password.
+dex=$(kubectl -n "$ns" get deployment dex --ignore-not-found -o name)
+if [ -n "$dex" ]; then
+  stamp=$(sha256sum < "$WORK/dex-admin-hash" | cut -c1-64)
+  kubectl -n "$ns" patch deployment dex -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"openplan.run/admin-hash\":\"$stamp\"}}}}}"
 fi

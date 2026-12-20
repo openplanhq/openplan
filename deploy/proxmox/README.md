@@ -126,9 +126,10 @@ afterwards.
 - **A push to the PR updates its preview** to the new commit, the same way.
 - **Closing or merging the PR, or removing the label, deletes the preview**
   within a few minutes: its namespace, databases, role, bucket and user.
-- **Sign in** as `admin@openplan.local`, with the password from the
-  preview's own Secret: `kubectl -n openplan-pr<N> get secret
-  openplan-instance -o jsonpath='{.data.dex-admin-password}' | base64 -d`.
+- **Sign in** as `admin@openplan.local`, with the shared admin password
+  (see Agents), or else the preview's own: `kubectl -n openplan-pr<N> get
+  secret openplan-instance -o jsonpath='{.data.dex-admin-password}' |
+  base64 -d`.
 
 **Only label PRs from people you'd trust with the cluster** (owner,
 2026-12-20). A preview runs its PR's own chart, hooks included: its images
@@ -217,7 +218,7 @@ session cookie. openplan has no API tokens yet. So an agent needs two
 things: a place on the tailnet, and the admin password.
 
 **One password for every instance** (owner, 2026-12-20).
-- Set the stack credential `TF_VAR_admin_password`, at least 16 characters,
+- Set the stack credential `TF_VAR_admin_password`, 16 to 72 characters,
   marked sensitive, and apply the `provisioning` template.
 - Each instance takes it on its next sync, replacing its own: prod on the
   next `develop` commit, or now with Sync on `openplan-prod` in Argo CD; a
@@ -226,11 +227,14 @@ things: a place on the tailnet, and the admin password.
 - Changing the credential works the same way: on each instance's next sync,
   the setup Job writes the new password and restarts Dex. Sessions already
   signed in keep working.
+- **Removing the credential doesn't revoke the password:** each instance
+  keeps the last one as its own. To revoke it, set a new one.
 
 **On the tailnet.** Instances answer only there.
 1. In the tailnet policy, let your admins own the tag `tag:agent`
    (`"tag:agent": ["autogroup:admin"]` under `tagOwners`).
-2. Let the tag reach Traefik on 443 and nothing else, under `grants`:
+2. Let the tag reach Traefik on 443, under `grants`. It reaches nothing else
+   only if the policy has no allow-all rule; the default policy has one.
    ```json
    {"src": ["tag:agent"], "dst": ["tag:k8s"], "ip": ["tcp:443"]}
    ```

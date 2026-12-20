@@ -2,7 +2,8 @@
 # Every value the instance needs, one file per key in $WORK. A value
 # openplan-instance already holds is reused, so a sync never rotates a
 # password or a key and locks the instance out of its own data; a missing
-# one is generated. Only a Secret that isn't there counts as missing: any
+# one is generated. The one exception is the admin password, when the
+# provisioning template shares one: it's written over the instance's own. Only a Secret that isn't there counts as missing: any
 # other error from the API stops the setup before anything is generated.
 set -eu
 : "${INSTANCE:?}" "${WORK:?}"

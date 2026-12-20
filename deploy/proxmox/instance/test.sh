@@ -239,10 +239,12 @@ mkdir "$tmp/shared"
 values existing "$tmp/shared" shared-password-1234
 [ "$(cat "$tmp/shared/dex-admin-password")" = shared-password-1234 ] || fail "the shared admin password didn't replace the instance's"
 [ "$(cat "$tmp/shared/db-password")" = old-db-password ] || fail "the shared admin password disturbed other values"
+mkdir "$tmp/shared-fresh"
+values none "$tmp/shared-fresh" shared-password-1234
+[ "$(cat "$tmp/shared-fresh/dex-admin-password")" = shared-password-1234 ] || fail "a fresh instance didn't take the shared admin password"
 
 # admin_hash: hash.sh keeps a hash that still matches the password, replaces
-# a stale one and asks for Dex's restart, makes a fresh one without, and
-# fails rather than write an empty hash. The stub htpasswd's VERIFY says
+# a stale one, makes a fresh one, and fails rather than write an empty hash. The stub htpasswd's VERIFY says
 # whether the password matches; its new hash is $2y$10$newhash.
 mkdir "$tmp/htpw"
 cat > "$tmp/htpw/htpasswd" <<'STUB'
@@ -264,13 +266,10 @@ admin_hash() {
 }
 admin_hash ok existing
 [ "$(cat "$tmp/h-ok/dex-admin-hash")" = "$old_hash" ] || fail "a hash that matches the password was replaced"
-[ ! -e "$tmp/h-ok/dex-restart" ] || fail "a kept hash asked for Dex's restart"
 admin_hash no existing
 [ "$(cat "$tmp/h-no/dex-admin-hash")" = "$new_hash" ] || fail "a stale hash was kept"
-[ -e "$tmp/h-no/dex-restart" ] || fail "a replaced hash didn't ask for Dex's restart"
 admin_hash fresh fresh
 [ "$(cat "$tmp/h-fresh/dex-admin-hash")" = "$new_hash" ] || fail "a fresh instance got no hash"
-[ ! -e "$tmp/h-fresh/dex-restart" ] || fail "a fresh instance asked for Dex's restart"
 if admin_hash empty fresh 2>/dev/null; then fail "an empty hash was written"; fi
 mkdir "$tmp/fresh"
 values none "$tmp/fresh"
@@ -303,27 +302,33 @@ for k in db-user db-password postgres-url valkey-api-password valkey-executor-pa
 done
 [ "$(printf '%s\n' "$args" | grep -c -- '--from-file=')" = 14 ] || fail "openplan-instance has keys beyond the 14"
 
-# restarts_dex: with hash.sh's marker, write.sh restarts the instance's Dex
-# so the new hash takes effect; without it, or before Dex exists, it doesn't.
+# dex_follows_its_hash: after writing the Secret, write.sh stamps Dex's pod
+# template with the hash's fingerprint on every sync. An unchanged stamp is a
+# no-op; a changed one restarts Dex, which reads the hash only when it
+# starts; a sync that missed it does it again. A Dex that isn't there yet is
+# skipped, and an error from the API fails the Job rather than skip it.
 cat > "$tmp/bin/kubectl" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$WORK/kubectl.log"
 case "$*" in
-  *"get deployment dex"*) [ "$DEX" = present ] ;;
+  *"get deployment dex --ignore-not-found -o name"*)
+    case "$DEX" in present) echo deployment.apps/dex ;; error) echo "the server is unavailable" >&2; exit 1 ;; esac ;;
   "apply -f -") cat >/dev/null ;;
 esac
 STUB
-restart() {
-  rm -f "$tmp/work/kubectl.log" "$tmp/work/dex-restart"
-  [ "$1" = marked ] && touch "$tmp/work/dex-restart"
-  DEX=$2 INSTANCE=ci WORK="$tmp/work" PATH="$tmp/bin:$PATH" sh "$chart/files/write.sh" >/dev/null
+printf '%s' "$old_hash" > "$tmp/work/dex-admin-hash"
+stamp=$(printf '%s' "$old_hash" | sha256sum | cut -c1-64)
+write_dex() {
+  rm -f "$tmp/work/kubectl.log"
+  DEX=$1 INSTANCE=ci WORK="$tmp/work" PATH="$tmp/bin:$PATH" sh "$chart/files/write.sh" >/dev/null 2>&1
 }
-restart marked present
-line "$(cat "$tmp/work/kubectl.log")" '-n openplan-ci rollout restart deployment/dex' || fail "a replaced hash didn't restart Dex"
-restart unmarked present
-if grep -q rollout "$tmp/work/kubectl.log"; then fail "Dex restarted with its hash unchanged"; fi
-restart marked absent || fail "a replaced hash failed an instance whose Dex isn't there yet"
-if grep -q rollout "$tmp/work/kubectl.log"; then fail "write.sh restarted a Dex that doesn't exist"; fi
+write_dex present
+log=$(cat "$tmp/work/kubectl.log")
+line "$log" "-n openplan-ci patch deployment dex -p {\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"openplan.run/admin-hash\":\"$stamp\"}}}}}" || fail "Dex isn't stamped with its hash: $log"
+[ "$(printf '%s\n' "$log" | grep -n 'apply -f -' | cut -d: -f1)" -lt "$(printf '%s\n' "$log" | grep -n 'patch deployment dex' | cut -d: -f1)" ] || fail "Dex is stamped before its Secret is written"
+write_dex absent || fail "an instance whose Dex isn't there yet failed"
+if grep -q 'patch deployment' "$tmp/work/kubectl.log"; then fail "write.sh stamped a Dex that doesn't exist"; fi
+if write_dex error; then fail "an API error finding Dex was taken for no Dex"; fi
 
 # A stub mc: it logs each call and answers the three listings with what
 # STUB says is there (present, gone, or error-<listing>), in mc's own --json shape. pr10's entries check that

@@ -88,7 +88,8 @@ enablePasswordDB: true
 # One admin. The userID is compose's, so its OIDC sub is the same
 # constant api.rootSubject in every instance. Dex doesn't expand env in
 # hash, so the bcrypt hash comes through hashFromEnv; the setup Job made
-# it from a random password kept in openplan-instance.
+# it from the instance's password in openplan-instance: the shared admin
+# password when there is one, else a random one.
 staticPasswords:
   - email: admin@openplan.local
     hashFromEnv: DEX_ADMIN_HASH
