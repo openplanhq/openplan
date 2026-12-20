@@ -12,3 +12,9 @@ for key in db-user db-password postgres-url valkey-api-password valkey-executor-
   set -- "$@" "--from-file=$key=$WORK/$key"
 done
 kubectl -n "$ns" create secret generic openplan-instance "$@" --dry-run=client -o yaml | kubectl apply -f -
+
+# A replaced admin hash (hash.sh) reaches Dex only when it restarts. Not on
+# an instance whose Dex isn't there yet: its first start reads the new one.
+if [ -e "$WORK/dex-restart" ] && kubectl -n "$ns" get deployment dex >/dev/null 2>&1; then
+  kubectl -n "$ns" rollout restart deployment/dex
+fi

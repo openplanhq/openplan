@@ -32,6 +32,10 @@ spec:
           command: ["sh", "-c", {{ .Files.Get "files/values.sh" | quote }}]
           env:
             {{- include "instance.jobEnv" . | nindent 12 }}
+            # The shared admin password, when the provisioning template has one.
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: admin-login, key: password, optional: true}
           volumeMounts:
             - {name: work, mountPath: /work}
         - name: hash
