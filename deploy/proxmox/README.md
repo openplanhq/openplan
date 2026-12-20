@@ -39,8 +39,9 @@ resources. A narrower project must allow both too.
 
 ## What the Application passes
 
-Prod's is [`argocd/apps/prod.yaml`](argocd/apps/prod.yaml) (see Prod,
-below); previews' come later. Each one needs:
+Prod's is [`argocd/apps/prod.yaml`](argocd/apps/prod.yaml) (see Prod), and
+each preview's comes from [`argocd/apps/previews.yaml`](argocd/apps/previews.yaml)
+(see Previews). Each one needs:
 
 - **The destination namespace `openplan-<name>`.** Prod's needs no
   `CreateNamespace`: the setup Job creates the namespace before anything is
@@ -111,6 +112,52 @@ older commit downgrades prod. Do it on a throwaway cluster, or only with a
 branch whose `prod.yaml` matches `develop`'s, and set it back to `develop`
 afterwards.
 
+## Previews
+
+**Label a PR `preview`, and it gets its own openplan** at
+`pr<N>.live.openplan.run`, with its own data, from the PR's own code.
+
+- **It comes up within a few minutes of its images.** The ApplicationSet in
+  [`previews.yaml`](argocd/apps/previews.yaml) checks GitHub every 2
+  minutes for open PRs with the label, and creates the Application
+  `openplan-pr<N>` for each. `preview-images.yml` builds the PR's images
+  (`pr<N>-<commit>`) on each push, and the images gate holds the sync until
+  they exist.
+- **A push to the PR updates its preview** to the new commit, the same way.
+- **Closing or merging the PR, or removing the label, deletes the preview**
+  within a few minutes: its namespace, databases, role, bucket and user.
+- **Sign in** as `admin@openplan.local`, with the password from the
+  preview's own Secret: `kubectl -n openplan-pr<N> get secret
+  openplan-instance -o jsonpath='{.data.dex-admin-password}' | base64 -d`.
+
+**Only label PRs from people you'd trust with the cluster** (owner,
+2026-12-20). A preview runs its PR's own chart, hooks included: its images
+gate, setup and cleanup Jobs, the last two holding the cluster's database
+and storage admin credentials. **Never label a fork's PR.**
+`preview-label-guard.yml` takes the label off a fork's PR within seconds,
+but until the label is gone, the previews' next check could still pick it
+up.
+
+**The GitHub token.** The ApplicationSet lists PRs with the `argocd`
+template's `github_token`: a fine-grained token with read access to this
+repo's pull requests. It's optional. Without it, the template stores an
+empty one, which Argo CD reads as unauthenticated. GitHub then allows 60
+requests an hour from the cluster's address, and polling uses half of
+them.
+
+**Argo CD never prunes the ApplicationSet** (`Prune=false`). Pruning it
+would delete every preview and drop its data, as a branch without
+`previews.yaml` tried through `apps_revision` would. To retire previews,
+take the label off every PR, then delete the ApplicationSet by hand.
+
+**A few at a time.** Nothing reserves CPU or memory, so previews share the
+nodes with prod. Remove the label from previews you're done with.
+
+**Destroying the `argocd` template removes previews' cleanups with it.** A
+preview's Application waits on its finalizer, which needs Argo CD running.
+Remove the `preview` label from every open PR first, and wait for the
+previews to go.
+
 ## What a sync does
 
 1. **Before the sync (PreSync):** the Job `openplan-<name>-images`, in
@@ -136,10 +183,21 @@ afterwards.
 
 A preview also gets the PostDelete hook `openplan-<name>-cleanup`. Once
 Argo CD has deleted the Application's resources, the hook drops the
-databases, the role, the bucket, the MinIO user and its policy. An error from Postgres or MinIO
-fails the Job, which stays in `openplan-provisioning` to be looked at,
-instead of leaving the data behind unseen. Prod has no cleanup: deleting
-prod's Application leaves its namespace, its Secret and its data.
+databases, the role, the bucket, the MinIO user and its policy. An error from
+Postgres or MinIO fails the Job, and Argo CD deletes it and runs it again
+until it succeeds, so the preview's Application stays in deletion and the
+data isn't left behind unseen. Each attempt's logs go with its Job: read
+them while it runs (`kubectl -n openplan-provisioning logs
+job/openplan-<name>-cleanup`). To give up on a cleanup that can't succeed,
+remove the Application's finalizers, then drop the preview's databases,
+role, bucket and user by hand:
+
+```bash
+kubectl -n argocd patch application openplan-<name> --type json -p '[{"op":"remove","path":"/metadata/finalizers"}]'
+```
+
+Prod has no cleanup: deleting prod's Application leaves its namespace, its
+Secret and its data.
 
 ## Signing in
 
@@ -159,8 +217,8 @@ kubectl -n openplan-<name> get secret openplan-instance -o jsonpath='{.data.dex-
 - **A preview's hooks run the PR's code with the cluster's admin
   credentials.** Its setup and cleanup Jobs render from the PR. They run as
   a service account that can read every Secret, and they hold the Postgres
-  `provisioner` login and MinIO's root. Previews must not be turned on
-  until this is settled.
+  `provisioner` login and MinIO's root. Accepted (owner, 2026-12-20) while
+  only trusted people can push; see Previews.
 - **Temporal reaches Postgres without TLS,** inside the cluster.
 - **Running a plan is untested on this cluster.** The executor runs each
   plan in gVisor and sets `appArmorProfile: Unconfined`. Whether a k3s node

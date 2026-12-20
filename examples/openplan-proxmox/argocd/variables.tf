@@ -19,3 +19,10 @@ variable "apps_revision" {
   type        = string
   default     = "develop"
 }
+
+variable "github_token" {
+  description = "A fine-grained GitHub token with read access to openplanhq/openplan's pull requests, for the previews. Optional."
+  type        = string
+  default     = null
+  sensitive   = true
+}

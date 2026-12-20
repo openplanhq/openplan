@@ -109,3 +109,37 @@ run "waits_for_a_cold_pull" {
     error_message = "helm_release.argocd waits ${helm_release.argocd.timeout}s, not 900"
   }
 }
+
+run "applicationset_on" {
+  # The previews are an ApplicationSet, which only its controller expands.
+  assert {
+    condition     = yamldecode(helm_release.argocd.values[0]).applicationSet.replicas == 1
+    error_message = "Argo CD's ApplicationSet controller is off"
+  }
+}
+
+run "github_token_stored" {
+  # The previews' pull-request generator reads it from here.
+  variables {
+    github_token = "github_pat_example"
+  }
+
+  assert {
+    condition     = kubernetes_secret_v1.github_token.metadata[0].name == "github-token" && kubernetes_secret_v1.github_token.metadata[0].namespace == "argocd"
+    error_message = "the token isn't the Secret argocd/github-token"
+  }
+
+  assert {
+    condition     = nonsensitive(kubernetes_secret_v1.github_token.data.token) == "github_pat_example"
+    error_message = "the Secret's token key isn't github_token"
+  }
+}
+
+run "no_github_token_empty_secret" {
+  # Optional, but the Secret must exist: Argo CD's generator errors on a
+  # missing Secret, and reads an empty token as "unauthenticated".
+  assert {
+    condition     = nonsensitive(kubernetes_secret_v1.github_token.data.token) == ""
+    error_message = "with no token, there's no Secret with an empty one"
+  }
+}

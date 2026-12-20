@@ -45,8 +45,11 @@ spec:
     # on a rebuilt cluster, prod's setup fails until postgres, minio and
     # provisioning are applied, and a pinned revision brings no new commit to
     # try again on.
+    # refresh: each retry takes develop's newest commit, so a commit whose
+    # build failed doesn't hold prod there for good.
     retry:
       limit: -1
+      refresh: true
       backoff:
         duration: 15s
         factor: 2

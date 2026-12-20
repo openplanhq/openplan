@@ -364,15 +364,21 @@ rm -rf "$tmp"
 # renders the chart in this checkout, not the one at the revision.
 prod=deploy/proxmox/argocd/apps/prod.yaml
 [ -f "$prod" ] || fail "prod has no Application"
-# Helm parses the file, as Argo CD would, through a chart of one template
-# that prints what the checks need. Only helm.parameters is allowed, so no
-# other key can change what Argo CD renders unseen.
-read_app=$(mktemp -d)
-mkdir "$read_app/templates"
-printf 'apiVersion: v2\nname: read-app\nversion: 0.0.0\n' > "$read_app/Chart.yaml"
-cp "$prod" "$read_app/app.yaml"
-cat > "$read_app/templates/out.yaml" <<'TPL'
-{{- $a := fromYaml (.Files.Get "app.yaml") -}}
+# helm_read <file>: Helm parses the file, as Argo CD would, through a chart of
+# one template (on stdin) that sees it as $a and prints what the checks need.
+helm_read() {
+  d=$(mktemp -d)
+  mkdir "$d/templates"
+  printf 'apiVersion: v2\nname: read-app\nversion: 0.0.0\n' > "$d/Chart.yaml"
+  cp "$1" "$d/app.yaml"
+  { printf '{{- $a := fromYaml (.Files.Get "app.yaml") -}}\n'; cat; } > "$d/templates/out.yaml"
+  if helm template read-app "$d"; then status=0; else status=$?; fi
+  rm -rf "$d"
+  return $status
+}
+# Only helm.parameters is allowed, so no other key can change what Argo CD
+# renders unseen.
+app=$(helm_read "$prod" 2>&1 <<'TPL'
 {{- $h := $a.spec.source.helm -}}
 {{- range $k, $_ := $h }}{{ if ne $k "parameters" }}{{ fail (printf "helm.%s is set; only helm.parameters is allowed" $k) }}{{ end }}{{ end -}}
 kind: Out
@@ -384,11 +390,11 @@ server: {{ $a.spec.destination.server }}
 dest: {{ $a.spec.destination.namespace }}
 finalizers: {{ len ($a.metadata.finalizers | default list) }}
 retries: {{ $a.spec.syncPolicy.retry.limit }}
+refresh: {{ $a.spec.syncPolicy.retry.refresh }}
 sets:{{ range $h.parameters }} --set {{ .name }}={{ .value }}{{ end }}
 tag: {{ range $h.parameters }}{{ if eq .name "openplan.image.tag" }}{{ .value }}{{ end }}{{ end }}
 TPL
-app=$(helm template read-app "$read_app" 2>&1) || fail "prod's Application doesn't parse: $app"
-rm -rf "$read_app"
+) || fail "prod's Application doesn't parse: $app"
 field() { printf '%s\n' "$app" | sed -n "s/^$1: *//p"; }
 [ "$(field name)" = openplan-prod ] || fail "prod's Application isn't openplan-prod"
 [ "$(field repo)" = https://github.com/openplanhq/openplan.git ] || fail "prod's chart isn't from openplanhq/openplan"
@@ -399,6 +405,9 @@ field() { printf '%s\n' "$app" | sed -n "s/^$1: *//p"; }
 # Until postgres, minio and provisioning are applied, prod's setup fails; it
 # must keep retrying rather than wait for the next commit.
 [ "$(field retries)" = -1 ] || fail "prod's Application stops retrying a failed sync"
+# A retry must take the newest commit: without refresh, it re-syncs the one
+# whose build failed, and prod never moves past it.
+[ "$(field refresh)" = true ] || fail "prod's retries stay on the commit that failed"
 rev=$(field rev)
 [ "$rev" = develop ] || printf '%s' "$rev" | grep -qE '^[0-9a-f]{40}$' || fail "prod follows $rev, not develop or one commit"
 # Literally, so Argo CD substitutes the commit it syncs.
@@ -407,5 +416,52 @@ rev=$(field rev)
 # Argo CD names the release after the Application. No value has a space.
 # shellcheck disable=SC2046
 out=$(helm template openplan-prod "$chart" -n openplan-prod $(field sets | sed 's/\$ARGOCD_APP_REVISION/0123456789abcdef0123456789abcdef01234567/') 2>&1) || fail "prod's values don't render: $out"
+
+# previews_application: one Application for each open PR labelled preview,
+# from the PR's own commit (owner, 2026-12-20), with its finalizer so that
+# closing the PR runs the cleanup. A sample PR, 7 at a made-up commit, fills
+# the ApplicationSet's template.
+previews=deploy/proxmox/argocd/apps/previews.yaml
+[ -f "$previews" ] || fail "there's no previews ApplicationSet"
+sha=0123456789abcdef0123456789abcdef01234567
+sample=$(mktemp)
+sed -e 's/{{\.number}}/7/g' -e "s/{{\\.head_sha}}/$sha/g" "$previews" > "$sample"
+pr=$(helm_read "$sample" 2>&1 <<'TPL'
+{{- $g := (index $a.spec.generators 0).pullRequest -}}
+{{- $t := $a.spec.template -}}
+{{- $h := $t.spec.source.helm -}}
+{{- range $k, $_ := $h }}{{ if ne $k "parameters" }}{{ fail (printf "helm.%s is set; only helm.parameters is allowed" $k) }}{{ end }}{{ end -}}
+kind: Out
+set: {{ $a.kind }}/{{ $a.metadata.namespace }}/{{ $a.metadata.name }}
+syncoptions: {{ index ($a.metadata.annotations | default dict) "argocd.argoproj.io/sync-options" }}
+gotemplate: {{ $a.spec.goTemplate }} {{ join "," $a.spec.goTemplateOptions }}
+generators: {{ len $a.spec.generators }}
+github: {{ $g.github.owner }}/{{ $g.github.repo }} labels={{ join "," $g.github.labels }} token={{ $g.github.tokenRef.secretName }}/{{ $g.github.tokenRef.key }} every={{ $g.requeueAfterSeconds }}
+name: {{ $t.metadata.namespace }}/{{ $t.metadata.name }}
+finalizers: {{ join "," $t.metadata.finalizers }}
+source: {{ $t.spec.source.repoURL }} {{ $t.spec.source.path }} {{ $t.spec.source.targetRevision }}
+dest: {{ $t.spec.destination.server }} {{ $t.spec.destination.namespace }}
+sync: prune={{ $t.spec.syncPolicy.automated.prune }} selfHeal={{ $t.spec.syncPolicy.automated.selfHeal }} retries={{ $t.spec.syncPolicy.retry.limit }} refresh={{ $t.spec.syncPolicy.retry.refresh }}
+sets:{{ range $h.parameters }} --set {{ .name }}={{ .value }}{{ end }}
+TPL
+) || fail "the previews ApplicationSet doesn't parse: $pr"
+rm -f "$sample"
+for want in \
+  'set: ApplicationSet/argocd/openplan-previews' \
+  'gotemplate: true missingkey=error' \
+  'generators: 1' \
+  'github: openplanhq/openplan labels=preview token=github-token/token every=120' \
+  'name: argocd/openplan-pr7' \
+  'finalizers: resources-finalizer.argocd.argoproj.io' \
+  "source: https://github.com/openplanhq/openplan.git deploy/proxmox/instance $sha" \
+  'dest: https://kubernetes.default.svc openplan-pr7' \
+  'sync: prune=true selfHeal=true retries=-1 refresh=true' \
+  'syncoptions: Prune=false' \
+  " --set openplan.image.tag=pr7-$sha" ' --set preview=true'; do
+  has "$pr" "$want" || fail "a preview's Application lacks $want"
+done
+# shellcheck disable=SC2046
+out=$(helm template openplan-pr7 "$chart" -n openplan-pr7 $(printf '%s\n' "$pr" | sed -n 's/^sets: *//p') 2>&1) || fail "a preview's values don't render: $out"
+has "$out" 'name: openplan-pr7-cleanup' || fail "a preview renders no cleanup"
 
 echo "instance chart: ok"
