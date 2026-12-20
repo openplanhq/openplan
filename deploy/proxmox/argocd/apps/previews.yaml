@@ -1,0 +1,76 @@
+# Previews: one openplan instance for each open PR in openplanhq/openplan
+# labelled `preview`, at pr<N>.live.openplan.run. Argo CD's pull-request
+# generator checks GitHub every 2 minutes. A push to the PR moves its preview
+# to the new commit, and closing, merging or unlabelling it deletes the
+# preview, its data included.
+#
+# A preview runs its PR's own chart, hooks included (owner, 2026-12-20). Its
+# setup and cleanup Jobs hold the cluster's Postgres and MinIO admin
+# credentials, so only label PRs from people you'd trust with them. Fork PRs
+# get no images (.github/workflows/preview-images.yml), so their images gate
+# never passes; never label one anyway, since the cleanup would still run
+# the fork's code.
+#
+# The generator reads a GitHub token from the Secret argocd/github-token,
+# which the argocd template makes from its github_token setting.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: openplan-previews
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - pullRequest:
+        github:
+          owner: openplanhq
+          repo: openplan
+          labels: [preview]
+          tokenRef:
+            secretName: github-token
+            key: token
+        requeueAfterSeconds: 120
+  template:
+    metadata:
+      name: 'openplan-pr{{.number}}'
+      namespace: argocd
+      # Deleting the Application deletes the preview's namespace, and its
+      # PostDelete hook drops its databases, bucket and user.
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/openplanhq/openplan.git
+        targetRevision: '{{.head_sha}}'
+        path: deploy/proxmox/instance
+        helm:
+          parameters:
+            - name: openplan.image.tag
+              value: 'pr{{.number}}-{{.head_sha}}'
+            - name: instance
+              value: 'pr{{.number}}'
+            - name: preview
+              value: "true"
+            - name: openplan.ingress.host
+              value: 'pr{{.number}}.live.openplan.run'
+            - name: openplan.oidc.issuerURL
+              value: 'https://pr{{.number}}.live.openplan.run/dex'
+            - name: openplan.s3.bucket
+              value: 'openplan-pr{{.number}}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: 'openplan-pr{{.number}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        # The images gate fails after 30 minutes while a PR's images build
+        # or never come; the retry starts it again.
+        retry:
+          limit: -1
+          backoff:
+            duration: 15s
+            factor: 2
+            maxDuration: 3m
