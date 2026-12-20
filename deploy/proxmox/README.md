@@ -133,10 +133,10 @@ afterwards.
 **Only label PRs from people you'd trust with the cluster** (owner,
 2026-12-20). A preview runs its PR's own chart, hooks included: its images
 gate, setup and cleanup Jobs, the last two holding the cluster's database
-and storage admin credentials. **Never label a fork's PR.**
-`preview-label-guard.yml` takes the label off a fork's PR within seconds,
-but until the label is gone, the previews' next check could still pick it
-up.
+and storage admin credentials. **Never label a fork's PR:** Argo CD would
+run the fork's own chart, gate and hooks included, with those credentials.
+Nothing removes the label automatically; on a public repository, GitHub
+blocks the trigger a workflow would need to edit a fork's PR.
 
 **The GitHub token.** The ApplicationSet lists PRs with the `argocd`
 template's `github_token`: a fine-grained token with read access to this
