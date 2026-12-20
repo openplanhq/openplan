@@ -1,6 +1,5 @@
 import { Check, Hourglass, TriangleAlert } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { useAttentionQuery } from "../../api/queries";
 import type { AttentionItem } from "../../api/types";
@@ -9,12 +8,11 @@ import TimeSince from "../../shared/TimeSince";
 import PageHeader from "../../shared/PageHeader";
 import PlanDiff from "../../shared/PlanDiff";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
-import { attentionRunPath, failedOperation } from "./attention";
+import { attentionRunPath, failedOperation, groupAttentionByStack } from "./attention";
 import { taggedStackTemplateLabel } from "./stackWorkflow";
 import { buttonClass } from "../../shared/buttonClass";
 import EmptyState from "../../shared/EmptyState";
 import LoadError from "../../shared/LoadError";
-import Separator from "../../shared/Separator";
 import LoadingLine from "../../shared/LoadingLine";
 import { cn } from "@/lib/utils";
 
@@ -56,10 +54,6 @@ export default function StackAttentionScreen() {
     );
   }
 
-  const waiting = items.filter((item) => item.kind === "waiting_approval");
-  const failed = items.filter((item) => item.kind === "destroy_failed");
-  const runFailed = items.filter((item) => item.kind === "run_failed");
-
   return (
     <section className="mx-auto max-w-260">
       <PageHeader title="Needs attention" trail={trail} />
@@ -78,45 +72,39 @@ export default function StackAttentionScreen() {
         />
       ) : (
         <div className="flex flex-col gap-7">
-          {waiting.length > 0 && (
-            <AttentionGroup id="waiting" icon={Hourglass} iconClass="text-warning" title="Waiting for approval">
-              {waiting.map((item) => (
-                <AttentionRow key={item.stack_template.id} item={item} />
-              ))}
-            </AttentionGroup>
-          )}
-          {failed.length > 0 && (
-            <AttentionGroup id="failed" icon={TriangleAlert} iconClass="text-destructive" title="Destroy failed">
-              {failed.map((item) => (
-                <AttentionRow key={item.stack_template.id} item={item} />
-              ))}
-            </AttentionGroup>
-          )}
-          {runFailed.length > 0 && (
-            <AttentionGroup id="run-failed" icon={TriangleAlert} iconClass="text-destructive" title="Plan or apply failed">
-              {runFailed.map((item) => (
-                <AttentionRow key={item.stack_template.id} item={item} />
-              ))}
-            </AttentionGroup>
-          )}
+          {GROUPS.map((group) => {
+            const inGroup = items.filter((item) => item.kind === group.kind);
+            return inGroup.length > 0 && <AttentionGroup key={group.id} {...group} items={inGroup} />;
+          })}
         </div>
       )}
     </section>
   );
 }
 
+// Worst first, as the /stacks Chips rank them: a failed destroy or apply may
+// have changed real resources, a failed plan changed nothing, and a waiting
+// plan has changed nothing yet.
+const GROUPS = [
+  { id: "failed", kind: "destroy_failed", title: "Destroy failed", icon: TriangleAlert, iconClass: "text-destructive" },
+  { id: "run-failed", kind: "run_failed", title: "Plan or apply failed", icon: TriangleAlert, iconClass: "text-destructive" },
+  { id: "waiting", kind: "waiting_approval", title: "Waiting for approval", icon: Hourglass, iconClass: "text-warning" }
+] as const;
+
+// One kind of trouble, its items under each stack's name, worst stack first,
+// so a person clears one stack at a time.
 function AttentionGroup({
   id,
   icon: Icon,
   iconClass,
   title,
-  children
+  items
 }: {
   id: string;
   icon: LucideIcon;
   iconClass: string;
   title: string;
-  children: ReactNode;
+  items: AttentionItem[];
 }) {
   return (
     <section aria-labelledby={`attention-${id}`} className="flex flex-col gap-3">
@@ -124,7 +112,22 @@ function AttentionGroup({
         <Icon aria-hidden="true" className={cn("size-4", iconClass)} />
         {title}
       </h2>
-      <ul className="divide-y divide-divider overflow-hidden rounded-panel border bg-card">{children}</ul>
+      <div className="divide-y divide-divider overflow-hidden rounded-panel border bg-card">
+        {groupAttentionByStack(items).map(({ stack, items: stackItems }) => (
+          <div key={stack.id}>
+            <h3 className="flex h-9 items-center border-b border-divider bg-canvas px-5 text-meta font-semibold">
+              <Link to={`/stacks/${stack.id}`} className="underline-offset-3 hover:underline focus-visible:-outline-offset-2">
+                {stack.name}
+              </Link>
+            </h3>
+            <ul className="divide-y divide-divider">
+              {stackItems.map((item) => (
+                <AttentionRow key={item.stack_template.id} item={item} />
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
     </section>
   );
 }
@@ -156,17 +159,14 @@ function AttentionRow({ item }: { item: AttentionItem }) {
   return (
     <li className="flex items-center gap-5 px-5 py-4">
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        {/* Named in full, since the separator between the two is hidden. */}
+        {/* Named in full: the stack is the heading above, which a row read
+            on its own doesn't carry. */}
         <Link
           to={templatePath}
           aria-label={`${item.stack.name} / ${templateName}`}
-          className="group flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-foreground focus-visible:-outline-offset-2"
+          className="w-fit font-mono text-meta text-code-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2"
         >
-          <span className="text-label transition-colors group-hover:text-primary">{item.stack.name}</span>
-          <Separator glyph="/" />
-          <span className="font-mono text-meta text-code-foreground group-hover:text-primary group-hover:underline">
-            {templateName}
-          </span>
+          {templateName}
         </Link>
         <span className="text-meta text-muted-foreground">{attentionMeaning(item)}</span>
       </div>
@@ -176,10 +176,7 @@ function AttentionRow({ item }: { item: AttentionItem }) {
       </div>
       <div className="flex w-30 shrink-0 justify-end">
         {runPath && (
-          <Link
-            to={runPath}
-            className={buttonClass(waiting ? "primary" : "outline")}
-          >
+          <Link to={runPath} className={buttonClass("outline")}>
             {waiting ? "Review plan" : "View run"}
           </Link>
         )}
