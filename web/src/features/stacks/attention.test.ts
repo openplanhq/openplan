@@ -6,7 +6,8 @@ import {
   attentionMarks,
   attentionRunPath,
   attentionSummary,
-  failedOperation
+  failedOperation,
+  groupAttentionByStack
 } from "./attention";
 
 const payments = { id: "stack-1", name: "Payments", slug: "payments" };
@@ -135,5 +136,50 @@ describe("attentionRunPath", () => {
 
   it("is null for an item with no run", () => {
     expect(attentionRunPath(buildAttention("destroy_failed", { run: null }))).toBeNull();
+  });
+});
+
+describe("groupAttentionByStack", () => {
+  // A stack template named by its id, so the expected orders below read as ids.
+  const on = (id: string) => ({ id, key: id, workspace_name: id, display_name: "", shares_name: false });
+  const ids = (items: { stack_template: { id: string } }[]) => items.map((item) => item.stack_template.id);
+
+  it("lists a stack's failed applies before its failed plans", () => {
+    const groups = groupAttentionByStack([
+      buildAttention("run_failed", { stack: payments, stack_template: on("st-3"), run: failedPlan }),
+      buildAttention("run_failed", { stack: payments, stack_template: on("st-2"), run: failedApply })
+    ]);
+
+    expect(groups.map((group) => group.stack.id)).toEqual(["stack-1"]);
+    expect(ids(groups[0].items)).toEqual(["st-2", "st-3"]);
+  });
+
+  it("orders stacks by their worst item", () => {
+    const groups = groupAttentionByStack([
+      buildAttention("run_failed", { stack: payments, run: failedPlan }),
+      buildAttention("run_failed", { stack: search, run: failedApply })
+    ]);
+
+    expect(groups.map((group) => group.stack.id)).toEqual(["stack-2", "stack-1"]);
+  });
+
+  it("keeps the server's order among equals", () => {
+    const groups = groupAttentionByStack([
+      buildAttention("waiting_approval", { stack: search, stack_template: on("st-1") }),
+      buildAttention("waiting_approval", { stack: payments, stack_template: on("st-2") }),
+      buildAttention("waiting_approval", { stack: search, stack_template: on("st-3") })
+    ]);
+
+    expect(groups.map((group) => group.stack.id)).toEqual(["stack-2", "stack-1"]);
+    expect(ids(groups[0].items)).toEqual(["st-1", "st-3"]);
+  });
+
+  it("ranks a failed run with no run on record as a failed plan", () => {
+    const groups = groupAttentionByStack([
+      buildAttention("run_failed", { stack: payments, stack_template: on("st-5"), run: null }),
+      buildAttention("run_failed", { stack: payments, stack_template: on("st-2"), run: failedApply })
+    ]);
+
+    expect(ids(groups[0].items)).toEqual(["st-2", "st-5"]);
   });
 });
