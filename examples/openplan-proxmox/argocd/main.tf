@@ -22,11 +22,11 @@ resource "helm_release" "argocd" {
   timeout = 900
 
   values = [yamlencode({
-    # Its own Dex goes unused, and notifications and the ApplicationSet
-    # controller wait for the previews.
+    # Its own Dex goes unused, and notifications wait for the previews'
+    # GitHub link. The ApplicationSet controller expands the previews.
     dex            = { enabled = false }
     notifications  = { enabled = false }
-    applicationSet = { replicas = 0 }
+    applicationSet = { replicas = 1 }
 
     # Without the keep policy off, a destroy leaves Argo CD's CRDs behind.
     crds = { keep = false }
@@ -43,6 +43,23 @@ resource "helm_release" "argocd" {
       }
     }
   })]
+}
+
+# The token the previews' pull-request generator lists PRs with, where
+# deploy/proxmox/argocd/apps/previews.yaml looks for it. Without one, GitHub
+# allows 60 requests an hour from the cluster's address, and polling every 2
+# minutes uses half of them.
+resource "kubernetes_secret_v1" "github_token" {
+  count = var.github_token == null ? 0 : 1
+
+  metadata {
+    name      = "github-token"
+    namespace = kubernetes_namespace_v1.argocd.metadata[0].name
+  }
+
+  data = {
+    token = var.github_token
+  }
 }
 
 # The root Application: Argo CD can't register its first Application itself,
