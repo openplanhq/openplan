@@ -83,6 +83,23 @@ resource "kubernetes_secret_v1" "minio_root" {
   }
 }
 
+# One admin password for every instance (owner, 2026-12-20), so agents can
+# sign in to prod or any preview without reading the cluster. Each setup Job
+# uses it when this Secret exists; without it, each instance keeps a random
+# one.
+resource "kubernetes_secret_v1" "admin_login" {
+  count = var.admin_password == null ? 0 : 1
+
+  metadata {
+    name      = "admin-login"
+    namespace = kubernetes_namespace_v1.provisioning.metadata[0].name
+  }
+
+  data = {
+    password = var.admin_password
+  }
+}
+
 resource "kubernetes_service_account_v1" "provisioner" {
   metadata {
     name      = local.provisioner
@@ -110,6 +127,15 @@ resource "kubernetes_cluster_role_v1" "provisioner" {
     api_groups = [""]
     resources  = ["namespaces"]
     verbs      = ["get", "create"]
+  }
+
+  # A changed admin password reaches Dex only when it restarts, so the setup
+  # Job restarts it; no other Deployment can be touched.
+  rule {
+    api_groups     = ["apps"]
+    resources      = ["deployments"]
+    resource_names = ["dex"]
+    verbs          = ["get", "patch"]
   }
 }
 

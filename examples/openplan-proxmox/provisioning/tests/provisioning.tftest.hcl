@@ -106,8 +106,19 @@ run "service_account_can_write_secrets" {
       ])) == toset([
       "/secrets:get", "/secrets:create", "/secrets:update", "/secrets:patch", "/secrets:delete",
       "/namespaces:get", "/namespaces:create",
+      "apps/deployments:get", "apps/deployments:patch",
     ])
-    error_message = "the ClusterRole doesn't grant exactly get/create/update/patch/delete on secrets and get/create on namespaces"
+    error_message = "the ClusterRole doesn't grant exactly get/create/update/patch/delete on secrets, get/create on namespaces and get/patch on deployments"
+  }
+
+  assert {
+    # Restarting Dex after a password change is the only reason to touch a
+    # Deployment, so no other one can be patched.
+    # As JSON: HCL's == tells a list from a tuple holding the same strings.
+    condition = jsonencode([
+      for rule in kubernetes_cluster_role_v1.provisioner.rule : rule.resource_names if contains(rule.resources, "deployments")
+    ]) == jsonencode([["dex"]])
+    error_message = "the ClusterRole can patch Deployments other than dex"
   }
 
   assert {
@@ -200,4 +211,52 @@ run "outputs_name_the_secrets_and_service_account" {
     condition     = output.service_account == "openplan-provisioning/openplan-provisioner"
     error_message = "service_account is ${output.service_account}"
   }
+}
+
+run "admin_password_stored" {
+  # Every instance's setup Job reads it from here, so prod and each preview
+  # share one admin password that agents can be given.
+  variables {
+    admin_password = "correct-horse-battery-staple"
+  }
+
+  assert {
+    condition     = length(kubernetes_secret_v1.admin_login) == 1 && kubernetes_secret_v1.admin_login[0].metadata[0].name == "admin-login" && kubernetes_secret_v1.admin_login[0].metadata[0].namespace == "openplan-provisioning"
+    error_message = "the admin password isn't the Secret openplan-provisioning/admin-login"
+  }
+
+  assert {
+    condition     = nonsensitive(kubernetes_secret_v1.admin_login[0].data.password) == "correct-horse-battery-staple"
+    error_message = "the Secret's password key isn't admin_password"
+  }
+}
+
+run "no_admin_password_no_secret" {
+  # Without it, each instance keeps its own random password.
+  assert {
+    condition     = length(kubernetes_secret_v1.admin_login) == 0
+    error_message = "an admin-login Secret exists with no admin_password"
+  }
+}
+
+run "short_admin_password_refused" {
+  # It opens prod and every preview as the admin.
+  command = plan
+
+  variables {
+    admin_password = "too-short"
+  }
+
+  expect_failures = [var.admin_password]
+}
+
+run "long_admin_password_refused" {
+  # bcrypt reads only 72 bytes, and htpasswd refuses long ones outright.
+  command = plan
+
+  variables {
+    admin_password = "0123456789012345678901234567890123456789012345678901234567890123456789012"
+  }
+
+  expect_failures = [var.admin_password]
 }

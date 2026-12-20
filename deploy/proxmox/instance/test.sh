@@ -200,6 +200,7 @@ done
 block "$cleanup" "$db" || fail "the cleanup Job doesn't sign in to the provisioner's database"
 
 runs "$setup" values alpine/k8s:1.33.5 values.sh setup
+block "$setup" "$(printf '            - name: ADMIN_PASSWORD\n              valueFrom:\n                secretKeyRef: {name: admin-login, key: password, optional: true}')" || fail "the setup Job doesn't read the shared admin password"
 runs "$setup" hash httpd:2.4-alpine hash.sh setup
 runs "$setup" postgres ghcr.io/cloudnative-pg/postgresql:16 postgres-setup.sh setup
 runs "$setup" minio alpine/k8s:1.33.5 minio-setup.sh setup
@@ -225,18 +226,51 @@ case "$STUB" in
 esac
 STUB
 chmod +x "$tmp/bin/kubectl"
-values() { STUB=$1 PATH="$tmp/bin:$PATH" INSTANCE=ci WORK=$2 sh "$chart/files/values.sh"; }
+values() { STUB=$1 PATH="$tmp/bin:$PATH" INSTANCE=ci WORK=$2 ADMIN_PASSWORD=${3:-} sh "$chart/files/values.sh"; }
 values existing "$tmp/work"
 for k in db-password valkey-api-password valkey-executor-password s3-secret-access-key oidc-client-secret dex-admin-password session-key credential-key dex-admin-hash; do
   [ "$(cat "$tmp/work/$k")" = "old-$k" ] || fail "an existing $k was replaced"
 done
 has "$(cat "$tmp/work/postgres-url")" 'openplan_ci:old-db-password@postgres-rw.postgres.svc.cluster.local:5432/openplan_ci' || fail "postgres-url doesn't follow db-password"
-# A kept hash is kept: htpasswd isn't even reached.
-mkdir "$tmp/nohtpasswd"
-printf '#!/bin/sh\nexit 1\n' > "$tmp/nohtpasswd/htpasswd"
-chmod +x "$tmp/nohtpasswd/htpasswd"
-PATH="$tmp/nohtpasswd:$PATH" WORK="$tmp/work" sh "$chart/files/hash.sh"
-[ "$(cat "$tmp/work/dex-admin-hash")" = old-dex-admin-hash ] || fail "an existing dex-admin-hash was replaced"
+# shared_admin_password: provisioning's admin-login, when set, is every
+# instance's admin password (owner, 2026-12-20), written over the instance's
+# own on every sync so a change reaches them all.
+mkdir "$tmp/shared"
+values existing "$tmp/shared" shared-password-1234
+[ "$(cat "$tmp/shared/dex-admin-password")" = shared-password-1234 ] || fail "the shared admin password didn't replace the instance's"
+[ "$(cat "$tmp/shared/db-password")" = old-db-password ] || fail "the shared admin password disturbed other values"
+mkdir "$tmp/shared-fresh"
+values none "$tmp/shared-fresh" shared-password-1234
+[ "$(cat "$tmp/shared-fresh/dex-admin-password")" = shared-password-1234 ] || fail "a fresh instance didn't take the shared admin password"
+
+# admin_hash: hash.sh keeps a hash that still matches the password, replaces
+# a stale one, makes a fresh one, and fails rather than write an empty hash. The stub htpasswd's VERIFY says
+# whether the password matches; its new hash is $2y$10$newhash.
+mkdir "$tmp/htpw"
+cat > "$tmp/htpw/htpasswd" <<'STUB'
+#!/bin/sh
+case "$1" in
+  -vi) cat >/dev/null; [ "$VERIFY" = ok ] && exit 0; exit 3 ;;
+  -niBC) cat >/dev/null; [ "$VERIFY" = empty ] || printf 'admin:$2y$10$newhash\n' ;;
+  *) echo "unexpected htpasswd $*" >&2; exit 2 ;;
+esac
+STUB
+chmod +x "$tmp/htpw/htpasswd"
+old_hash=$(printf '%s' '$2y$10$oldhash' | base64)
+new_hash=$(printf '%s' '$2y$10$newhash' | base64)
+admin_hash() {
+  mkdir -p "$tmp/h-$1"
+  printf 'a-password' > "$tmp/h-$1/dex-admin-password"
+  [ "$2" = fresh ] || printf '%s' "$old_hash" > "$tmp/h-$1/dex-admin-hash"
+  VERIFY=$1 PATH="$tmp/htpw:$PATH" WORK="$tmp/h-$1" sh "$chart/files/hash.sh"
+}
+admin_hash ok existing
+[ "$(cat "$tmp/h-ok/dex-admin-hash")" = "$old_hash" ] || fail "a hash that matches the password was replaced"
+admin_hash no existing
+[ "$(cat "$tmp/h-no/dex-admin-hash")" = "$new_hash" ] || fail "a stale hash was kept"
+admin_hash fresh fresh
+[ "$(cat "$tmp/h-fresh/dex-admin-hash")" = "$new_hash" ] || fail "a fresh instance got no hash"
+if admin_hash empty fresh 2>/dev/null; then fail "an empty hash was written"; fi
 mkdir "$tmp/fresh"
 values none "$tmp/fresh"
 for k in db-user db-password postgres-url valkey-api-password valkey-executor-password valkey-api-url \
@@ -267,6 +301,34 @@ for k in db-user db-password postgres-url valkey-api-password valkey-executor-pa
   line "$args" "--from-file=$k=$tmp/work/$k" || fail "openplan-instance lacks $k"
 done
 [ "$(printf '%s\n' "$args" | grep -c -- '--from-file=')" = 14 ] || fail "openplan-instance has keys beyond the 14"
+
+# dex_follows_its_hash: after writing the Secret, write.sh stamps Dex's pod
+# template with the hash's fingerprint on every sync. An unchanged stamp is a
+# no-op; a changed one restarts Dex, which reads the hash only when it
+# starts; a sync that missed it does it again. A Dex that isn't there yet is
+# skipped, and an error from the API fails the Job rather than skip it.
+cat > "$tmp/bin/kubectl" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$WORK/kubectl.log"
+case "$*" in
+  *"get deployment dex --ignore-not-found -o name"*)
+    case "$DEX" in present) echo deployment.apps/dex ;; error) echo "the server is unavailable" >&2; exit 1 ;; esac ;;
+  "apply -f -") cat >/dev/null ;;
+esac
+STUB
+printf '%s' "$old_hash" > "$tmp/work/dex-admin-hash"
+stamp=$(printf '%s' "$old_hash" | sha256sum | cut -c1-64)
+write_dex() {
+  rm -f "$tmp/work/kubectl.log"
+  DEX=$1 INSTANCE=ci WORK="$tmp/work" PATH="$tmp/bin:$PATH" sh "$chart/files/write.sh" >/dev/null 2>&1
+}
+write_dex present
+log=$(cat "$tmp/work/kubectl.log")
+line "$log" "-n openplan-ci patch deployment dex -p {\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"openplan.run/admin-hash\":\"$stamp\"}}}}}" || fail "Dex isn't stamped with its hash: $log"
+[ "$(printf '%s\n' "$log" | grep -n 'apply -f -' | cut -d: -f1)" -lt "$(printf '%s\n' "$log" | grep -n 'patch deployment dex' | cut -d: -f1)" ] || fail "Dex is stamped before its Secret is written"
+write_dex absent || fail "an instance whose Dex isn't there yet failed"
+if grep -q 'patch deployment' "$tmp/work/kubectl.log"; then fail "write.sh stamped a Dex that doesn't exist"; fi
+if write_dex error; then fail "an API error finding Dex was taken for no Dex"; fi
 
 # A stub mc: it logs each call and answers the three listings with what
 # STUB says is there (present, gone, or error-<listing>), in mc's own --json shape. pr10's entries check that
