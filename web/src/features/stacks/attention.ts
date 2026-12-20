@@ -20,7 +20,8 @@ export function failedOperation(item: AttentionItem): "plan" | "apply" {
 /**
  * The kinds of trouble, worst first: a failed apply or destroy may have
  * changed real resources, a failed plan changed nothing, and a waiting plan
- * has changed nothing yet. Every list that ranks trouble reads this order.
+ * has changed nothing yet. The list rows' Chips and the order of a stack's
+ * items read this rank.
  */
 const RANK = ["applyFailed", "destroyFailed", "planFailed", "waiting"] as const satisfies readonly (keyof StackAttention)[];
 
@@ -42,15 +43,21 @@ export function attentionByStack(items: AttentionItem[]): Map<string, StackAtten
   return byStack;
 }
 
+/** One stack and its items, as Needs attention lists them. */
+export interface StackItems {
+  stack: AttentionItem["stack"];
+  items: AttentionItem[];
+}
+
 /**
  * Items under their stack, worst first: a stack's items by rank, then in the
  * server's order (newest first), and the stacks by their worst item, then by
  * where it stands in that order. A stable sort by rank does both, since each
  * stack's worst item is the first of its items the sorted list reaches.
  */
-export function groupAttentionByStack(items: AttentionItem[]): { stack: AttentionItem["stack"]; items: AttentionItem[] }[] {
+export function groupAttentionByStack(items: AttentionItem[]): StackItems[] {
   const ranked = [...items].sort((a, b) => RANK.indexOf(attentionKind(a)) - RANK.indexOf(attentionKind(b)));
-  const byStack = new Map<string, { stack: AttentionItem["stack"]; items: AttentionItem[] }>();
+  const byStack = new Map<string, StackItems>();
   for (const item of ranked) {
     const group = byStack.get(item.stack.id) ?? { stack: item.stack, items: [] };
     group.items.push(item);

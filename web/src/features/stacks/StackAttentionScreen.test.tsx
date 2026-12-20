@@ -34,6 +34,12 @@ const failedPlan = buildAttention("run_failed", {
   run: buildRun({ run_number: 2, operation: "plan", status: "failed" })
 });
 
+const search = { id: "stack-2", name: "Search", slug: "search" };
+const on = (id: string, key: string) => ({ id, key, workspace_name: key, display_name: "", shares_name: false });
+const stackHeadings = (region: HTMLElement) => within(region).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+// A row's link is named "<stack> / <template>" and shows the template alone.
+const rowTexts = (region: HTMLElement) => within(region).getAllByRole("link", { name: / \/ / }).map((link) => link.textContent);
+
 describe("StackAttentionScreen", () => {
   it("says it is loading until the list arrives", () => {
     stubFetch(() => new Promise<Response>(() => {}));
@@ -201,7 +207,7 @@ describe("StackAttentionScreen", () => {
   });
 
   it("orders the groups failed destroys, then failed runs, then waiting", async () => {
-    stubFetch(attentionPage(failedPlan, buildAttention("destroy_failed", { stack_template: { id: "st-4", key: "vpc", workspace_name: "vpc", display_name: "", shares_name: false } }), waitingPlan));
+    stubFetch(attentionPage(failedPlan, buildAttention("destroy_failed", { stack_template: on("st-4", "vpc") }), waitingPlan));
     renderAttention();
     await screen.findByRole("heading", { name: "Waiting for approval" });
 
@@ -211,10 +217,6 @@ describe("StackAttentionScreen", () => {
       "Waiting for approval"
     ]);
   });
-
-  const search = { id: "stack-2", name: "Search", slug: "search" };
-  const on = (id: string, key: string) => ({ id, key, workspace_name: key, display_name: "", shares_name: false });
-  const stackHeadings = (region: HTMLElement) => within(region).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
 
   it("names each stack once in a group, its rows under it", async () => {
     stubFetch(
@@ -228,6 +230,8 @@ describe("StackAttentionScreen", () => {
     await screen.findByRole("heading", { name: "Waiting for approval" });
 
     expect(stackHeadings(group("Waiting for approval"))).toEqual(["Payments", "Search"]);
+    expect(within(group("Waiting for approval")).getAllByText("Payments")).toHaveLength(1);
+    expect(rowTexts(group("Waiting for approval"))).toEqual(["network", "dns", "cache"]);
   });
 
   it("links a stack's heading to the stack", async () => {
@@ -235,7 +239,7 @@ describe("StackAttentionScreen", () => {
     renderAttention();
     await screen.findByRole("heading", { name: "Waiting for approval" });
 
-    expect(within(group("Waiting for approval")).getByRole("link", { name: "Payments" })).toHaveAttribute("href", "/stacks/stack-1");
+    expect(within(screen.getByRole("heading", { level: 3, name: "Payments" })).getByRole("link")).toHaveAttribute("href", "/stacks/stack-1");
   });
 
   it("lists a stack's failed apply before its failed plan", async () => {
@@ -243,11 +247,7 @@ describe("StackAttentionScreen", () => {
     renderAttention();
     await screen.findByRole("heading", { name: "Plan or apply failed" });
 
-    const rows = within(group("Plan or apply failed"))
-      .getAllByRole("link")
-      .map((link) => link.getAttribute("aria-label"))
-      .filter((name) => name?.includes(" / "));
-    expect(rows).toEqual(["Payments / dns", "Payments / cache"]);
+    expect(rowTexts(group("Plan or apply failed"))).toEqual(["dns", "cache"]);
   });
 
   it("orders a group's stacks by their worst item", async () => {

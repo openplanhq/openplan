@@ -2,7 +2,7 @@ import { Check, Hourglass, TriangleAlert } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Link } from "react-router";
 import { useAttentionQuery } from "../../api/queries";
-import type { AttentionItem } from "../../api/types";
+import type { AttentionItem, AttentionKind } from "../../api/types";
 import { useTenantID } from "../../auth/useTenantID";
 import TimeSince from "../../shared/TimeSince";
 import PageHeader from "../../shared/PageHeader";
@@ -20,10 +20,12 @@ const trail = [{ label: "Stacks", to: "/stacks" }];
 
 // /stacks/attention: everything that needs a person, on every stack the person
 // can view, by kind. The stacks index links here from its summary line.
-// Waiting plans come first and newest first, as the API orders them.
+// Failures come first, then waiting plans; inside a kind, each stack's rows
+// sit under its name, worst stack first.
 //
 // Built to openplan UI: PageHeader with a Breadcrumb trail, a section title
-// per kind over a card of AttentionRows, and the page-level EmptyState.
+// per kind over a card of stack headings and AttentionRows, and the
+// page-level EmptyState.
 export default function StackAttentionScreen() {
   const tenantID = useTenantID();
   const { data: items, status, error, refetch } = useAttentionQuery(tenantID);
@@ -72,8 +74,8 @@ export default function StackAttentionScreen() {
         />
       ) : (
         <div className="flex flex-col gap-7">
-          {GROUPS.map((group) => {
-            const inGroup = items.filter((item) => item.kind === group.kind);
+          {GROUPS.map(({ kind, ...group }) => {
+            const inGroup = items.filter((item) => item.kind === kind);
             return inGroup.length > 0 && <AttentionGroup key={group.id} {...group} items={inGroup} />;
           })}
         </div>
@@ -82,14 +84,15 @@ export default function StackAttentionScreen() {
   );
 }
 
-// Worst first, as the /stacks Chips rank them: a failed destroy or apply may
-// have changed real resources, a failed plan changed nothing, and a waiting
-// plan has changed nothing yet.
+// Destroy failed leads because every item in it may have left resources
+// behind; Plan or apply failed mixes applies, which may have, with plans,
+// which changed nothing; a waiting plan has changed nothing yet (owner's
+// design, 2026-12-19).
 const GROUPS = [
   { id: "failed", kind: "destroy_failed", title: "Destroy failed", icon: TriangleAlert, iconClass: "text-destructive" },
   { id: "run-failed", kind: "run_failed", title: "Plan or apply failed", icon: TriangleAlert, iconClass: "text-destructive" },
   { id: "waiting", kind: "waiting_approval", title: "Waiting for approval", icon: Hourglass, iconClass: "text-warning" }
-] as const;
+] as const satisfies readonly { id: string; kind: AttentionKind; title: string; icon: LucideIcon; iconClass: string }[];
 
 // One kind of trouble, its items under each stack's name, worst stack first,
 // so a person clears one stack at a time.
