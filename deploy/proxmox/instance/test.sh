@@ -170,6 +170,26 @@ done
 db=$(printf '            - name: PGDATABASE\n              value: provisioner')
 block "$setup" "$db" || fail "the setup Job doesn't sign in to the provisioner's database"
 
+# each_container_runs_its_script: a swapped or misnamed file would run the
+# cleanup's DROPs on every sync, or an empty script that "succeeds".
+# q quotes a file as Helm's quote does, for scripts of printable ASCII.
+q() { printf '"%s"' "$(sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' "$1" | awk '{printf "%s\\n", $0}')"; }
+runs() {
+  block "$1" "$(printf '        - name: %s\n          image: %s\n          command: ["sh", "-c", %s]' "$2" "$3" "$(q "$chart/files/$4")")" ||
+    fail "the $5 Job's $2 container doesn't run $4"
+}
+# images_gate: before anything syncs, a PreSync Job waits until the api,
+# executor and web images at this instance's tag are published, so a sync
+# never replaces running pods with ones that can't pull.
+gate=$(render --show-only templates/images-job.yaml)
+for want in 'name: openplan-ci-images' 'namespace: openplan-provisioning' 'argocd.argoproj.io/hook: PreSync' \
+  'argocd.argoproj.io/hook-delete-policy: BeforeHookCreation'; do
+  has "$gate" "$want" || fail "the images gate lacks $want"
+done
+runs "$gate" wait alpine/k8s:1.33.5 images-wait.sh images
+block "$gate" "$(printf '            - name: REGISTRY\n              value: "ghcr.io/openplanhq"\n            - name: TAG\n              value: "sha-ci"')" || fail "the images gate doesn't check openplan's registry at the instance's tag"
+has "$(preview --show-only templates/images-job.yaml)" 'name: openplan-pr1-images' || fail "a preview has no images gate"
+
 # prod_has_no_cleanup / preview_cleanup: deleting prod's Application must
 # never drop its data.
 if render | grep -q 'hook: PostDelete'; then fail "a non-preview renders a cleanup hook"; fi
@@ -179,14 +199,6 @@ for want in 'name: openplan-pr1-cleanup' 'namespace: openplan-provisioning' 'arg
 done
 block "$cleanup" "$db" || fail "the cleanup Job doesn't sign in to the provisioner's database"
 
-# each_container_runs_its_script: a swapped or misnamed file would run the
-# cleanup's DROPs on every sync, or an empty script that "succeeds".
-# q quotes a file as Helm's quote does, for scripts of printable ASCII.
-q() { printf '"%s"' "$(sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' "$1" | awk '{printf "%s\\n", $0}')"; }
-runs() {
-  block "$1" "$(printf '        - name: %s\n          image: %s\n          command: ["sh", "-c", %s]' "$2" "$3" "$(q "$chart/files/$4")")" ||
-    fail "the $5 Job's $2 container doesn't run $4"
-}
 runs "$setup" values alpine/k8s:1.33.5 values.sh setup
 runs "$setup" hash httpd:2.4-alpine hash.sh setup
 runs "$setup" postgres ghcr.io/cloudnative-pg/postgresql:16 postgres-setup.sh setup
@@ -313,6 +325,87 @@ if grep -qE ' rm |^rb ' "$tmp/minio/mc.log"; then fail "the cleanup removed what
 for listing in ls users policies; do
   if minio "error-$listing" cleanup 2>/dev/null; then fail "the cleanup read an error listing $listing as already gone"; fi
 done
+
+# images_wait: the gate's script exits once all three images exist, follows
+# a registry's 401 challenge to an anonymous token, and fails naming what's
+# missing once its wait is over. The stub answers as GHCR does; PRESENT
+# lists the images that exist, and NOAUTH answers without a challenge.
+mkdir "$tmp/registry"
+cat > "$tmp/registry/curl" <<'STUB'
+#!/bin/sh
+for a; do url=$a; done
+image=${url#*/openplan-}; image=${image%%/*}
+present() { case " $PRESENT " in *" $image "*) return 0 ;; esac; return 1; }
+case "$*" in
+  *"-D -"*)
+    if [ -n "${NOAUTH:-}" ]; then
+      if present; then printf 'HTTP/1.1 200 OK\r\n\r\n'; else printf 'HTTP/1.1 404 Not Found\r\n\r\n'; fi
+    else
+      printf 'HTTP/2 401\r\nwww-authenticate: Bearer realm="https://reg.test/token",service="reg.test",scope="x"\r\n\r\n'
+    fi ;;
+  *"https://reg.test/token?service=reg.test&scope=repository:openplanhq/openplan-"*":pull"*) echo '{"token":"t"}' ;;
+  *"Authorization: Bearer t"*) if present; then printf 200; else printf 404; fi ;;
+  *) echo "unexpected curl $*" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$tmp/registry/curl"
+wait_images() { PATH="$tmp/registry:$PATH" REGISTRY=reg.test/openplanhq TAG=sha-x WAIT_SECONDS=0 INTERVAL=0 sh "$chart/files/images-wait.sh"; }
+PRESENT='api executor web' wait_images >/dev/null 2>&1 || fail "the images gate waited for images that exist"
+PRESENT='api executor web' NOAUTH=1 wait_images >/dev/null 2>&1 || fail "the images gate fails a registry that needs no token"
+if out=$(PRESENT='api executor' wait_images 2>&1); then fail "the images gate passed with openplan-web missing"; fi
+has "$out" 'openplan-web' || fail "the images gate failed without naming the missing image: $out"
+if PRESENT='api executor' NOAUTH=1 wait_images >/dev/null 2>&1; then fail "the images gate passed a missing image on a registry with no token"; fi
 rm -rf "$tmp"
+
+# prod_application: prod's Argo CD Application renders this chart with its
+# values, and follows develop (owner, 2026-12-19): its images are the ones
+# built from the commit Argo CD syncs, sha-$ARGOCD_APP_REVISION. Holding prod
+# on one commit sets targetRevision to that commit; the images follow. It
+# renders the chart in this checkout, not the one at the revision.
+prod=deploy/proxmox/argocd/apps/prod.yaml
+[ -f "$prod" ] || fail "prod has no Application"
+# Helm parses the file, as Argo CD would, through a chart of one template
+# that prints what the checks need. Only helm.parameters is allowed, so no
+# other key can change what Argo CD renders unseen.
+read_app=$(mktemp -d)
+mkdir "$read_app/templates"
+printf 'apiVersion: v2\nname: read-app\nversion: 0.0.0\n' > "$read_app/Chart.yaml"
+cp "$prod" "$read_app/app.yaml"
+cat > "$read_app/templates/out.yaml" <<'TPL'
+{{- $a := fromYaml (.Files.Get "app.yaml") -}}
+{{- $h := $a.spec.source.helm -}}
+{{- range $k, $_ := $h }}{{ if ne $k "parameters" }}{{ fail (printf "helm.%s is set; only helm.parameters is allowed" $k) }}{{ end }}{{ end -}}
+kind: Out
+name: {{ $a.metadata.name }}
+repo: {{ $a.spec.source.repoURL }}
+path: {{ $a.spec.source.path }}
+rev: {{ $a.spec.source.targetRevision }}
+server: {{ $a.spec.destination.server }}
+dest: {{ $a.spec.destination.namespace }}
+finalizers: {{ len ($a.metadata.finalizers | default list) }}
+retries: {{ $a.spec.syncPolicy.retry.limit }}
+sets:{{ range $h.parameters }} --set {{ .name }}={{ .value }}{{ end }}
+tag: {{ range $h.parameters }}{{ if eq .name "openplan.image.tag" }}{{ .value }}{{ end }}{{ end }}
+TPL
+app=$(helm template read-app "$read_app" 2>&1) || fail "prod's Application doesn't parse: $app"
+rm -rf "$read_app"
+field() { printf '%s\n' "$app" | sed -n "s/^$1: *//p"; }
+[ "$(field name)" = openplan-prod ] || fail "prod's Application isn't openplan-prod"
+[ "$(field repo)" = https://github.com/openplanhq/openplan.git ] || fail "prod's chart isn't from openplanhq/openplan"
+[ "$(field path)" = deploy/proxmox/instance ] || fail "prod's chart isn't deploy/proxmox/instance"
+[ "$(field server)" = https://kubernetes.default.svc ] && [ "$(field dest)" = openplan-prod ] || fail "prod's Application doesn't deploy to openplan-prod"
+# Deleting or pruning prod's Application must leave prod running.
+[ "$(field finalizers)" = 0 ] || fail "prod's Application has a finalizer"
+# Until postgres, minio and provisioning are applied, prod's setup fails; it
+# must keep retrying rather than wait for the next commit.
+[ "$(field retries)" = -1 ] || fail "prod's Application stops retrying a failed sync"
+rev=$(field rev)
+[ "$rev" = develop ] || printf '%s' "$rev" | grep -qE '^[0-9a-f]{40}$' || fail "prod follows $rev, not develop or one commit"
+# Literally, so Argo CD substitutes the commit it syncs.
+# shellcheck disable=SC2016
+[ "$(field tag)" = 'sha-$ARGOCD_APP_REVISION' ] || fail "prod's images aren't the synced commit's: $(field tag)"
+# Argo CD names the release after the Application. No value has a space.
+# shellcheck disable=SC2046
+out=$(helm template openplan-prod "$chart" -n openplan-prod $(field sets | sed 's/\$ARGOCD_APP_REVISION/0123456789abcdef0123456789abcdef01234567/') 2>&1) || fail "prod's values don't render: $out"
 
 echo "instance chart: ok"

@@ -28,8 +28,10 @@ Each instance has one name: `prod`, or `pr<N>` for a preview. It gets:
 ## Before the first instance
 
 Apply the whole [`examples/openplan-proxmox`](../../examples/openplan-proxmox)
-stack, in the order its README gives, `provisioning` last.
-`provisioning` gives the setup Jobs their credentials and service account.
+stack, in the order its README gives, `argocd` last.
+`provisioning` gives the setup Jobs their credentials and service account,
+and `argocd` brings prod up. Applied earlier, prod's setup fails until the
+rest is there, and its sync retries every few minutes until then.
 
 Argo CD's `default` AppProject allows both things the Applications need:
 hooks in the namespace `openplan-provisioning`, and, for previews, Namespace
@@ -37,21 +39,22 @@ resources. A narrower project must allow both too.
 
 ## What the Application passes
 
-No Application is in git yet: create them by hand for now. Each one needs:
+Prod's is [`argocd/apps/prod.yaml`](argocd/apps/prod.yaml) (see Prod,
+below); previews' come later. Each one needs:
 
 - **The destination namespace `openplan-<name>`.** Prod's needs no
   `CreateNamespace`: the setup Job creates the namespace before anything is
   put in it.
-- **The finalizer `resources-finalizer.argocd.argoproj.io`.** Without it,
-  deleting a preview's Application leaves its namespace, and its cleanup
-  never runs.
+- **For a preview, the finalizer `resources-finalizer.argocd.argoproj.io`.**
+  Without it, deleting the preview's Application leaves its namespace, and
+  its cleanup never runs. Prod's has none, on purpose.
 - **These Helm values:**
 
 | Value | prod | a preview, PR 7 |
 |---|---|---|
 | `instance` | `prod` | `pr7` |
 | `preview` | `false` (the default) | `true` |
-| `openplan.image.tag` | the release's tag | the PR's image tag |
+| `openplan.image.tag` | the synced commit's images, `sha-$ARGOCD_APP_REVISION` (see Prod) | the PR's images, `pr7-<head commit>` |
 | `openplan.ingress.host` | `live.openplan.run` | `pr7.live.openplan.run` |
 | `openplan.oidc.issuerURL` | `https://live.openplan.run/dex` | `https://pr7.live.openplan.run/dex` |
 | `openplan.s3.bucket` | `openplan-prod` | `openplan-pr7` |
@@ -66,11 +69,58 @@ every instance. The render fails, naming the value, if:
 - the image tag is empty;
 - a preview isn't named `pr<N>`, or its host doesn't start with its name.
 
+## Prod
+
+The `argocd` template installs one root Application, `openplan-proxmox`. It
+deploys whatever [`argocd/apps`](argocd/apps) holds on `develop`, and
+[`prod.yaml`](argocd/apps/prod.yaml) there is prod's Application.
+
+**Prod follows `develop`** (owner, 2026-12-19). When a commit lands on
+`develop`, Argo CD syncs prod to it within a few minutes. It uses the
+instance chart at that commit and the images `publish.yml` builds from it,
+`sha-<commit>`. Argo CD puts the commit into the image tag itself
+(`sha-$ARGOCD_APP_REVISION`), so the chart and the images always match.
+
+**Each sync waits for its images.** CI publishes a commit's images about 10
+minutes after it lands, so every sync starts with a gate (see below). Until
+the images exist, nothing is touched, and prod keeps running its previous
+version. A failed build leaves prod there until the next commit that builds.
+The setup Job keeps prod's Secret on every sync, so its data stays readable.
+openplan's migrations only run forward, so a bad commit can't be undone by
+going back to an older one.
+
+**Holding prod on one commit** means setting `targetRevision` in
+`prod.yaml` to that commit's 40-character sha. Its images follow, but only a
+commit on `develop` has `sha-` images. Set it back to `develop` to follow
+again. `test.sh` accepts these two forms only.
+
+**Prod's first deploy needs this chart on `develop`.** Until then, `develop`
+has no `argocd/apps` for the root to read, and no commit there has the
+chart.
+
+**Argo CD never deletes prod.** Prod's Application has no finalizer, so if
+it goes, Argo CD stops managing prod and deletes nothing: its namespace,
+Secret, databases and bucket stay. Deleted by hand, it comes straight back,
+because the root puts it back. Only removing `prod.yaml` from git, or the
+root itself, takes it away, and `test.sh` fails a branch without
+`prod.yaml`.
+
+**Trying a branch** means setting the `argocd` template's `apps_revision`
+to it. Then the branch's `prod.yaml` is prod's. A branch that follows an
+older commit downgrades prod. Do it on a throwaway cluster, or only with a
+branch whose `prod.yaml` matches `develop`'s, and set it back to `develop`
+afterwards.
+
 ## What a sync does
 
-1. **Wave -2, previews only:** the Namespace, so deleting the Application
+1. **Before the sync (PreSync):** the Job `openplan-<name>-images`, in
+   `openplan-provisioning`. It waits, up to 30 minutes, until the api,
+   executor and web images at the instance's tag are published. Past that,
+   it fails, and the sync's retry starts it again. Nothing below runs until
+   it passes.
+2. **Wave -2, previews only:** the Namespace, so deleting the Application
    deletes the Namespace and everything in it.
-2. **Wave -1:** the Job `openplan-<name>-setup`, a Sync hook in
+3. **Wave -1:** the Job `openplan-<name>-setup`, a Sync hook in
    `openplan-provisioning`. In order, it:
    - generates any password or key the Secret doesn't have yet;
    - creates the role and the databases on Postgres, and the bucket, the
@@ -82,7 +132,7 @@ every instance. The render fails, naming the value, if:
    next sync. An automated sync retries a failed setup: Argo CD v3.5 tried
    five times with no `syncPolicy.retry` set. After that, a failed setup
    waits for the next commit or a manual sync.
-3. **Wave 0:** Temporal, Valkey, Dex and openplan.
+4. **Wave 0:** Temporal, Valkey, Dex and openplan.
 
 A preview also gets the PostDelete hook `openplan-<name>-cleanup`. Once
 Argo CD has deleted the Application's resources, the hook drops the

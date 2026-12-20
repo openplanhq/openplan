@@ -13,3 +13,9 @@ variable "domain" {
   type        = string
   default     = "live.openplan.run"
 }
+
+variable "apps_revision" {
+  description = "The git revision the root Application reads deploy/proxmox/argocd/apps from: develop, or a branch to try before it merges."
+  type        = string
+  default     = "develop"
+}
