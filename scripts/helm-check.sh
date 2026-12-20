@@ -20,7 +20,7 @@ helm template openplan "$chart" -f "$values" >/dev/null
 
 # Each Secret reference is required twice over: its name and its key.
 refs="postgres.urlSecret valkey.api.urlSecret valkey.executor.urlSecret s3.accessKeyIDSecret s3.secretAccessKeySecret oidc.clientSecretSecret api.sessionEncryptionKeySecret api.credentialEncryptionKeySecret"
-keys="temporal.address s3.bucket s3.region oidc.issuerURL oidc.clientID api.rootSubject ingress.host ingress.tlsSecretName"
+keys="temporal.address s3.bucket s3.region oidc.issuerURL oidc.clientID api.rootSubject ingress.host"
 for ref in $refs; do keys="$keys $ref.name $ref.key"; done
 for key in $keys; do
   if out=$(helm template openplan "$chart" -f "$values" --set "$key=" 2>&1); then
@@ -33,3 +33,25 @@ for key in $keys; do
     exit 1
   fi
 done
+
+# An empty ingress.tlsSecretName leaves the certificate to the ingress
+# controller's default: the Ingress still lists the host under tls, which some
+# controllers key HTTPS on, but names no Secret.
+ingress() { helm template openplan "$chart" -f "$values" "$@" --show-only templates/ingress.yaml; }
+if ! ingress | grep -q 'secretName: openplan-tls'; then
+  echo "the Ingress doesn't name ingress.tlsSecretName's Secret"
+  exit 1
+fi
+if ! out=$(ingress --set ingress.tlsSecretName= 2>&1); then
+  echo "helm template failed with ingress.tlsSecretName empty:"
+  printf '%s\n' "$out"
+  exit 1
+fi
+if printf '%s\n' "$out" | grep -q 'secretName'; then
+  echo "with ingress.tlsSecretName empty, the Ingress still names a Secret"
+  exit 1
+fi
+if ! printf '%s\n' "$out" | grep -q '^        - "openplan.example.com"$'; then
+  echo "with ingress.tlsSecretName empty, the Ingress no longer lists its host under tls"
+  exit 1
+fi

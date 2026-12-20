@@ -1,0 +1,10 @@
+apiVersion: v2
+name: instance
+description: One openplan instance on the Proxmox cluster, with its own Temporal, Valkey and Dex, set up on the cluster's shared Postgres and MinIO.
+version: 0.1.0
+dependencies:
+  # openplan's chart from the same commit, so a preview runs the chart from
+  # its pull request and prod the one at its release tag.
+  - name: openplan
+    version: 0.0.0-dev
+    repository: file://../../helm/openplan

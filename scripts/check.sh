@@ -83,6 +83,9 @@ docker run -d --name "$run-pg" --network "$run" \
 # Go tests.
 step "helm (lint, template)"
 docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint sh "$helm_image" scripts/helm-check.sh
+# On a copy: the test builds the wrapped chart into charts/.
+docker run --rm -v "$PWD:/src:ro" --entrypoint sh "$helm_image" \
+  -c 'mkdir /w && cp -r /src/deploy /w && cd /w && sh deploy/proxmox/instance/test.sh'
 
 step "site (build)"
 in_node site 'npm ci && npm run build && npm audit --omit=dev --audit-level=high'

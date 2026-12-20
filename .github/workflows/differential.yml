@@ -26,6 +26,7 @@ on:
       - "web/**"
       - "site/**"
       - "deploy/helm/**"
+      - "deploy/proxmox/**"
       - "**/*.md"
   workflow_dispatch:
 
