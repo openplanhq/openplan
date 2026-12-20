@@ -17,24 +17,46 @@ export function failedOperation(item: AttentionItem): "plan" | "apply" {
   return item.run ? failedPhase(item.run) : "plan";
 }
 
-/** Counts each stack's items, by kind, failed runs by operation. A stack
-    with none has no entry. */
+/**
+ * The kinds of trouble, worst first: a failed apply or destroy may have
+ * changed real resources, a failed plan changed nothing, and a waiting plan
+ * has changed nothing yet. Every list that ranks trouble reads this order.
+ */
+const RANK = ["applyFailed", "destroyFailed", "planFailed", "waiting"] as const satisfies readonly (keyof StackAttention)[];
+
+/** Which kind of trouble an item is, failed runs by operation. */
+function attentionKind(item: AttentionItem): keyof StackAttention {
+  if (item.kind === "waiting_approval") return "waiting";
+  if (item.kind === "destroy_failed") return "destroyFailed";
+  return failedOperation(item) === "apply" ? "applyFailed" : "planFailed";
+}
+
+/** Counts each stack's items, by kind. A stack with none has no entry. */
 export function attentionByStack(items: AttentionItem[]): Map<string, StackAttention> {
   const byStack = new Map<string, StackAttention>();
   for (const item of items) {
     const counts = byStack.get(item.stack.id) ?? { waiting: 0, destroyFailed: 0, planFailed: 0, applyFailed: 0 };
-    if (item.kind === "waiting_approval") {
-      counts.waiting += 1;
-    } else if (item.kind === "destroy_failed") {
-      counts.destroyFailed += 1;
-    } else if (failedOperation(item) === "apply") {
-      counts.applyFailed += 1;
-    } else {
-      counts.planFailed += 1;
-    }
+    counts[attentionKind(item)] += 1;
     byStack.set(item.stack.id, counts);
   }
   return byStack;
+}
+
+/**
+ * Items under their stack, worst first: a stack's items by rank, then in the
+ * server's order (newest first), and the stacks by their worst item, then by
+ * where it stands in that order. A stable sort by rank does both, since each
+ * stack's worst item is the first of its items the sorted list reaches.
+ */
+export function groupAttentionByStack(items: AttentionItem[]): { stack: AttentionItem["stack"]; items: AttentionItem[] }[] {
+  const ranked = [...items].sort((a, b) => RANK.indexOf(attentionKind(a)) - RANK.indexOf(attentionKind(b)));
+  const byStack = new Map<string, { stack: AttentionItem["stack"]; items: AttentionItem[] }>();
+  for (const item of ranked) {
+    const group = byStack.get(item.stack.id) ?? { stack: item.stack, items: [] };
+    group.items.push(item);
+    byStack.set(item.stack.id, group);
+  }
+  return [...byStack.values()];
 }
 
 /** Each stack template's item, if it has one. A template whose destroy
@@ -57,20 +79,21 @@ export interface AttentionMark {
 }
 
 /**
- * A stack's (or a template's, `single`) trouble, worst first: a failed apply
- * or destroy may have changed real resources, a failed plan changed nothing,
- * and a waiting plan has changed nothing yet. Kinds with none are left out.
- * A template has at most one plan waiting, so its row gives no count.
+ * A stack's (or a template's, `single`) trouble in RANK order, kinds with none
+ * left out. A template has at most one plan waiting, so its row gives no count.
  */
 export function attentionMarks(attention: StackAttention, single = false): AttentionMark[] {
-  const { waiting, destroyFailed, planFailed, applyFailed } = attention;
-  const marks: AttentionMark[] = [
-    { tone: "destructive", label: runFailedChipLabel("apply", applyFailed), count: applyFailed },
-    { tone: "destructive", label: runFailedChipLabel("destroy", destroyFailed), count: destroyFailed },
-    { tone: "destructive", label: runFailedChipLabel("plan", planFailed), count: planFailed },
-    { tone: "warning", label: single ? "plan to approve" : waitingChipLabel(waiting), count: waiting }
-  ];
-  return marks.filter((mark) => mark.count > 0);
+  const labels: Record<keyof StackAttention, (count: number) => string> = {
+    applyFailed: (count) => runFailedChipLabel("apply", count),
+    destroyFailed: (count) => runFailedChipLabel("destroy", count),
+    planFailed: (count) => runFailedChipLabel("plan", count),
+    waiting: (count) => (single ? "plan to approve" : waitingChipLabel(count))
+  };
+  return RANK.filter((kind) => attention[kind] > 0).map((kind) => ({
+    tone: kind === "waiting" ? "warning" : "destructive",
+    label: labels[kind](attention[kind]),
+    count: attention[kind]
+  }));
 }
 
 /**
