@@ -72,6 +72,7 @@ a single line.
 | `TF_VAR_cloudflare_api_token` | yes | `cert-manager`, `dns` | the Cloudflare token above |
 | `TF_VAR_tailscale_oauth_client_id` | yes | `tailscale-operator` | the OAuth client's ID |
 | `TF_VAR_tailscale_oauth_client_secret` | yes | `tailscale-operator` | the OAuth client's secret |
+| `TF_VAR_admin_password` | yes | `provisioning` | optional: the password for `admin@openplan.local` on every openplan instance, at least 16 characters, so agents can sign in ([`deploy/proxmox`](../../deploy/proxmox)) |
 | `TF_VAR_github_token` | yes | `argocd` | optional: a fine-grained GitHub token with read access to `openplanhq/openplan`'s pull requests, which the previews list PRs with ([`deploy/proxmox`](../../deploy/proxmox)) |
 
 `cluster` has its own credentials too; see [its README](cluster).

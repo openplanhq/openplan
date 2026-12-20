@@ -201,12 +201,61 @@ Secret and its data.
 
 ## Signing in
 
-Sign in as `admin@openplan.local`, openplan's first administrator. Read
-its password with:
+Sign in as `admin@openplan.local`, openplan's first administrator. Its
+password is the shared admin password, when the `provisioning` template has
+one (see Agents). Otherwise each instance has its own, which this reads:
 
 ```bash
 kubectl -n openplan-<name> get secret openplan-instance -o jsonpath='{.data.dex-admin-password}' | base64 -d
 ```
+
+## Agents
+
+An agent, such as a Claude session or a Playwright run, signs in the way a
+person does: it opens the instance, posts Dex's login form, and keeps the
+session cookie. openplan has no API tokens yet. So an agent needs two
+things: a place on the tailnet, and the admin password.
+
+**One password for every instance** (owner, 2026-12-20).
+- Set the stack credential `TF_VAR_admin_password`, at least 16 characters,
+  marked sensitive, and apply the `provisioning` template.
+- Each instance takes it on its next sync, replacing its own: prod on the
+  next `develop` commit, or now with Sync on `openplan-prod` in Argo CD; a
+  preview when it's created, or on its next push.
+- Give the agent the same value as `OPENPLAN_ADMIN_PASSWORD`.
+- Changing the credential works the same way: on each instance's next sync,
+  the setup Job writes the new password and restarts Dex. Sessions already
+  signed in keep working.
+
+**On the tailnet.** Instances answer only there.
+1. In the tailnet policy, let your admins own the tag `tag:agent`
+   (`"tag:agent": ["autogroup:admin"]` under `tagOwners`).
+2. Let the tag reach Traefik on 443 and nothing else, under `grants`:
+   ```json
+   {"src": ["tag:agent"], "dst": ["tag:k8s"], "ip": ["tcp:443"]}
+   ```
+3. Join the agent's machine with that tag: `sudo tailscale up
+   --advertise-tags=tag:agent`.
+
+**Signing in from a script.**
+
+```bash
+host=https://pr7.live.openplan.run   # or https://live.openplan.run
+jar=$(mktemp)
+form=$(curl -sS -c "$jar" -b "$jar" -o /dev/null -w '%{url_effective}' -L "$host/v1/auth/login")
+curl -sS -c "$jar" -b "$jar" -o /dev/null -L \
+  --data-urlencode login=admin@openplan.local \
+  --data-urlencode "password=$OPENPLAN_ADMIN_PASSWORD" "$form"
+curl -sS -b "$jar" "$host/v1/me"   # 200: signed in
+```
+
+The first request lands on Dex's login form. Posting it ends on openplan
+with the `openplan_session` cookie in the jar, and every `/v1` call takes
+it. With Playwright, open the instance, choose Sign in, and fill in the
+same form.
+
+**Change things in previews, not prod.** The admin can create stacks and
+apply real infrastructure. On prod, an agent should only look.
 
 ## Limits
 
