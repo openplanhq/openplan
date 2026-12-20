@@ -125,20 +125,21 @@ run "github_token_stored" {
   }
 
   assert {
-    condition     = length(kubernetes_secret_v1.github_token) == 1 && kubernetes_secret_v1.github_token[0].metadata[0].name == "github-token" && kubernetes_secret_v1.github_token[0].metadata[0].namespace == "argocd"
+    condition     = kubernetes_secret_v1.github_token.metadata[0].name == "github-token" && kubernetes_secret_v1.github_token.metadata[0].namespace == "argocd"
     error_message = "the token isn't the Secret argocd/github-token"
   }
 
   assert {
-    condition     = nonsensitive(kubernetes_secret_v1.github_token[0].data.token) == "github_pat_example"
+    condition     = nonsensitive(kubernetes_secret_v1.github_token.data.token) == "github_pat_example"
     error_message = "the Secret's token key isn't github_token"
   }
 }
 
-run "no_github_token_no_secret" {
-  # Optional: without it, previews poll GitHub unauthenticated.
+run "no_github_token_empty_secret" {
+  # Optional, but the Secret must exist: Argo CD's generator errors on a
+  # missing Secret, and reads an empty token as "unauthenticated".
   assert {
-    condition     = length(kubernetes_secret_v1.github_token) == 0
-    error_message = "a Secret exists with no token"
+    condition     = nonsensitive(kubernetes_secret_v1.github_token.data.token) == ""
+    error_message = "with no token, there's no Secret with an empty one"
   }
 }

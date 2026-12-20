@@ -46,19 +46,18 @@ resource "helm_release" "argocd" {
 }
 
 # The token the previews' pull-request generator lists PRs with, where
-# deploy/proxmox/argocd/apps/previews.yaml looks for it. Without one, GitHub
-# allows 60 requests an hour from the cluster's address, and polling every 2
-# minutes uses half of them.
+# deploy/proxmox/argocd/apps/previews.yaml looks for it. Always made: the
+# generator errors on a missing Secret, but reads an empty token as
+# unauthenticated, which GitHub allows 60 requests an hour from the
+# cluster's address; polling every 2 minutes uses half of them.
 resource "kubernetes_secret_v1" "github_token" {
-  count = var.github_token == null ? 0 : 1
-
   metadata {
     name      = "github-token"
     namespace = kubernetes_namespace_v1.argocd.metadata[0].name
   }
 
   data = {
-    token = var.github_token
+    token = var.github_token == null ? "" : var.github_token
   }
 }
 

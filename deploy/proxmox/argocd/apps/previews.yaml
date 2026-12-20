@@ -18,6 +18,10 @@ kind: ApplicationSet
 metadata:
   name: openplan-previews
   namespace: argocd
+  annotations:
+    # Pruning this would delete every preview, and each one's cleanup would
+    # drop its data. A branch without this file, or a rename, must not.
+    argocd.argoproj.io/sync-options: Prune=false
 spec:
   goTemplate: true
   goTemplateOptions: ["missingkey=error"]
@@ -67,9 +71,11 @@ spec:
           prune: true
           selfHeal: true
         # The images gate fails after 30 minutes while a PR's images build
-        # or never come; the retry starts it again.
+        # or never come; the retry starts it again, on the PR's newest commit
+        # (refresh), so a push whose build was cancelled doesn't hold it.
         retry:
           limit: -1
+          refresh: true
           backoff:
             duration: 15s
             factor: 2

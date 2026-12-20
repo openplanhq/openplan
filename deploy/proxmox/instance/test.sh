@@ -372,8 +372,7 @@ helm_read() {
   printf 'apiVersion: v2\nname: read-app\nversion: 0.0.0\n' > "$d/Chart.yaml"
   cp "$1" "$d/app.yaml"
   { printf '{{- $a := fromYaml (.Files.Get "app.yaml") -}}\n'; cat; } > "$d/templates/out.yaml"
-  helm template read-app "$d"
-  status=$?
+  if helm template read-app "$d"; then status=0; else status=$?; fi
   rm -rf "$d"
   return $status
 }
@@ -391,6 +390,7 @@ server: {{ $a.spec.destination.server }}
 dest: {{ $a.spec.destination.namespace }}
 finalizers: {{ len ($a.metadata.finalizers | default list) }}
 retries: {{ $a.spec.syncPolicy.retry.limit }}
+refresh: {{ $a.spec.syncPolicy.retry.refresh }}
 sets:{{ range $h.parameters }} --set {{ .name }}={{ .value }}{{ end }}
 tag: {{ range $h.parameters }}{{ if eq .name "openplan.image.tag" }}{{ .value }}{{ end }}{{ end }}
 TPL
@@ -405,6 +405,9 @@ field() { printf '%s\n' "$app" | sed -n "s/^$1: *//p"; }
 # Until postgres, minio and provisioning are applied, prod's setup fails; it
 # must keep retrying rather than wait for the next commit.
 [ "$(field retries)" = -1 ] || fail "prod's Application stops retrying a failed sync"
+# A retry must take the newest commit: without refresh, it re-syncs the one
+# whose build failed, and prod never moves past it.
+[ "$(field refresh)" = true ] || fail "prod's retries stay on the commit that failed"
 rev=$(field rev)
 [ "$rev" = develop ] || printf '%s' "$rev" | grep -qE '^[0-9a-f]{40}$' || fail "prod follows $rev, not develop or one commit"
 # Literally, so Argo CD substitutes the commit it syncs.
@@ -430,6 +433,7 @@ pr=$(helm_read "$sample" 2>&1 <<'TPL'
 {{- range $k, $_ := $h }}{{ if ne $k "parameters" }}{{ fail (printf "helm.%s is set; only helm.parameters is allowed" $k) }}{{ end }}{{ end -}}
 kind: Out
 set: {{ $a.kind }}/{{ $a.metadata.namespace }}/{{ $a.metadata.name }}
+syncoptions: {{ index ($a.metadata.annotations | default dict) "argocd.argoproj.io/sync-options" }}
 gotemplate: {{ $a.spec.goTemplate }} {{ join "," $a.spec.goTemplateOptions }}
 generators: {{ len $a.spec.generators }}
 github: {{ $g.github.owner }}/{{ $g.github.repo }} labels={{ join "," $g.github.labels }} token={{ $g.github.tokenRef.secretName }}/{{ $g.github.tokenRef.key }} every={{ $g.requeueAfterSeconds }}
@@ -437,7 +441,7 @@ name: {{ $t.metadata.namespace }}/{{ $t.metadata.name }}
 finalizers: {{ join "," $t.metadata.finalizers }}
 source: {{ $t.spec.source.repoURL }} {{ $t.spec.source.path }} {{ $t.spec.source.targetRevision }}
 dest: {{ $t.spec.destination.server }} {{ $t.spec.destination.namespace }}
-sync: prune={{ $t.spec.syncPolicy.automated.prune }} selfHeal={{ $t.spec.syncPolicy.automated.selfHeal }} retries={{ $t.spec.syncPolicy.retry.limit }}
+sync: prune={{ $t.spec.syncPolicy.automated.prune }} selfHeal={{ $t.spec.syncPolicy.automated.selfHeal }} retries={{ $t.spec.syncPolicy.retry.limit }} refresh={{ $t.spec.syncPolicy.retry.refresh }}
 sets:{{ range $h.parameters }} --set {{ .name }}={{ .value }}{{ end }}
 TPL
 ) || fail "the previews ApplicationSet doesn't parse: $pr"
@@ -451,7 +455,8 @@ for want in \
   'finalizers: resources-finalizer.argocd.argoproj.io' \
   "source: https://github.com/openplanhq/openplan.git deploy/proxmox/instance $sha" \
   'dest: https://kubernetes.default.svc openplan-pr7' \
-  'sync: prune=true selfHeal=true retries=-1' \
+  'sync: prune=true selfHeal=true retries=-1 refresh=true' \
+  'syncoptions: Prune=false' \
   " --set openplan.image.tag=pr7-$sha" ' --set preview=true'; do
   has "$pr" "$want" || fail "a preview's Application lacks $want"
 done
