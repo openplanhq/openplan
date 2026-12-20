@@ -6,10 +6,8 @@
 #
 # A preview runs its PR's own chart, hooks included (owner, 2026-12-20). Its
 # setup and cleanup Jobs hold the cluster's Postgres and MinIO admin
-# credentials, so only label PRs from people you'd trust with them. Fork PRs
-# get no images (.github/workflows/preview-images.yml), so their images gate
-# never passes; never label one anyway, since the cleanup would still run
-# the fork's code.
+# credentials, so only label PRs from people you'd trust with them, and never
+# a fork's PR: its own chart, images gate included, would run with them.
 #
 # The generator reads a GitHub token from the Secret argocd/github-token,
 # which the argocd template makes from its github_token setting.
