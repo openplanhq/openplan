@@ -37,10 +37,12 @@ openplan:
     clientID: openplan-api
     clientSecretSecret: {name: openplan-instance, key: oidc-client-secret}
   api:
-    # The OIDC sub of Dex's admin@openplan.local (userID
-    # 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47, connector local), the same in
-    # every instance's Dex.
-    rootSubject: CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
+    # Two roots, the same in every instance's Dex, so a fresh preview has
+    # both from its first boot (#956): the agents' admin@openplan.local
+    # (userID 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47, connector local), then the
+    # owner's GitHub account (GitHub user ID 48011762, connector github). A
+    # sub is base64url(protobuf{user_id, connector_id}).
+    rootSubject: CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs Cgg0ODAxMTc2MhIGZ2l0aHVi
     sessionEncryptionKeySecret: {name: openplan-instance, key: session-key}
     credentialEncryptionKeySecret: {name: openplan-instance, key: credential-key}
     # No requests or limits (owner, 2026-12-17): the instances sit idle, and
@@ -53,3 +55,9 @@ openplan:
     host: ""
     # Empty: Traefik's default certificate, *.live.openplan.run, serves it.
     tlsSecretName: ""
+
+# Sign in with GitHub (#956): the client ID of the GitHub OAuth app every
+# instance signs in with. Public: every sign-in URL carries it. Its secret
+# comes from the provisioning template. Empty: the password sign-in only.
+github:
+  clientID: ""

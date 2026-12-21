@@ -96,6 +96,24 @@ staticPasswords:
     username: admin
     name: openplan admin
     userID: 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47
+{{- with .Values.github.clientID }}
+
+# Sign in with GitHub (#956), next to the password: Dex then asks which.
+# The id is part of every GitHub user's sub, so it never changes: renaming it
+# strips their grants and root. No orgs: an account without a grant sees
+# nothing, and the tailnet decides who reaches Dex. The sub keeps GitHub's
+# numeric user ID (useLoginAsID unset), which survives a login rename. One
+# OAuth app serves prod and every preview: its callback, on live.openplan.run,
+# matches their subdomains by GitHub's wildcard matching.
+connectors:
+  - type: github
+    id: github
+    name: GitHub
+    config:
+      clientID: {{ . }}
+      clientSecret: $GITHUB_CLIENT_SECRET
+      redirectURI: https://{{ $host }}/dex/callback
+{{- end }}
 {{- end -}}
 
 {{/*

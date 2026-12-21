@@ -20,6 +20,12 @@ done
 if [ -n "${ADMIN_PASSWORD:-}" ]; then
   printf '%s' "$ADMIN_PASSWORD" > "$WORK/dex-admin-password"
 fi
+# The GitHub OAuth app's client secret, the same way (#956). Never generated:
+# an instance never given one keeps only the password sign-in, and one whose
+# secret was removed keeps its last.
+if [ -n "${GITHUB_CLIENT_SECRET:-}" ]; then
+  printf '%s' "$GITHUB_CLIENT_SECRET" > "$WORK/github-client-secret"
+fi
 
 # Letters and digits only, so a password goes into a URL unescaped.
 password() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32; }

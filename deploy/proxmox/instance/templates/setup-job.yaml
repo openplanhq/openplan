@@ -37,6 +37,10 @@ spec:
             - name: ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef: {name: admin-login, key: password, optional: true}
+            # The GitHub OAuth app's client secret, when it has one (#956).
+            - name: GITHUB_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: github-login, key: client-secret, optional: true}
           volumeMounts:
             - {name: work, mountPath: /work}
         - name: hash
