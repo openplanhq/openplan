@@ -129,7 +129,7 @@ func TestLoadAPIConfigRefusesAnIdentifierThatIsNotSafeOpaque(t *testing.T) {
 		name, value string
 	}{
 		{"OIDC_CLIENT_ID", "openplan api"},
-		{"OPENPLAN_ROOT_SUBJECT", "CiQ3\tYzRi"},
+		{"OPENPLAN_ROOT_SUBJECT", "CiQ3YzRi CiQ3\x1bYzRi"},
 		{"OPENFGA_STORE_NAME", "openplan\x1bstore"},
 	}
 	for _, tc := range cases {
@@ -151,8 +151,19 @@ func TestLoadAPIConfigTrimsWhitespaceAroundIdentifiers(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "openplan-api", cfg.Security.OIDC.ClientID)
-	assert.Equal(t, "CiQ3YzRi", cfg.Security.Root.Subject)
+	assert.Equal(t, []string{"CiQ3YzRi"}, cfg.Security.Root.Subjects)
 	assert.Equal(t, "acme", cfg.Security.OpenFGA.StoreName)
+}
+
+// Root can be more than one person: an SSO root and a break-glass password
+// root from the first boot. A sub can't contain whitespace, so whitespace
+// separates them, and a single sub means what it always did.
+func TestLoadAPIConfigReadsEveryRootSubject(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("OPENPLAN_ROOT_SUBJECT", " CiQ3YzRi\tCgg0ODAx \n").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CiQ3YzRi", "Cgg0ODAx"}, cfg.Security.Root.Subjects)
 }
 
 func TestLoadAPIConfigReadsTheSessionLifetimes(t *testing.T) {

@@ -114,7 +114,7 @@ func TestLoadAPIConfigLoadsTheDevelopmentExample(t *testing.T) {
 	assert.Equal(t, "openplan-api", cfg.Security.OIDC.ClientID)
 	assert.Equal(t, "openplan-api-local-only", cfg.Security.OIDC.ClientSecret.Value())
 	assert.Equal(t, "http://dex.localhost:5556/dex", cfg.Security.OIDC.IssuerURL.String())
-	assert.Equal(t, "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs", cfg.Security.Root.Subject)
+	assert.Equal(t, []string{"CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs"}, cfg.Security.Root.Subjects)
 }
 
 // The defaults are spelled out rather than taken from the constants, so a

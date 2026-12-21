@@ -53,6 +53,13 @@ spec:
             - name: DEX_ADMIN_HASH
               valueFrom:
                 secretKeyRef: {name: openplan-instance, key: dex-admin-hash}
+            {{- if .Values.github.clientID }}
+            # Optional: before the provisioning template has one, Dex still
+            # starts, and only signing in with GitHub fails.
+            - name: GITHUB_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: openplan-instance, key: github-client-secret, optional: true}
+            {{- end }}
           ports:
             - name: http
               containerPort: 5556

@@ -252,9 +252,10 @@ each one does today:
 
 ## Nobody can administer openplan
 
-Root is a Dex user plus a tuple the api writes for `OPENPLAN_ROOT_SUBJECT`
-at every start when it is missing ([authentication.md](authentication.md)).
-openplan holds no root password, so recovery goes through Dex:
+Root is a Dex user plus a tuple the api writes for each `sub` in
+`OPENPLAN_ROOT_SUBJECT` at every start when it is missing
+([authentication.md](authentication.md)). openplan holds no root password, so
+recovery goes through Dex:
 
 - **Root's password is lost.** Reset it where that user lives: a Dex
   password user's hash in Dex's config (`staticPasswords`, bcrypt, written
@@ -263,8 +264,8 @@ openplan holds no root password, so recovery goes through Dex:
   involved.
 - **Root's identity is gone**: the person left, or their connector or Dex
   user ID changed, which changes their `sub`. Make someone else root. Have
-  them sign in, open `https://<host>/v1/me` and copy its `sub`. Set
-  `OPENPLAN_ROOT_SUBJECT` to it (`api.rootSubject` in the chart; in the
+  them sign in, open `https://<host>/v1/me` and copy its `sub`. Add
+  it to `OPENPLAN_ROOT_SUBJECT` (`api.rootSubject` in the chart; in the
   release compose file it is written into the api's environment, not read
   from `.env`) and restart the api. It makes that `sub` root as it starts.
   The previous root stays root: seeding only adds, and the grant API can't

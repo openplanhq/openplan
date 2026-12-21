@@ -8,6 +8,13 @@ variable "state_bucket" {
   type        = string
 }
 
+variable "github_client_secret" {
+  description = "Optional: the client secret of the GitHub OAuth app every openplan instance, prod and each preview, signs in with (#956). Without it, instances keep only the password sign-in."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
 variable "admin_password" {
   description = "Optional: the password for admin@openplan.local on every openplan instance, prod and each preview, which agents can be given. Without it, each instance has its own random one."
   type        = string
