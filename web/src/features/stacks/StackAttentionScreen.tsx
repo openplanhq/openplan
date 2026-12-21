@@ -119,7 +119,7 @@ function AttentionGroup({
         {groupAttentionByStack(items).map(({ stack, items: stackItems }) => (
           <div key={stack.id}>
             <h3 className="flex h-9 items-center border-b border-divider bg-canvas px-5 text-meta font-semibold">
-              <Link to={`/stacks/${stack.id}`} className="underline-offset-3 hover:underline focus-visible:-outline-offset-2">
+              <Link to={`/stacks/${stack.id}`} className="underline-offset-3 hover:underline">
                 {stack.name}
               </Link>
             </h3>
@@ -167,7 +167,7 @@ function AttentionRow({ item }: { item: AttentionItem }) {
         <Link
           to={templatePath}
           aria-label={`${item.stack.name} / ${templateName}`}
-          className="w-fit font-mono text-meta text-code-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2"
+          className="w-fit font-mono text-meta text-code-foreground hover:text-primary hover:underline"
         >
           {templateName}
         </Link>

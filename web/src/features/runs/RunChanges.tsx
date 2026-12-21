@@ -237,7 +237,7 @@ function ChangeRow({ change, past, open, onToggle }: { change: PlanResourceChang
               event.stopPropagation();
               onToggle();
             }}
-            className="inline-flex max-w-full items-baseline gap-1.5 text-left font-mono text-meta text-foreground hover:text-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            className="inline-flex max-w-full items-baseline gap-1.5 text-left font-mono text-meta text-foreground hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
           >
             <ChevronRight
               aria-hidden="true"
