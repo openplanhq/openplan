@@ -253,6 +253,8 @@ func (template Template) SyncDue(head string, now time.Time) bool {
 		return false
 	case TemplateSyncFailed, TemplateSyncStalled:
 		return true
+	case TemplateSyncSynced, TemplateSyncUpToDate, TemplateSyncInvalid:
+		// Finished: due unless it was head, on this ref.
 	}
 	return sync.SourceRef != template.SourceRef || sync.ResolvedCommitSHA != head
 }

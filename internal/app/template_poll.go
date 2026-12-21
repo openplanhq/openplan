@@ -24,9 +24,10 @@ const templatePollActor domain.UserID = "system:template-poll"
 // repository. Nothing is planned or applied: a stack moves to the new
 // revision only when someone changes it.
 //
-// A repository heads can't answer, a branch it lacks and a sync that can't be
-// queued are logged and skipped, since the next poll tries again; only a list
-// that can't be read fails the poll.
+// A repository heads can't answer and a sync that can't be queued are logged
+// and skipped, since the next poll tries again; only a list that can't be read
+// fails the poll. A branch the repository lacks is skipped without a word: a
+// template on a tag lands there every poll.
 func (service *Service) SyncMovedTemplates(ctx context.Context, heads BranchHeads) error {
 	templates, err := service.Templates.ListAllTemplates(ctx)
 	if err != nil {
@@ -64,8 +65,14 @@ func (service *Service) syncMovedRepository(ctx context.Context, heads BranchHea
 		if !ok || !template.SyncDue(head, service.Clock.Now()) {
 			continue
 		}
+		// Read again: GitHub took a while to answer, and someone may have
+		// pressed Sync or changed the ref meanwhile.
+		fresh, err := service.Templates.GetTemplate(ctx, template.TenantID, template.ID)
+		if err != nil || fresh.SourceRef != template.SourceRef || !fresh.SyncDue(head, service.Clock.Now()) {
+			continue
+		}
 		if err := service.Work.InTx(ctx, func(ctx context.Context, tx TxRepo, enqueuer queue.Enqueuer) error {
-			_, err := service.queueTemplateSync(ctx, tx, enqueuer, template, template.SourceRef, templatePollActor, head)
+			_, err := service.queueTemplateSync(ctx, tx, enqueuer, fresh, fresh.SourceRef, templatePollActor, head)
 			return err
 		}); err != nil {
 			slog.WarnContext(ctx, "template poll could not queue a sync", "template_id", template.ID, "commit", head, "error", err)

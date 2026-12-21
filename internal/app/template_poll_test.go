@@ -31,11 +31,17 @@ type remote struct {
 	heads   map[string]map[string]string
 	failing map[string]error
 	asked   []asked
+	// meanwhile runs while the poll waits on the answer, as a person may act
+	// while GitHub is slow.
+	meanwhile func()
 }
 
 func (r *remote) BranchHeads(_ context.Context, owner, repo string, branches []string) (map[string]string, error) {
 	repository := owner + "/" + repo
 	r.asked = append(r.asked, asked{repository, branches})
+	if r.meanwhile != nil {
+		r.meanwhile()
+	}
 	if err := r.failing[repository]; err != nil {
 		return nil, err
 	}
@@ -164,6 +170,44 @@ func TestSyncMovedTemplatesSkipsASyncItCannotQueue(t *testing.T) {
 	w.Store.RefuseEnqueue = errors.New("outbox unavailable")
 
 	err := w.Service.SyncMovedTemplates(context.Background(), &remote{heads: map[string]map[string]string{"acme/infra": {"main": headSHA}}})
+
+	require.NoError(t, err)
+	assert.Empty(t, w.Store.Syncs)
+}
+
+func TestSyncMovedTemplatesLeavesATemplateSomeoneSyncedWhileItAsked(t *testing.T) {
+	t.Parallel()
+	// The list is read before GitHub answers, which can take seconds per
+	// repository: a Sync pressed meanwhile is not doubled.
+	w := apptest.NewWorld(t)
+	givenTemplate(w, "tmpl-1", "infra", "web", syncedAt(syncedSHA))
+	r := &remote{heads: map[string]map[string]string{"acme/infra": {"main": headSHA}}}
+	r.meanwhile = func() {
+		template := w.Store.Templates["tmpl-1"]
+		template.LatestSync = &domain.LatestTemplateSync{Status: domain.TemplateSyncStatePending, SourceRef: "main", RequestedAt: apptest.Now}
+		w.Store.Templates["tmpl-1"] = template
+	}
+
+	err := w.Service.SyncMovedTemplates(context.Background(), r)
+
+	require.NoError(t, err)
+	assert.Empty(t, w.Store.Syncs)
+}
+
+func TestSyncMovedTemplatesLeavesATemplateWhoseRefChangedWhileItAsked(t *testing.T) {
+	t.Parallel()
+	// A sync of the old ref would become the newest sync and hide the outcome
+	// of the change's own.
+	w := apptest.NewWorld(t)
+	givenTemplate(w, "tmpl-1", "infra", "web", syncedAt(syncedSHA))
+	r := &remote{heads: map[string]map[string]string{"acme/infra": {"main": headSHA}}}
+	r.meanwhile = func() {
+		template := w.Store.Templates["tmpl-1"]
+		template.SourceRef = "release"
+		w.Store.Templates["tmpl-1"] = template
+	}
+
+	err := w.Service.SyncMovedTemplates(context.Background(), r)
 
 	require.NoError(t, err)
 	assert.Empty(t, w.Store.Syncs)

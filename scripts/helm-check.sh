@@ -73,3 +73,23 @@ if out=$(helm template openplan "$chart" -f "$values" --set-json 'api.rootSubjec
   exit 1
 fi
 printf '%s\n' "$out" | grep -qF "api.rootSubject is required" || { echo "an empty api.rootSubject list failed without naming it:"; printf '%s\n' "$out"; exit 1; }
+
+# api.templatePollInterval: 0 is the off switch, and `--set ...=0` or an
+# unquoted 0 in a values file is a number Helm reads as empty. It must still
+# reach the api, or polling stays on at the default while the values say off.
+poll() { helm template openplan "$chart" -f "$values" "$@" --show-only templates/api-deployment.yaml | grep -A1 OPENPLAN_TEMPLATE_POLL_INTERVAL || true; }
+for args in "--set api.templatePollInterval=0" "--set-string api.templatePollInterval=0"; do
+  # shellcheck disable=SC2086 # args is two words on purpose
+  if ! poll $args | grep -qF 'value: "0"'; then
+    echo "api.templatePollInterval=0 ($args) doesn't reach the api as 0"
+    exit 1
+  fi
+done
+if ! poll --set api.templatePollInterval=10m | grep -qF 'value: "10m"'; then
+  echo "api.templatePollInterval=10m doesn't reach the api"
+  exit 1
+fi
+if [ -n "$(poll)" ]; then
+  echo "an unset api.templatePollInterval still sets OPENPLAN_TEMPLATE_POLL_INTERVAL"
+  exit 1
+fi

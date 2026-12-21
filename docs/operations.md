@@ -159,9 +159,11 @@ a tag are not polled, and Sync still checks a template at once.
 The polling is a Temporal Schedule named `template-poll`, which the api
 creates or updates at startup. Pause it, or trigger a poll now, from the
 Temporal UI's Schedules page. A repository the api can't reach (the GitHub App
-not installed on a private repository, a deleted branch, GitHub down) is
+not installed on a private repository, a deleted repository, GitHub down) is
 logged as `template poll could not ask a repository where its branches point`
-and tried again next time; the other repositories are polled as usual.
+and tried again next time; the other repositories are polled as usual. A
+template whose branch is gone is skipped without a log line, as a template on
+a tag is.
 
 `OPENPLAN_TEMPLATE_POLL_INTERVAL` sets the interval (at least `1m`); `0` turns
 polling off and deletes the schedule at the api's next start.

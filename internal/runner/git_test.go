@@ -201,6 +201,8 @@ func TestResolveHeadFailureReportsBothStreams(t *testing.T) {
 }
 
 func TestBranchHeadsAsksForExactlyTheBranchesWithTheTokenOnlyInTheEnvironment(t *testing.T) {
+	// --heads makes GitHub send branches only: a pattern alone is matched on
+	// the client, after every tag and pull request ref came over the wire.
 	executor := newFakeExecutor()
 
 	_, err := runner.NewLocalGitRunnerWithExecutor(executor).BranchHeads(context.Background(), repoURL, []string{"main", "release"}, runner.NewGitCredential(token))
@@ -209,7 +211,7 @@ func TestBranchHeadsAsksForExactlyTheBranchesWithTheTokenOnlyInTheEnvironment(t 
 	assert.Equal(t, []call{{
 		Env:  credentialEnv,
 		Name: "git",
-		Args: []string{"ls-remote", "https://github.com/acme/infra.git", "refs/heads/main", "refs/heads/release"},
+		Args: []string{"ls-remote", "--heads", "https://github.com/acme/infra.git", "refs/heads/main", "refs/heads/release"},
 	}}, executor.calls)
 }
 

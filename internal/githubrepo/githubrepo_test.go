@@ -67,7 +67,7 @@ func TestBranchHeadsAsksGitWithTheRepositorysTokenAndURL(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"main": "1111111111111111111111111111111111111111"}, heads)
-	assert.Equal(t, []string{"ls-remote", "https://github.com/acme/infra.git", "refs/heads/main"}, git.args)
+	assert.Equal(t, []string{"ls-remote", "--heads", "https://github.com/acme/infra.git", "refs/heads/main"}, git.args)
 	// printf 'x-access-token:ghs_exampletoken123' | base64
 	assert.Contains(t, git.env, "GIT_CONFIG_VALUE_1=Authorization: Basic eC1hY2Nlc3MtdG9rZW46Z2hzX2V4YW1wbGV0b2tlbjEyMw==")
 }
