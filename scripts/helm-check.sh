@@ -66,3 +66,10 @@ if ! printf '%s\n' "$out" | grep -qF 'value: "CiQ3YzRi Cgg0ODAx"'; then
   printf '%s\n' "$out" | grep -A1 OPENPLAN_ROOT_SUBJECT
   exit 1
 fi
+# An empty list is as missing as an empty string: the render stops and names
+# the key, rather than an api that crash-loops on a blank value.
+if out=$(helm template openplan "$chart" -f "$values" --set-json 'api.rootSubject=[]' 2>&1); then
+  echo "helm template succeeded with api.rootSubject an empty list"
+  exit 1
+fi
+printf '%s\n' "$out" | grep -qF "api.rootSubject is required" || { echo "an empty api.rootSubject list failed without naming it:"; printf '%s\n' "$out"; exit 1; }
