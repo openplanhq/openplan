@@ -793,7 +793,7 @@ func (service *Service) RegisterTemplate(ctx context.Context, command RegisterTe
 		if err != nil {
 			return err
 		}
-		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, source.SourceRef, actor)
+		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, source.SourceRef, actor, "")
 		return err
 	}); err != nil {
 		return StartedTemplateSync{}, fmt.Errorf("register template: %w", err)
@@ -819,7 +819,7 @@ func (service *Service) StartTemplateSync(ctx context.Context, command StartTemp
 	}
 	var started StartedTemplateSync
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer) error {
-		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor)
+		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor, "")
 		return err
 	}); err != nil {
 		return StartedTemplateSync{}, fmt.Errorf("start template sync: %w", err)
@@ -854,7 +854,7 @@ func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTem
 		if err != nil {
 			return err
 		}
-		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor)
+		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor, "")
 		return err
 	}); err != nil {
 		return StartedTemplateSync{}, fmt.Errorf("change template ref: %w", err)
@@ -868,19 +868,22 @@ func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTem
 // it clones exactly what the template names; ref is the template's own except
 // when a register names another ref of its path (#747). The template comes
 // back with this sync as its latest, which a read after the commit would also
-// find, so the answer never shows the sync it replaced.
-func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer, template domain.Template, ref string, actor domain.UserID) (StartedTemplateSync, error) {
+// find, so the answer never shows the sync it replaced. commit is the one the
+// template poll saw on ref, empty when a person asked: stored as the sync's
+// resolved commit from the start, it tells the next poll this one was tried.
+func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer, template domain.Template, ref string, actor domain.UserID, commit string) (StartedTemplateSync, error) {
 	templateSync := domain.TemplateSync{
-		ID:          service.SyncIDs.NewTemplateSyncID(),
-		TenantID:    template.TenantID,
-		TemplateID:  template.ID,
-		RepoOwner:   template.RepoOwner,
-		RepoName:    template.RepoName,
-		SourceRef:   ref,
-		RootPath:    template.RootPath,
-		Status:      domain.TemplateSyncStatePending,
-		RequestedBy: actor,
-		RequestedAt: service.Clock.Now(),
+		ID:                service.SyncIDs.NewTemplateSyncID(),
+		TenantID:          template.TenantID,
+		TemplateID:        template.ID,
+		RepoOwner:         template.RepoOwner,
+		RepoName:          template.RepoName,
+		SourceRef:         ref,
+		RootPath:          template.RootPath,
+		Status:            domain.TemplateSyncStatePending,
+		ResolvedCommitSHA: commit,
+		RequestedBy:       actor,
+		RequestedAt:       service.Clock.Now(),
 	}
 	request, err := startWorkflowRequest(KindStartTemplateSync, StartTemplateSyncPayload(domain.TemplateSyncWorkflowInput{
 		SyncID:     templateSync.ID,
