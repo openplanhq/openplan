@@ -200,6 +200,48 @@ func TestResolveHeadFailureReportsBothStreams(t *testing.T) {
 	assert.Equal(t, runner.Commit{}, commit)
 }
 
+func TestBranchHeadsAsksForExactlyTheBranchesWithTheTokenOnlyInTheEnvironment(t *testing.T) {
+	executor := newFakeExecutor()
+
+	_, err := runner.NewLocalGitRunnerWithExecutor(executor).BranchHeads(context.Background(), repoURL, []string{"main", "release"}, runner.NewGitCredential(token))
+
+	require.NoError(t, err)
+	assert.Equal(t, []call{{
+		Env:  credentialEnv,
+		Name: "git",
+		Args: []string{"ls-remote", "https://github.com/acme/infra.git", "refs/heads/main", "refs/heads/release"},
+	}}, executor.calls)
+}
+
+func TestBranchHeadsReadsOnlyTheAskedBranchesFromStdout(t *testing.T) {
+	// ls-remote matches a pattern against a ref's tail, so a branch named
+	// feature/refs/heads/main answers for main too: only the exact name
+	// counts. A branch the remote lacks prints nothing.
+	executor := newFakeExecutor(printing(
+		"1111111111111111111111111111111111111111\trefs/heads/main\n"+
+			"2222222222222222222222222222222222222222\trefs/heads/feature/refs/heads/main\n",
+		"warning: redirecting to https://github.com/acme/infra.git/\n",
+		nil,
+	))
+
+	heads, err := runner.NewLocalGitRunnerWithExecutor(executor).BranchHeads(context.Background(), repoURL, []string{"main", "gone"}, runner.GitCredential{})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"main": "1111111111111111111111111111111111111111"}, heads)
+}
+
+func TestBranchHeadsFailureIsAGitCommandErrorWithTheTokenScrubbed(t *testing.T) {
+	executor := newFakeExecutor(printing("", "fatal: unable to access with "+token+" and "+basicAuth+"\n", exitError{code: 128}))
+
+	_, err := runner.NewLocalGitRunnerWithExecutor(executor).BranchHeads(context.Background(), repoURL, []string{"main"}, runner.NewGitCredential(token))
+
+	var gitErr *runner.GitCommandError
+	require.ErrorAs(t, err, &gitErr)
+	assert.Equal(t, runner.GitCommandLsRemote, gitErr.Command)
+	assert.NotContains(t, gitErr.Output, token)
+	assert.NotContains(t, gitErr.Output, basicAuth)
+}
+
 func TestCancellingTheCallerStopsEveryGitCommand(t *testing.T) {
 	// A cancelled sync or fetch must stop git, not leave it fetching.
 	ctx := cancelled()
