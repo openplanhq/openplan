@@ -145,6 +145,9 @@ func TestRecordHistories(t *testing.T) {
 	if len(syncs) > 0 {
 		covered[domain.TemplateSyncWorkflowName] = true
 	}
+	// The poll takes no input and its activity answers nothing, so one
+	// recording covers it.
+	covered[domain.TemplatePollWorkflowName] = true
 	for _, registration := range Registered() {
 		if !covered[registration.Name] {
 			t.Fatalf("no scenario records %s: add one to TestRecordHistories", registration.Name)
@@ -175,6 +178,7 @@ func TestRecordHistories(t *testing.T) {
 			RootPath:  "random-pet",
 		}, scenario.wantErr)
 	}
+	recordHistory(ctx, t, temporalClient, dir, "poll", domain.TemplatePollWorkflowName, nil, false)
 }
 
 func syncIDFor(name string) domain.TemplateSyncID {
@@ -243,6 +247,7 @@ func startHistoryWorkers(t *testing.T, temporalClient client.Client, stubs *hist
 		domain.BeginApplyActivityName:               stubs.beginApply,
 		domain.RecordAutoApprovedPlanActivityName:   stubs.noop,
 		domain.SyncTemplateActivityName:             stubs.syncTemplate,
+		domain.SyncMovedTemplatesActivityName:       func(context.Context) error { return nil },
 	} {
 		control.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name})
 	}
@@ -273,7 +278,12 @@ func recordHistory(ctx context.Context, t *testing.T, temporalClient client.Clie
 	t.Helper()
 	// A unique ID, since the namespace keeps a day of earlier recordings.
 	id := fmt.Sprintf("history-%s-%d", name, time.Now().UnixNano())
-	execution, err := temporalClient.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: id, TaskQueue: domain.ControlTaskQueue}, workflowName, input)
+	// A nil input is a workflow that takes none.
+	var args []any
+	if input != nil {
+		args = append(args, input)
+	}
+	execution, err := temporalClient.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: id, TaskQueue: domain.ControlTaskQueue}, workflowName, args...)
 	if err != nil {
 		t.Fatalf("%s: start: %v", name, err)
 	}
