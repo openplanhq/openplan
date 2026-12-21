@@ -28,6 +28,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/githubapp"
+	"github.com/vishu42/openplan/internal/githubrepo"
 	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/postgres"
@@ -125,7 +126,7 @@ type apiDependencies struct {
 	newQueueController func(controlStore, app.WorkflowDispatcher) (queueController, error)
 	// registerControl attaches both workflows and every control activity to the
 	// worker polling the control queue.
-	registerControl func(temporalWorker, controlStore, activities.GitHubTokenSource, logsink.Stream, activities.PlanChangesReader, *workloadidentity.Issuer)
+	registerControl func(temporalWorker, controlStore, githubrepo.TokenSource, logsink.Stream, activities.PlanChangesReader, *workloadidentity.Issuer)
 }
 
 // optionalPort narrows the wired store to a port it may not implement, nil
@@ -262,7 +263,7 @@ func defaultAPIDependencies() apiDependencies {
 }
 
 // identity is nil on an install with no workload identity issuer.
-func registerControl(worker temporalWorker, store controlStore, gitHubTokens activities.GitHubTokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) {
+func registerControl(worker temporalWorker, store controlStore, gitHubTokens githubrepo.TokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) {
 	for _, registration := range workflows.Registered() {
 		worker.RegisterWorkflowWithOptions(registration.Workflow, workflow.RegisterOptions{
 			Name: registration.Name,
@@ -547,7 +548,7 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 	}
 
 	// A nil interface, not a typed nil pointer, when no App is configured.
-	var gitHubTokens activities.GitHubTokenSource
+	var gitHubTokens githubrepo.TokenSource
 	if cfg.GitHubApp.Enabled() {
 		privateKey, err := githubapp.ParsePrivateKey(cfg.GitHubApp.PrivateKey.Value())
 		if err != nil {
