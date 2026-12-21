@@ -42,7 +42,7 @@ for want in \
   'value: "http://minio.minio.svc.cluster.local:9000"' \
   'value: "https://ci.live.openplan.run/dex"' \
   'value: "openplan-api"' \
-  'value: "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs"' \
+  'value: "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs Cgg0ODAxMTc2MhIGZ2l0aHVi"' \
   'value: "https://ci.live.openplan.run"'; do
   has "$api" "$want" || fail "the api isn't wired with $want"
 done
@@ -132,6 +132,22 @@ if has "$dex" 'hash: $'; then fail "Dex's admin hash is an env reference Dex won
 # nindent leaves the blank line four spaces wide; YAML doesn't care.
 block "$(printf '%s\n' "$dex" | sed 's/ *$//')" "$(printf '        redirectURIs:\n          - https://ci.live.openplan.run/v1/auth/callback\n\n    enablePasswordDB: true')" || fail "Dex's redirects aren't exactly openplan's callback"
 
+# github_connector: with an OAuth app's client ID, Dex signs in with GitHub
+# too (#956), on the instance's own callback. The id is github everywhere: it's
+# part of every GitHub user's sub, so prod and each preview give one person
+# the same root. The secret is optional, so Dex starts before it arrives. The
+# client ID is quoted: an older app's all-hex one could read as a number.
+gh=$(render --set github.clientID=Ov23liTESTTESTTESTTE --show-only templates/dex.yaml)
+block "$gh" "$(printf '    connectors:\n      - type: github\n        id: github\n        name: GitHub\n        config:\n          clientID: "Ov23liTESTTESTTESTTE"\n          clientSecret: $GITHUB_CLIENT_SECRET\n          redirectURI: https://ci.live.openplan.run/dex/callback')" || fail "Dex's GitHub connector isn't the instance's"
+block "$gh" "$(printf '            - name: GITHUB_CLIENT_SECRET\n              valueFrom:\n                secretKeyRef: {name: openplan-instance, key: github-client-secret, optional: true}')" || fail "Dex doesn't read the GitHub client secret, optionally"
+ghpr=$(preview --set github.clientID=Ov23liTESTTESTTESTTE --show-only templates/dex.yaml)
+for want in '        id: github' '          redirectURI: https://pr1.live.openplan.run/dex/callback'; do
+  line "$ghpr" "$want" || fail "a preview's GitHub connector lacks $want"
+done
+# no_github_connector: without a client ID, only the password sign-in.
+nogh=$(render --set github.clientID= --show-only templates/dex.yaml)
+if has "$nogh" 'connectors:' || has "$nogh" 'GITHUB_CLIENT_SECRET'; then fail "Dex has a GitHub connector with no client ID"; fi
+
 # dex_ingress: /dex on the instance's host, through Traefik's default
 # certificate.
 dexing=$(render --show-only templates/dex-ingress.yaml)
@@ -201,6 +217,7 @@ block "$cleanup" "$db" || fail "the cleanup Job doesn't sign in to the provision
 
 runs "$setup" values alpine/k8s:1.33.5 values.sh setup
 block "$setup" "$(printf '            - name: ADMIN_PASSWORD\n              valueFrom:\n                secretKeyRef: {name: admin-login, key: password, optional: true}')" || fail "the setup Job doesn't read the shared admin password"
+block "$setup" "$(printf '            - name: GITHUB_CLIENT_SECRET\n              valueFrom:\n                secretKeyRef: {name: github-login, key: client-secret, optional: true}')" || fail "the setup Job doesn't read the shared GitHub client secret"
 runs "$setup" hash httpd:2.4-alpine hash.sh setup
 runs "$setup" postgres ghcr.io/cloudnative-pg/postgresql:16 postgres-setup.sh setup
 runs "$setup" minio alpine/k8s:1.33.5 minio-setup.sh setup
@@ -220,15 +237,15 @@ cat > "$tmp/bin/kubectl" <<'STUB'
 #!/bin/sh
 case "$STUB" in
   # Each kept value is old-<key>.
-  existing) for k in db-password valkey-api-password valkey-executor-password s3-secret-access-key oidc-client-secret dex-admin-password session-key credential-key dex-admin-hash; do printf '%s %s\n' "$k" "$(printf 'old-%s' "$k" | base64)"; done ;;
+  existing) for k in db-password valkey-api-password valkey-executor-password s3-secret-access-key oidc-client-secret dex-admin-password session-key credential-key dex-admin-hash github-client-secret; do printf '%s %s\n' "$k" "$(printf 'old-%s' "$k" | base64)"; done ;;
   none) ;;
   error) echo "the server is unavailable" >&2; exit 1 ;;
 esac
 STUB
 chmod +x "$tmp/bin/kubectl"
-values() { STUB=$1 PATH="$tmp/bin:$PATH" INSTANCE=ci WORK=$2 ADMIN_PASSWORD=${3:-} sh "$chart/files/values.sh"; }
+values() { STUB=$1 PATH="$tmp/bin:$PATH" INSTANCE=ci WORK=$2 ADMIN_PASSWORD=${3:-} GITHUB_CLIENT_SECRET=${4:-} sh "$chart/files/values.sh"; }
 values existing "$tmp/work"
-for k in db-password valkey-api-password valkey-executor-password s3-secret-access-key oidc-client-secret dex-admin-password session-key credential-key dex-admin-hash; do
+for k in db-password valkey-api-password valkey-executor-password s3-secret-access-key oidc-client-secret dex-admin-password session-key credential-key dex-admin-hash github-client-secret; do
   [ "$(cat "$tmp/work/$k")" = "old-$k" ] || fail "an existing $k was replaced"
 done
 has "$(cat "$tmp/work/postgres-url")" 'openplan_ci:old-db-password@postgres-rw.postgres.svc.cluster.local:5432/openplan_ci' || fail "postgres-url doesn't follow db-password"
@@ -242,6 +259,11 @@ values existing "$tmp/shared" shared-password-1234
 mkdir "$tmp/shared-fresh"
 values none "$tmp/shared-fresh" shared-password-1234
 [ "$(cat "$tmp/shared-fresh/dex-admin-password")" = shared-password-1234 ] || fail "a fresh instance didn't take the shared admin password"
+# github_client_secret: provisioning's github-login, when set, is written over
+# the instance's own on every sync, like the admin password (#956).
+mkdir "$tmp/github"
+values existing "$tmp/github" "" github-secret-2
+[ "$(cat "$tmp/github/github-client-secret")" = github-secret-2 ] || fail "the shared GitHub client secret didn't replace the instance's"
 
 # admin_hash: hash.sh keeps a hash that still matches the password, replaces
 # a stale one, makes a fresh one, and fails rather than write an empty hash. The stub htpasswd's VERIFY says
@@ -278,6 +300,7 @@ for k in db-user db-password postgres-url valkey-api-password valkey-executor-pa
   [ -s "$tmp/fresh/$k" ] || fail "a fresh instance has no $k"
 done
 [ "$(wc -c < "$tmp/fresh/session-key")" -eq 64 ] || fail "the session key isn't 32 bytes of hex"
+[ ! -e "$tmp/fresh/github-client-secret" ] || fail "an instance never given a GitHub client secret has one"
 [ "$(cat "$tmp/fresh/db-user")" = openplan_ci ] || fail "db-user isn't openplan_ci"
 [ "$(cat "$tmp/fresh/s3-access-key-id")" = openplan-ci ] || fail "s3-access-key-id isn't openplan-ci"
 [ "$(cat "$tmp/fresh/db-password")" != "$(cat "$tmp/fresh/valkey-api-password")" ] || fail "two passwords are the same"
@@ -285,7 +308,8 @@ mkdir "$tmp/failed"
 if values error "$tmp/failed" 2>/dev/null; then fail "an API error didn't stop the setup"; fi
 [ ! -e "$tmp/failed/db-password" ] || fail "an API error still generated values"
 
-# writes_every_key: the Secret openplan-instance gets all 14 keys.
+# writes_every_key: the Secret openplan-instance gets all 14 keys, and the
+# GitHub client secret once one was given.
 cat > "$tmp/bin/kubectl" <<'STUB'
 #!/bin/sh
 case "$*" in
@@ -297,13 +321,17 @@ INSTANCE=ci WORK="$tmp/work" PATH="$tmp/bin:$PATH" sh "$chart/files/write.sh"
 args=$(cat "$tmp/work/secret-args")
 for k in db-user db-password postgres-url valkey-api-password valkey-executor-password valkey-api-url \
   valkey-executor-url s3-access-key-id s3-secret-access-key session-key credential-key oidc-client-secret \
-  dex-admin-password dex-admin-hash; do
+  dex-admin-password dex-admin-hash github-client-secret; do
   line "$args" "--from-file=$k=$tmp/work/$k" || fail "openplan-instance lacks $k"
 done
-[ "$(printf '%s\n' "$args" | grep -c -- '--from-file=')" = 14 ] || fail "openplan-instance has keys beyond the 14"
+[ "$(printf '%s\n' "$args" | grep -c -- '--from-file=')" = 15 ] || fail "openplan-instance has keys beyond the 15"
+rm "$tmp/work/github-client-secret"
+INSTANCE=ci WORK="$tmp/work" PATH="$tmp/bin:$PATH" sh "$chart/files/write.sh"
+[ "$(grep -c -- '--from-file=' "$tmp/work/secret-args")" = 14 ] || fail "openplan-instance didn't get 14 keys with no GitHub client secret"
 
-# dex_follows_its_hash: after writing the Secret, write.sh stamps Dex's pod
-# template with the hash's fingerprint on every sync. An unchanged stamp is a
+# dex_follows_its_secrets: after writing the Secret, write.sh stamps Dex's pod
+# template with the fingerprint of the admin hash, and of the GitHub client
+# secret when there is one, on every sync. An unchanged stamp is a
 # no-op; a changed one restarts Dex, which reads the hash only when it
 # starts; a sync that missed it does it again. A Dex that isn't there yet is
 # skipped, and an error from the API fails the Job rather than skip it.
@@ -324,11 +352,19 @@ write_dex() {
 }
 write_dex present
 log=$(cat "$tmp/work/kubectl.log")
-line "$log" "-n openplan-ci patch deployment dex -p {\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"openplan.run/admin-hash\":\"$stamp\"}}}}}" || fail "Dex isn't stamped with its hash: $log"
+line "$log" "-n openplan-ci patch deployment dex -p {\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"openplan.run/dex-secrets\":\"$stamp\"}}}}}" || fail "Dex isn't stamped with its hash: $log"
 [ "$(printf '%s\n' "$log" | grep -n 'apply -f -' | cut -d: -f1)" -lt "$(printf '%s\n' "$log" | grep -n 'patch deployment dex' | cut -d: -f1)" ] || fail "Dex is stamped before its Secret is written"
 write_dex absent || fail "an instance whose Dex isn't there yet failed"
 if grep -q 'patch deployment' "$tmp/work/kubectl.log"; then fail "write.sh stamped a Dex that doesn't exist"; fi
 if write_dex error; then fail "an API error finding Dex was taken for no Dex"; fi
+# The GitHub client secret is in the stamp, so a new one restarts Dex too.
+for secret in github-secret-1 github-secret-2; do
+  printf '%s' "$secret" > "$tmp/work/github-client-secret"
+  stamp=$(printf '%s%s' "$old_hash" "$secret" | sha256sum | cut -c1-64)
+  write_dex present
+  line "$(cat "$tmp/work/kubectl.log")" "-n openplan-ci patch deployment dex -p {\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"openplan.run/dex-secrets\":\"$stamp\"}}}}}" || fail "Dex isn't stamped with $secret"
+done
+rm "$tmp/work/github-client-secret"
 
 # A stub mc: it logs each call and answers the three listings with what
 # STUB says is there (present, gone, or error-<listing>), in mc's own --json shape. pr10's entries check that

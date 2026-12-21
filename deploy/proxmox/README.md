@@ -210,6 +210,48 @@ one (see Agents). Otherwise each instance has its own, which this reads:
 kubectl -n openplan-<name> get secret openplan-instance -o jsonpath='{.data.dex-admin-password}' | base64 -d
 ```
 
+Or sign in with GitHub, once it's set up.
+
+## Sign in with GitHub
+
+Dex offers GitHub next to the password (#956) whenever `values.yaml` has
+`github.clientID`. Until the `provisioning` template has the app's secret,
+signing in with GitHub fails and the password still works. One GitHub OAuth
+app serves prod and every preview.
+
+**Setting it up, once:**
+1. Create a GitHub OAuth app (GitHub: Settings, Developer settings, OAuth
+   Apps). Homepage `https://live.openplan.run`, callback
+   `https://live.openplan.run/dex/callback`.
+2. In the app, **turn on wildcard matching for that callback.** It's what
+   lets each `pr<N>.live.openplan.run` use the same app. GitHub warns that it
+   lets an authorization code go to any subdomain of the callback's host;
+   every `*.live.openplan.run` name is this cluster's, and only on the
+   tailnet.
+3. Put the client ID in `values.yaml`, as `github.clientID`. It's public:
+   every sign-in URL carries it.
+4. Generate a client secret. Set it as the stack credential
+   `TF_VAR_github_client_secret`, marked sensitive, and apply the
+   `provisioning` template. Each instance takes it on its next sync, and its
+   Dex restarts.
+
+**Who can sign in.** Any GitHub account that reaches the tailnet. Without a
+grant it can't read or do anything.
+
+**Who is root.** `openplan.api.rootSubject` in `values.yaml` lists two subs,
+separated by a space: `admin@openplan.local`'s, for agents, and the owner's
+GitHub account's. Both are root on prod, and on each preview from its first
+boot. To make someone else root, have them sign in, copy `sub` from
+`https://<host>/v1/me`, and add it to the list. Root can't be taken away
+through the API (#922).
+
+**Rotating the secret:** each instance takes a new secret only on its next
+sync, so keep the old one working until they all have. GitHub lets an OAuth
+app hold more than one client secret: generate the new one, set it and apply
+`provisioning`, let each instance sync, then delete the old one in the app.
+**Removing the credential doesn't revoke it:** each instance keeps the last
+one. Deleting a secret in the GitHub app revokes it everywhere.
+
 ## Agents
 
 An agent, such as a Claude session or a Playwright run, signs in the way a
@@ -246,17 +288,21 @@ things: a place on the tailnet, and the admin password.
 ```bash
 host=https://pr7.live.openplan.run   # or https://live.openplan.run
 jar=$(mktemp)
-form=$(curl -sS -c "$jar" -b "$jar" -o /dev/null -w '%{url_effective}' -L "$host/v1/auth/login")
-curl -sS -c "$jar" -b "$jar" -o /dev/null -L \
-  --data-urlencode login=admin@openplan.local \
-  --data-urlencode "password=$OPENPLAN_ADMIN_PASSWORD" "$form"
+auth=$(curl -sS -c "$jar" -b "$jar" -o /dev/null -w '%{redirect_url}' "$host/v1/auth/login")
+form=$(curl -sS -c "$jar" -b "$jar" -o /dev/null -w '%{url_effective}' -L \
+  "$(printf '%s' "$auth" | sed 's#/dex/auth?#/dex/auth/local?#')")
+printf '%s' "$OPENPLAN_ADMIN_PASSWORD" | curl -sS -c "$jar" -b "$jar" -o /dev/null -L \
+  --data-urlencode login=admin@openplan.local --data-urlencode password@- "$form"
 curl -sS -b "$jar" "$host/v1/me"   # 200: signed in
 ```
 
-The first request lands on Dex's login form. Posting it ends on openplan
-with the `openplan_session` cookie in the jar, and every `/v1` call takes
-it. With Playwright, open the instance, choose Sign in, and fill in the
-same form.
+The first request is openplan sending the browser to Dex, which asks which
+way to sign in. The second skips that question: `/dex/auth/local` is the
+password, and it lands on Dex's login form. Posting the form ends on openplan
+with the `openplan_session` cookie in the jar, and every `/v1` call takes it.
+The password goes to curl on stdin, so it never shows in a process list.
+With Playwright, open the instance, choose Sign in, then "Log in with
+Email", and fill in the form.
 
 **Change things in previews, not prod.** The admin can create stacks and
 apply real infrastructure. On prod, an agent should only look.
