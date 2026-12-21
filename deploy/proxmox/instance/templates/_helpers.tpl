@@ -110,7 +110,7 @@ connectors:
     id: github
     name: GitHub
     config:
-      clientID: {{ . }}
+      clientID: {{ . | quote }}
       clientSecret: $GITHUB_CLIENT_SECRET
       redirectURI: https://{{ $host }}/dex/callback
 {{- end }}

@@ -135,9 +135,10 @@ block "$(printf '%s\n' "$dex" | sed 's/ *$//')" "$(printf '        redirectURIs:
 # github_connector: with an OAuth app's client ID, Dex signs in with GitHub
 # too (#956), on the instance's own callback. The id is github everywhere: it's
 # part of every GitHub user's sub, so prod and each preview give one person
-# the same root. The secret is optional, so Dex starts before it arrives.
+# the same root. The secret is optional, so Dex starts before it arrives. The
+# client ID is quoted: an older app's all-hex one could read as a number.
 gh=$(render --set github.clientID=Ov23liTESTTESTTESTTE --show-only templates/dex.yaml)
-block "$gh" "$(printf '    connectors:\n      - type: github\n        id: github\n        name: GitHub\n        config:\n          clientID: Ov23liTESTTESTTESTTE\n          clientSecret: $GITHUB_CLIENT_SECRET\n          redirectURI: https://ci.live.openplan.run/dex/callback')" || fail "Dex's GitHub connector isn't the instance's"
+block "$gh" "$(printf '    connectors:\n      - type: github\n        id: github\n        name: GitHub\n        config:\n          clientID: "Ov23liTESTTESTTESTTE"\n          clientSecret: $GITHUB_CLIENT_SECRET\n          redirectURI: https://ci.live.openplan.run/dex/callback')" || fail "Dex's GitHub connector isn't the instance's"
 block "$gh" "$(printf '            - name: GITHUB_CLIENT_SECRET\n              valueFrom:\n                secretKeyRef: {name: openplan-instance, key: github-client-secret, optional: true}')" || fail "Dex doesn't read the GitHub client secret, optionally"
 ghpr=$(preview --set github.clientID=Ov23liTESTTESTTESTTE --show-only templates/dex.yaml)
 for want in '        id: github' '          redirectURI: https://pr1.live.openplan.run/dex/callback'; do

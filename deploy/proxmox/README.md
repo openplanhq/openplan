@@ -214,9 +214,10 @@ Or sign in with GitHub, once it's set up.
 
 ## Sign in with GitHub
 
-Dex offers GitHub next to the password (#956) when `values.yaml` has
-`github.clientID` and the `provisioning` template has the app's secret. One
-GitHub OAuth app serves prod and every preview.
+Dex offers GitHub next to the password (#956) whenever `values.yaml` has
+`github.clientID`. Until the `provisioning` template has the app's secret,
+signing in with GitHub fails and the password still works. One GitHub OAuth
+app serves prod and every preview.
 
 **Setting it up, once:**
 1. Create a GitHub OAuth app (GitHub: Settings, Developer settings, OAuth
@@ -244,9 +245,12 @@ boot. To make someone else root, have them sign in, copy `sub` from
 `https://<host>/v1/me`, and add it to the list. Root can't be taken away
 through the API (#922).
 
-**Rotating the secret** works like the admin password: set a new one and
-apply `provisioning`. **Removing the credential doesn't revoke it:** each
-instance keeps the last one.
+**Rotating the secret:** each instance takes a new secret only on its next
+sync, so keep the old one working until they all have. GitHub lets an OAuth
+app hold more than one client secret: generate the new one, set it and apply
+`provisioning`, let each instance sync, then delete the old one in the app.
+**Removing the credential doesn't revoke it:** each instance keeps the last
+one. Deleting a secret in the GitHub app revokes it everywhere.
 
 ## Agents
 
