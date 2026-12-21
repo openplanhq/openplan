@@ -47,11 +47,13 @@ type SecurityConfig struct {
 	OpenFGA OpenFGAConfig
 }
 
-// RootConfig is the seeded bootstrap administrator.
+// RootConfig is the seeded bootstrap administrators.
 type RootConfig struct {
-	// Subject is the OIDC sub the identity provider issues for root. openplan
-	// seeds only its root tuple; the identity itself lives in the provider.
-	Subject string
+	// Subjects are the OIDC subs the identity provider issues for root, at
+	// least one. More than one lets an install start with, say, an SSO root and
+	// a break-glass password root. openplan seeds only their root tuples; the
+	// identities themselves live in the provider.
+	Subjects []string
 }
 
 type OIDCConfig struct {
@@ -103,12 +105,12 @@ func (cfg OpenFGAConfig) GoString() string {
 
 func (cfg SecurityConfig) String() string {
 	return fmt.Sprintf(
-		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} Root:{Subject:%q} PublicURL:%v WorkloadIdentityIssuer:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s OpenFGA:%s}",
+		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} Root:{Subjects:%q} PublicURL:%v WorkloadIdentityIssuer:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s OpenFGA:%s}",
 		cfg.TenantID,
 		cfg.OIDC.IssuerURL,
 		cfg.OIDC.ClientID,
 		cfg.OIDC.ClientSecret,
-		cfg.Root.Subject,
+		cfg.Root.Subjects,
 		cfg.PublicURL,
 		cfg.WorkloadIdentityIssuer,
 		cfg.SessionEncryptionKey,
@@ -216,7 +218,9 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 	}, nil
 }
 
-// loadRootConfig reads the seeded bootstrap administrator.
+// loadRootConfig reads the seeded bootstrap administrators: one or more subs,
+// separated by whitespace, which no sub can contain, so a single sub reads as
+// it always did.
 //
 // A sub, never an email or a username. An upstream connector can assert any
 // email address, while the sub Dex issues is derived from the connector as
@@ -232,14 +236,16 @@ func loadRootConfig(getenv func(string) string) (RootConfig, error) {
 		}
 	}
 
-	subject := strings.TrimSpace(getenv("OPENPLAN_ROOT_SUBJECT"))
-	if subject == "" {
+	subjects := strings.Fields(getenv("OPENPLAN_ROOT_SUBJECT"))
+	if len(subjects) == 0 {
 		return RootConfig{}, configError("OPENPLAN_ROOT_SUBJECT is required: it names the identity-provider user a fresh install is administered from")
 	}
-	if err := safeOpaque("OPENPLAN_ROOT_SUBJECT", subject); err != nil {
-		return RootConfig{}, err
+	for _, subject := range subjects {
+		if err := safeOpaque("OPENPLAN_ROOT_SUBJECT", subject); err != nil {
+			return RootConfig{}, err
+		}
 	}
-	return RootConfig{Subject: subject}, nil
+	return RootConfig{Subjects: subjects}, nil
 }
 
 // loadOIDCConfig reads the identity provider. All three settings are required:

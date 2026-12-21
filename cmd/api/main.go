@@ -456,7 +456,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 	// administrators and granting admin requires already being one, so until
 	// this has run there is no way to administer anything — and the failure is
 	// silent, because every route simply answers 403.
-	if err := bootstrap.SeedRoot(ctx, auth, cfg.Security.Root.Subject); err != nil {
+	if err := bootstrap.SeedRoot(ctx, auth, cfg.Security.Root.Subjects...); err != nil {
 		return fmt.Errorf("seed root: %w", err)
 	}
 
