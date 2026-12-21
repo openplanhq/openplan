@@ -55,3 +55,14 @@ if ! printf '%s\n' "$out" | grep -q '^        - "openplan.example.com"$'; then
   echo "with ingress.tlsSecretName empty, the Ingress no longer lists its host under tls"
   exit 1
 fi
+
+# root_subjects_list: several roots given as a YAML list reach the api as one
+# value separated by spaces. Quoted as is, a list renders "[a b]", which the
+# api would read as the subs "[a" and "b]": an install nobody administers.
+out=$(helm template openplan "$chart" -f "$values" --set-json 'api.rootSubject=["CiQ3YzRi","Cgg0ODAx"]' \
+  --show-only templates/api-deployment.yaml)
+if ! printf '%s\n' "$out" | grep -qF 'value: "CiQ3YzRi Cgg0ODAx"'; then
+  echo "api.rootSubject as a list doesn't reach the api separated by spaces:"
+  printf '%s\n' "$out" | grep -A1 OPENPLAN_ROOT_SUBJECT
+  exit 1
+fi

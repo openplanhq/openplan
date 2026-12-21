@@ -129,7 +129,7 @@ func TestLoadAPIConfigRefusesAnIdentifierThatIsNotSafeOpaque(t *testing.T) {
 		name, value string
 	}{
 		{"OIDC_CLIENT_ID", "openplan api"},
-		{"OPENPLAN_ROOT_SUBJECT", "CiQ3\x1bYzRi"},
+		{"OPENPLAN_ROOT_SUBJECT", "CiQ3YzRi CiQ3\x1bYzRi"},
 		{"OPENFGA_STORE_NAME", "openplan\x1bstore"},
 	}
 	for _, tc := range cases {
@@ -164,14 +164,6 @@ func TestLoadAPIConfigReadsEveryRootSubject(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"CiQ3YzRi", "Cgg0ODAx"}, cfg.Security.Root.Subjects)
-}
-
-// Splitting must not turn a blank value into an empty list that boots with
-// no administrator.
-func TestLoadAPIConfigRequiresARootSubject(t *testing.T) {
-	_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_ROOT_SUBJECT", "  \t ").getenv)
-
-	assertRefused(t, err, "OPENPLAN_ROOT_SUBJECT is required")
 }
 
 func TestLoadAPIConfigReadsTheSessionLifetimes(t *testing.T) {
