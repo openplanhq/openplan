@@ -104,6 +104,10 @@ api:
   # The longest one Terraform command may run, as a duration such as 90m.
   # Empty means openplan's default.
   terraformTimeout: ""
+  # How often openplan checks each template's branch for new commits and
+  # syncs the template when it moved, as a quoted duration such as "10m";
+  # "0" turns polling off. Empty means openplan's default, 5m.
+  templatePollInterval: ""
   # The OIDC issuer template runs' workload identity tokens name. Empty means
   # https://<ingress.host>/oidc, which a cloud must reach (HTTPS, no port). An
   # install it can't reach copies the two /oidc/.well-known documents to a

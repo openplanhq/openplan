@@ -212,6 +212,7 @@ services:
       ARTIFACT_STORE_KIND: filesystem
       ARTIFACT_STORE_FILESYSTEM_ROOT: /var/lib/openplan/artifacts
       OPENPLAN_TERRAFORM_TIMEOUT: 45m
+      OPENPLAN_TEMPLATE_POLL_INTERVAL: 5m
       # The sub Dex issues for the static password user below. Required: without
       # it the API exits at startup and restart-loops. Changing the userID in
       # dex.yaml strands every grant.

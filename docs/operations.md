@@ -148,6 +148,24 @@ If End run answers `503 workflows-unavailable`, openplan could not ask
 Temporal and changed nothing. Check that the api can reach Temporal
 (`TEMPORAL_ADDRESS`) and try again.
 
+## Templates sync themselves
+
+Every 5 minutes the api asks GitHub where the branch each template follows
+points, and syncs a template whose branch moved, as if someone had pressed
+Sync. It is one small request per repository; nothing is cloned unless a
+branch moved, and no stack moves to the new revision on its own. Templates on
+a tag are not polled, and Sync still checks a template at once.
+
+The polling is a Temporal Schedule named `template-poll`, which the api
+creates or updates at startup. Pause it, or trigger a poll now, from the
+Temporal UI's Schedules page. A repository the api can't reach (the GitHub App
+not installed on a private repository, a deleted branch, GitHub down) is
+logged as `template poll could not ask a repository where its branches point`
+and tried again next time; the other repositories are polled as usual.
+
+`OPENPLAN_TEMPLATE_POLL_INTERVAL` sets the interval (at least `1m`); `0` turns
+polling off and deletes the schedule at the api's next start.
+
 ## Work waiting in the queue
 
 Starting a run, approving a plan and syncing a template each write a row to

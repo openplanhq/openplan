@@ -238,6 +238,37 @@ func TestLoadAPIConfigReadsTheTerraformTimeout(t *testing.T) {
 	assert.Equal(t, 90*time.Minute, cfg.TerraformTimeout)
 }
 
+func TestLoadAPIConfigPollsTemplatesEveryFiveMinutesByDefault(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Minute, cfg.TemplatePollInterval)
+}
+
+func TestLoadAPIConfigReadsTheTemplatePollInterval(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_TEMPLATE_POLL_INTERVAL", "90s").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, 90*time.Second, cfg.TemplatePollInterval)
+}
+
+func TestLoadAPIConfigReadsAZeroTemplatePollIntervalAsOff(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_TEMPLATE_POLL_INTERVAL", "0").getenv)
+
+	require.NoError(t, err)
+	assert.Zero(t, cfg.TemplatePollInterval)
+}
+
+func TestLoadAPIConfigRefusesATemplatePollIntervalThatIsNotOffOrAMinute(t *testing.T) {
+	// Polling every few seconds would ask GitHub about every repository that
+	// often; a typo should fail startup, not hammer it.
+	for _, value := range []string{"30s", "-5m", "soon"} {
+		_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_TEMPLATE_POLL_INTERVAL", value).getenv)
+
+		assert.ErrorContains(t, err, "OPENPLAN_TEMPLATE_POLL_INTERVAL must be 0 (off) or at least 1m", value)
+	}
+}
+
 // docs/operations.md, "Logs": JSON in production, text anywhere else.
 func TestLoadLogOptionsIsJSONInProduction(t *testing.T) {
 	options := config.LoadLogOptions(env{"OPENPLAN_ENVIRONMENT": "production"}.getenv)

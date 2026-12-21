@@ -33,6 +33,7 @@ import (
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/postgres"
 	"github.com/vishu42/openplan/internal/queue"
+	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/temporal"
 	"github.com/vishu42/openplan/internal/workflows"
 	"github.com/vishu42/openplan/internal/workloadidentity"
@@ -124,9 +125,9 @@ type apiDependencies struct {
 	newWorker          func(client.Client, string, temporalworker.Options) temporalWorker
 	newDispatcher      func(client.Client, temporal.DispatcherOptions) app.WorkflowDispatcher
 	newQueueController func(controlStore, app.WorkflowDispatcher) (queueController, error)
-	// registerControl attaches both workflows and every control activity to the
+	// registerControl attaches every workflow and control activity to the
 	// worker polling the control queue.
-	registerControl func(temporalWorker, controlStore, githubrepo.TokenSource, logsink.Stream, activities.PlanChangesReader, *workloadidentity.Issuer)
+	registerControl func(temporalWorker, controlStore, githubrepo.TokenSource, logsink.Stream, activities.PlanChangesReader, *workloadidentity.Issuer, templatePoller)
 }
 
 // optionalPort narrows the wired store to a port it may not implement, nil
@@ -263,7 +264,12 @@ func defaultAPIDependencies() apiDependencies {
 }
 
 // identity is nil on an install with no workload identity issuer.
-func registerControl(worker temporalWorker, store controlStore, gitHubTokens githubrepo.TokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) {
+// templatePoller syncs the templates whose branch moved; *app.Service is one.
+type templatePoller interface {
+	SyncMovedTemplates(context.Context, app.BranchHeads) error
+}
+
+func registerControl(worker temporalWorker, store controlStore, gitHubTokens githubrepo.TokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer, poller templatePoller) {
 	for _, registration := range workflows.Registered() {
 		worker.RegisterWorkflowWithOptions(registration.Workflow, workflow.RegisterOptions{
 			Name: registration.Name,
@@ -311,6 +317,14 @@ func registerControl(worker temporalWorker, store controlStore, gitHubTokens git
 	})
 	worker.RegisterActivityWithOptions(sync.SyncTemplate, activity.RegisterOptions{
 		Name: domain.SyncTemplateActivityName,
+	})
+
+	// The poll asks GitHub with the same tokens the sync clones with.
+	repos := githubrepo.Repos{Git: runner.NewLocalGitRunner(), Tokens: gitHubTokens}
+	worker.RegisterActivityWithOptions(func(ctx context.Context) error {
+		return poller.SyncMovedTemplates(ctx, repos)
+	}, activity.RegisterOptions{
+		Name: domain.SyncMovedTemplatesActivityName,
 	})
 }
 
@@ -513,7 +527,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 	// plan's executor uploaded of its resource changes; the var _ assertion
 	// under the imports keeps that true at compile time.
 	planChanges, _ := logReader.(activities.PlanChangesReader)
-	stopControlPlane, err := startControlPlane(ctx, cfg, deps, temporalClient, store, liveLogs, planChanges, workloadIssuer)
+	stopControlPlane, err := startControlPlane(ctx, cfg, deps, temporalClient, store, liveLogs, planChanges, workloadIssuer, service)
 	if err != nil {
 		return err
 	}
@@ -541,7 +555,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 // keys, and the process that runs tenant Terraform must hold neither. The
 // returned function stops the queue loop, then the worker; the caller owns
 // the Temporal client and closes it after.
-func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, temporalClient client.Client, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) (func(), error) {
+func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, temporalClient client.Client, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer, poller templatePoller) (func(), error) {
 	control, err := requiredPort[controlStore](store)
 	if err != nil {
 		return nil, fmt.Errorf("wire control plane store: %w", err)
@@ -560,7 +574,7 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 
 	// TODO: no session worker here?
 	worker := deps.newWorker(temporalClient, domain.ControlTaskQueue, temporalworker.Options{})
-	deps.registerControl(worker, control, gitHubTokens, live, planChanges, identity)
+	deps.registerControl(worker, control, gitHubTokens, live, planChanges, identity, poller)
 	controller, err := deps.newQueueController(control, deps.newDispatcher(temporalClient, temporal.DispatcherOptions{
 		TerraformTimeout: cfg.TerraformTimeout,
 	}))
@@ -569,6 +583,11 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 	}
 	if err := worker.Start(); err != nil {
 		return nil, fmt.Errorf("start control worker: %w", err)
+	}
+	// Polling is not essential: without its schedule, a template syncs when
+	// someone presses Sync, as it always has.
+	if err := temporal.SyncTemplatePollSchedule(ctx, temporalClient.ScheduleClient(), cfg.TemplatePollInterval); err != nil {
+		slog.WarnContext(ctx, "template poll schedule not set: templates sync only when someone presses Sync", "error", err)
 	}
 
 	controllerCtx, cancelController := context.WithCancel(ctx)
