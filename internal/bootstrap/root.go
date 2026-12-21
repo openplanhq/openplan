@@ -11,8 +11,9 @@ import (
 )
 
 // SeedRoot makes a fresh install administrable: it writes the
-// {user:<sub>, root, platform:openplan} tuple for the identity provider's sub
-// configured as root.
+// {user:<sub>, root, platform:openplan} tuple for each identity-provider sub
+// configured as root, in order. Several let an install start with, say, an
+// SSO root and a break-glass password root.
 //
 // Root is not a bypass and not a special code path. It is an identity-provider
 // user plus an ordinary tuple, so every authorization question about it is
@@ -26,9 +27,19 @@ import (
 // Add-only. A changed subject adds a root and leaves the previous one in
 // place: removing a root is a deliberate act, not a side effect of a restart.
 //
-// Every failure stops the boot. Running with no reachable administrator is the
-// worse outcome, and it is silent: every route answers 403 and nothing says why.
-func SeedRoot(ctx context.Context, auth *authorization.Authorization, subject string) error {
+// Every failure stops the boot, at the first subject that fails. Running with
+// fewer administrators than configured is the worse outcome, and it is silent:
+// every route answers 403 to the missing one and nothing says why.
+func SeedRoot(ctx context.Context, auth *authorization.Authorization, subjects ...string) error {
+	for _, subject := range subjects {
+		if err := seedRoot(ctx, auth, subject); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func seedRoot(ctx context.Context, auth *authorization.Authorization, subject string) error {
 	rootSubject, err := authorization.SubjectFromOIDCSub(subject)
 	if err != nil {
 		return fmt.Errorf("seed root: %w", err)

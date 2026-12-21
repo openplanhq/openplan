@@ -252,8 +252,8 @@ each one does today:
 
 ## Nobody can administer openplan
 
-Root is a Dex user plus a tuple the api writes for `OPENPLAN_ROOT_SUBJECT`
-at every start when it is missing ([authentication.md](authentication.md)).
+Root is a Dex user plus a tuple the api writes for each `sub` in
+`OPENPLAN_ROOT_SUBJECT` at every start when it is missing ([authentication.md](authentication.md)).
 openplan holds no root password, so recovery goes through Dex:
 
 - **Root's password is lost.** Reset it where that user lives: a Dex

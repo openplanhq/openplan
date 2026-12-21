@@ -87,7 +87,8 @@ oidc:
 
 api:
   # Required. The OIDC sub of the first administrator, who signs in to a fresh
-  # install and grants everyone else access.
+  # install and grants everyone else access. Several, separated by spaces, all
+  # become root: an SSO root and a break-glass password root, say.
   rootSubject: ""
   # Required. 32 random bytes (openssl rand -hex 32) that seal sign-in
   # sessions.
