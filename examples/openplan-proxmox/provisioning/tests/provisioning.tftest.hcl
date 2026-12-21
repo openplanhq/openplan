@@ -239,6 +239,32 @@ run "no_admin_password_no_secret" {
   }
 }
 
+run "github_client_secret_stored" {
+  # Every instance's setup Job copies it to its Dex, so prod and each preview
+  # sign in with one GitHub OAuth app (#956).
+  variables {
+    github_client_secret = "0123456789abcdef0123456789abcdef01234567"
+  }
+
+  assert {
+    condition     = length(kubernetes_secret_v1.github_login) == 1 && kubernetes_secret_v1.github_login[0].metadata[0].name == "github-login" && kubernetes_secret_v1.github_login[0].metadata[0].namespace == "openplan-provisioning"
+    error_message = "the GitHub client secret isn't the Secret openplan-provisioning/github-login"
+  }
+
+  assert {
+    condition     = nonsensitive(kubernetes_secret_v1.github_login[0].data["client-secret"]) == "0123456789abcdef0123456789abcdef01234567"
+    error_message = "the Secret's client-secret key isn't github_client_secret"
+  }
+}
+
+run "no_github_client_secret_no_secret" {
+  # Without it, instances keep only the password sign-in.
+  assert {
+    condition     = length(kubernetes_secret_v1.github_login) == 0
+    error_message = "a github-login Secret exists with no github_client_secret"
+  }
+}
+
 run "short_admin_password_refused" {
   # It opens prod and every preview as the admin.
   command = plan

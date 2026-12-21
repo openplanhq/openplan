@@ -100,6 +100,21 @@ resource "kubernetes_secret_v1" "admin_login" {
   }
 }
 
+# The GitHub OAuth app's client secret, shared the same way: each setup Job
+# copies it to its instance's Dex when this Secret exists (#956).
+resource "kubernetes_secret_v1" "github_login" {
+  count = var.github_client_secret == null ? 0 : 1
+
+  metadata {
+    name      = "github-login"
+    namespace = kubernetes_namespace_v1.provisioning.metadata[0].name
+  }
+
+  data = {
+    client-secret = var.github_client_secret
+  }
+}
+
 resource "kubernetes_service_account_v1" "provisioner" {
   metadata {
     name      = local.provisioner
