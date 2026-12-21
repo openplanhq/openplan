@@ -60,4 +60,4 @@ openplan:
 # instance signs in with. Public: every sign-in URL carries it. Its secret
 # comes from the provisioning template. Empty: the password sign-in only.
 github:
-  clientID: ""
+  clientID: Ov23likxG4QXgQaEndG9
