@@ -55,6 +55,28 @@ func TestSeedRootWithANewSubjectKeepsThePreviousRoot(t *testing.T) {
 	assert.True(t, canManagePlatformAccess(t, auth, "old-root"))
 }
 
+func TestSeedRootMakesEverySubjectRoot(t *testing.T) {
+	// OPENPLAN_ROOT_SUBJECT can name several roots, such as an SSO account and
+	// a break-glass password account; a fresh install needs every one of them.
+	auth := newAuthorization(t)
+
+	err := bootstrap.SeedRoot(context.Background(), auth, "first-root", "second-root")
+
+	require.NoError(t, err)
+	assert.True(t, canManagePlatformAccess(t, auth, "first-root"))
+	assert.True(t, canManagePlatformAccess(t, auth, "second-root"))
+}
+
+func TestSeedRootStopsAtASubjectThatIsNotASingleUser(t *testing.T) {
+	// A bad subject anywhere in the list stops the boot, rather than starting
+	// with fewer roots than configured and saying nothing.
+	auth := newAuthorization(t)
+
+	err := bootstrap.SeedRoot(context.Background(), auth, "good-root", "*")
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
 func TestSeedRootRefusesASubjectThatIsNotASingleUser(t *testing.T) {
 	// Each of these would either name nobody or, written as a tuple, name
 	// more than one user: a userset, the public wildcard, or a forged type

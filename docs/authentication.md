@@ -71,8 +71,12 @@ Authorization" below.
 
 A fresh install has no administrator, and granting admin requires already
 being one. The API breaks that loop at every boot: before it serves, it writes
-the `{user:<OPENPLAN_ROOT_SUBJECT>, root, platform:openplan}` tuple if it is
-absent, and refuses to start if it cannot.
+the `{user:<sub>, root, platform:openplan}` tuple for each `sub` in
+`OPENPLAN_ROOT_SUBJECT` that lacks it, and refuses to start if it cannot.
+
+`OPENPLAN_ROOT_SUBJECT` names one or more subs, separated by spaces; a `sub`
+can't contain whitespace, so a single one reads as it always did. Several let
+an install start with, say, an SSO root and a break-glass password root.
 
 Root is an identity-provider user plus that tuple, nothing more. openplan holds
 no credential for it; whoever the provider signs in with that `sub` is root.
@@ -113,7 +117,7 @@ connects to Postgres or Temporal or starts its HTTP listener.
 | `OPENPLAN_WORKLOAD_IDENTITY_ISSUER` | No | Optional OIDC issuer named by the tokens template runs exchange for AWS credentials; defaults to `<OPENPLAN_PUBLIC_URL>/oidc`. Must be `https://` with no port, reachable by AWS, and chosen once: see [workload identity](workload-identity.md) |
 | `OPENPLAN_SESSION_ABSOLUTE_TTL` | No | Optional hard cap on a session from sign-in, never extended; defaults to `8h` |
 | `OPENPLAN_SESSION_IDLE_TTL` | No | Optional idle bound, sliding on activity; defaults to `1h`; must not exceed `OPENPLAN_SESSION_ABSOLUTE_TTL` |
-| `OPENPLAN_ROOT_SUBJECT` | No | Required OIDC `sub` of the bootstrap administrator; see "Root" above |
+| `OPENPLAN_ROOT_SUBJECT` | No | Required OIDC `sub` of each bootstrap administrator, separated by spaces; see "Root" above |
 | `OPENFGA_STORE_NAME` | No | Optional name of the store the API adopts; defaults to `openplan` |
 
 The tenant is the authoritative security boundary. openplan is single-tenant:

@@ -151,11 +151,11 @@ Platform roles are relations on the one `platform` object:
 A platform role reaches a stack through the stack's `parent` edge, written
 with its owner's grant when the stack is created.
 
-Root is checked at every boot and written for `OPENPLAN_ROOT_SUBJECT` when
-it's missing, with no audit event. Nothing removes it: the grant API can't
-grant, revoke or list it, and changing the setting leaves the previous root
-as root (#922). Because root can't be revoked through the API, the platform
-has no last-admin guard.
+Root is checked at every boot and written for each `sub` in
+`OPENPLAN_ROOT_SUBJECT` when it's missing, with no audit event. Nothing
+removes it: the grant API can't grant, revoke or list it, and changing the
+setting leaves the previous root as root (#922). Because root can't be
+revoked through the API, the platform has no last-admin guard.
 
 ### Stack roles
 

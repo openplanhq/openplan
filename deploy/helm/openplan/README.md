@@ -115,7 +115,7 @@ oidc:
   clientID: openplan
   clientSecretSecret: {name: openplan-credentials, key: oidc-client-secret}
 api:
-  rootSubject: <the OIDC sub of the first administrator>
+  rootSubject: <the OIDC sub of each first administrator, separated by spaces>
   sessionEncryptionKeySecret: {name: openplan-credentials, key: session-encryption-key}
   credentialEncryptionKeySecret: {name: openplan-credentials, key: credential-encryption-key}
   trustedCASecret: openplan-trusted-ca   # only for an internal CA
@@ -140,7 +140,7 @@ kubectl -n openplan rollout status deployment/openplan-executor
 it can't be scheduled or refuses to start, the UI still works, but every plan
 and apply waits ten minutes for an executor and then fails.
 
-**6. Sign in** at `https://<host>` as the user whose `sub` you set in
+**6. Sign in** at `https://<host>` as a user whose `sub` you set in
 `api.rootSubject`.
 
 ## Values
@@ -166,7 +166,7 @@ the key in it.
 | `oidc.issuerURL` | required | Dex's issuer, `https://...`. |
 | `oidc.clientID` | required | openplan's client ID in Dex. |
 | `oidc.clientSecretSecret` | required | openplan's client secret in Dex. |
-| `api.rootSubject` | required | The OIDC `sub` of the first administrator. |
+| `api.rootSubject` | required | The OIDC `sub` of each first administrator: one, several separated by spaces, or a list. |
 | `api.sessionEncryptionKeySecret` | required | 32 random bytes as hex (`openssl rand -hex 32`) that seal sign-in sessions. |
 | `api.credentialEncryptionKeySecret` | required | 32 random bytes as hex, different from the session key, that encrypt stored credentials. |
 | `api.terraformTimeout` | openplan's default | The longest one Terraform command may run, as a duration such as `90m`. |
