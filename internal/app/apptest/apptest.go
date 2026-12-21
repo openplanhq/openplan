@@ -697,6 +697,15 @@ func (s *Store) ListTemplatesPage(_ context.Context, tenantID domain.TenantID, a
 	return newestFirst(templates, func(template domain.Template) (time.Time, domain.TemplateID) { return template.CreatedAt, template.ID }, after, limit)
 }
 
+// ListAllTemplates orders templates as the store does: by repository, then id.
+func (s *Store) ListAllTemplates(context.Context) ([]domain.Template, error) {
+	templates := slices.Collect(maps.Values(s.Templates))
+	slices.SortFunc(templates, func(a, b domain.Template) int {
+		return cmp.Or(cmp.Compare(a.RepoOwner, b.RepoOwner), cmp.Compare(a.RepoName, b.RepoName), cmp.Compare(a.ID, b.ID))
+	})
+	return templates, nil
+}
+
 func (s *Store) ListTemplateRevisionsBySourcePage(_ context.Context, tenantID domain.TenantID, id domain.TemplateID, after *app.TemplateRevisionCursor, limit int) ([]domain.TemplateRevision, error) {
 	var revisions []domain.TemplateRevision
 	for _, revision := range s.Revisions {

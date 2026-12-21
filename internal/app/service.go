@@ -216,6 +216,9 @@ type TemplateRepository interface {
 	// ListTemplatesPage returns up to limit templates after the cursor,
 	// newest first.
 	ListTemplatesPage(ctx context.Context, tenantID domain.TenantID, after *TemplateCursor, limit int) ([]domain.Template, error)
+	// ListAllTemplates returns every tenant's templates, one repository's
+	// together.
+	ListAllTemplates(ctx context.Context) ([]domain.Template, error)
 	// ListTemplateRevisionsBySourcePage returns up to limit of one template's
 	// revisions after the cursor, newest first; none for an unknown template.
 	ListTemplateRevisionsBySourcePage(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, after *TemplateRevisionCursor, limit int) ([]domain.TemplateRevision, error)
