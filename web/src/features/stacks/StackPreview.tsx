@@ -103,7 +103,7 @@ export default function StackPreview({
                   <TableCell className={cellClass}>
                     <Link
                       to={`${base}/templates/${stackTemplate.id}`}
-                      className="block truncate font-mono text-meta text-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2"
+                      className="block truncate font-mono text-meta text-foreground hover:text-primary hover:underline"
                       title={label}
                     >
                       {label}

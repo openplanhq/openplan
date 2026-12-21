@@ -97,7 +97,7 @@ function RunRow({ run, to }: { run: TemplateRun; to: string }) {
         <span className="flex items-center gap-1.5">
           <Link
             to={to}
-            className="font-mono text-meta text-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2 pointer-coarse:py-3"
+            className="font-mono text-meta text-foreground hover:text-primary hover:underline pointer-coarse:py-3"
           >
             #{run.run_number}
           </Link>

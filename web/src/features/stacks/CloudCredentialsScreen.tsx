@@ -247,7 +247,7 @@ function TemplateConnectionRow({
   return (
     <TableRow className="h-12 border-divider hover:bg-transparent">
       <TableCell className={metaCellClass}>
-        <Link to={`/stacks/${stackId}/templates/${stackTemplate.id}`} title={label} className="block truncate font-mono text-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2">
+        <Link to={`/stacks/${stackId}/templates/${stackTemplate.id}`} title={label} className="block truncate font-mono text-foreground hover:text-primary hover:underline">
           {label}
         </Link>
       </TableCell>
