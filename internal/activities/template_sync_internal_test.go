@@ -26,6 +26,7 @@ import (
 
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/githubapp"
+	"github.com/vishu42/openplan/internal/githubrepo"
 	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/workflows"
 )
@@ -136,7 +137,7 @@ type syncFixture struct {
 	git      *fakeGit
 	store    *syncStore
 	tempRoot string
-	tokens   GitHubTokenSource
+	tokens   githubrepo.TokenSource
 }
 
 func newSyncFixture(t *testing.T, git *fakeGit) *syncFixture {

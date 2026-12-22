@@ -97,6 +97,36 @@ func (runner *LocalGitRunner) ResolveHead(ctx context.Context, repoPath string) 
 	return Commit{SHA: strings.TrimSpace(sha), Subject: subject}, nil
 }
 
+// BranchHeads asks the remote which commit each branch names now, without
+// cloning: one round trip, whatever the repository's size. A branch the
+// remote lacks is absent from the answer. --heads has the server send
+// branches only: patterns are matched on the client, so without it every tag
+// and pull request ref would cross the wire (4505 refs against 10 for
+// git/git, measured 2026-12-21). Each branch is asked by its full ref, and
+// only an exact name is read back, because ls-remote matches a pattern
+// against a ref's tail. stdout is parsed alone, as ResolveHead's is.
+func (runner *LocalGitRunner) BranchHeads(ctx context.Context, repoURL string, branches []string, credential GitCredential) (map[string]string, error) {
+	args := []string{"ls-remote", "--heads", repoURL}
+	wanted := make(map[string]string, len(branches))
+	for _, branch := range branches {
+		ref := "refs/heads/" + branch
+		args = append(args, ref)
+		wanted[ref] = branch
+	}
+	var stdout, stderr bytes.Buffer
+	if err := runner.executor.Run(ctx, "", gitEnvironment(credential), &stdout, &stderr, "git", args...); err != nil {
+		return nil, newGitCommandError(GitCommandLsRemote, stdout.String()+stderr.String(), credential, err)
+	}
+	heads := map[string]string{}
+	for line := range strings.Lines(stdout.String()) {
+		sha, ref, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if branch, ok := wanted[ref]; ok {
+			heads[branch] = sha
+		}
+	}
+	return heads, nil
+}
+
 // combinedOutput runs a git command and returns its combined stdout/stderr,
 // mirroring exec.Cmd.CombinedOutput on top of the shared CommandExecutor.
 func (runner *LocalGitRunner) combinedOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {

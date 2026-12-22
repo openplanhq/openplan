@@ -233,13 +233,15 @@ func templateSyncGone(ctx context.Context, exec pgxExecutor, tenantID domain.Ten
 // its template, has nothing left to record and succeeds too; see
 // templateSyncGone.
 func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.TemplateSyncStatusActivityInput) error {
-	// Only a terminal status completes the sync.
+	// Only a terminal status completes the sync. A write naming no commit
+	// keeps the one the sync was queued with: the template poll reads it to
+	// know it already tried that commit.
 	_, err := store.pool.Exec(ctx, `
 		update template_syncs
 		set
 			status = $1,
 			template_revision_id = nullif($2, ''),
-			resolved_commit_sha = $3,
+			resolved_commit_sha = coalesce(nullif($3, ''), resolved_commit_sha),
 			error_summary = $4,
 			error_code = $8,
 			completed_at = case when $7 then coalesce(completed_at, now()) else completed_at end
@@ -557,6 +559,14 @@ func (store *Store) ListTemplatesPage(ctx context.Context, tenantID domain.Tenan
 		order by st.created_at desc, st.id desc
 		limit $4
 	`, tenantID, afterCreatedAt, afterID, limit)
+}
+
+// ListAllTemplates reads every tenant's templates, one repository's together,
+// for the template poll, which asks each repository once.
+func (store *Store) ListAllTemplates(ctx context.Context) ([]domain.Template, error) {
+	return queryRows(ctx, store.pool, "list all templates", scanTemplate, selectTemplatesSQL+`
+		order by st.repo_owner, st.repo_name, st.id
+	`)
 }
 
 // keysetAfter unpacks a newest-first page's cursor into the (created_at, id)
