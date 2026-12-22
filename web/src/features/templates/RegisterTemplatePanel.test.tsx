@@ -138,6 +138,13 @@ describe("RegisterTemplatePanel", () => {
     expect(screen.queryByRole("heading", { level: 2, name: "Register template" })).not.toBeInTheDocument();
   });
 
+  it("says a branch's new commits are picked up on their own", async () => {
+    routesWith();
+    openRegister();
+
+    expect(await field("Ref")).toHaveAccessibleDescription("A branch or a tag. On a branch, new commits are picked up within a few minutes.");
+  });
+
   it("starts from hashicorp's repositories at main, at the repository root", async () => {
     routesWith();
     openRegister();
