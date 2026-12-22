@@ -2966,7 +2966,10 @@ components:
                 to the repository. Empty otherwise.
             resolved_commit_sha:
               type: string
-              description: The commit `source_ref` resolved to. Empty until the sync resolves it.
+              description: |
+                The commit `source_ref` resolved to. A sync openplan started on
+                seeing a new commit on the template's branch has it from the start,
+                and keeps it if it fails; any other sync has it once it resolves it.
             requested_at: { type: string, format: date-time }
             completed_at:
               type: string

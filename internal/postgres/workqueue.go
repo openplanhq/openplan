@@ -22,8 +22,8 @@ type pgxExecutor interface {
 // enqueueReconcileSQL coalesces: the newest desired state wins and the revision
 // bump fences any worker already in flight on this row.
 const enqueueReconcileSQL = `
-	insert into work_queue (kind, resource_key, payload, actor_subject, tenant_id)
-	values ($1, $2, $3, $4, $5)
+	insert into work_queue (kind, resource_key, payload, actor_subject, tenant_id, available_at)
+	values ($1, $2, $3, $4, $5, now() + $6::interval)
 	on conflict (kind, resource_key) where processed_at is null
 	do update set payload  = excluded.payload,
 	              revision = work_queue.revision + 1
@@ -32,8 +32,8 @@ const enqueueReconcileSQL = `
 // enqueueJobSQL keeps distinct work: re-enqueueing the same key is a no-op, so
 // an accidental double submit cannot duplicate the work.
 const enqueueJobSQL = `
-	insert into work_queue (kind, resource_key, payload, actor_subject, tenant_id)
-	values ($1, $2, $3, $4, $5)
+	insert into work_queue (kind, resource_key, payload, actor_subject, tenant_id, available_at)
+	values ($1, $2, $3, $4, $5, now() + $6::interval)
 	on conflict (kind, resource_key) where processed_at is null
 	do nothing
 `
@@ -66,6 +66,7 @@ func enqueueRequests(ctx context.Context, exec pgxExecutor, specs *queue.SpecReg
 			[]byte(resolved.Payload),
 			resolved.ActorSubject,
 			resolved.TenantID,
+			request.Delay,
 		); err != nil {
 			return fmt.Errorf("enqueue %s work: %w", resolved.Kind, err)
 		}

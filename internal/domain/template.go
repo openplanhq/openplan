@@ -235,6 +235,30 @@ func (sync LatestTemplateSync) StatusAt(now time.Time) TemplateSyncStatus {
 	return TemplateSyncFailed
 }
 
+// SyncDue reports whether the template poll should sync the template, whose
+// branch names head now: not when head is already its latest revision, nor
+// while a sync is under way, nor when its newest sync already synced or found
+// invalid head on the template's own ref. A sync that failed or stalled is
+// infrastructure's doing, so head is worth another try.
+func (template Template) SyncDue(head string, now time.Time) bool {
+	if head == template.LatestCommitSHA {
+		return false
+	}
+	sync := template.LatestSync
+	if sync == nil {
+		return true
+	}
+	switch sync.StatusAt(now) {
+	case TemplateSyncSyncing:
+		return false
+	case TemplateSyncFailed, TemplateSyncStalled:
+		return true
+	case TemplateSyncSynced, TemplateSyncUpToDate, TemplateSyncInvalid:
+		// Finished: due unless it was head, on this ref.
+	}
+	return sync.SourceRef != template.SourceRef || sync.ResolvedCommitSHA != head
+}
+
 // FallbackTemplateName names a template whose source does not name itself:
 // the last element of its root path, or the repository name for a template
 // at the repository root.

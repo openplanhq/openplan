@@ -44,6 +44,9 @@ type Request struct {
 	Payload      json.RawMessage
 	ActorSubject string
 	TenantID     string
+	// Delay holds the item back this long after it is enqueued. It is ignored
+	// when the key is already queued: that row keeps its own time.
+	Delay time.Duration
 }
 
 // Item is a claimed row handed to a Handler.

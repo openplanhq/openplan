@@ -18,6 +18,7 @@ import (
 
 	"github.com/vishu42/openplan/internal/config"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/githubrepo"
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/runseal"
@@ -163,7 +164,7 @@ func (activities *TemplateRunActivities) FetchSource(ctx context.Context, input 
 	if err != nil {
 		return domain.FetchSourceActivityOutput{}, err
 	}
-	repoURL, err := gitHubRepoURL(input.RepoOwner, input.RepoName)
+	repoURL, err := githubrepo.URL(input.RepoOwner, input.RepoName)
 	if err != nil {
 		return domain.FetchSourceActivityOutput{}, err
 	}

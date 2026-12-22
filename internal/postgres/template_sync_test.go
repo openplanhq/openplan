@@ -496,3 +496,48 @@ func TestAFinishedSyncTakesNoStep(t *testing.T) {
 	require.ErrorIs(t, err, postgres.ErrNotFound)
 	assert.Equal(t, 1, f.count(`select count(*) from template_syncs where id = 'sync-1' and step = ''`))
 }
+
+func TestAFailedSyncKeepsTheCommitItWasStartedFor(t *testing.T) {
+	t.Parallel()
+	// The template poll queues a sync with the commit it saw. Failing must not
+	// blank it, or the next poll would sync that commit again.
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
+	f.exec(`update template_syncs set resolved_commit_sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' where id = 'sync-1'`)
+
+	err = f.store.RecordTemplateSyncStatus(t.Context(), domain.TemplateSyncStatusActivityInput{
+		SyncID: "sync-1", TenantID: tenantA, Status: domain.TemplateSyncStateInvalid, ErrorSummary: "no Terraform files under web",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", f.template("tmpl-1").LatestSync.ResolvedCommitSHA)
+}
+
+func TestListAllTemplatesReadsEveryTenantsTemplatesByRepository(t *testing.T) {
+	t.Parallel()
+	// The poll asks each repository once, so one repository's templates come
+	// together, whatever their tenant or the order they were made in.
+	f := newFixture(t)
+	for _, template := range []domain.Template{
+		{ID: "tmpl-2", TenantID: tenantA, RepoOwner: "acme", RepoName: "infra", SourceRef: "main", RootPath: "web"},
+		{ID: "tmpl-1", TenantID: tenantB, RepoOwner: "acme", RepoName: "apps", SourceRef: "main", RootPath: "web"},
+		{ID: "tmpl-3", TenantID: tenantA, RepoOwner: "acme", RepoName: "infra", SourceRef: "main", RootPath: "db"},
+	} {
+		_, err := f.store.CreateTemplate(t.Context(), template)
+		require.NoError(t, err)
+	}
+	f.sync("sync-1", "tmpl-2", "main", domain.TemplateSyncStateInvalid)
+
+	templates, err := f.store.ListAllTemplates(t.Context())
+
+	require.NoError(t, err)
+	var ids []domain.TemplateID
+	for _, template := range templates {
+		ids = append(ids, template.ID)
+	}
+	assert.Equal(t, []domain.TemplateID{"tmpl-1", "tmpl-2", "tmpl-3"}, ids)
+	require.NotNil(t, templates[1].LatestSync)
+	assert.Equal(t, domain.TemplateSyncStateInvalid, templates[1].LatestSync.Status)
+}

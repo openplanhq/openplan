@@ -64,6 +64,9 @@ type APIConfig struct {
 	// plane owns it because the control plane is what schedules the command and
 	// tells Temporal how long to wait; the executor never sees the value.
 	TerraformTimeout time.Duration
+	// TemplatePollInterval is how often the api asks GitHub whether a
+	// template's branch moved, and syncs it when it did. Zero is off.
+	TemplatePollInterval time.Duration
 }
 
 // ExecutorConfig is the whole of the executor's configuration. It runs next to
@@ -238,6 +241,15 @@ func LoadAPIConfig(getenv func(string) string) (APIConfig, error) {
 		return APIConfig{}, err
 	}
 	cfg.TerraformTimeout = terraformTimeout
+
+	// OPENPLAN_TEMPLATE_POLL_INTERVAL is a Go duration like the timeout above,
+	// with 0 for off. Below a minute it would ask GitHub about every
+	// repository that often, so it fails startup instead.
+	templatePollInterval, err := templatePollInterval(getenv)
+	if err != nil {
+		return APIConfig{}, err
+	}
+	cfg.TemplatePollInterval = templatePollInterval
 
 	if err := requireAll(setting{"POSTGRES_URL", cfg.PostgresURL}, setting{"TEMPORAL_ADDRESS", cfg.TemporalAddress}, setting{"VALKEY_URL", cfg.ValkeyURL}); err != nil {
 		return APIConfig{}, err

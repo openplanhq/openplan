@@ -58,6 +58,12 @@ spec:
             - name: OPENPLAN_TERRAFORM_TIMEOUT
               value: {{ . | quote }}
             {{- end }}
+            {{- /* 0 is the off switch, and `with` would read a number 0 as unset. */}}
+            {{- $poll := .Values.api.templatePollInterval }}
+            {{- if or $poll (eq (toString $poll) "0") }}
+            - name: OPENPLAN_TEMPLATE_POLL_INTERVAL
+              value: {{ toString $poll | quote }}
+            {{- end }}
             {{- with .Values.api.workloadIdentityIssuer }}
             - name: OPENPLAN_WORKLOAD_IDENTITY_ISSUER
               value: {{ . | quote }}

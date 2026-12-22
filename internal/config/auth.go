@@ -369,6 +369,19 @@ func optionalPositiveDuration(getenv func(string) string, name string, fallback 
 	return value, nil
 }
 
+func templatePollInterval(getenv func(string) string) (time.Duration, error) {
+	const name = "OPENPLAN_TEMPLATE_POLL_INTERVAL"
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return domain.DefaultTemplatePollInterval, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || (value != 0 && value < time.Minute) {
+		return 0, configError("%s must be 0 (off) or at least 1m, got %q", name, raw)
+	}
+	return value, nil
+}
+
 func optionalPositiveInt(getenv func(string) string, name string, fallback int64) (int64, error) {
 	raw := strings.TrimSpace(getenv(name))
 	if raw == "" {

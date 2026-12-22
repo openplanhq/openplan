@@ -18,21 +18,12 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/githubapp"
+	"github.com/vishu42/openplan/internal/githubrepo"
 	"github.com/vishu42/openplan/internal/runner"
 	"github.com/zclconf/go-cty/cty"
 	"go.temporal.io/sdk/temporal"
 	"gopkg.in/yaml.v3"
 )
-
-// GitHubTokenSource resolves a short-lived token granting read access to one
-// repository.
-//
-// The interface lives here, on the consumer, so the activity packages depend on
-// the capability rather than on githubapp's concrete client -- and so tests can
-// supply a token without an HTTP server.
-type GitHubTokenSource interface {
-	Token(ctx context.Context, owner string, repo string) (string, error)
-}
 
 type TemplateSyncStore interface {
 	RecordTemplateSyncStatus(context.Context, domain.TemplateSyncStatusActivityInput) error
@@ -49,14 +40,14 @@ type TemplateSyncActivities struct {
 	// the subprocess is the only part they stand in for.
 	git      *runner.LocalGitRunner
 	tempRoot string
-	tokens   GitHubTokenSource
+	tokens   githubrepo.TokenSource
 }
 
 type TemplateSyncOption func(*TemplateSyncActivities)
 
 // WithTemplateSyncTokenSource authenticates source fetches against private
 // repositories. Without it, only public repositories can be registered.
-func WithTemplateSyncTokenSource(tokens GitHubTokenSource) TemplateSyncOption {
+func WithTemplateSyncTokenSource(tokens githubrepo.TokenSource) TemplateSyncOption {
 	return func(activities *TemplateSyncActivities) {
 		activities.tokens = tokens
 	}
@@ -123,7 +114,7 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 	defer os.RemoveAll(workspace)
 
 	repoPath = filepath.Join(workspace, "repo")
-	repoURL, err := gitHubRepoURL(input.RepoOwner, input.RepoName)
+	repoURL, err := githubrepo.URL(input.RepoOwner, input.RepoName)
 	if err != nil {
 		return domain.TemplateSyncActivityOutput{}, invalidTemplate("", "%v", err)
 	}
@@ -134,7 +125,7 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 	// at all -- so in every case the fetch proceeds with the zero credential.
 	// A public repo clones fine unauthenticated, only a private one fails, and
 	// cloneFailure says which cause applies.
-	credential, credentialErr := repoCredential(ctx, activities.tokens, input.RepoOwner, input.RepoName)
+	credential, credentialErr := githubrepo.Credential(ctx, activities.tokens, input.RepoOwner, input.RepoName)
 	if err := activities.git.Clone(ctx, repoURL, input.SourceRef, repoPath, credential); err != nil {
 		return domain.TemplateSyncActivityOutput{}, cloneFailure(input, err, !credential.Empty(), credentialErr)
 	}
@@ -226,43 +217,6 @@ func cleanCommitSubject(raw string) string {
 	return subject
 }
 
-// gitHubRepoURL builds the clone URL for owner/repo.
-//
-// The identifiers are checked again rather than trusted: registration already
-// refused anything else, but a value carrying a slash, a query, a fragment or
-// a dot segment would produce a URL that is not the repository the caller
-// named. The authority is fixed before the first path separator, so no value
-// can redirect the request to another host -- but a malformed one still
-// deserves a clear rejection instead of an obscure git failure.
-func gitHubRepoURL(owner string, repo string) (string, error) {
-	for _, identifier := range []struct{ field, value string }{
-		{"repository owner", owner},
-		{"repository name", repo},
-	} {
-		if !domain.ValidGitHubName(identifier.value) {
-			return "", fmt.Errorf("%s %q is not a valid GitHub name", identifier.field, identifier.value)
-		}
-	}
-	return fmt.Sprintf("https://github.com/%s/%s.git", owner, repo), nil
-}
-
-// repoCredential resolves the credential for one repository.
-//
-// It runs inside the activity, never in workflow code, so the token stays out
-// of Temporal history -- the same boundary CredentialDecryptor already
-// establishes for Terraform credentials. With no token source configured it
-// returns the zero credential and the clone proceeds unauthenticated.
-func repoCredential(ctx context.Context, tokens GitHubTokenSource, owner string, repo string) (runner.GitCredential, error) {
-	if tokens == nil {
-		return runner.GitCredential{}, nil
-	}
-	token, err := tokens.Token(ctx, owner, repo)
-	if err != nil {
-		return runner.GitCredential{}, err
-	}
-	return runner.NewGitCredential(token), nil
-}
-
 // cloneFailure is why the clone failed, read from what git printed, so the
 // cause, and the only advice given with it, are those of the step that failed
 // (#455): a branch missing from a public repository says nothing about the
@@ -327,9 +281,9 @@ func transientCredentialFailure(cause error) bool {
 //
 // The hint rides along with the failure that actually occurred rather than
 // being raised on its own, because failing to resolve a credential is not by
-// itself an error -- see the doc comment at repoCredential's call sites. It
-// only becomes worth mentioning once a fetch has already failed, at which point
-// it is the one thing an operator can act on.
+// itself an error -- see the comment where SyncTemplate resolves one. It only
+// becomes worth mentioning once a fetch has already failed, at which point it
+// is the one thing an operator can act on.
 //
 // Which guidance is right depends on the cause. An uninstalled App needs an
 // organization admin; a GitHub API failure needs nothing but a retry. Sending

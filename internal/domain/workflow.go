@@ -28,6 +28,10 @@ const (
 	TemplatePlanWorkflowName  = "TemplatePlanWorkflow"
 	TemplateApplyWorkflowName = "TemplateApplyWorkflow"
 	TemplateSyncWorkflowName  = "TemplateSyncWorkflow"
+	// TemplatePollWorkflowName is one tick of the template poll, which the
+	// schedule TemplatePollScheduleID starts every interval.
+	TemplatePollWorkflowName = "TemplatePollWorkflow"
+	TemplatePollScheduleID   = "template-poll"
 
 	RecordTemplateRunStatusActivityName = "RecordTemplateRunStatus"
 	RecordTemplateRunLogActivityName    = "RecordTemplateRunLog"
@@ -53,6 +57,7 @@ const (
 	FinishPlanActivityName               = "FinishPlan"
 	BeginApplyActivityName               = "BeginApply"
 	RecordAutoApprovedPlanActivityName   = "RecordAutoApprovedPlan"
+	SyncMovedTemplatesActivityName       = "SyncMovedTemplates"
 )
 
 const (
@@ -67,6 +72,11 @@ const (
 	// OPENPLAN_TERRAFORM_TIMEOUT rather than living with a default that fails
 	// honest work.
 	DefaultTerraformTimeout = 45 * time.Minute
+
+	// DefaultTemplatePollInterval is how often openplan asks GitHub whether a
+	// template's branch moved: soon enough that a merge reads as published,
+	// rare enough to cost GitHub one small request per repository.
+	DefaultTemplatePollInterval = 5 * time.Minute
 
 	// TerraformHeartbeatInterval is how often a running Terraform command
 	// reports liveness, and TerraformHeartbeatTimeout is how long Temporal

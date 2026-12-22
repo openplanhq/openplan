@@ -256,6 +256,8 @@ services:
       # How long one Terraform command may run. The control plane owns it: it
       # is what tells Temporal when to give up on an executor.
       OPENPLAN_TERRAFORM_TIMEOUT: ${OPENPLAN_TERRAFORM_TIMEOUT:-45m}
+      # How often a template's branch is checked for new commits; 0 is off.
+      OPENPLAN_TEMPLATE_POLL_INTERVAL: ${OPENPLAN_TEMPLATE_POLL_INTERVAL:-5m}
       # The issuer runs' AWS workload identity tokens name; empty means
       # <OPENPLAN_PUBLIC_URL>/oidc.
       OPENPLAN_WORKLOAD_IDENTITY_ISSUER: ${OPENPLAN_WORKLOAD_IDENTITY_ISSUER:-}
