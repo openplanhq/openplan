@@ -1,8 +1,8 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { queryKeys } from "../../api/queryKeys";
-import type { StackTemplate } from "../../api/types";
-import { buildStackTemplate, buildStackView } from "../../test/builders";
+import type { StackTemplate, TemplateRun } from "../../api/types";
+import { buildRevision, buildRun, buildStackTemplate, buildStackView, buildTemplate } from "../../test/builders";
 import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
 import { renderTemplateSection } from "../../test/render";
 
@@ -96,5 +96,127 @@ describe("TemplatePanel", () => {
     await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.stack("tenant-1", "stack-1") }));
 
     expect(await screen.findByText("destroyed")).toBeInTheDocument();
+  });
+});
+
+const operator = { can_operate: true };
+const rev1 = buildRevision({ id: "rev-1" });
+const rev2 = buildRevision({ id: "rev-2" });
+const latestIs = (revisionID: string) => json(buildTemplate({ latest_template_revision_id: revisionID }));
+
+/** By default, for an operator: network installed at rev-1, on main as its
+    template is, while the template's latest is rev-2; no runs. */
+function updateRoutes({
+  stack = json(buildStackView(operator, [network])),
+  template = latestIs("rev-2"),
+  revisions = page([rev2, rev1]),
+  runs = page<TemplateRun>([])
+}: Partial<Record<"stack" | "template" | "revisions" | "runs", Response | (() => Response)>> = {}) {
+  return stubRoutes({
+    [STACK]: stack,
+    "/v1/tenants/tenant-1/attention": page([]),
+    "/v1/tenants/tenant-1/stack-templates/st-1/runs": runs,
+    "/v1/tenants/tenant-1/templates/tpl-1": template,
+    "/v1/tenants/tenant-1/templates/tpl-1/revisions": revisions
+  });
+}
+
+/** Renders the panel and waits for its reads to settle, so that a notice
+    which isn't there is missing rather than still to come. */
+async function renderSettled() {
+  const view = renderPanel();
+  await screen.findByRole("heading", { level: 2, name: "network" });
+  await waitFor(() => {
+    expect(["success", "error"]).toContain(view.queryClient.getQueryState(queryKeys.templateRevisions("tenant-1", "tpl-1"))?.status);
+    expect(view.queryClient.isFetching()).toBe(0);
+  });
+  return view;
+}
+
+describe("TemplatePanel's update notice", () => {
+  it("links to Change revision when the template has a newer revision", async () => {
+    updateRoutes();
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole("link", { name: "update available" }));
+
+    expect(await screen.findByText("the template's change-revision section")).toBeInTheDocument();
+  });
+
+  it("is absent on the latest revision", async () => {
+    updateRoutes({ template: latestIs("rev-1") });
+
+    await renderSettled();
+
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
+  });
+
+  // Following the template's branch would drop what only the other one has.
+  it("is absent when the template was installed from another branch", async () => {
+    const onFeature = { source_ref: "feat/karpenter" };
+    updateRoutes({
+      stack: json(buildStackView(operator, [{ ...network, ...onFeature }])),
+      revisions: page([rev2, { ...rev1, ...onFeature }])
+    });
+
+    await renderSettled();
+
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
+  });
+
+  it("is absent when only another branch has a newer revision", async () => {
+    updateRoutes({ template: latestIs("rev-1"), revisions: page([buildRevision({ id: "rev-3", source_ref: "feat/karpenter" }), rev1]) });
+
+    await renderSettled();
+
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
+  });
+
+  it("is absent when the newer revision failed validation", async () => {
+    updateRoutes({ revisions: page([{ ...rev2, status: "invalid" as const }, rev1]) });
+
+    await renderSettled();
+
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
+  });
+
+  it("is absent, with the panel intact, when the revisions can't be read", async () => {
+    updateRoutes({ revisions: serverError });
+
+    await renderSettled();
+
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
+    expect(screen.getByText("the template's runs")).toBeInTheDocument();
+  });
+
+  it("is not a link while a plan waits for approval", async () => {
+    updateRoutes({ runs: page([buildRun({ status: "waiting_approval" })]) });
+
+    await renderSettled();
+
+    expect(screen.getByText("update available")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "update available" })).not.toBeInTheDocument();
+  });
+
+  it("is not a link for someone who can't operate the stack", async () => {
+    updateRoutes({ stack: json(buildStackView({}, [network])) });
+
+    await renderSettled();
+
+    expect(screen.getByText("update available")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "update available" })).not.toBeInTheDocument();
+  });
+
+  it("goes once the template is destroyed", async () => {
+    let installed = [network];
+    updateRoutes({ stack: () => json(buildStackView(operator, installed)) });
+    const { queryClient } = renderPanel();
+    await screen.findByText("update available");
+
+    installed = [];
+    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.stack("tenant-1", "stack-1") }));
+
+    expect(await screen.findByText("destroyed")).toBeInTheDocument();
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
   });
 });
