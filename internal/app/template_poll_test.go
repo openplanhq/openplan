@@ -136,6 +136,28 @@ func TestSyncMovedTemplatesAsksEachRepositoryOnce(t *testing.T) {
 	assert.Equal(t, []asked{{"acme/infra", []string{"main", "release"}}, {"acme/other", []string{"main"}}}, r.asked)
 }
 
+func TestSyncMovedTemplatesStaggersTheSyncsItQueues(t *testing.T) {
+	t.Parallel()
+	// One push can move every template of a repository. The first sync starts
+	// at once and each one after it 2 seconds later, whichever repository it
+	// clones; tmpl-2 has nothing to sync, so it takes no turn.
+	w := apptest.NewWorld(t)
+	givenTemplate(w, "tmpl-1", "infra", "web", syncedAt(syncedSHA))
+	givenTemplate(w, "tmpl-2", "infra", "db", syncedAt(headSHA))
+	givenTemplate(w, "tmpl-3", "infra", "net", syncedAt(syncedSHA))
+	givenTemplate(w, "tmpl-4", "other", "web", syncedAt(syncedSHA))
+
+	err := w.Service.SyncMovedTemplates(context.Background(), &remote{heads: map[string]map[string]string{
+		"acme/infra": {"main": headSHA}, "acme/other": {"main": headSHA},
+	}})
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Enqueued, 3)
+	assert.Equal(t, time.Duration(0), w.Store.Enqueued[0].Delay)
+	assert.Equal(t, 2*time.Second, w.Store.Enqueued[1].Delay)
+	assert.Equal(t, 4*time.Second, w.Store.Enqueued[2].Delay)
+}
+
 func TestSyncMovedTemplatesGoesOnPastARepositoryItCannotReach(t *testing.T) {
 	t.Parallel()
 	w := apptest.NewWorld(t)

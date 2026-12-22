@@ -355,6 +355,9 @@ A refresh starts when someone presses Sync, and on its own when a template's bra
 asks each repository once where its templates' branches point (`git ls-remote`, through
 `internal/githubrepo`, the one place openplan reaches a template's repository), and queues an
 ordinary sync for each template whose branch names a commit it has neither synced nor tried. The
+repositories are asked one at a time and the syncs start 2 seconds apart (a delay on their queue
+rows), so a push that moves a monorepo's every template doesn't clone it that many times at once; the
+schedule's jitter, up to a fifth of the interval, keeps installs from polling GitHub in step. The
 sync carries that commit as its `resolved_commit_sha` from the start, and keeps it if it fails, so a
 commit that fails validation is tried once, not every interval. Only branches are polled, and only
 each template's own ref. A new revision moves no stack: nothing is planned or applied until someone

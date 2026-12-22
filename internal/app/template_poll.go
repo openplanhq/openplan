@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/queue"
@@ -19,9 +20,16 @@ type BranchHeads interface {
 // asked for them, and requested_by is stored, not shown.
 const templatePollActor domain.UserID = "system:template-poll"
 
+// syncStagger is how far apart the syncs one poll queues start. Each clones its
+// repository, and one push can move every template of a monorepo, so starting
+// them together would hit GitHub, and the api's own disk and network, with all
+// the clones at once.
+const syncStagger = 2 * time.Second
+
 // SyncMovedTemplates queues a sync of every template whose branch names a
 // commit it is due to sync (domain.Template.SyncDue), asking heads once per
-// repository. Nothing is planned or applied: a stack moves to the new
+// repository, one repository at a time, and starting the syncs syncStagger
+// apart. Nothing is planned or applied: a stack moves to the new
 // revision only when someone changes it.
 //
 // A repository heads can't answer and a sync that can't be queued are logged
@@ -33,6 +41,7 @@ func (service *Service) SyncMovedTemplates(ctx context.Context, heads BranchHead
 	if err != nil {
 		return fmt.Errorf("list templates to poll: %w", err)
 	}
+	var delay time.Duration
 	// The list holds one repository's templates together.
 	for start := 0; start < len(templates); {
 		owner, repo := templates[start].RepoOwner, templates[start].RepoName
@@ -40,15 +49,16 @@ func (service *Service) SyncMovedTemplates(ctx context.Context, heads BranchHead
 		for end < len(templates) && templates[end].RepoOwner == owner && templates[end].RepoName == repo {
 			end++
 		}
-		service.syncMovedRepository(ctx, heads, templates[start:end])
+		delay = service.syncMovedRepository(ctx, heads, templates[start:end], delay)
 		start = end
 	}
 	return nil
 }
 
 // syncMovedRepository asks heads once where the branches of one repository's
-// templates point, and queues the syncs that are due.
-func (service *Service) syncMovedRepository(ctx context.Context, heads BranchHeads, templates []domain.Template) {
+// templates point, and queues the syncs that are due, the first to start after
+// delay. It returns the delay for the next repository's first.
+func (service *Service) syncMovedRepository(ctx context.Context, heads BranchHeads, templates []domain.Template, delay time.Duration) time.Duration {
 	owner, repo := templates[0].RepoOwner, templates[0].RepoName
 	branches := make([]string, 0, len(templates))
 	for _, template := range templates {
@@ -58,7 +68,7 @@ func (service *Service) syncMovedRepository(ctx context.Context, heads BranchHea
 	answer, err := heads.BranchHeads(ctx, owner, repo, slices.Compact(branches))
 	if err != nil {
 		slog.WarnContext(ctx, "template poll could not ask a repository where its branches point", "repository", owner+"/"+repo, "error", err)
-		return
+		return delay
 	}
 	for _, template := range templates {
 		head, ok := answer[template.SourceRef]
@@ -72,10 +82,13 @@ func (service *Service) syncMovedRepository(ctx context.Context, heads BranchHea
 			continue
 		}
 		if err := service.Work.InTx(ctx, func(ctx context.Context, tx TxRepo, enqueuer queue.Enqueuer) error {
-			_, err := service.queueTemplateSync(ctx, tx, enqueuer, fresh, fresh.SourceRef, templatePollActor, head)
+			_, err := service.queueTemplateSync(ctx, tx, enqueuer, fresh, fresh.SourceRef, templatePollActor, head, delay)
 			return err
 		}); err != nil {
 			slog.WarnContext(ctx, "template poll could not queue a sync", "template_id", template.ID, "commit", head, "error", err)
+			continue
 		}
+		delay += syncStagger
 	}
+	return delay
 }

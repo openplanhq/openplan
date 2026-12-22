@@ -25,7 +25,9 @@ type ScheduleClient interface {
 // replica runs it at startup, so an existing schedule is the usual case: it
 // takes this interval and action, and keeps its state, so a schedule an
 // operator paused in the Temporal UI stays paused. Overlap is Temporal's
-// default, skip: a slow poll is never doubled.
+// default, skip: a slow poll is never doubled. Temporal aligns an interval to
+// the clock, so the jitter, up to a fifth of the interval, is what keeps every
+// install from polling GitHub at the same instant.
 func SyncTemplatePollSchedule(ctx context.Context, schedules ScheduleClient, every time.Duration) error {
 	if every == 0 {
 		err := schedules.GetHandle(ctx, domain.TemplatePollScheduleID).Delete(ctx)
@@ -34,7 +36,7 @@ func SyncTemplatePollSchedule(ctx context.Context, schedules ScheduleClient, eve
 		}
 		return err
 	}
-	spec := client.ScheduleSpec{Intervals: []client.ScheduleIntervalSpec{{Every: every}}}
+	spec := client.ScheduleSpec{Intervals: []client.ScheduleIntervalSpec{{Every: every}}, Jitter: every / 5}
 	action := &client.ScheduleWorkflowAction{ID: domain.TemplatePollScheduleID, Workflow: domain.TemplatePollWorkflowName, TaskQueue: domain.ControlTaskQueue}
 	_, err := schedules.Create(ctx, client.ScheduleOptions{ID: domain.TemplatePollScheduleID, Spec: spec, Action: action})
 	if !errors.Is(err, sdktemporal.ErrScheduleAlreadyRunning) {

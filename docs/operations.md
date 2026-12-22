@@ -156,6 +156,11 @@ Sync. It is one small request per repository; nothing is cloned unless a
 branch moved, and no stack moves to the new revision on its own. Templates on
 a tag are not polled, and Sync still checks a template at once.
 
+The load on GitHub is spread out. Each poll starts at a random moment in the
+first fifth of its interval (up to a minute late at the default), repositories
+are asked one at a time, and when several templates moved, their syncs start 2
+seconds apart: 30 templates of one repository take about a minute to start.
+
 The polling is a Temporal Schedule named `template-poll`, which the api
 creates or updates at startup. Pause it, or trigger a poll now, from the
 Temporal UI's Schedules page. A repository the api can't reach (the GitHub App

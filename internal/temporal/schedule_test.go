@@ -71,6 +71,18 @@ func TestSyncTemplatePollScheduleCreatesIt(t *testing.T) {
 	assert.Equal(t, &client.ScheduleWorkflowAction{ID: "template-poll", Workflow: "TemplatePollWorkflow", TaskQueue: "control"}, created.Action)
 }
 
+func TestSyncTemplatePollScheduleJittersEachPollByAFifthOfTheInterval(t *testing.T) {
+	// Without it every install polls GitHub at :00, :05, :10, because Temporal
+	// aligns an interval to the clock. A fifth of five minutes is one minute.
+	schedules := &fakeSchedules{handle: &fakeScheduleHandle{}}
+
+	err := temporal.SyncTemplatePollSchedule(context.Background(), schedules, 5*time.Minute)
+
+	require.NoError(t, err)
+	require.Len(t, schedules.created, 1)
+	assert.Equal(t, time.Minute, schedules.created[0].Spec.Jitter)
+}
+
 func TestSyncTemplatePollScheduleUpdatesTheIntervalOfOneThatExists(t *testing.T) {
 	// Every replica runs this at startup, so an existing schedule is the
 	// usual case: it takes the configured interval and stays paused if an
