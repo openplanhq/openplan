@@ -180,8 +180,26 @@ describe("TemplatePanel's update notice", () => {
     expect(screen.queryByText("update available")).not.toBeInTheDocument();
   });
 
-  it("is absent, with the panel intact, when the revisions can't be read", async () => {
-    updateRoutes({ revisions: serverError });
+  // Someone else moved the stack to a revision synced since this page read the
+  // template's: what it knows as latest is older than what runs.
+  it("is absent once the stack runs a revision newer than the ones read", async () => {
+    let installed: StackTemplate = { ...network, desired_template_revision_id: "rev-2" };
+    updateRoutes({ stack: () => json(buildStackView(operator, [installed])) });
+    const { queryClient } = await renderSettled();
+
+    installed = { ...network, desired_template_revision_id: "rev-3", live_state: "matches" };
+    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.stack("tenant-1", "stack-1") }));
+
+    // The header has drawn the stack as read again.
+    expect(await screen.findByText("applied")).toBeInTheDocument();
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["the template", { template: serverError }],
+    ["its revisions", { revisions: serverError }]
+  ])("is absent, with the panel intact, when %s can't be read", async (_, failing) => {
+    updateRoutes(failing);
 
     await renderSettled();
 
@@ -200,6 +218,15 @@ describe("TemplatePanel's update notice", () => {
 
   it("is not a link for someone who can't operate the stack", async () => {
     updateRoutes({ stack: json(buildStackView({}, [network])) });
+
+    await renderSettled();
+
+    expect(screen.getByText("update available")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "update available" })).not.toBeInTheDocument();
+  });
+
+  it.each(["destroying", "failed"])("is not a link while the template is %s", async (lifecycle) => {
+    updateRoutes({ stack: json(buildStackView(operator, [{ ...network, lifecycle }])) });
 
     await renderSettled();
 

@@ -27,7 +27,10 @@ export default function UpdateNotice({ stackId, stackTemplate }: { stackId: stri
     return null;
   }
   const latest = defaultRevision(template, revisions);
-  if (!latest || latest.id === stackTemplate.desired_template_revision_id) {
+  // An installed revision missing from the ones read was synced after them, so
+  // the latest they name is older: someone else moved the stack meanwhile.
+  const known = revisions.some((revision) => revision.id === stackTemplate.desired_template_revision_id);
+  if (!latest || !known || latest.id === stackTemplate.desired_template_revision_id) {
     return null;
   }
 
