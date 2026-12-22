@@ -630,7 +630,7 @@ func (s *session) terraform(command domain.TerraformCommandType) (domain.RunTerr
 	// indistinguishable from a slow apply until the whole Terraform timeout
 	// expires.
 	ctx := workflow.WithStartToCloseTimeout(s.ctx, s.run.terraformTimeout())
-	ctx = workflow.WithHeartbeatTimeout(ctx, domain.TerraformHeartbeatTimeout)
+	ctx = workflow.WithHeartbeatTimeout(ctx, domain.HeartbeatTimeout)
 	ctx = workflow.WithRetryPolicy(ctx, *terraformRetryPolicy)
 	var output domain.RunTerraformActivityOutput
 	runErr := ExecuteStep(ctx, s.run, terraformCommandSteps[command], domain.RunTerraformActivityName, domain.RunTerraformActivityInput{

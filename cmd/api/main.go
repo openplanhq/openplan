@@ -263,12 +263,12 @@ func defaultAPIDependencies() apiDependencies {
 	}
 }
 
-// identity is nil on an install with no workload identity issuer.
 // templatePoller syncs the templates whose branch moved; *app.Service is one.
 type templatePoller interface {
 	SyncMovedTemplates(context.Context, app.BranchHeads) error
 }
 
+// identity is nil on an install with no workload identity issuer.
 func registerControl(worker temporalWorker, store controlStore, gitHubTokens githubrepo.TokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer, poller templatePoller) {
 	for _, registration := range workflows.Registered() {
 		worker.RegisterWorkflowWithOptions(registration.Workflow, workflow.RegisterOptions{
@@ -321,9 +321,9 @@ func registerControl(worker temporalWorker, store controlStore, gitHubTokens git
 
 	// The poll asks GitHub with the same tokens the sync clones with.
 	repos := githubrepo.Repos{Git: runner.NewLocalGitRunner(), Tokens: gitHubTokens}
-	worker.RegisterActivityWithOptions(func(ctx context.Context) error {
+	worker.RegisterActivityWithOptions(activities.Heartbeating(func(ctx context.Context) error {
 		return poller.SyncMovedTemplates(ctx, repos)
-	}, activity.RegisterOptions{
+	}), activity.RegisterOptions{
 		Name: domain.SyncMovedTemplatesActivityName,
 	})
 }

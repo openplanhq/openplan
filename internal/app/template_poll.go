@@ -33,8 +33,8 @@ const syncStagger = 2 * time.Second
 // revision only when someone changes it.
 //
 // A repository heads can't answer and a sync that can't be queued are logged
-// and skipped, since the next poll tries again; only a list that can't be read
-// fails the poll. A branch the repository lacks is skipped without a word: a
+// and skipped, since the next poll tries again; only a list that can't be read,
+// or ctx ending, fails the poll. A branch the repository lacks is skipped without a word: a
 // template on a tag lands there every poll.
 func (service *Service) SyncMovedTemplates(ctx context.Context, heads BranchHeads) error {
 	templates, err := service.Templates.ListAllTemplates(ctx)
@@ -44,6 +44,9 @@ func (service *Service) SyncMovedTemplates(ctx context.Context, heads BranchHead
 	var delay time.Duration
 	// The list holds one repository's templates together.
 	for start := 0; start < len(templates); {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("poll templates: %w", err)
+		}
 		owner, repo := templates[start].RepoOwner, templates[start].RepoName
 		end := start + 1
 		for end < len(templates) && templates[end].RepoOwner == owner && templates[end].RepoName == repo {

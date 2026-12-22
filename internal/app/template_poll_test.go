@@ -174,6 +174,22 @@ func TestSyncMovedTemplatesGoesOnPastARepositoryItCannotReach(t *testing.T) {
 	assert.Equal(t, domain.TemplateID("tmpl-2"), w.Store.Syncs[0].TemplateID)
 }
 
+func TestSyncMovedTemplatesStopsOnceItIsCancelled(t *testing.T) {
+	t.Parallel()
+	// The api shuts down while the first repository answers: the second is
+	// not asked, and the poll doesn't read as having gone through them all.
+	w := apptest.NewWorld(t)
+	givenTemplate(w, "tmpl-1", "infra", "web", syncedAt(syncedSHA))
+	givenTemplate(w, "tmpl-2", "other", "web", syncedAt(syncedSHA))
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &remote{meanwhile: cancel}
+
+	err := w.Service.SyncMovedTemplates(ctx, r)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []asked{{"acme/infra", []string{"main"}}}, r.asked)
+}
+
 func TestSyncMovedTemplatesLeavesATemplateWhoseBranchIsGone(t *testing.T) {
 	t.Parallel()
 	w := apptest.NewWorld(t)

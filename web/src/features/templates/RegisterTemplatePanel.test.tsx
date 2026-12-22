@@ -138,11 +138,12 @@ describe("RegisterTemplatePanel", () => {
     expect(screen.queryByRole("heading", { level: 2, name: "Register template" })).not.toBeInTheDocument();
   });
 
-  it("says a branch's new commits are picked up on their own", async () => {
+  // It can't say how soon: the interval is the operator's, and 0 turns it off.
+  it("says a branch's new commits sync on their own unless that's off, and at once with Sync", async () => {
     routesWith();
     openRegister();
 
-    expect(await field("Ref")).toHaveAccessibleDescription("A branch or a tag. On a branch, new commits are picked up within a few minutes.");
+    expect(await field("Ref")).toHaveAccessibleDescription("A branch or a tag. A branch's new commits sync on their own, unless automatic sync is off; Sync picks them up at once.");
   });
 
   it("starts from hashicorp's repositories at main, at the repository root", async () => {
