@@ -437,8 +437,8 @@ template has to be destroyed, or one no apply ever started on
 (`domain.DeleteBlockReason`). That is read from its runs, not from its last
 apply alone, which a first apply that failed part way doesn't set: a run that
 reached its `applying` step may have changed something, however it ended, and so
-may a run from before steps were recorded. An unfinished run is in the way
-too.
+may one that recorded no step at all, as runs from before migration 0029 didn't.
+An unfinished run is in the way too.
 
 The stack's row is marked, with who deleted it and when, not removed. What
 goes and what stays:
@@ -454,11 +454,11 @@ What stays is history that no route can read, since nobody can view the stack.
 [Operations](operations.md#a-deleted-stacks-history) says how to read it with SQL.
 
 The row is also the lock (`internal/postgres/delete_stack.go`). A delete takes
-it `for update`, then looks at what is in the stack. Every write that adds
-something to a stack, an install, a run, a role, an Environment entry or an AWS
-connection, takes it `for key share` first, in its own transaction, and finds
-no stack once a delete has won. So a delete either sees what was added and is
-refused or takes it too, or the write is `404`.
+it `for update`, then looks at what is in the stack. Every write to what is in
+a stack, an install or its configuration, a run's start, a role, an Environment
+entry or an AWS connection, takes it `for key share` first, in its own
+transaction, and finds no stack once a delete has won. So a delete either sees
+what was written, and is refused or takes it too, or the write is `404`.
 
 ## StackTemplate Model
 

@@ -135,7 +135,7 @@ func TestWriteAppError_StackInUseSaysWhatToDoAboutEachInstallInTheWay(t *testing
 
 	assert.JSONEq(t, `{"type":"https://openplan.run/problems/stack-in-use","title":"The stack is in use","status":409,"request_id":"req-1",`+
 		`"detail":"Still in the way: vpc (destroy it), eks (its destroy failed: destroy it again), `+
-		`db (run #4 is waiting for approval: approve or discard it), dns (run #2 hasn't finished: wait for it).",`+
+		`db (run #4 is waiting for approval: approve or discard it), dns (run #2 hasn't finished: wait for it, or end it if its workflow is gone).",`+
 		`"blockers":[{"stack_template_id":"st-1","key":"vpc","reason":"not_destroyed"},`+
 		`{"stack_template_id":"st-2","key":"eks","reason":"destroy_failed"},`+
 		`{"stack_template_id":"st-3","key":"db","reason":"run_unfinished","run_number":4,"run_status":"waiting_approval"},`+

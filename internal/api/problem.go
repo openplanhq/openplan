@@ -403,7 +403,7 @@ func unblockStep(blocker domain.StackBlocker) string {
 	case blocker.Reason == domain.StackBlockedByRun && blocker.RunStatus == domain.TemplateRunWaitingApproval:
 		return fmt.Sprintf("run #%d is waiting for approval: approve or discard it", blocker.RunNumber)
 	case blocker.Reason == domain.StackBlockedByRun:
-		return fmt.Sprintf("run #%d hasn't finished: wait for it", blocker.RunNumber)
+		return fmt.Sprintf("run #%d hasn't finished: wait for it, or end it if its workflow is gone", blocker.RunNumber)
 	case blocker.Reason == domain.StackBlockedByFailedDestroy:
 		return "its destroy failed: destroy it again"
 	default:

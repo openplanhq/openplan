@@ -12,9 +12,10 @@ import (
 
 // A stack's row is the lock between deleting it and putting something in it.
 // A delete takes it for update, then reads what is inside. Every write that
-// adds something to a stack first takes it for key share, in the transaction
-// it writes in, and finds no stack once a delete has won. So a delete either
-// sees what a write added, or that write finds the stack gone.
+// puts something in a stack, or changes what a run of it would do, first takes
+// it for key share, in the transaction it writes in, and finds no stack once a
+// delete has won. So a delete either sees what a write did, or that write
+// finds the stack gone.
 //
 // The foreign keys take the same key share lock, but can't tell a deleted
 // stack from a live one: its row is still there.
@@ -120,11 +121,11 @@ func deleteStack(ctx context.Context, tx pgx.Tx, stack domain.StackDelete) error
 // stackBlockers returns the installs that keep the stack from being deleted,
 // by key.
 //
-// An apply may have run on an install if one is its last apply, if a run of it
+// An apply may have run on an install if it has a last apply, if a run of it
 // reached its applying step, which is recorded before the command starts and
-// so is there however the command ended, or if a run has no workflow
-// execution: it is from before those were recorded (0029), and nothing says
-// what it did.
+// so is there however the command ended, or if a run recorded no step at all.
+// That one is from before steps were recorded (0029), even one ended since, or
+// it ended before its first step, and nothing says which.
 func stackBlockers(ctx context.Context, exec pgxExecutor, tenantID domain.TenantID, stackID domain.StackID) ([]domain.StackBlocker, error) {
 	type install struct {
 		blocker        domain.StackBlocker
@@ -142,13 +143,11 @@ func stackBlockers(ctx context.Context, exec pgxExecutor, tenantID domain.Tenant
 				select 1
 				from template_runs r
 				where r.tenant_id = st.tenant_id and r.stack_template_id = st.id
-					and (exists (
-						select 1 from template_run_step_executions s
-						where s.tenant_id = r.tenant_id and s.run_id = r.id and s.step = 'applying'
-					) or not exists (
-						select 1 from template_run_workflow_executions e
-						where e.tenant_id = r.tenant_id and e.run_id = r.id
-					))
+					and (
+						select coalesce(bool_or(s.step = 'applying'), true)
+						from template_run_step_executions s
+						where s.tenant_id = r.tenant_id and s.run_id = r.id
+					)
 			),
 			coalesce(unfinished.run_number, 0),
 			coalesce(unfinished.status, '')

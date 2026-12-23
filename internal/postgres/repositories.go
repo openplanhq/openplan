@@ -1079,39 +1079,39 @@ func (store *Store) GetStackTemplate(ctx context.Context, tenantID domain.Tenant
 }
 
 func (store *Store) UpdateStackTemplateConfig(ctx context.Context, tenantID domain.TenantID, id domain.StackTemplateID, configJSON json.RawMessage) (domain.StackTemplate, error) {
-	row := store.pool.QueryRow(ctx, `
-		update stack_templates
-		set desired_config_json = $1::jsonb
-		where tenant_id = $2
-			and id = $3
-		returning`+stackTemplateColumns, domain.ConfigOrEmpty(configJSON), tenantID, id)
-	stackTemplate, err := scanStackTemplate(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.StackTemplate{}, app.ErrNotFound
-	}
-	if err != nil {
-		return domain.StackTemplate{}, fmt.Errorf("update stack template config: %w", err)
-	}
-	return stackTemplate, nil
+	return store.updateStackTemplate(ctx, "update stack template config", tenantID, id, `
+		desired_config_json = $3::jsonb
+	`, domain.ConfigOrEmpty(configJSON))
 }
 
 func (store *Store) UpdateStackTemplateDesiredRevision(ctx context.Context, tenantID domain.TenantID, id domain.StackTemplateID, templateRevisionID domain.TemplateRevisionID, configJSON json.RawMessage) (domain.StackTemplate, error) {
-	row := store.pool.QueryRow(ctx, `
-		update stack_templates
-		set
-			desired_template_revision_id = $1,
-			desired_config_json = $2::jsonb
-		where tenant_id = $3
-			and id = $4
-		returning`+stackTemplateColumns, templateRevisionID, domain.ConfigOrEmpty(configJSON), tenantID, id)
-	stackTemplate, err := scanStackTemplate(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.StackTemplate{}, app.ErrNotFound
-	}
-	if err != nil {
-		return domain.StackTemplate{}, fmt.Errorf("update stack template desired revision: %w", err)
-	}
-	return stackTemplate, nil
+	return store.updateStackTemplate(ctx, "update stack template desired revision", tenantID, id, `
+		desired_template_revision_id = $3,
+		desired_config_json = $4::jsonb
+	`, templateRevisionID, domain.ConfigOrEmpty(configJSON))
+}
+
+// updateStackTemplate writes set, a set clause of the caller's whose values
+// start at $3, to an install, and returns the install as stored. It is
+// ErrNotFound when the tenant has no such install, or its stack is gone.
+func (store *Store) updateStackTemplate(ctx context.Context, label string, tenantID domain.TenantID, id domain.StackTemplateID, set string, values ...any) (domain.StackTemplate, error) {
+	var stackTemplate domain.StackTemplate
+	err := store.withTx(ctx, label, func(tx pgx.Tx) error {
+		if err := holdStackOf(ctx, tx, tenantID, id); err != nil {
+			return err
+		}
+		var err error
+		stackTemplate, err = scanStackTemplate(tx.QueryRow(ctx, `
+			update stack_templates
+			set `+set+`
+			where tenant_id = $1 and id = $2
+			returning`+stackTemplateColumns, append([]any{tenantID, id}, values...)...))
+		if err != nil {
+			return fmt.Errorf("%s: %w", label, err)
+		}
+		return nil
+	})
+	return stackTemplate, err
 }
 
 func (store *Store) CreateTemplateRun(ctx context.Context, run domain.TemplateRun) (int, error) {

@@ -190,7 +190,7 @@ func TestMigrationClearsARunsReferenceToARevisionThatIsGone(t *testing.T) {
 
 func TestMigrationRefusesAnInstallInAStackThatDoesNotExist(t *testing.T) {
 	t.Parallel()
-	// Stacks are never deleted, so an install naming a missing one is damage
+	// A stack's row is never removed, so an install naming a missing one is damage
 	// to look at, not history to clear: the upgrade stops on it.
 	pool := beforeReferenceKeys(t, "stack-gone", "rev-2")
 

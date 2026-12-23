@@ -23,7 +23,7 @@ import (
 var deletedAt = time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
 
 func deleteOf(tenant domain.TenantID) domain.StackDelete {
-	return domain.StackDelete{TenantID: tenant, StackID: "stack-1", DeletedBy: "user-1", DeletedAt: deletedAt}
+	return domain.StackDelete{TenantID: tenant, StackID: "stack-1", DeletedBy: "deleter", DeletedAt: deletedAt}
 }
 
 // deleteStack deletes tenant A's stack-1 on store, in a transaction of its own.
@@ -104,7 +104,7 @@ func TestADeletedStacksRowSaysWhoDeletedItAndWhen(t *testing.T) {
 
 	require.NoError(t, f.deleteStack())
 
-	assert.Equal(t, 1, f.count(`select count(*) from stacks where id = 'stack-1' and deleted_by = 'user-1' and deleted_at = $1`, deletedAt))
+	assert.Equal(t, 1, f.count(`select count(*) from stacks where id = 'stack-1' and deleted_by = 'deleter' and deleted_at = $1`, deletedAt))
 }
 
 func TestDeletingAStackKeepsWhatItsRunsDid(t *testing.T) {
@@ -246,17 +246,25 @@ func TestAnInstallThatMayHaveSomethingRunningIsInTheWay(t *testing.T) {
 		arrange func(fixture)
 		want    domain.StackBlockReason
 	}{
+		// Its last apply is a plan that found nothing to change, so no apply
+		// of openplan's put up what is there, but it is there.
 		"applied": {want: domain.StackBlockedByInfrastructure, arrange: func(f fixture) {
-			f.ranOn(domain.OperationApply, domain.TemplateRunCompleted, applied)
+			f.ranOn(domain.OperationPlan, domain.TemplateRunCompleted, map[domain.RunPhase][]domain.TemplateRunStep{
+				domain.RunPhasePlan: {domain.TemplateRunStepPlanning},
+			})
 			f.exec(`update stack_templates set last_applied_run_id = $2, last_applied_at = now() where id = $1`, webTemplate, webRun)
 		}},
 		// It has no last apply, so it reads as never applied everywhere else.
 		"its first apply failed part way": {want: domain.StackBlockedByInfrastructure, arrange: func(f fixture) {
 			f.ranOn(domain.OperationApply, domain.TemplateRunFailed, applied)
 		}},
-		// From before runs recorded their executions.
+		// From before runs recorded their executions and steps.
 		"nothing says what its run did": {want: domain.StackBlockedByInfrastructure, arrange: func(f fixture) {
 			f.ranOn(domain.OperationApply, domain.TemplateRunFailed, nil)
+		}},
+		// The same, ended since: ending a run records an execution, not steps.
+		"nothing says what its run did before it was ended": {want: domain.StackBlockedByInfrastructure, arrange: func(f fixture) {
+			f.ranOn(domain.OperationApply, domain.TemplateRunFailed, map[domain.RunPhase][]domain.TemplateRunStep{domain.RunPhaseApply: {}})
 		}},
 		"its destroy failed": {want: domain.StackBlockedByFailedDestroy, arrange: func(f fixture) {
 			f.ranOn(domain.OperationDestroy, domain.TemplateRunFailed, applied)
@@ -374,9 +382,17 @@ func (f fixture) holdOpen(write func(context.Context, app.TxRepo) error) (commit
 	}
 }
 
-func TestNothingIsAddedToAStackBeingDeleted(t *testing.T) {
+func TestNothingChangesInAStackBeingDeleted(t *testing.T) {
 	t.Parallel()
 	writes := map[string]func(context.Context, *postgres.Store) error{
+		"an edit of an install's config": func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.UpdateStackTemplateConfig(ctx, tenantA, webTemplate, []byte(`{"size": "xl"}`))
+			return err
+		},
+		"a change of an install's revision": func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.UpdateStackTemplateDesiredRevision(ctx, tenantA, webTemplate, olderRevision, []byte(olderConfig))
+			return err
+		},
 		"an install": func(ctx context.Context, store *postgres.Store) error {
 			return store.CreateStackTemplate(ctx, install("st-new", "new"))
 		},
@@ -418,7 +434,7 @@ func TestNothingIsAddedToAStackBeingDeleted(t *testing.T) {
 			require.NoError(t, commit())
 
 			require.ErrorIs(t, outcome(), app.ErrNotFound)
-			assert.Equal(t, 1, f.count(`select count(*) from stack_templates`))
+			assert.Equal(t, 1, f.count(`select count(*) from stack_templates where desired_config_json = $1::jsonb`, desiredConfig))
 			assert.Equal(t, 0, f.count(`select count(*) from template_runs`))
 			assert.Equal(t, 0, f.count(`select count(*) from scoped_credentials`))
 			assert.Equal(t, 0, f.connections())

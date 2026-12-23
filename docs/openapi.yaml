@@ -2832,8 +2832,9 @@ components:
         reason:
           type: string
           description: |
-            - `run_unfinished`: a run of it hasn't finished. Wait for it, or
-              approve or discard its plan.
+            - `run_unfinished`: a run of it hasn't finished. Approve or
+              discard a plan waiting for approval; wait for any other run, or
+              end it if its workflow is gone.
             - `destroy_failed`: its last destroy stopped part way. Destroy it
               again.
             - `not_destroyed`: it may have something running. Destroy it.
