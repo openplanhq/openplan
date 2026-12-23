@@ -96,9 +96,7 @@ describe("router", () => {
   it("lands on the stacks, saying which is gone, once a stack is deleted from its Settings", async () => {
     await openApp("/stacks/stack-1/settings", buildMe(), {
       [STACK]: json(buildStackView({ can_manage_access: true })),
-      [`DELETE ${STACK}`]: noContent(),
-      [`${STACK}/aws-connection`]: json(null),
-      [`${STACK}/template-aws-connections`]: emptyPage()
+      [`DELETE ${STACK}`]: noContent()
     });
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
 

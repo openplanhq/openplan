@@ -397,7 +397,9 @@ export function useCreateStackMutation(tenantID: string) {
 
 // A deleted stack leaves the lists. Both are dropped, not read again here, so
 // the stacks page the person lands on next never shows it for a moment first.
-// A stack someone else deleted first is as gone as this asked for.
+// Its own read is asked for again instead: whoever is still on one of its pages
+// is told it isn't there. A stack someone else deleted first is as gone as this
+// asked for.
 export function useDeleteStackMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -407,9 +409,10 @@ export function useDeleteStackMutation(tenantID: string) {
           throw error;
         }
       }),
-    onSuccess: () => {
+    onSuccess: (_, stackID) => {
       queryClient.removeQueries({ queryKey: queryKeys.stacks(tenantID) });
       queryClient.removeQueries({ queryKey: queryKeys.attention(tenantID) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) });
     }
   });
 }

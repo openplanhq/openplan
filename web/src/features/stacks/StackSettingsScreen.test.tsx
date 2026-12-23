@@ -1,10 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { Link, Route, Routes, useLocation } from "react-router";
+import { Link, Route, Routes, useLocation, useNavigate } from "react-router";
 import { describe, expect, it } from "vitest";
 import type { StackBlocker, StackTemplate } from "../../api/types";
 import DeletedNote from "../../shared/DeletedNote";
-import { buildAWSConnection, buildStackTemplate, buildStackView } from "../../test/builders";
-import { json, noContent, problem, stubRoutes } from "../../test/fetch";
+import { buildStackTemplate, buildStackView } from "../../test/builders";
+import { inTurn, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import { renderPage } from "../../test/render";
 import StackSettingsScreen from "./StackSettingsScreen";
 
@@ -12,8 +12,6 @@ const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
 
 const vpc = buildStackTemplate({ id: "st-1", display_name: "vpc" });
 const db = buildStackTemplate({ id: "st-2", display_name: "postgres" });
-
-const page = <T,>(items: T[]) => json({ items, next_cursor: null });
 
 type Answer = Response | (() => Response | Promise<Response>);
 
@@ -28,13 +26,7 @@ function inUse(...blockers: StackBlocker[]): Response {
 
 /** Payments with templates in it, and what the server answers its delete. */
 function routesWith(answer: Answer, templates: StackTemplate[] = [], more: Record<string, Answer> = {}) {
-  return stubRoutes({
-    [STACK]: json(buildStackView({ can_manage_access: true }, templates)),
-    [`DELETE ${STACK}`]: answer,
-    [`${STACK}/aws-connection`]: notFound(),
-    [`${STACK}/template-aws-connections`]: page([]),
-    ...more
-  });
+  return stubRoutes({ [STACK]: json(buildStackView({ can_manage_access: true }, templates)), [`DELETE ${STACK}`]: answer, ...more });
 }
 
 // The stacks page, as far as a delete that lands on it goes.
@@ -47,17 +39,25 @@ function StacksPage() {
   );
 }
 
-function renderSettings() {
+function Back() {
+  const navigate = useNavigate();
+  return <button onClick={() => navigate(-1)}>Back</button>;
+}
+
+function renderSettings(url = "/stacks/stack-1/settings") {
   return renderPage(
     <>
+      <Back />
       <Link to="/templates">Templates</Link>
+      <Link to="/stacks/stack-1/settings">Settings of Payments</Link>
+      <Link to="/stacks/stack-2/settings">Settings of Staging</Link>
       <Routes>
         <Route path="/stacks/:stackId/settings" element={<StackSettingsScreen />} />
         <Route path="/stacks" element={<StacksPage />} />
         <Route path="/templates" element={<p>the templates page</p>} />
       </Routes>
     </>,
-    { url: "/stacks/stack-1/settings" }
+    { url }
   );
 }
 
@@ -142,6 +142,28 @@ describe("StackSettingsScreen", () => {
     await confirmDelete();
 
     expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
+  });
+
+  it("doesn't come back to the deleted stack on Back", async () => {
+    routesWith(noContent());
+    renderSettings("/templates");
+    fireEvent.click(screen.getByRole("link", { name: "Settings of Payments" }));
+    await confirmDelete();
+    await screen.findByText("Deleted Payments.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByText("the templates page")).toBeInTheDocument();
+  });
+
+  it("doesn't put a question asked about one stack about the next", async () => {
+    routesWith(noContent(), [], { "/v1/tenants/tenant-1/stacks/stack-2": json(buildStackView({ can_manage_access: true })) });
+    renderSettings();
+    await askToDelete();
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings of Staging" }));
+
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Confirm" })).not.toBeInTheDocument());
   });
 
   it("still goes to the stacks when Delete is pressed again while the delete runs", async () => {
@@ -230,6 +252,18 @@ describe("StackSettingsScreen", () => {
       expect(await screen.findByRole("link", { name: "Destroy cache" })).toBeInTheDocument();
     });
 
+    it("reads the stack again, and names that template as the page then does", async () => {
+      const cache = buildStackTemplate({ id: "st-9", key: "st-9", display_name: "redis" });
+      routesWith(inUse({ stack_template_id: "st-9", key: "st-9", reason: "not_destroyed" }), [], {
+        [STACK]: inTurn(json(buildStackView({ can_manage_access: true }, [vpc])), json(buildStackView({ can_manage_access: true }, [vpc, cache])))
+      });
+      renderSettings();
+
+      await confirmDelete();
+
+      expect(await screen.findByRole("link", { name: "Destroy redis" })).toBeInTheDocument();
+    });
+
     it("closes the question, and returns focus to Delete", async () => {
       routesWith(inUse({ stack_template_id: "st-1", key: "st-1", reason: "not_destroyed" }), [vpc]);
       renderSettings();
@@ -261,25 +295,5 @@ describe("StackSettingsScreen", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not delete Payments");
     expect(screen.getByRole("alert")).toHaveTextContent("Request ID: req-9.");
-  });
-
-  it("names the CloudFormation stacks whose roles stay in AWS", async () => {
-    routesWith(noContent(), [vpc], {
-      [`${STACK}/aws-connection`]: json(buildAWSConnection()),
-      [`${STACK}/template-aws-connections`]: page([buildAWSConnection({ scope: "stack_template", cloudformation_stack: "openplan-payments-1a2b3c4d" })])
-    });
-    renderSettings();
-    const question = await askToDelete();
-
-    await waitFor(() =>
-      expect(question).toHaveTextContent("The roles made for it in AWS stay there until you delete openplan-payments-9526eddd and openplan-payments-1a2b3c4d in CloudFormation.")
-    );
-  });
-
-  it("says nothing of AWS for a stack that never connected to it", async () => {
-    routesWith(noContent());
-    renderSettings();
-
-    expect(await askToDelete()).not.toHaveTextContent("CloudFormation");
   });
 });

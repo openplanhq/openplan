@@ -295,6 +295,17 @@ describe("mutations", () => {
     expect([queryClient.getQueryState(queryKeys.stackList(T, "pay")), queryClient.getQueryState(queryKeys.attention(T))]).toEqual([undefined, undefined]);
   });
 
+  it("read a deleted stack again, for whoever is still on its page", async () => {
+    stubFetch(noContent());
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.stack(T, "stack-1"), buildStackView());
+    const { result } = hook(() => useDeleteStackMutation(T), queryClient);
+
+    await act(() => result.current.mutateAsync("stack-1"));
+
+    expect(isInvalidated(queryClient, queryKeys.stack(T, "stack-1"))).toBe(true);
+  });
+
   it("refresh every page of the stacks list after creating a stack", async () => {
     stubFetch(json({ id: "s9" }, { status: 201 }));
     const queryClient = testQueryClient();

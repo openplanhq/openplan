@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router";
 import { apiErrorMessage, isProblem } from "../../api/problems";
-import { useAwsConnectionQuery, useDeleteStackMutation, useStackQuery, useStackTemplateAwsConnectionsQuery } from "../../api/queries";
+import { useDeleteStackMutation, useStackQuery } from "../../api/queries";
 import { ApiRequestError } from "../../api/client";
 import { problemTypes } from "../../api/types";
 import type { StackBlocker, StackTemplate } from "../../api/types";
@@ -28,13 +28,17 @@ import { cn } from "@/lib/utils";
 // is done. Gone, the person is on /stacks, which says so. An answer that lands
 // after they left the page moves nobody.
 export default function StackSettingsScreen() {
+  const { stackId = "" } = useParams<{ stackId: string }>();
+  // Keyed, so a question asked about one stack is never put about another.
+  return <StackSettings key={stackId} stackId={stackId} />;
+}
+
+function StackSettings({ stackId }: { stackId: string }) {
   const tenantID = useTenantID();
   const navigate = useNavigate();
-  const { stackId = "" } = useParams<{ stackId: string }>();
   const stackQuery = useStackQuery(tenantID, stackId);
   const name = stackQuery.data?.stack.name ?? stackId;
   const deleteStack = useDeleteStackMutation(tenantID);
-  const rolesInAws = useRolesLeftInAws(tenantID, stackId);
   const [asking, setAsking] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
 
@@ -91,13 +95,8 @@ export default function StackSettingsScreen() {
             }
             onCancel={close}
           >
-            It goes for everyone, with its templates, run history, Environment and AWS connections. This can't be undone.
-            {rolesInAws.length > 0 && (
-              <>
-                {" "}
-                The roles made for it in AWS stay there until you delete <StackNames names={rolesInAws} /> in CloudFormation.
-              </>
-            )}
+            Nobody will be able to open it or its runs again, and its Environment and AWS connections are erased. This can't be undone. Any roles
+            made for it in AWS stay there until you delete their CloudFormation stacks (<span className="font-mono text-foreground">openplan-…</span>).
           </InlineConfirm>
         )}
         {deleteStack.isError && <Refusal error={deleteStack.error} name={name} stackId={stackId} templates={stackQuery.data?.templates ?? []} />}
@@ -152,22 +151,4 @@ function nextStep(blocker: StackBlocker, template: string): string {
     default:
       return `Destroy ${template}`;
   }
-}
-
-// The CloudFormation stacks that made roles for this stack or a template in
-// it. They outlive its connections, and once those are erased nothing here
-// can name them again.
-function useRolesLeftInAws(tenantID: string, stackId: string): string[] {
-  const own = useAwsConnectionQuery(tenantID, { scope: "stacks", id: stackId }).data;
-  const templates = useStackTemplateAwsConnectionsQuery(tenantID, stackId).data ?? [];
-  return [...(own ? [own] : []), ...templates].map((connection) => connection.cloudformation_stack);
-}
-
-function StackNames({ names }: { names: string[] }) {
-  return names.map((stackName, index) => (
-    <span key={stackName}>
-      {index > 0 && (index === names.length - 1 ? " and " : ", ")}
-      <span className="font-mono text-foreground">{stackName}</span>
-    </span>
-  ));
 }
