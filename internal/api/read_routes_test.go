@@ -16,9 +16,9 @@ import (
 
 // Every read route as a client sees it (docs/openapi.yaml): no session is a
 // 401; someone who can't see a stack gets the 404 a stack that doesn't exist
-// gets, on every route under it; a platform read refuses with a 403 before it
-// looks anything up; and the lowest role that may read gets a 200 with the
-// documented body.
+// gets, on every route under it; a template or platform read refuses with a
+// 403 before it looks its target up; and the lowest role that may read gets a
+// 200 with the documented body.
 
 // readHarness is run #7's world with something behind every read route:
 // a credential in each scope, run #7's stored plan-1 log and the one change
@@ -61,15 +61,17 @@ var stackReadRoutes = []struct{ path, missing string }{
 	{"/template-runs/run-7/logs/plan-1", "/template-runs/run-7/logs/plan-9"},
 }
 
-// platformReadRoutes are the reads of what the platform holds, of targets
-// that exist and that don't.
-var platformReadRoutes = []string{
+// templateReadRoutes are the reads of the template catalog, which any role
+// opens.
+var templateReadRoutes = []string{
 	"/templates",
 	"/templates/tpl-1",
-	"/templates/tpl-missing",
 	"/templates/tpl-1/revisions",
 	"/template-revisions/rev-2/variables",
-	"/template-revisions/rev-missing/variables",
+}
+
+// platformReadRoutes are the reads that take a platform role.
+var platformReadRoutes = []string{
 	"/platform/grants",
 	"/users/search?q=pat",
 }
@@ -81,6 +83,7 @@ func everyReadRoute() []string {
 	for _, route := range stackReadRoutes {
 		paths = append(paths, route.path)
 	}
+	paths = append(paths, templateReadRoutes...)
 	return append(paths, platformReadRoutes...)
 }
 
@@ -141,8 +144,35 @@ func TestStackReadRoute_TargetThatDoesNotExistIsTheSame404(t *testing.T) {
 	}
 }
 
-// Owning a stack is no platform role; the 403 is the same whether the
-// target exists or not.
+func TestTemplateReadRoute_StackViewerWithNoPlatformRoleIs200(t *testing.T) {
+	for _, path := range templateReadRoutes {
+		t.Run(path, func(t *testing.T) {
+			h := readHarness(t)
+			h.world.GrantStack("vic", authorization.RelationViewer)
+
+			response := h.call("vic", http.MethodGet, tenantRoot+path, "")
+
+			assert.Equal(t, http.StatusOK, response.Code)
+		})
+	}
+}
+
+// The 403 is the same whether the target exists or not.
+func TestTemplateReadRoute_SomeoneWithNoRoleIs403(t *testing.T) {
+	for _, path := range append([]string{"/templates/tpl-missing", "/template-revisions/rev-missing/variables"}, templateReadRoutes...) {
+		t.Run(path, func(t *testing.T) {
+			h := readHarness(t)
+			h.world.GrantStack("olive", authorization.RelationOwner)
+
+			response := h.call("sam", http.MethodGet, tenantRoot+path, "")
+
+			assert.Equal(t, http.StatusForbidden, response.Code)
+			assert.JSONEq(t, forbiddenBody, response.Body.String())
+		})
+	}
+}
+
+// Owning a stack is no platform role.
 func TestPlatformReadRoute_StackOwnerWithNoPlatformRoleIs403(t *testing.T) {
 	for _, path := range platformReadRoutes {
 		t.Run(path, func(t *testing.T) {

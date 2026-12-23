@@ -74,6 +74,63 @@ func checkPlatform(ctx context.Context, auth *authorization.Authorization, relat
 	return auth.Can(ctx, principal.Subject, relation, authorization.Platform)
 }
 
+// authorizeTemplateRead answers "may the request's principal read the template
+// catalog?". Nothing about the target is looked up, so a refusal says nothing
+// about what exists.
+func (service *Service) authorizeTemplateRead(ctx context.Context, tenantID domain.TenantID) error {
+	allowed, err := service.canReadTemplates(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// canReadTemplates is the one rule for reading templates: any role opens the
+// whole catalog, on the platform or on any stack of the tenant (#968). Being
+// signed in is not enough, since an identity provider such as GitHub lets
+// anyone sign in.
+//
+// The stack half is asked here because the model can't answer it: a check is
+// about one object, and nothing on the platform says who holds a role on a
+// stack. Storing that would be a second record of every grant to keep in step;
+// the grants themselves can't drift, so losing the last role ends this on the
+// next request.
+//
+//	platform viewer, no stack role                 → true
+//	viewer of a stack of the tenant                → true
+//	owner of another tenant's stack, or a gone one → false
+//	signed in, no role                             → false
+//	OpenFGA or Postgres unreachable                → error (never a decision)
+func (service *Service) canReadTemplates(ctx context.Context, tenantID domain.TenantID) (bool, error) {
+	principal, err := requirePrincipalAndAuthorizer(ctx, service.Authorization)
+	if err != nil {
+		return false, err
+	}
+	allowed, err := service.Authorization.Can(ctx, principal.Subject, authorization.RelationCanReadTemplate, authorization.Platform)
+	if err != nil || allowed {
+		return allowed, err
+	}
+	roles, err := service.Authorization.StackRolesOf(ctx, principal.Subject)
+	if err != nil {
+		return false, err
+	}
+	// A tuple carries no tenant, so a role counts only once its stack is found
+	// in the request's, as in authorizeTenantStack.
+	for _, role := range roles {
+		_, err := service.Stacks.GetStack(ctx, tenantID, domain.StackID(role.Object().ID()))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 // authorizeStack answers "may the request's principal do relation to this
 // stack?" for reads and writes alike. A caller who can't view the stack is told
 // it isn't there, so a refused write never confirms that a stack the caller
@@ -392,13 +449,15 @@ func (service *Service) auditRefusal(ctx context.Context, principal authenticati
 // field names keep the wire contract the web client already reads; what
 // changed is where the answers come from.
 type PlatformCapabilities struct {
-	CanCreateStack          bool
-	CanManageTemplates      bool
+	CanCreateStack     bool
+	CanManageTemplates bool
+	// CanReadTemplates is the one a stack role gives too: see canReadTemplates.
+	CanReadTemplates        bool
 	CanManagePlatformAccess bool
 }
 
 // platformCapabilityRelations is the order a platform BatchCheck is built in,
-// and platformCapabilitiesFrom is the decoding of its results. The two are
+// and ResolvePlatformCapabilities decodes its results. The two are
 // positional and must agree, so they are kept adjacent rather than written out
 // separately at the point of use.
 var platformCapabilityRelations = []authorization.Relation{
@@ -407,25 +466,26 @@ var platformCapabilityRelations = []authorization.Relation{
 	authorization.RelationCanManagePlatformAccess,
 }
 
-func platformCapabilitiesFrom(results []bool) PlatformCapabilities {
-	return PlatformCapabilities{
-		CanCreateStack:          results[0],
-		CanManageTemplates:      results[1],
-		CanManagePlatformAccess: results[2],
-	}
-}
-
-// ResolvePlatformCapabilities answers every global question in one BatchCheck:
-// the global half of GET /v1/me. An unauthenticated caller or a missing
-// authorizer is an error, as for every check. A principal that holds nothing
-// is not: /v1/me is reachable before any tuple exists, so all-false is a
-// legitimate answer rather than a failure.
-func ResolvePlatformCapabilities(ctx context.Context, auth *authorization.Authorization) (PlatformCapabilities, error) {
-	results, err := batchCheckObject(ctx, auth, authorization.Platform, platformCapabilityRelations)
+// ResolvePlatformCapabilities answers every global question: the global half of
+// GET /v1/me. An unauthenticated caller or a missing authorizer is an error, as
+// for every check. A principal that holds nothing is not: /v1/me is reachable
+// before any tuple exists, so all-false is a legitimate answer rather than a
+// failure.
+func (service *Service) ResolvePlatformCapabilities(ctx context.Context, tenantID domain.TenantID) (PlatformCapabilities, error) {
+	results, err := batchCheckObject(ctx, service.Authorization, authorization.Platform, platformCapabilityRelations)
 	if err != nil {
 		return PlatformCapabilities{}, err
 	}
-	return platformCapabilitiesFrom(results), nil
+	canReadTemplates, err := service.canReadTemplates(ctx, tenantID)
+	if err != nil {
+		return PlatformCapabilities{}, err
+	}
+	return PlatformCapabilities{
+		CanCreateStack:          results[0],
+		CanManageTemplates:      results[1],
+		CanReadTemplates:        canReadTemplates,
+		CanManagePlatformAccess: results[2],
+	}, nil
 }
 
 type StackCapabilities struct {
