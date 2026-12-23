@@ -350,6 +350,118 @@ func TestListGrantsRefusesAZeroObjectAsInvalidInput(t *testing.T) {
 	require.ErrorIs(t, err, authorization.ErrInvalidInput)
 }
 
+func TestStackRolesOfReturnsTheSubjectsRoleOnEachStack(t *testing.T) {
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	grant(t, auth, "alice", "two", authorization.RelationViewer)
+
+	roles, err := auth.StackRolesOf(context.Background(), "alice")
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"user:alice owner stack:one", "user:alice viewer stack:two"}, render(roles))
+}
+
+func TestStackRolesOfLeavesOutEveryoneElsesRoles(t *testing.T) {
+	// "ali" would match alice's tuples if a subject were ever read as a prefix.
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+
+	roles, err := auth.StackRolesOf(context.Background(), "ali")
+
+	require.NoError(t, err)
+	assert.Empty(t, roles)
+}
+
+func TestStackRolesOfLeavesOutAPlatformRole(t *testing.T) {
+	// ada reaches stack one through its parent edge, and holds no role on it.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	parent, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, stackObject(t, "one"), authorization.RelationParent)
+	require.NoError(t, err)
+	admin, err := authorization.NewGrant(subject(t, "ada"), authorization.Platform, authorization.RelationAdmin)
+	require.NoError(t, err)
+	require.NoError(t, auth.Grant(ctx, parent, admin))
+
+	roles, err := auth.StackRolesOf(ctx, "ada")
+
+	require.NoError(t, err)
+	assert.Empty(t, roles)
+}
+
+func TestStackRolesOfReadsEveryPage(t *testing.T) {
+	// One page holds 100 tuples, so 101 stacks forces a continuation token.
+	auth, _ := newAuthorization(t)
+	for index := range 101 {
+		grant(t, auth, "alice", fmt.Sprintf("stack-%03d", index), authorization.RelationViewer)
+	}
+
+	roles, err := auth.StackRolesOf(context.Background(), "alice")
+
+	require.NoError(t, err)
+	assert.Len(t, roles, 101)
+}
+
+func TestStackRolesOfOnPostgresReturnsOnlyTheSubjectsRoles(t *testing.T) {
+	// The datastore does the filtering, and in production that is Postgres's
+	// own query rather than the in-memory one the tests around this run on.
+	auth, err := authorization.New(context.Background(), testPool(t), newTestStoreName(t))
+	require.NoError(t, err)
+	t.Cleanup(auth.Close)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	grant(t, auth, "bob", "one", authorization.RelationViewer)
+	grant(t, auth, "alice", "two", authorization.RelationViewer)
+
+	roles, err := auth.StackRolesOf(context.Background(), "alice")
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"user:alice owner stack:one", "user:alice viewer stack:two"}, render(roles))
+}
+
+func TestStackRolesOfFailsWhenTheStoreHoldsATupleOpenFGAWouldNeverWrite(t *testing.T) {
+	// A stored can_view means a corrupt store or the wrong one, so what it
+	// says about alice can't be counted as a role.
+	ctx := context.Background()
+	auth, datastore := newAuthorization(t)
+	require.NoError(t, datastore.Write(ctx, auth.StoreID(), nil, storage.Writes{
+		tuple.NewTupleKey("stack:one", "can_view", "user:alice"),
+	}))
+
+	roles, err := auth.StackRolesOf(ctx, "alice")
+
+	require.ErrorContains(t, err, "tuple is malformed")
+	assert.Nil(t, roles)
+}
+
+func TestStackRolesOfFailsWhenTheStoreAnswersAboutSomeoneElse(t *testing.T) {
+	// Taken as alice's, bob's role would let in someone who holds none.
+	auth := start(t, subjectIgnored{memory.New()}, "openplan")
+	grant(t, auth, "bob", "one", authorization.RelationOwner)
+
+	roles, err := auth.StackRolesOf(context.Background(), "alice")
+
+	require.ErrorContains(t, err, "tuple is malformed")
+	assert.Nil(t, roles)
+}
+
+func TestStackRolesOfReturnsAnErrorWhenTheTuplesCannotBeRead(t *testing.T) {
+	// An empty answer would read as holding no role.
+	auth := start(t, tuplesUnreadable{memory.New()}, "openplan")
+
+	roles, err := auth.StackRolesOf(context.Background(), "alice")
+
+	require.ErrorContains(t, err, "read stack roles:")
+	assert.Nil(t, roles)
+}
+
+func TestStackRolesOfRefusesAnUnsafeSubjectAsInvalidInput(t *testing.T) {
+	// "user:*" would ask for everyone's roles, not for alice's.
+	auth, _ := newAuthorization(t)
+
+	_, err := auth.StackRolesOf(context.Background(), "*")
+
+	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
 func TestGrantWritesEveryGrantInOneCall(t *testing.T) {
 	ctx := context.Background()
 	auth, _ := newAuthorization(t)
@@ -460,6 +572,26 @@ type modelUnreadable struct {
 
 func (modelUnreadable) ReadAuthorizationModel(context.Context, string, string) (*openfgav1.AuthorizationModel, error) {
 	return nil, errors.New("the model cannot be read")
+}
+
+// tuplesUnreadable is a datastore that cannot read its tuples back.
+type tuplesUnreadable struct {
+	storage.OpenFGADatastore
+}
+
+func (tuplesUnreadable) ReadPage(context.Context, string, storage.ReadFilter, storage.ReadPageOptions) ([]*openfgav1.Tuple, string, error) {
+	return nil, "", errors.New("the tuples cannot be read")
+}
+
+// subjectIgnored is a datastore that reads every subject's tuples, whoever it
+// was asked about.
+type subjectIgnored struct {
+	storage.OpenFGADatastore
+}
+
+func (store subjectIgnored) ReadPage(ctx context.Context, storeID string, filter storage.ReadFilter, options storage.ReadPageOptions) ([]*openfgav1.Tuple, string, error) {
+	filter.User = ""
+	return store.OpenFGADatastore.ReadPage(ctx, storeID, filter, options)
 }
 
 func newGrant(t *testing.T, sub, stackID string, relation authorization.Relation) authorization.Grant {
