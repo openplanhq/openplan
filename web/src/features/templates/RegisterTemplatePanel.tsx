@@ -161,7 +161,7 @@ export default function RegisterTemplatePanel() {
             {(control) => <Input {...control} value={repoName} onChange={(event) => setRepoName(event.target.value)} disabled={busy} className={inputClass} />}
           </Field>
         </div>
-        <Field id="template-source-ref" label="Ref" hint="A branch or a tag. On a branch, new commits are picked up within a few minutes.">
+        <Field id="template-source-ref" label="Ref" hint="A branch or a tag. A branch's new commits sync on their own, unless automatic sync is off; Sync picks them up at once.">
           {(control) => <Input {...control} value={sourceRef} onChange={(event) => setSourceRef(event.target.value)} disabled={busy} className={inputClass} />}
         </Field>
         <Field id="template-root-path" label="Root path" hint="The module's directory in the repository, or . when the module is at its root.">

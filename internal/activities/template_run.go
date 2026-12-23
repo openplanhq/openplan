@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/vishu42/openplan/internal/config"
 	"github.com/vishu42/openplan/internal/domain"
@@ -24,7 +23,6 @@ import (
 	"github.com/vishu42/openplan/internal/runseal"
 	"github.com/vishu42/openplan/internal/sandbox"
 	"github.com/vishu42/openplan/internal/workloadidentity"
-	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -93,12 +91,6 @@ type TemplateRunActivities struct {
 	// keys holds each in-flight run's private sealing key. It never enters a
 	// sandbox.
 	keys *runseal.KeyRing
-	// heartbeat reports liveness to Temporal. Tests replace it; a zero value
-	// means recordActivityHeartbeat, which is a no-op off an activity context.
-	heartbeat func(context.Context)
-	// heartbeatInterval overrides domain.TerraformHeartbeatInterval in tests
-	// that cannot wait twenty seconds for a tick.
-	heartbeatInterval time.Duration
 	// live is where RunTerraform publishes each command's spool as it grows,
 	// from this process: the sandbox never holds the Valkey credential. Nil
 	// leaves live logs off.
@@ -248,7 +240,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		stopLive = flusher.Start(ctx)
 	}
 
-	stopHeartbeat := activities.startHeartbeat(ctx)
+	stopHeartbeat := startHeartbeat(ctx)
 	data, runErr := activities.sandbox.Run(ctx, sandbox.Job{
 		Activity: bodyRunTerraform,
 		Request: runTerraformRequest{
@@ -489,67 +481,6 @@ func within(workspace, path string) (string, error) {
 func (activities *TemplateRunActivities) ReleaseRunKey(_ context.Context, input domain.ReleaseRunKeyActivityInput) error {
 	activities.keys.Forget(domain.RunKeyID(input.TenantID, input.RunID))
 	return nil
-}
-
-// recordActivityHeartbeat reports to Temporal when there is an activity to
-// report to. RunTerraform is exercised directly by tests holding an ordinary
-// context, where recording a heartbeat would panic.
-//
-// The heartbeat carries no details. Temporal does not read them: what keeps an
-// activity alive is that a heartbeat arrived, not what it said, and the
-// timeout behaves identically whether the payload describes the command's
-// progress or is empty. Progress reporting is worth adding back the day
-// someone needs to diagnose a stalled run from the Temporal UI, and it would
-// have to carry what the command has produced and how long it has been quiet,
-// since neither is derivable from the heartbeat timestamps Temporal keeps on
-// its own. Nothing reads it today, so nothing is sent.
-func recordActivityHeartbeat(ctx context.Context) {
-	if !activity.IsActivity(ctx) {
-		return
-	}
-	activity.RecordHeartbeat(ctx)
-}
-
-// startHeartbeat reports liveness to Temporal until the returned stop function
-// is called.
-//
-// The ticker is what keeps a long apply alive: Temporal fails an activity that
-// misses its heartbeat timeout, so a command that runs for the better part of
-// an hour has to say so on its own, and only the executor knows it is still
-// there. Stopping is synchronous -- the goroutine has ended before stop
-// returns -- so no heartbeat is recorded after the activity has returned.
-func (activities *TemplateRunActivities) startHeartbeat(ctx context.Context) (stop func()) {
-	heartbeat := activities.heartbeat
-	if heartbeat == nil {
-		heartbeat = recordActivityHeartbeat
-	}
-	interval := activities.heartbeatInterval
-	if interval <= 0 {
-		interval = domain.TerraformHeartbeatInterval
-	}
-
-	done := make(chan struct{})
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				heartbeat(ctx)
-			}
-		}
-	}()
-
-	return func() {
-		close(done)
-		<-stopped
-	}
 }
 
 // redactingWriter replaces credential values in command output before it
