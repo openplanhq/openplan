@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { Info, Plus } from "lucide-react";
-import { Link, Outlet, useLocation, useOutletContext } from "react-router";
+import { useState } from "react";
+import { Plus } from "lucide-react";
+import { Link, Outlet, useOutletContext } from "react-router";
 import { useTemplatesQuery } from "../../api/queries";
 import { useAuth } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
+import DeletedNote from "../../shared/DeletedNote";
 import EmptyState from "../../shared/EmptyState";
 import PageHeader from "../../shared/PageHeader";
 import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
@@ -13,7 +14,7 @@ import LoadError from "../../shared/LoadError";
 import LoadingLine from "../../shared/LoadingLine";
 import { cn } from "@/lib/utils";
 import TemplateList from "./TemplateList";
-import type { TemplatesFilter, TemplatesLocationState } from "./templatesPageOutlet";
+import type { TemplatesFilter } from "./templatesPageOutlet";
 import { templatesByName } from "./templateWorkflow";
 
 const registerLinkClass = cn(buttonClass("primary", "lg"), "pointer-coarse:h-11");
@@ -35,7 +36,6 @@ export default function TemplatesPage() {
   const templatesQuery = useTemplatesQuery(tenantID);
   const boundary = useQueryErrorBoundary(templatesQuery.error);
   const [filter, setFilter] = useOutletContext<TemplatesFilter>();
-  const deleted = (useLocation().state as TemplatesLocationState | null)?.deletedTemplate ?? null;
   const canPublish = useAuth().me?.global_capabilities.can_manage_templates === true;
 
   if (templatesQuery.status === "error" && boundary !== null) {
@@ -55,7 +55,7 @@ export default function TemplatesPage() {
           </RequireCapability>
         }
       >
-        {deleted !== null && <DeletedNote name={deleted} />}
+        <DeletedNote />
       </PageHeader>
       {templatesQuery.status === "pending" ? (
         <LoadingLine>Loading templates…</LoadingLine>
@@ -89,28 +89,5 @@ export default function TemplatesPage() {
         <TemplateList templates={templatesByName(templatesQuery.data)} filter={filter} onFilterChange={setFilter} />
       )}
     </>
-  );
-}
-
-// After a delete the page that asked for it is gone and the list is
-// showing, so the header says what happened, in a meta line led by
-// info, as openplan UI does where a page sends someone on. Focus moves to it:
-// the Delete that held focus has gone, and a screen reader hears the line.
-// It lasts as long as the history entry: picking a template moves on.
-function DeletedNote({ name }: { name: string }) {
-  const ref = useRef<HTMLParagraphElement>(null);
-  useEffect(() => {
-    ref.current?.focus();
-  }, []);
-  return (
-    <p
-      ref={ref}
-      tabIndex={-1}
-      role="status"
-      className="flex items-center gap-1.5 text-meta text-muted-foreground outline-none"
-    >
-      <Info aria-hidden="true" className="size-3.5 shrink-0" />
-      <span className="wrap-anywhere">Deleted {name}.</span>
-    </p>
   );
 }

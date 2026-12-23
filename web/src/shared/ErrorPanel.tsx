@@ -36,7 +36,7 @@ export default function ErrorPanel({
   title: ReactNode;
   /** The title's element: a heading where the panel heads a section. */
   titleAs?: "h4" | "p";
-  /** The next step, in one or two sentences. */
+  /** The next step, in one or two sentences, or a list of them. */
   children?: ReactNode;
   /**
    * What the thing that failed printed, shown open above the details: a
@@ -62,7 +62,7 @@ export default function ErrorPanel({
         <Title id={titleId} className="text-label text-foreground">
           {title}
         </Title>
-        {children !== undefined && <p className="text-meta text-muted-foreground">{children}</p>}
+        {children !== undefined && <div className="text-meta text-muted-foreground">{children}</div>}
         {output !== undefined && output.trim() !== "" && (
           <pre className="m-0 mt-1 font-mono text-log whitespace-pre-wrap text-code-foreground wrap-anywhere">{output}</pre>
         )}

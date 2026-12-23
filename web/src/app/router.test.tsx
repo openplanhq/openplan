@@ -1,9 +1,9 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { buildMe, buildStackTemplate, buildStackView } from "../test/builders";
-import { json, stubRoutes } from "../test/fetch";
+import { json, noContent, stubRoutes } from "../test/fetch";
 import { testQueryClient } from "../test/render";
 import { router } from "./router";
 
@@ -81,10 +81,31 @@ describe("router", () => {
     expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
   });
 
+  it("refuses a stack's Settings to someone who doesn't manage its access", async () => {
+    await openApp("/stacks/stack-1/settings", buildMe(), { [STACK]: json(buildStackView()) });
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
   it("refuses a stack's Access to someone who doesn't manage it", async () => {
     await openApp("/stacks/stack-1/access", buildMe(), { [STACK]: json(buildStackView()) });
 
     expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
+  it("lands on the stacks, saying which is gone, once a stack is deleted from its Settings", async () => {
+    await openApp("/stacks/stack-1/settings", buildMe(), {
+      [STACK]: json(buildStackView({ can_manage_access: true })),
+      [`DELETE ${STACK}`]: noContent(),
+      [`${STACK}/aws-connection`]: json(null),
+      [`${STACK}/template-aws-connections`]: emptyPage()
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+    fireEvent.click(within(screen.getByRole("group", { name: "Confirm" })).getByRole("button", { name: "Delete stack" }));
+
+    expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "No stacks yet" })).toBeInTheDocument();
   });
 
   it("sends an old template link to its Variables tab", async () => {

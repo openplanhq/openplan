@@ -11,6 +11,7 @@ import RequireCapability from "../../auth/RequireCapability";
 import { useTenantID } from "../../auth/useTenantID";
 import Breadcrumb from "../../shared/Breadcrumb";
 import { buttonClass } from "../../shared/buttonClass";
+import type { DeletedLocationState } from "../../shared/DeletedNote";
 import ErrorPanel from "../../shared/ErrorPanel";
 import ExternalLink from "../../shared/ExternalLink";
 import InlineConfirm from "../../shared/InlineConfirm";
@@ -21,7 +22,6 @@ import { TemplateContext } from "./templateContext";
 import { moduleTreeURL, refURL, repositoryURL, rootPathOf } from "./templateLinks";
 import { TemplateRefStep, useTemplateRefChange } from "./TemplateRefStep";
 import { templatePath, templatesTrail, templateTabOf } from "./templateRoutes";
-import type { TemplatesLocationState } from "./templatesPageOutlet";
 import TemplateSync from "./TemplateSync";
 import { templateDisplayName, templateLatest } from "./templateWorkflow";
 import { useInlineStep } from "./useInlineStep";
@@ -303,7 +303,7 @@ function useTemplateDelete(id: string) {
       }
       if (step.stillHere()) {
         // Replace: Back must not return to the address of a template that is gone.
-        const state: TemplatesLocationState = { deletedTemplate: name };
+        const state: DeletedLocationState = { deleted: name };
         navigate("/templates", { replace: true, state });
       }
     }

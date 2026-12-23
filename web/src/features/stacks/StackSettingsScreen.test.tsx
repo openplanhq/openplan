@@ -1,0 +1,237 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Route, Routes, useLocation } from "react-router";
+import { describe, expect, it } from "vitest";
+import type { StackBlocker, StackTemplate } from "../../api/types";
+import DeletedNote from "../../shared/DeletedNote";
+import { buildAWSConnection, buildStackTemplate, buildStackView } from "../../test/builders";
+import { json, noContent, problem, stubRoutes } from "../../test/fetch";
+import { renderPage } from "../../test/render";
+import StackSettingsScreen from "./StackSettingsScreen";
+
+const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
+
+const vpc = buildStackTemplate({ id: "st-1", display_name: "vpc" });
+const db = buildStackTemplate({ id: "st-2", display_name: "postgres" });
+
+const page = <T,>(items: T[]) => json({ items, next_cursor: null });
+
+type Answer = Response | (() => Response | Promise<Response>);
+
+const notFound = () => problem({ type: "about:blank", title: "Not Found", status: 404, detail: "The resource doesn't exist, or you can't see it." }, 404);
+
+function inUse(...blockers: StackBlocker[]): Response {
+  return problem(
+    { type: "https://openplan.run/problems/stack-in-use", title: "The stack is in use", status: 409, detail: "Still in the way: vpc (destroy it).", blockers },
+    409
+  );
+}
+
+/** Payments with templates in it, and what the server answers its delete. */
+function routesWith(answer: Answer, templates: StackTemplate[] = [], more: Record<string, Answer> = {}) {
+  return stubRoutes({
+    [STACK]: json(buildStackView({ can_manage_access: true }, templates)),
+    [`DELETE ${STACK}`]: answer,
+    [`${STACK}/aws-connection`]: notFound(),
+    [`${STACK}/template-aws-connections`]: page([]),
+    ...more
+  });
+}
+
+// The stacks page, as far as a delete that lands on it goes.
+function StacksPage() {
+  return (
+    <>
+      <p>the stacks page at {useLocation().pathname}</p>
+      <DeletedNote />
+    </>
+  );
+}
+
+function renderSettings() {
+  return renderPage(
+    <Routes>
+      <Route path="/stacks/:stackId/settings" element={<StackSettingsScreen />} />
+      <Route path="/stacks" element={<StacksPage />} />
+    </Routes>,
+    { url: "/stacks/stack-1/settings" }
+  );
+}
+
+async function askToDelete() {
+  // The stack's name says it has loaded.
+  await screen.findByText(/^Removes Payments for everyone/);
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  return screen.findByRole("group", { name: "Confirm" });
+}
+
+async function confirmDelete() {
+  const question = await askToDelete();
+  fireEvent.click(within(question).getByRole("button", { name: "Delete stack" }));
+}
+
+const deletes = (requests: { method: string }[]) => requests.filter((request) => request.method === "DELETE").length;
+
+describe("StackSettingsScreen", () => {
+  it("titles its panel Settings", async () => {
+    routesWith(noContent());
+
+    renderSettings();
+
+    expect(await screen.findByRole("heading", { level: 2 })).toHaveTextContent("Settings");
+  });
+
+  it("asks before it deletes, naming the stack", async () => {
+    routesWith(noContent());
+    renderSettings();
+
+    expect(await askToDelete()).toHaveTextContent("Delete Payments?");
+  });
+
+  it("says a delete can't be undone", async () => {
+    routesWith(noContent());
+    renderSettings();
+
+    expect(await askToDelete()).toHaveTextContent("This can't be undone.");
+  });
+
+  it("sends nothing until the delete is confirmed", async () => {
+    const requests = routesWith(noContent());
+    renderSettings();
+
+    await askToDelete();
+
+    expect(deletes(requests)).toBe(0);
+  });
+
+  it("closes the question on Cancel, and returns focus to Delete", async () => {
+    routesWith(noContent());
+    renderSettings();
+    const question = await askToDelete();
+
+    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("group", { name: "Confirm" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+  });
+
+  it("deletes the stack once confirmed, and goes to the stacks", async () => {
+    const requests = routesWith(noContent());
+    renderSettings();
+
+    await confirmDelete();
+
+    expect(await screen.findByText("the stacks page at /stacks")).toBeInTheDocument();
+    expect(deletes(requests)).toBe(1);
+  });
+
+  it("says on the stacks page which stack was deleted", async () => {
+    routesWith(noContent());
+    renderSettings();
+
+    await confirmDelete();
+
+    expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
+  });
+
+  it("ends where a delete does when someone else deleted the stack first", async () => {
+    routesWith(notFound());
+    renderSettings();
+
+    await confirmDelete();
+
+    expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
+  });
+
+  describe("refused because something may still be running", () => {
+    it("says the stack can't be deleted yet", async () => {
+      routesWith(inUse({ stack_template_id: "st-1", key: "st-1", reason: "not_destroyed" }), [vpc]);
+      renderSettings();
+
+      await confirmDelete();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Can't delete Payments yet");
+    });
+
+    it.each<[string, Partial<StackBlocker>, string, string]>([
+      ["not destroyed", { reason: "not_destroyed" }, "Destroy vpc", "/stacks/stack-1/templates/st-1/settings"],
+      ["whose destroy failed", { reason: "destroy_failed" }, "Destroy vpc again", "/stacks/stack-1/templates/st-1/settings"],
+      [
+        "with a plan waiting",
+        { reason: "run_unfinished", run_number: 4, run_status: "waiting_approval" },
+        "Approve or discard run #4 of vpc",
+        "/stacks/stack-1/templates/st-1/runs/4"
+      ],
+      ["with a run going", { reason: "run_unfinished", run_number: 4, run_status: "running" }, "Wait for run #4 of vpc to finish", "/stacks/stack-1/templates/st-1/runs/4"]
+    ])("says what to do about a template %s, linking to where", async (_, blocker, step, href) => {
+      routesWith(inUse({ stack_template_id: "st-1", key: "st-1", reason: "not_destroyed", ...blocker }), [vpc, db]);
+      renderSettings();
+
+      await confirmDelete();
+
+      expect(await screen.findByRole("link", { name: step })).toHaveAttribute("href", href);
+    });
+
+    it("lists every template in the way", async () => {
+      routesWith(
+        inUse({ stack_template_id: "st-1", key: "st-1", reason: "not_destroyed" }, { stack_template_id: "st-2", key: "st-2", reason: "destroy_failed" }),
+        [vpc, db]
+      );
+      renderSettings();
+
+      await confirmDelete();
+
+      const list = await screen.findByRole("list", { name: "In the way" });
+      expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Destroy vpc", "Destroy postgres again"]);
+    });
+
+    it("names a template installed since the page loaded by its key", async () => {
+      routesWith(inUse({ stack_template_id: "st-9", key: "cache", reason: "not_destroyed" }), [vpc]);
+      renderSettings();
+
+      await confirmDelete();
+
+      expect(await screen.findByRole("link", { name: "Destroy cache" })).toBeInTheDocument();
+    });
+
+    it("clears the refusal when asked again", async () => {
+      routesWith(inUse({ stack_template_id: "st-1", key: "st-1", reason: "not_destroyed" }), [vpc]);
+      renderSettings();
+      await confirmDelete();
+      await screen.findByRole("alert");
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+      await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    });
+  });
+
+  it("says why when the delete fails for any other reason", async () => {
+    routesWith(problem({ type: "about:blank", title: "Internal Server Error", status: 500, detail: "Something went wrong on the server.", request_id: "req-9" }, 500));
+    renderSettings();
+
+    await confirmDelete();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not delete Payments");
+    expect(screen.getByRole("alert")).toHaveTextContent("Request ID: req-9.");
+  });
+
+  it("names the CloudFormation stacks whose roles stay in AWS", async () => {
+    routesWith(noContent(), [vpc], {
+      [`${STACK}/aws-connection`]: json(buildAWSConnection()),
+      [`${STACK}/template-aws-connections`]: page([buildAWSConnection({ scope: "stack_template", cloudformation_stack: "openplan-payments-1a2b3c4d" })])
+    });
+    renderSettings();
+    const question = await askToDelete();
+
+    await waitFor(() =>
+      expect(question).toHaveTextContent("The roles made for it in AWS stay there until you delete openplan-payments-9526eddd and openplan-payments-1a2b3c4d in CloudFormation.")
+    );
+  });
+
+  it("says nothing of AWS for a stack that never connected to it", async () => {
+    routesWith(noContent());
+    renderSettings();
+
+    expect(await askToDelete()).not.toHaveTextContent("CloudFormation");
+  });
+});

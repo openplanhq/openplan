@@ -1,6 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import * as client from "./client";
+import { classifyQueryError } from "./problems";
 import { queryKeys } from "./queryKeys";
 import { isMovingRun, isSyncSettled, isTerminalRunStatus } from "./polling";
 import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackTemplate, Template, TemplateRun, TemplateRunStatus } from "./types";
@@ -390,6 +391,25 @@ export function useCreateStackMutation(tenantID: string) {
     mutationFn: (body: Parameters<typeof client.createStack>[1]) => client.createStack(tenantID, body),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.stacks(tenantID) });
+    }
+  });
+}
+
+// A deleted stack leaves the lists. Both are dropped, not read again here, so
+// the stacks page the person lands on next never shows it for a moment first.
+// A stack someone else deleted first is as gone as this asked for.
+export function useDeleteStackMutation(tenantID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (stackID: string) =>
+      client.deleteStack(tenantID, stackID).catch((error: unknown) => {
+        if (classifyQueryError(error) !== 404) {
+          throw error;
+        }
+      }),
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: queryKeys.stacks(tenantID) });
+      queryClient.removeQueries({ queryKey: queryKeys.attention(tenantID) });
     }
   });
 }

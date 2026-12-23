@@ -22,6 +22,7 @@ import SearchField from "../../shared/SearchField";
 import SplitView from "../../shared/SplitView";
 import LoadMoreButton from "../../shared/LoadMoreButton";
 import { useDebounce } from "../../shared/useDebounce";
+import DeletedNote from "../../shared/DeletedNote";
 import EmptyState from "../../shared/EmptyState";
 import LoadError from "../../shared/LoadError";
 import Separator from "../../shared/Separator";
@@ -89,6 +90,7 @@ export default function StacksListScreen() {
         </RequireCapability>
       }
     >
+      <DeletedNote />
       <AttentionSummary items={attention} />
     </PageHeader>
   );
