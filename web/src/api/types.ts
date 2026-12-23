@@ -390,6 +390,11 @@ export interface TemplateRun {
   trigger_actor_display_name: string;
   created_at: string;
   completed_at?: string;
+  // Who discarded the run's plan, which ended the run, so completed_at is
+  // when; and their name, as trigger_actor_display_name is trigger_actor's.
+  // Both "" for a run that ended any other way.
+  discarded_by: string;
+  discarded_by_display_name: string;
   error_summary: string;
   // What the failed command printed, its errors from the first on: "" when the
   // run did not fail in a command. error_summary still wraps it.

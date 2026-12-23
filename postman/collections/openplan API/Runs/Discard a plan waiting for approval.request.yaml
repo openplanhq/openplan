@@ -5,6 +5,10 @@ description: |-
   and its plan can never be applied. A run that is planning or applying
   cannot be stopped.
 
+  Anyone who can operate the stack may discard a plan, whoever started
+  or approved it. The run says who did, as `discarded_by`, and the
+  discard is recorded in the audit trail.
+
   The body is optional: send no body to discard without a reason.
 
   Discards the approved plan if its apply has not started yet; `409` once it has.

@@ -1237,6 +1237,9 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 //
 // Each is a lateral lookup on an indexed key, so a list of runs is still one
 // query. Callers append the where clause, and the order for a list.
+//
+// Who discarded a run is read only from a canceled one: endTemplateRun writes
+// the operator who ended a run to the same columns, and that run fails.
 const templateRunSelect = `
 	select
 		r.id,
@@ -1256,6 +1259,7 @@ const templateRunSelect = `
 		r.trigger_actor,
 		r.created_at,
 		r.completed_at,
+		case when r.status = 'canceled' then r.cancellation_requested_by else '' end,
 		coalesce(failed.error_summary, ''),
 		coalesce(failed.command_error, ''),
 		coalesce(failed.failed_command, ''),
@@ -1315,6 +1319,7 @@ func scanTemplateRun(row pgx.Row) (domain.TemplateRun, error) {
 		&run.TriggerActor,
 		&run.CreatedAt,
 		&completedAt,
+		&run.DiscardedBy,
 		&run.ErrorSummary,
 		&run.CommandError,
 		&run.FailedCommand,

@@ -2060,6 +2060,10 @@ paths:
         and its plan can never be applied. A run that is planning or applying
         cannot be stopped.
 
+        Anyone who can operate the stack may discard a plan, whoever started
+        or approved it. The run says who did, as `discarded_by`, and the
+        discard is recorded in the audit trail.
+
         The body is optional: send no body to discard without a reason.
       operationId: discardRun
       requestBody:
@@ -3708,6 +3712,16 @@ components:
           type: string
           format: date-time
           description: Absent until the run ends.
+        discarded_by:
+          type: string
+          description: |
+            Who discarded the run's plan, which ended the run, so
+            `completed_at` is when. Empty for a run that ended any other way.
+        discarded_by_display_name:
+          type: string
+          description: |
+            `discarded_by` for people to read, as `trigger_actor_display_name`
+            is for `trigger_actor`. Display only.
         error_summary:
           type: string
           description: Why the run failed, from its failed workflow execution. Empty otherwise.
@@ -3787,7 +3801,8 @@ components:
       required:
         [id, tenant_id, stack_template_id, template_revision_id, operation,
          source_ref, resolved_commit_sha, status, step, trigger_actor,
-         trigger_actor_display_name, created_at, error_summary, command_error,
+         trigger_actor_display_name, created_at, discarded_by,
+         discarded_by_display_name, error_summary, command_error,
          failed_command, failed_command_line, run_number, auto_approve,
          plan_summary, plan_changes]
 

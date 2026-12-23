@@ -204,6 +204,7 @@ func TestStoredSpelling_AuditActionAndOutcome(t *testing.T) {
 		string(domain.AuditActionFailedAccessAttempt): "failed_access_attempt",
 		string(domain.AuditActionApprovalGranted):     "approval_granted",
 		string(domain.AuditActionApprovalRejected):    "approval_rejected",
+		string(domain.AuditActionRunDiscarded):        "run_discarded",
 		string(domain.AuditOutcomeSuccess):            "success",
 		string(domain.AuditOutcomeFailure):            "failure",
 	}
