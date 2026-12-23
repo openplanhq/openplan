@@ -111,6 +111,13 @@ var overrides = map[string]override{
 		expect:     []int{204, 409},
 		note:       "Skipped unless you set delete_template_id. `409` while a stack has an install of it that isn't destroyed.",
 	},
+	// The same for the run's stack, which every later request is about.
+	"deleteStack": {
+		pathVars:   map[string]string{"stack_id": deleteStackIDVariable},
+		preRequest: skipUnless(deleteStackIDVariable),
+		expect:     []int{204, 409},
+		note:       "Skipped unless you set delete_stack_id. `409` while anything in the stack may still be running.",
+	},
 	// The run installs the revision the template's first sync records, so
 	// reading the template waits that sync out.
 	"getTemplate": {
@@ -233,9 +240,12 @@ const (
 	platformGrantSubVariable = "platform_grant_sub"
 )
 
-// deleteTemplateIDVariable holds the template the delete request may remove,
-// and nothing sets it.
-const deleteTemplateIDVariable = "delete_template_id"
+// deleteTemplateIDVariable and deleteStackIDVariable hold the template and the
+// stack the delete requests may remove, and nothing sets them.
+const (
+	deleteTemplateIDVariable = "delete_template_id"
+	deleteStackIDVariable    = "delete_stack_id"
+)
 
 // skipUnless skips the request in a collection run while variable is unset:
 // for one that must not act until the person running the collection names

@@ -187,7 +187,7 @@ another replaces it, though two concurrent changes can leave them two (#422).
 | Install a template, edit its configuration, change its revision; start a run; discard a plan; end a run whose workflow is gone; search people to grant | `can_operate` |
 | Approve a plan; start a run with auto-approve | `can_approve` |
 | List, add and delete Environment entries; connect or disconnect AWS | `can_manage_credentials` |
-| List, grant and revoke stack roles | `can_manage_access` |
+| List, grant and revoke stack roles; delete the stack | `can_manage_access` |
 | Read your own identity (`/v1/me`) and the work you queued | A session |
 
 A caller who can't view a stack is told it isn't there, `404`, for a write as
@@ -228,6 +228,12 @@ OpenFGA's own write path without its transaction; the differential test
   writes the new grants and the audit event, all in one transaction.
   Repeating it changes no tuple but records another event, and so does
   revoking a role nobody holds.
+- Deleting a stack removes every tuple on it, the `parent` edge with the
+  grants, erases its Environment entries and AWS connections, and writes the
+  audit event, all in the transaction that marks it deleted. From then on
+  nobody can view it, so it and everything under it answer `404`. A role
+  change holds the stack's row first, so none lands on a stack as it is
+  deleted ([deleting a stack](architecture.md#deleting-a-stack)).
 - A write lands or rolls back with the rest. Nothing is confirmed afterwards
   or retried in the background.
 - A stack's last owner can't be demoted or removed: `409 last-owner`. The
@@ -274,6 +280,7 @@ records the operation attempted, a stable reason and the id it targeted.
 |---|---|---|
 | `grant`, `revoke` | A stack is created and its creator becomes owner; a stack or platform role is granted, changed or revoked | In the change's transaction: the change doesn't commit without it |
 | `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, the stack, the run (as the id it targeted), the tenant, the outcome and the request id | In the approval's transaction |
+| `stack_deleted` | A stack is deleted. It ends every role on the stack, so none of them gets a `revoke` of its own. A delete refused because something may still be running records nothing | In the delete's transaction |
 | `failed_access_attempt` | A permission check refuses a write (reason `forbidden` or `not_found`) | After the refusal, outside any transaction |
 | `grant` or `revoke`, failed | The last-owner guard refuses a change (`last_owner`) | The same |
 | `approval_rejected` | An approval of a run that isn't waiting (`run_not_approvable`), or whose plan is stale (`plan_stale`) | The same |
