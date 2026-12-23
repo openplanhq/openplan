@@ -256,6 +256,28 @@ stack, and who deleted it, is in `security_audit_log` under the same
 `stack_id`. Its Environment entries and AWS connections are erased, and can't be
 brought back.
 
+## Postgres connections
+
+Postgres refuses a connection past its `max_connections`, 100 unless you
+raised it. A request to openplan that needed it fails, and the api logs
+`too many clients already`. Count what shares the server:
+
+- **Each api opens at most 10.** Everything it does goes over those,
+  permission checks included, and when all are busy a request waits its turn.
+  It opens a few more for a moment while it starts and migrates.
+- **Temporal, if it is on the same server, opens more than openplan.** An
+  idle `temporalio/auto-setup`, which the release compose file runs, holds
+  about 40 at its defaults. `SQL_MAX_CONNS`, `SQL_MAX_IDLE_CONNS`,
+  `SQL_VIS_MAX_CONNS` and `SQL_VIS_MAX_IDLE_CONNS` on Temporal lower that.
+
+`select usename, datname, count(*) from pg_stat_activity group by 1, 2 order
+by 3 desc` shows who holds them now.
+
+To change the api's 10, add `pool_max_conns` to its database URL
+(`POSTGRES_URL`, or `postgres.urlSecret` in the chart) and restart it:
+`postgres://.../openplan?sslmode=require&pool_max_conns=5`. Any number from 1
+works. A smaller one only makes a busy api slower.
+
 ## Upgrading
 
 The steps are in the README ("Upgrading", for Compose) and the chart's
