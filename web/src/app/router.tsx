@@ -27,6 +27,7 @@ import { templatePath } from "../features/templates/templateRoutes";
 import RegistryVariablesTab from "../features/templates/VariablesTab";
 import RunDetailScreen from "../features/runs/RunDetailScreen";
 import StackAccessScreen from "../features/stacks/StackAccessScreen";
+import StackSettingsScreen from "../features/stacks/StackSettingsScreen";
 import PlatformAccessScreen from "../features/access/PlatformAccessScreen";
 import CreateStackScreen from "../features/stacks/CreateStackScreen";
 // The design system gallery is a development-only route, and deliberately a
@@ -141,6 +142,11 @@ const routeConfig: RouteObject[] = [
                     path: "access",
                     element: <RequireCapability capability="can_manage_access" mode="route" />,
                     children: [{ index: true, element: <StackAccessScreen /> }]
+                  },
+                  {
+                    path: "settings",
+                    element: <RequireCapability capability="can_manage_access" mode="route" />,
+                    children: [{ index: true, element: <StackSettingsScreen /> }]
                   }
                 ]
               }

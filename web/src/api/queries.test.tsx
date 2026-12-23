@@ -13,6 +13,7 @@ import {
   useAttentionQuery,
   useCreateStackMutation,
   useCredentials,
+  useDeleteStackMutation,
   useDeleteTemplateMutation,
   useDiscardRunMutation,
   useSearchUsersQuery,
@@ -280,6 +281,29 @@ describe("mutations", () => {
       queryClient.getQueryState(queryKeys.templateRevisions(T, "tpl-1")),
       isInvalidated(queryClient, queryKeys.templates(T))
     ]).toEqual([undefined, undefined, true]);
+  });
+
+  it("drop the stacks list and what needs attention once a stack is deleted", async () => {
+    stubFetch(noContent());
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.stackList(T, "pay"), { pages: [], pageParams: [] });
+    queryClient.setQueryData(queryKeys.attention(T), []);
+    const { result } = hook(() => useDeleteStackMutation(T), queryClient);
+
+    await act(() => result.current.mutateAsync("stack-1"));
+
+    expect([queryClient.getQueryState(queryKeys.stackList(T, "pay")), queryClient.getQueryState(queryKeys.attention(T))]).toEqual([undefined, undefined]);
+  });
+
+  it("read a deleted stack again, for whoever is still on its page", async () => {
+    stubFetch(noContent());
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.stack(T, "stack-1"), buildStackView());
+    const { result } = hook(() => useDeleteStackMutation(T), queryClient);
+
+    await act(() => result.current.mutateAsync("stack-1"));
+
+    expect(isInvalidated(queryClient, queryKeys.stack(T, "stack-1"))).toBe(true);
   });
 
   it("refresh every page of the stacks list after creating a stack", async () => {

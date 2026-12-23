@@ -53,6 +53,7 @@ function renderStackPage(url = "/stacks/stack-1") {
         <Route path="environment" element={<p>the stack's Environment</p>} />
         <Route path="cloud-credentials" element={<p>the stack's Cloud credentials</p>} />
         <Route path="access" element={<p>the stack's Access</p>} />
+        <Route path="settings" element={<p>the stack's Settings</p>} />
       </Route>
     </Routes>,
     { url }
@@ -121,6 +122,31 @@ describe("StackPage", () => {
     await templateList();
 
     expect(screen.queryByRole("link", { name: "Environment" })).not.toBeInTheDocument();
+  });
+
+  it("links to the stack's Settings for someone who manages its access", async () => {
+    routesWith(stackRead([], { can_manage_access: true }));
+
+    renderStackPage();
+
+    expect(await screen.findByRole("link", { name: "Settings" })).toHaveAttribute("href", "/stacks/stack-1/settings");
+  });
+
+  it("does not link to the stack's Settings for someone who cannot manage its access", async () => {
+    routesWith(stackRead([]));
+    renderStackPage();
+
+    await screen.findByRole("link", { name: "Cloud credentials" });
+
+    expect(screen.queryByRole("link", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
+  it("marks Settings while the page is on it", async () => {
+    routesWith(stackRead([], { can_manage_access: true }));
+
+    renderStackPage("/stacks/stack-1/settings");
+
+    expect(await screen.findByRole("link", { name: "Settings", current: "page" })).toBeInTheDocument();
   });
 
   it("links to the stack's Cloud credentials for anyone who can view it", async () => {
