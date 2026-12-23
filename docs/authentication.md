@@ -242,7 +242,7 @@ authorization-code flow on its behalf, plus one more the IdP calls directly:
 | Route | Purpose |
 |---|---|
 | `GET /v1/auth/login` | Starts the OIDC flow: generates `state`, `nonce`, and a PKCE verifier, seals them into the transaction cookie, and redirects to the IdP |
-| `GET /v1/auth/callback` | Redeems the code on the back channel, verifies the resulting ID token, creates a session row, and hands the browser the session cookie |
+| `GET /v1/auth/callback` | Redeems the code on the back channel, verifies the resulting ID token, creates a session row, hands the browser the session cookie, and ends the session the browser held before, if any |
 | `POST /v1/auth/logout` | Revokes the session row, clears the session cookie, and redirects to the IdP's RP-initiated logout where there is one |
 | `POST /v1/auth/backchannel-logout` | Unauthenticated; ends sessions on Dex's own instruction — see "Logout" below |
 
@@ -402,6 +402,15 @@ openplan never contacts Dex after the callback — no refresh, no userinfo call
 — so nothing that happens at Dex ends an openplan session early unless Dex
 sends a back-channel logout, which v2.45.1 does not. This is the independence
 the app-owned session was built for.
+
+Signing in again in the same browser, as another account or the same one, ends
+the session that browser held. The callback revokes it once the new one is
+stored, so a copy of the old cookie stops working too. A sign-in that fails
+leaves it alone, and the person's sessions in other browsers stay. If the
+revoke fails, the sign-in still stands: the API logs the failure, and the old
+session ends at its own bounds. Open tabs share the cookie, so their next
+request carries the new session; an open live-log stream ends at its next check
+and reconnects with it.
 
 Re-authentication is **not** silent for Dex's own password users. Dex v2.45.1
 keeps no browser session, so when an openplan session expires the trip through

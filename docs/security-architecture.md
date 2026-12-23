@@ -106,8 +106,8 @@ new commands, authorized afresh.
   production, holding a random reference to the row; the row stores only its
   SHA-256 hash. An `Authorization` header authenticates nothing. A session
   ends at the earlier of an absolute bound (8 hours) and an idle bound
-  (1 hour), both configurable, or when logout or a back-channel logout
-  revokes it.
+  (1 hour), both configurable, or when logout, a back-channel logout or
+  another sign-in in the same browser revokes it.
 - Nothing at Dex reaches openplan after sign-in: Dex v2.45.1 sends no
   back-channel logout. A person disabled there keeps their session until its
   bound, and their grants until someone revokes them.

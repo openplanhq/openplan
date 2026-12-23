@@ -64,6 +64,13 @@ func (server *Server) handleAuthCallback(response http.ResponseWriter, request *
 		server.failAuth(response, request, "auth callback", "error", err)
 		return
 	}
+	// The new cookie replaces any this browser held, so the session that one
+	// names ends too: a later logout would revoke only the new session, and a
+	// copy of the old cookie would go on working. Every failed sign-in has
+	// returned by now, so none of them signs anyone out.
+	if held, err := request.Cookie(authentication.SessionCookieName); err == nil && held.Value != "" {
+		server.endSession(request.Context(), authentication.HashSessionID(held.Value), "auth callback: failed to revoke the previous session")
+	}
 	http.Redirect(response, request, authentication.SafeReturnTo(returnTo), http.StatusFound) //nolint:gosec // SafeReturnTo reduces return_to to a same-origin path
 }
 
@@ -201,11 +208,7 @@ func (server *Server) handleAuthLogout(response http.ResponseWriter, request *ht
 		if session, err := server.auth.Sessions.SessionByHash(request.Context(), idHash); err == nil {
 			idTokenHint = session.IDToken
 		}
-		if err := server.auth.Sessions.RevokeSession(request.Context(), idHash, server.service.Clock.Now()); err != nil {
-			// The cookie is cleared regardless, so the browser is signed out
-			// either way; the row outliving it is what this logs.
-			slog.ErrorContext(request.Context(), "auth logout: failed to revoke session", "error", err)
-		}
+		server.endSession(request.Context(), idHash, "auth logout: failed to revoke session")
 	}
 	http.SetCookie(response, authentication.ClearedSessionCookie(server.auth.SecureCookies))
 
@@ -216,6 +219,15 @@ func (server *Server) handleAuthLogout(response http.ResponseWriter, request *ht
 		}
 	}
 	http.Redirect(response, request, destination, http.StatusSeeOther)
+}
+
+// endSession revokes the session stored under idHash, if one stands. A
+// failure is logged as failure and goes no further: the browser loses that
+// session's cookie either way, and the row outliving it is what the log says.
+func (server *Server) endSession(ctx context.Context, idHash, failure string) {
+	if err := server.auth.Sessions.RevokeSession(ctx, idHash, server.service.Clock.Now()); err != nil {
+		slog.ErrorContext(ctx, failure, "error", err)
+	}
 }
 
 // failAuth logs why a sign-in step failed, message and its fields as
