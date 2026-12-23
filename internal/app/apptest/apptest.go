@@ -121,8 +121,10 @@ type Store struct {
 	// Changes are each run's plan changes, in position order.
 	Changes map[domain.TemplateRunID][]domain.PlanResourceChange
 	// RefuseEnqueue, when set, fails every enqueue, as an outbox insert can
-	// fail after the transaction's other writes went in.
+	// fail after the transaction's other writes went in. RefuseAudit does the
+	// same to every audit event.
 	RefuseEnqueue error
+	RefuseAudit   error
 }
 
 func NewStore() *Store {
@@ -164,6 +166,9 @@ func (s *Store) Enqueue(_ context.Context, requests ...queue.Request) error {
 }
 
 func (s *Store) AppendAuditEvent(_ context.Context, event domain.SecurityAuditEvent) error {
+	if s.RefuseAudit != nil {
+		return s.RefuseAudit
+	}
 	s.Audit = append(s.Audit, event)
 	return nil
 }

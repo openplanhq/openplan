@@ -143,10 +143,11 @@ A plan with no changes stops at `FinishPlan`, which records the run's snapshot
 as live, and the run completes. That includes a plan run.
 
 Discarding a plan waiting for approval, or approved but not yet claimed, is a
-single write that ends the run `canceled`: no workflow is running then. The
-claim and the discard make conditional updates on the same row, so exactly one
-wins. Once `BeginApply` has claimed the run there is nothing left to discard,
-and a run planning or applying cannot be stopped.
+single write that ends the run `canceled`: no workflow is running then. It
+commits with its audit event, as an approval does. The claim and the discard
+make conditional updates on the same row, so exactly one wins. Once
+`BeginApply` has claimed the run there is nothing left to discard, and a run
+planning or applying cannot be stopped.
 
 ## Part 2: after `RunTerraform(apply)` succeeds
 

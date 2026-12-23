@@ -124,6 +124,25 @@ func TestClaimingARunAgainAfterALostAcknowledgementReportsTheClaimOnce(t *testin
 	assert.Equal(t, 1, f.count(`select count(*) from template_run_workflow_executions where phase = 'apply'`))
 }
 
+func TestADiscardAndItsAuditEventAreUndoneTogether(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunWaitingApproval)
+
+	err := f.store.InTx(t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {
+		discarded, err := repo.DiscardTemplateRun(ctx, domain.TemplateRunDiscard{RunID: webRun, TenantID: tenantA, RequestedBy: "user-2"})
+		require.NoError(t, err)
+		require.True(t, discarded)
+		require.NoError(t, repo.AppendAuditEvent(ctx, domain.SecurityAuditEvent{
+			ActorSubject: "user-2", Action: domain.AuditActionRunDiscarded, TenantID: tenantA, Outcome: domain.AuditOutcomeSuccess, TargetID: string(webRun),
+		}))
+		return errLaterStep
+	})
+
+	require.ErrorIs(t, err, errLaterStep)
+	assert.Equal(t, "waiting_approval", f.runStatus(webRun))
+	assert.Equal(t, 0, f.count(`select count(*) from security_audit_log`))
+}
+
 func end(f fixture) (bool, error) {
 	var ended bool
 	err := f.store.InTx(f.t.Context(), func(ctx context.Context, repo app.TxRepo, _ queue.Enqueuer) error {

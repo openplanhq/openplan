@@ -1143,7 +1143,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 		}
 		run.RunNumber = runNumber
 		if command.AutoApprove {
-			if err := appendAuditEvent(ctx, repository, approvalGranted(actor, stackTemplate.StackID, run)); err != nil {
+			if err := appendAuditEvent(ctx, repository, runAuditEvent(domain.AuditActionApprovalGranted, actor, stackTemplate.StackID, run)); err != nil {
 				return err
 			}
 		}
@@ -2286,7 +2286,7 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 		if err := repository.ApproveTemplateRun(ctx, approval); err != nil {
 			return err
 		}
-		if err := appendAuditEvent(ctx, repository, approvalGranted(actor, stackTemplate.StackID, run)); err != nil {
+		if err := appendAuditEvent(ctx, repository, runAuditEvent(domain.AuditActionApprovalGranted, actor, stackTemplate.StackID, run)); err != nil {
 			return err
 		}
 		return enqueuer.Enqueue(ctx, request)
@@ -2305,13 +2305,13 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 	return run, nil
 }
 
-// approvalGranted is the audit event for an approval: an explicit one, or
-// the one a run started with auto-approve gives itself. It names the run
-// approved and its stack, so the log says what was approved.
-func approvalGranted(actor domain.UserID, stackID domain.StackID, run domain.TemplateRun) domain.SecurityAuditEvent {
+// runAuditEvent is the audit event for what someone did about a run's plan:
+// approved it, by hand or by starting the run with auto-approve, or discarded
+// it. It names the run and its stack, so the log says what they acted on.
+func runAuditEvent(action domain.AuditAction, actor domain.UserID, stackID domain.StackID, run domain.TemplateRun) domain.SecurityAuditEvent {
 	return domain.SecurityAuditEvent{
 		ActorSubject: string(actor),
-		Action:       domain.AuditActionApprovalGranted,
+		Action:       action,
 		TenantID:     run.TenantID,
 		StackID:      stackID,
 		Outcome:      domain.AuditOutcomeSuccess,
@@ -2376,9 +2376,11 @@ func templateRunWorkflowInput(run domain.TemplateRun, templateRevision domain.Te
 // claimed by its apply. Neither has a workflow running: the plan workflow ended
 // with the plan, and the apply workflow has not begun. So discarding is one
 // write, which also drops the saved plan's key; a run past that point has
-// nothing left to discard and is refused.
+// nothing left to discard and is refused. Any operator may discard a plan
+// someone else started or approved, so the discard commits only with the audit
+// event that says who did.
 func (service *Service) DiscardRun(ctx context.Context, command DiscardRunCommand) error {
-	principal, _, _, err := service.guardRunWrite(ctx, writeAttempt{Operation: domain.AuditOperationDiscardRun, TenantID: command.TenantID, TargetID: string(command.RunID)}, command.RunID, authorization.RelationCanOperate)
+	principal, run, stackTemplate, err := service.guardRunWrite(ctx, writeAttempt{Operation: domain.AuditOperationDiscardRun, TenantID: command.TenantID, TargetID: string(command.RunID)}, command.RunID, authorization.RelationCanOperate)
 	if err != nil {
 		return err
 	}
@@ -2399,7 +2401,7 @@ func (service *Service) DiscardRun(ctx context.Context, command DiscardRunComman
 		if !discarded {
 			return ErrRunNotDiscardable
 		}
-		return nil
+		return appendAuditEvent(ctx, repository, runAuditEvent(domain.AuditActionRunDiscarded, actor, stackTemplate.StackID, run))
 	}); err != nil {
 		return fmt.Errorf("discard template run: %w", err)
 	}
