@@ -13,8 +13,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,13 +49,34 @@ type fakeGit struct {
 	cloneErr    error
 	cloneOutput string
 	clones      int
+	// history is what git rev-list prints, or historyErr fails the fetch
+	// before it. fetched is the commit each fetch asked for.
+	history    string
+	historyErr error
+	fetched    []string
+	// cloneTakes is how long a clone runs, and historyHangs makes a fetch
+	// run until its context ends.
+	cloneTakes   time.Duration
+	historyHangs bool
 }
 
 const headSHA = "0123456789abcdef0123456789abcdef01234567"
 
 var headLog = headSHA + "\nAdd the VPC module\n"
 
-func (g *fakeGit) Run(_ context.Context, _ string, _ []string, stdout, stderr io.Writer, _ string, args ...string) error {
+func (g *fakeGit) Run(ctx context.Context, _ string, _ []string, stdout, stderr io.Writer, _ string, args ...string) error {
+	if slices.Contains(args, "fetch") {
+		g.fetched = append(g.fetched, args[len(args)-1])
+		if g.historyHangs {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return g.historyErr
+	}
+	if slices.Contains(args, "rev-list") {
+		_, err := fmt.Fprint(stdout, g.history)
+		return err
+	}
 	if args[0] != "clone" {
 		// git -C <repo> log -1 --format=%H%n%s
 		if g.headErr != nil {
@@ -67,6 +91,7 @@ func (g *fakeGit) Run(_ context.Context, _ string, _ []string, stdout, stderr io
 		return err
 	}
 	g.clones++
+	time.Sleep(g.cloneTakes)
 	dest := args[len(args)-1]
 	if g.cloneErr != nil {
 		output := g.cloneOutput
@@ -104,6 +129,25 @@ type syncStore struct {
 	variables [][]domain.TemplateVariable
 	statuses  []domain.TemplateSyncStatusActivityInput
 	err       error
+	// latest and fromOtherRefs are what the template holds, and answers what
+	// was recorded about them, by the latest it was recorded for.
+	latest        string
+	fromOtherRefs []string
+	otherRefsErr  error
+	answers       map[string]map[string]bool
+	answersErr    error
+}
+
+func (s *syncStore) RevisionsFromOtherRefs(context.Context, domain.TenantID, domain.TemplateID) (string, []string, error) {
+	return s.latest, s.fromOtherRefs, s.otherRefsErr
+}
+
+func (s *syncStore) RecordInLatestHistory(_ context.Context, _ domain.TenantID, _ domain.TemplateID, latest string, answers map[string]bool) error {
+	if s.answersErr != nil {
+		return s.answersErr
+	}
+	s.answers = map[string]map[string]bool{latest: answers}
+	return nil
 }
 
 func (s *syncStore) RecordTemplateSyncStatus(_ context.Context, status domain.TemplateSyncStatusActivityInput) error {
@@ -245,6 +289,104 @@ func TestSyncTemplateRecordsTheRevisionItWasAskedToSync(t *testing.T) {
 		ResolvedCommitSHA: headSHA, CommitSubject: "Add the VPC module", RootPath: "modules/vpc",
 		Name: "vpc", Status: domain.TemplateRevisionActive,
 	}}, f.store.revisions)
+}
+
+func TestSyncTemplateAnswersForRevisionsFromOtherRefs(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, history: headSHA + "\naaa\n"})
+	f.store.latest, f.store.fromOtherRefs = headSHA, []string{"aaa", "ccc"}
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]map[string]bool{headSHA: {"aaa": true, "ccc": false}}, f.store.answers)
+}
+
+func TestSyncTemplateOfAnotherRefReadsTheLatestsHistory(t *testing.T) {
+	// The clone holds feat/x: what matters is what main's latest has.
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, history: "main-latest\n"})
+	f.store.latest, f.store.fromOtherRefs = "main-latest", []string{headSHA}
+	input := syncInput
+	input.SourceRef = "feat/x"
+
+	_, err := f.sync(input)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"main-latest"}, f.git.fetched)
+	assert.Equal(t, map[string]map[string]bool{"main-latest": {headSHA: false}}, f.store.answers)
+}
+
+func TestSyncTemplateFetchesNoHistoryItDoesNotNeed(t *testing.T) {
+	cases := map[string]syncStore{
+		"no revision from another ref": {latest: headSHA},
+		"no latest yet":                {fromOtherRefs: []string{headSHA}},
+	}
+	for name, store := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
+			f.store = &store
+
+			_, err := f.sync(syncInput)
+
+			require.NoError(t, err)
+			assert.Empty(t, f.git.fetched)
+		})
+	}
+}
+
+func TestSyncTemplateCompletesWhenTheHistoryCannotBeAnswered(t *testing.T) {
+	// The revision is recorded by then. What the latest contains stays not
+	// known until the next sync.
+	unavailable := errors.New("unavailable")
+	cases := map[string]struct {
+		git   fakeGit
+		store syncStore
+	}{
+		"the history can't be fetched":  {git: fakeGit{historyErr: unavailable}},
+		"the revisions can't be read":   {store: syncStore{otherRefsErr: unavailable}},
+		"the answers can't be recorded": {store: syncStore{answersErr: unavailable}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			c.git.files = map[string]string{"modules/vpc/main.tf": ``}
+			f := newSyncFixture(t, &c.git)
+			c.store.latest, c.store.fromOtherRefs = headSHA, []string{"aaa"}
+			f.store = &c.store
+
+			output, err := f.sync(syncInput)
+
+			require.NoError(t, err)
+			assert.True(t, output.Recorded)
+			assert.Nil(t, f.store.answers)
+		})
+	}
+}
+
+func TestSyncTemplateGivesUpOnAHangingHistoryBeforeTheActivityTimesOut(t *testing.T) {
+	// Temporal drops the result of an attempt that outlives its five minutes
+	// and runs a sync already recorded again.
+	cases := map[string]struct{ cloneTakes, want time.Duration }{
+		// Two minutes of its own.
+		"after a quick clone": {cloneTakes: 0, want: 2 * time.Minute},
+		// 5m less the 30 seconds kept back.
+		"after a slow clone": {cloneTakes: 4 * time.Minute, want: 4*time.Minute + 30*time.Second},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, cloneTakes: c.cloneTakes, historyHangs: true})
+				f.store.latest, f.store.fromOtherRefs = headSHA, []string{"aaa"}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				defer cancel()
+				started := time.Now()
+
+				output, err := f.activities().SyncTemplate(ctx, syncInput)
+
+				require.NoError(t, err)
+				assert.True(t, output.Recorded)
+				assert.Equal(t, c.want, time.Since(started))
+			})
+		})
+	}
 }
 
 // The subject is the template author's text: a bidi override (U+202E) would

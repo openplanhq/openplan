@@ -286,6 +286,10 @@ type TemplateRevision struct {
 	Tags              []string               `json:"tags"`
 	Status            TemplateRevisionStatus `json:"status"`
 	CreatedAt         time.Time              `json:"created_at"`
+	// InLatestHistory is whether the commit is in the history of the
+	// template's latest commit. Nil is not known, which a revision of the
+	// template's own ref stays: only one from another ref needs asking.
+	InLatestHistory *bool `json:"in_latest_history"`
 }
 
 // TemplateSync is one sync of a template: cloning its repository at its ref

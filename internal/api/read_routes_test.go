@@ -233,7 +233,23 @@ func TestListTemplateRevisions_PlatformViewerGetsTheRevisions(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"items":[{"id":"rev-2","tenant_id":"tenant-1","template_id":"tpl-1","repo_owner":"acme","repo_name":"infra",`+
 		`"source_ref":"main","resolved_commit_sha":"abc123","commit_subject":"Add the network","root_path":".","name":"network","description":"","tags":[],`+
-		`"status":"active","created_at":"2026-11-26T12:00:00Z"}],"next_cursor":null}`, response.Body.String())
+		`"status":"active","created_at":"2026-11-26T12:00:00Z","in_latest_history":null}],"next_cursor":null}`, response.Body.String())
+}
+
+func TestListTemplateRevisions_SaysWhetherTheLatestHasARevision(t *testing.T) {
+	for answer, want := range map[bool]string{true: "true", false: "false"} {
+		t.Run(want, func(t *testing.T) {
+			h := readHarness(t)
+			h.world.GrantPlatform("vera", authorization.RelationViewer)
+			revision := h.world.Store.Revisions["rev-2"]
+			revision.InLatestHistory = &answer
+			h.world.Store.Revisions["rev-2"] = revision
+
+			response := h.call("vera", http.MethodGet, tenantRoot+"/templates/tpl-1/revisions", "")
+
+			assert.Contains(t, response.Body.String(), `"in_latest_history":`+want)
+		})
+	}
 }
 
 func TestRevisionVariables_PlatformViewerGetsTheVariables(t *testing.T) {

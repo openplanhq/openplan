@@ -301,6 +301,18 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 		if err != nil {
 			return err
 		}
+		if latestMoved {
+			// Every answer was about the commit that was latest.
+			if _, err := tx.Exec(ctx, `
+				update template_revisions
+				set in_latest_history = null
+				where tenant_id = $1
+					and template_id = $2
+					and in_latest_history is not null
+			`, revision.TenantID, revision.TemplateID); err != nil {
+				return fmt.Errorf("forget the last latest's history: %w", err)
+			}
+		}
 		if insertedNew {
 			if err := insertTemplateVariables(ctx, tx, stored.ID, variables); err != nil {
 				return err
@@ -347,6 +359,74 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 		return domain.TemplateRevision{}, err
 	}
 	return stored, nil
+}
+
+// RevisionsFromOtherRefs is a template's latest commit, and the commits of its
+// revisions first synced from another ref than its own: the ones whose place in
+// the latest's history has to be asked (RecordInLatestHistory). latest is empty
+// while the template has none.
+func (store *Store) RevisionsFromOtherRefs(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID) (latest string, commits []string, err error) {
+	err = store.pool.QueryRow(ctx, `
+		select
+			coalesce(latest.resolved_commit_sha, ''),
+			array(
+				select r.resolved_commit_sha
+				from template_revisions r
+				where r.tenant_id = t.tenant_id
+					and r.template_id = t.id
+					and r.source_ref <> t.source_ref
+			)
+		from templates t
+		left join template_revisions latest on latest.id = t.latest_template_revision_id
+		where t.tenant_id = $1
+			and t.id = $2
+	`, tenantID, templateID).Scan(&latest, &commits)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, templateGone(templateID)
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("list revisions from other refs: %w", err)
+	}
+	return latest, commits, nil
+}
+
+// RecordInLatestHistory records which of a template's commits are in the
+// history of latest. answers holds each commit asked about; a revision it
+// leaves out keeps what it has. Answers about a commit that is no longer the
+// template's latest are dropped: another sync moved it while this one read the
+// history, and will answer itself.
+//
+// The template's row is locked as recordLatestTemplateRevision locks it, so
+// this waits for a sync moving latest: without it, that sync could clear the
+// old answers and commit between this statement's check of latest and its
+// write. A share lock would do for that, but would let two of these write the
+// same revisions side by side, in no set order, and deadlock.
+func (store *Store) RecordInLatestHistory(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, latest string, answers map[string]bool) error {
+	commits := make([]string, 0, len(answers))
+	contained := make([]bool, 0, len(answers))
+	for commit, in := range answers {
+		commits, contained = append(commits, commit), append(contained, in)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		with template as (
+			select t.id
+			from templates t
+			join template_revisions latest on latest.id = t.latest_template_revision_id
+			where t.tenant_id = $1
+				and t.id = $2
+				and latest.resolved_commit_sha = $3
+			for no key update of t
+		)
+		update template_revisions r
+		set in_latest_history = answer.contained
+		from template, unnest($4::text[], $5::boolean[]) as answer (commit_sha, contained)
+		where r.tenant_id = $1
+			and r.template_id = template.id
+			and r.resolved_commit_sha = answer.commit_sha
+	`, tenantID, templateID, latest, commits, contained); err != nil {
+		return fmt.Errorf("record which revisions are in the latest's history: %w", err)
+	}
+	return nil
 }
 
 // errSyncRecorded rolls back a sync's writes when the sync was already
@@ -1819,7 +1899,8 @@ const templateRevisionColumns = `
 	description,
 	tags_json,
 	status,
-	created_at
+	created_at,
+	in_latest_history
 `
 
 func scanStackTemplate(row pgx.Row) (domain.StackTemplate, error) {
@@ -1892,6 +1973,7 @@ func scanTemplateRevision(row pgx.Row) (domain.TemplateRevision, error) {
 		&tagsJSON,
 		&templateRevision.Status,
 		&templateRevision.CreatedAt,
+		&templateRevision.InLatestHistory,
 	); err != nil {
 		return domain.TemplateRevision{}, err
 	}
@@ -2072,7 +2154,7 @@ func insertTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision dom
 	inserted, err := scanTemplateRevision(tx.QueryRow(ctx, `
 		insert into template_revisions (`+templateRevisionColumns+`) values (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9,
-			$10, $11, $12::jsonb, $13, coalesce($14::timestamptz, now())
+			$10, $11, $12::jsonb, $13, coalesce($14::timestamptz, now()), null
 		)
 		on conflict (tenant_id, template_id, resolved_commit_sha) do nothing
 		returning`+templateRevisionColumns,
