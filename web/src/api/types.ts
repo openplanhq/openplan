@@ -167,6 +167,10 @@ export interface TemplateRevision {
   tags: string[];
   status: TemplateRevisionStatus;
   created_at: string;
+  /** Whether the template's latest commit contains this one. null, or missing
+      from an api older than the field, is not known: openplan asks only about
+      revisions from another ref than the template's own. */
+  in_latest_history?: boolean | null;
 }
 
 export interface TemplateVariable {
