@@ -431,14 +431,14 @@ region      = us-east-1
 
 ### Deleting A Stack
 
-A stack can be deleted once nothing in it can still be running, so openplan
-never loses track of something in a cloud account (#990). Each installed
-template has to be destroyed, or one no apply ever started on
-(`domain.DeleteBlockReason`). That is read from its runs, not from its last
-apply alone, which a first apply that failed part way doesn't set: a run that
-reached its `applying` step may have changed something, however it ended, and so
-may one that recorded no step at all, as runs from before migration 0029 didn't.
-An unfinished run is in the way too.
+A stack can be deleted once each template installed in it is destroyed, or is
+one no apply ever started on (`domain.DeleteBlockReason`, #990). Whether one
+started is read from its runs, not from its last apply alone, which a first
+apply that failed part way doesn't set: a run that reached its `applying` step
+may have changed something, however it ended, and so may one that recorded no
+step at all, as runs from before migration 0029 didn't. An unfinished run is in
+the way too. Whether it is destroyed is what its destroy reported, which can
+[leave something running](operations.md#what-a-delete-can-leave-running).
 
 The stack's row is marked, with who deleted it and when, not removed. What
 goes and what stays:

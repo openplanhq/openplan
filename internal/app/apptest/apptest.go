@@ -187,8 +187,8 @@ func (s *Store) HoldStack(ctx context.Context, tenantID domain.TenantID, id doma
 	return err
 }
 
-// DeleteStack follows the Postgres store: refused by any install that may
-// have something running, and the stack's entries and connections go with it.
+// DeleteStack follows the Postgres store: refused by any install that isn't
+// destroyed but was applied, and the stack's entries and connections go with it.
 // The fake keeps no run's steps, so an install counts as applied from its last
 // apply alone.
 func (s *Store) DeleteStack(ctx context.Context, stack domain.StackDelete) error {

@@ -116,7 +116,7 @@ var overrides = map[string]override{
 		pathVars:   map[string]string{"stack_id": deleteStackIDVariable},
 		preRequest: skipUnless(deleteStackIDVariable),
 		expect:     []int{204, 409},
-		note:       "Skipped unless you set delete_stack_id. `409` while anything in the stack may still be running.",
+		note:       "Skipped unless you set delete_stack_id. `409` until every template applied in the stack is destroyed.",
 	},
 	// The run installs the revision the template's first sync records, so
 	// reading the template waits that sync out.

@@ -61,8 +61,9 @@ type StackBlocker struct {
 }
 
 // DeleteBlockReason is why an install keeps its stack from being deleted, or
-// "" when nothing of it can still be running: it is destroyed, or no apply of
-// it ever started. mayHaveApplied has to be true whenever that isn't known.
+// "" when it doesn't: it is destroyed, or no apply of it ever started.
+// Destroyed is what its destroy reported, which may have found nothing to
+// remove. mayHaveApplied has to be true whenever that isn't known.
 // An unfinished run comes first, since nothing else can be done about the
 // install until it ends.
 func DeleteBlockReason(lifecycle StackTemplateLifecycle, mayHaveApplied, runUnfinished bool) StackBlockReason {

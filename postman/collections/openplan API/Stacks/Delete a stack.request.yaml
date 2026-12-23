@@ -3,10 +3,11 @@ description: |-
   Deletes the stack for everyone, for a caller who manages its access:
   its owners, platform administrators and root. It can't be undone.
 
-  Refused while anything in the stack may still be running. A template
-  no apply ever started on isn't in the way, and goes with the stack;
-  any other has to be destroyed first, including one whose only apply
-  failed.
+  Refused until every template in the stack is destroyed, and while a
+  run is unfinished. A template no apply ever started on isn't in the
+  way, and goes with the stack; one whose only apply failed is. A
+  destroy is taken at its word, so one that found nothing to remove
+  counts.
 
   The stack's Environment entries, AWS connections and role grants are
   erased, and so are its templates'. Afterwards the stack and
@@ -14,7 +15,7 @@ description: |-
   its slug. openplan keeps its runs and their logs, out of the API's
   reach.
 
-  Skipped unless you set delete_stack_id. `409` while anything in the stack may still be running.
+  Skipped unless you set delete_stack_id. `409` until every template applied in the stack is destroyed.
 method: DELETE
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{delete_stack_id}}'
 scripts:

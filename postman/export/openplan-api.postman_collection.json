@@ -712,7 +712,7 @@
                 "{{delete_stack_id}}"
               ]
             },
-            "description": "Deletes the stack for everyone, for a caller who manages its access:\nits owners, platform administrators and root. It can't be undone.\n\nRefused while anything in the stack may still be running. A template\nno apply ever started on isn't in the way, and goes with the stack;\nany other has to be destroyed first, including one whose only apply\nfailed.\n\nThe stack's Environment entries, AWS connections and role grants are\nerased, and so are its templates'. Afterwards the stack and\neverything under it is `404` to everyone, and a new stack can take\nits slug. openplan keeps its runs and their logs, out of the API's\nreach.\n\nSkipped unless you set delete_stack_id. `409` while anything in the stack may still be running."
+            "description": "Deletes the stack for everyone, for a caller who manages its access:\nits owners, platform administrators and root. It can't be undone.\n\nRefused until every template in the stack is destroyed, and while a\nrun is unfinished. A template no apply ever started on isn't in the\nway, and goes with the stack; one whose only apply failed is. A\ndestroy is taken at its word, so one that found nothing to remove\ncounts.\n\nThe stack's Environment entries, AWS connections and role grants are\nerased, and so are its templates'. Afterwards the stack and\neverything under it is `404` to everyone, and a new stack can take\nits slug. openplan keeps its runs and their logs, out of the API's\nreach.\n\nSkipped unless you set delete_stack_id. `409` until every template applied in the stack is destroyed."
           }
         },
         {

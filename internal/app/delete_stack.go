@@ -15,10 +15,10 @@ type DeleteStackCommand struct {
 	StackID  domain.StackID
 }
 
-// DeleteStack deletes a stack nothing of which can still be running, for
-// whoever manages its access: its owners and platform administrators. Its
-// secrets and everyone's way into it go; its installs and their runs stay
-// stored, as history nobody can open.
+// DeleteStack deletes a stack whose installs are destroyed or were never
+// applied, for whoever manages its access: its owners and platform
+// administrators. Its secrets and everyone's way into it go; its installs and
+// their runs stay stored, as history nobody can open.
 //
 // The store refuses it with a StackInUseError naming what is in the way. It
 // decides, not a check here, because it holds the stack against whatever

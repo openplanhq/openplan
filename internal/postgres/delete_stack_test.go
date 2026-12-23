@@ -16,8 +16,8 @@ import (
 	"github.com/vishu42/openplan/internal/queue"
 )
 
-// Deleting a stack must never lose track of something still running, must
-// leave no secret behind, and must keep the history. Every scenario is about
+// Deleting a stack must wait until openplan has destroyed what it applied,
+// must leave no secret behind, and must keep the history. Every scenario is about
 // stack-1, which is where the fixture installs st-web and st-api.
 
 var deletedAt = time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
@@ -283,6 +283,37 @@ func TestAnInstallThatMayHaveSomethingRunningIsInTheWay(t *testing.T) {
 			assert.Equal(t, []domain.StackBlocker{{StackTemplateID: webTemplate, Key: "st-web", Reason: tc.want}}, blockers(t, err))
 		})
 	}
+}
+
+func TestADestroyThatFoundNothingToRemoveCountsAsDestroyed(t *testing.T) {
+	t.Parallel()
+	// The template may have lost its state (#573), so what the apply made can
+	// still be up. That risk is accepted (docs/operations.md, "What a delete
+	// can leave running"); a destroy that removed nothing is also what an
+	// install someone already cleaned up by hand needs.
+	f := newFixture(t)
+	f.stackTemplate(tenantA, webTemplate)
+	f.ranOn(domain.OperationApply, domain.TemplateRunCompleted, map[domain.RunPhase][]domain.TemplateRunStep{
+		domain.RunPhaseApply: {domain.TemplateRunStepApplying},
+	})
+	f.exec(`update stack_templates set last_applied_run_id = $2, last_applied_at = now() where id = $1`, webTemplate, webRun)
+	f.run(run{tenant: tenantA, id: "run-destroy", stackTemplate: webTemplate, operation: domain.OperationDestroy,
+		status: domain.TemplateRunRunning, revision: desiredRevision, config: desiredConfig, number: 2})
+	f.execution(tenantA, "run-destroy", domain.RunPhasePlan, domain.TemplateRunExecutionRunning)
+	outcome, err := f.store.FinishTemplatePlan(t.Context(), domain.FinishPlanActivityInput{
+		TenantID: tenantA, RunID: "run-destroy", StackTemplateID: webTemplate, Operation: domain.OperationDestroy, HasChanges: false,
+	}, nil)
+	require.NoError(t, err)
+	require.Equal(t, domain.PlanOutcomeNoChanges, outcome)
+	require.NoError(t, f.store.RecordTemplateRunEvent(t.Context(), domain.TemplateRunEventActivityInput{
+		TenantID: tenantA, RunID: "run-destroy", StackTemplateID: webTemplate, Operation: domain.OperationDestroy, Event: domain.TemplateRunDestroyed,
+	}))
+	require.NoError(t, f.store.RecordTemplateRunStatus(t.Context(), domain.TemplateRunStatusActivityInput{
+		TenantID: tenantA, RunID: "run-destroy", StackTemplateID: webTemplate, Operation: domain.OperationDestroy,
+		Status: domain.TemplateRunCompleted, Phase: domain.RunPhasePlan, WorkflowID: "workflow-plan",
+	}))
+
+	assert.NoError(t, f.deleteStack())
 }
 
 func TestAnUnfinishedRunIsInTheWay(t *testing.T) {

@@ -68,10 +68,10 @@ func hold(ctx context.Context, exec pgxExecutor, sql string, args ...any) error 
 // it: its Environment entries and AWS connections, and its installs'. Its
 // installs, their runs and what the runs left stay, as history.
 //
-// It is refused with a StackInUseError while anything in the stack may still
-// be running. An install no apply ever started on is not in the way: it ends
-// destroyed with the stack, so nothing can run on it and its template can be
-// deleted.
+// It is refused with a StackInUseError while an install isn't destroyed or has
+// a run unfinished. An install no apply ever started on is not in the way: it
+// ends destroyed with the stack, so nothing can run on it and its template can
+// be deleted.
 func deleteStack(ctx context.Context, tx pgx.Tx, stack domain.StackDelete) error {
 	if err := hold(ctx, tx, `
 		select 1

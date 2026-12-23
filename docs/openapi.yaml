@@ -801,10 +801,11 @@ paths:
         Deletes the stack for everyone, for a caller who manages its access:
         its owners, platform administrators and root. It can't be undone.
 
-        Refused while anything in the stack may still be running. A template
-        no apply ever started on isn't in the way, and goes with the stack;
-        any other has to be destroyed first, including one whose only apply
-        failed.
+        Refused until every template in the stack is destroyed, and while a
+        run is unfinished. A template no apply ever started on isn't in the
+        way, and goes with the stack; one whose only apply failed is. A
+        destroy is taken at its word, so one that found nothing to remove
+        counts.
 
         The stack's Environment entries, AWS connections and role grants are
         erased, and so are its templates'. Afterwards the stack and
@@ -820,7 +821,8 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: |
-            Something in the stack may still be running (`stack-in-use`).
+            A template in the stack isn't destroyed, or a run is unfinished
+            (`stack-in-use`).
             `blockers` has an entry for each template in the way.
           content:
             application/problem+json:

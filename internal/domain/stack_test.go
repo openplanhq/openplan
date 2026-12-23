@@ -8,10 +8,10 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 )
 
-// DeleteBlockReason is what keeps a delete from losing track of something
-// still running, so what it doesn't know counts as running.
+// DeleteBlockReason keeps a stack while an install in it isn't destroyed, and
+// takes what it doesn't know for one that isn't.
 
-func TestDeleteBlockReason_NothingLeftRunningIsNotInTheWay(t *testing.T) {
+func TestDeleteBlockReason_DestroyedOrNeverAppliedInstallIsNotInTheWay(t *testing.T) {
 	cases := map[string]domain.StackTemplateLifecycle{
 		"destroyed":     domain.StackTemplateDestroyed,
 		"never applied": domain.StackTemplateActive,
