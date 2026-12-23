@@ -1,5 +1,5 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { Route, Routes, useLocation } from "react-router";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Link, Route, Routes, useLocation } from "react-router";
 import { describe, expect, it } from "vitest";
 import type { StackBlocker, StackTemplate } from "../../api/types";
 import DeletedNote from "../../shared/DeletedNote";
@@ -49,12 +49,23 @@ function StacksPage() {
 
 function renderSettings() {
   return renderPage(
-    <Routes>
-      <Route path="/stacks/:stackId/settings" element={<StackSettingsScreen />} />
-      <Route path="/stacks" element={<StacksPage />} />
-    </Routes>,
+    <>
+      <Link to="/templates">Templates</Link>
+      <Routes>
+        <Route path="/stacks/:stackId/settings" element={<StackSettingsScreen />} />
+        <Route path="/stacks" element={<StacksPage />} />
+        <Route path="/templates" element={<p>the templates page</p>} />
+      </Routes>
+    </>,
     { url: "/stacks/stack-1/settings" }
   );
+}
+
+/** An answer held until the test lets it go. */
+function held(answer: Response) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  return { answer: () => released.then(() => answer), release };
 }
 
 async function askToDelete() {
@@ -133,6 +144,32 @@ describe("StackSettingsScreen", () => {
     expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
   });
 
+  it("still goes to the stacks when Delete is pressed again while the delete runs", async () => {
+    const { answer, release } = held(noContent());
+    routesWith(answer);
+    renderSettings();
+    await confirmDelete();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Delete stack" })).toHaveAttribute("aria-disabled", "true"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    release();
+
+    expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
+  });
+
+  it("moves nobody who left the page before the answer", async () => {
+    const { answer, release } = held(noContent());
+    const requests = routesWith(answer);
+    renderSettings();
+    await confirmDelete();
+    await waitFor(() => expect(deletes(requests)).toBe(1));
+
+    fireEvent.click(screen.getByRole("link", { name: "Templates" }));
+    await act(async () => release());
+
+    expect(screen.getByText("the templates page")).toBeInTheDocument();
+  });
+
   it("ends where a delete does when someone else deleted the stack first", async () => {
     routesWith(notFound());
     renderSettings();
@@ -191,6 +228,17 @@ describe("StackSettingsScreen", () => {
       await confirmDelete();
 
       expect(await screen.findByRole("link", { name: "Destroy cache" })).toBeInTheDocument();
+    });
+
+    it("closes the question, and returns focus to Delete", async () => {
+      routesWith(inUse({ stack_template_id: "st-1", key: "st-1", reason: "not_destroyed" }), [vpc]);
+      renderSettings();
+
+      await confirmDelete();
+
+      await screen.findByRole("alert");
+      expect(screen.queryByRole("group", { name: "Confirm" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
     });
 
     it("clears the refusal when asked again", async () => {

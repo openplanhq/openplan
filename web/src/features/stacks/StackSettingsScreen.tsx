@@ -24,9 +24,9 @@ import { cn } from "@/lib/utils";
 //
 // Delete asks first, in place, then calls the server, which decides: only it
 // knows whether anything in the stack may still be running. Refused, the page
-// lists what has to be done first, a line a template, each a link to where
-// it is done. Gone, the person is on /stacks, which says so. An
-// answer that lands after they left the page moves nobody.
+// lists what has to be done first, a line a template, each a link to where it
+// is done. Gone, the person is on /stacks, which says so. An answer that lands
+// after they left the page moves nobody.
 export default function StackSettingsScreen() {
   const tenantID = useTenantID();
   const navigate = useNavigate();
@@ -58,8 +58,11 @@ export default function StackSettingsScreen() {
               aria-expanded={asking}
               className={cn(buttonClass("outline"), "text-destructive hover:text-destructive aria-expanded:text-destructive pointer-coarse:h-11")}
               onClick={() => {
-                deleteStack.reset();
-                setAsking(true);
+                // Asking again would forget a delete still on its way.
+                if (!deleteStack.isPending) {
+                  deleteStack.reset();
+                  setAsking(true);
+                }
               }}
             >
               Delete
