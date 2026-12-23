@@ -383,7 +383,7 @@ func (server *Server) handleMe(response http.ResponseWriter, request *http.Reque
 		writeAppError(response, app.ErrUnauthenticated)
 		return
 	}
-	capabilities, err := app.ResolvePlatformCapabilities(request.Context(), server.service.Authorization)
+	capabilities, err := server.service.ResolvePlatformCapabilities(request.Context(), server.tenantID)
 	if err != nil {
 		writeAppError(response, err)
 		return

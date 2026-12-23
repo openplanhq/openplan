@@ -37,7 +37,7 @@ function routesWith(overrides: Record<string, Response | (() => Response | Promi
   });
 }
 
-const stackCreator = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: false, can_manage_platform_access: false } });
+const stackCreator = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 
 function renderStacks(url = "/stacks", me: Me = buildMe()) {
   return renderPage(<StacksListScreen />, { url, me });

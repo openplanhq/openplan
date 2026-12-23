@@ -32,7 +32,7 @@ function person(sub: string, display_name: string, email = ""): UserProfile {
 
 /** Someone who may manage platform access; user-1, Ada, unless overridden. */
 function admin(overrides: Partial<Me> = {}): Me {
-  return buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: true, can_manage_platform_access: true }, ...overrides });
+  return buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: true, can_read_templates: true, can_manage_platform_access: true }, ...overrides });
 }
 
 // The person signed in is user-1, Ada.

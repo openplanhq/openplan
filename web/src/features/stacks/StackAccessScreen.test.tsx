@@ -1,12 +1,15 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Route, Routes } from "react-router";
 import { describe, expect, it } from "vitest";
 import type { GrantView } from "../../api/types";
-import { buildStackView } from "../../test/builders";
+import SessionProvider from "../../auth/SessionProvider";
+import { buildMe, buildStackView } from "../../test/builders";
 import { inTurn, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import { renderPage } from "../../test/render";
 import StackAccessScreen from "./StackAccessScreen";
 
+const ME = "/v1/me";
 const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
 const GRANTS = `${STACK}/grants`;
 const SEARCH = "/v1/tenants/tenant-1/users/search";
@@ -152,6 +155,24 @@ describe("StackAccessScreen", () => {
 
     // Once on load, once more so a page you may no longer see turns into its refusal.
     await waitFor(() => expect(requests.filter((request) => request.url === STACK)).toHaveLength(2));
+  });
+
+  // A role on a stack is what lets someone without a platform role read
+  // templates, so the header may owe them one link fewer.
+  it("reads what you may do platform-wide again after you remove your own access", async () => {
+    const requests = routesWith(page([adaOwner, graceOwner]), { [ME]: json(buildMe()), [`${GRANTS}/user-1`]: noContent() });
+    renderPage(
+      <Routes>
+        <Route element={<SessionProvider />}>
+          <Route path="/stacks/:stackId/access" element={<StackAccessScreen />} />
+        </Route>
+      </Routes>,
+      { url: "/stacks/stack-1/access", me: null }
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove your access" }));
+
+    await waitFor(() => expect(requests.filter((request) => request.url === ME)).toHaveLength(2));
   });
 
   it("searches for people who can be granted a role on this stack", async () => {

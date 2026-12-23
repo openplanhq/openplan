@@ -225,7 +225,7 @@ func TestSession_LiveCookieReachesTheRouteAsItsSubject(t *testing.T) {
 	// absolute (now + 8h); now is 2026-11-29T12:00:00Z.
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"sub":"uma","display_name":"Uma","email":"uma@example.com",`+
-		`"global_capabilities":{"can_create_stack":false,"can_manage_templates":false,"can_manage_platform_access":false},`+
+		`"global_capabilities":{"can_create_stack":false,"can_manage_templates":false,"can_read_templates":false,"can_manage_platform_access":false},`+
 		`"tenant_id":"tenant-1","session_expires_at":"2026-11-29T13:00:00Z"}`, response.Body.String())
 }
 
@@ -454,7 +454,7 @@ func TestCallback_SessionCookieItSetsAuthenticatesTheSignedInUser(t *testing.T) 
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"sub":"uma","display_name":"Uma","email":"uma@example.com",`+
-		`"global_capabilities":{"can_create_stack":false,"can_manage_templates":false,"can_manage_platform_access":false},`+
+		`"global_capabilities":{"can_create_stack":false,"can_manage_templates":false,"can_read_templates":false,"can_manage_platform_access":false},`+
 		`"tenant_id":"tenant-1","session_expires_at":"2026-11-29T13:00:00Z"}`, response.Body.String())
 }
 

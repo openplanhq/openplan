@@ -13,6 +13,9 @@ export interface Me {
     /** Registering a template — which is also what the detail screen's Sync
         button posts, so it gates that button too. */
     can_manage_templates: boolean;
+    /** Seeing the templates, their revisions and variables. Any role gives
+        it, on the platform or on any stack. */
+    can_read_templates: boolean;
     /** Granting and revoking platform roles on /access. Platform admins
         and root hold it. */
     can_manage_platform_access: boolean;

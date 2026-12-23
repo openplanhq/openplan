@@ -1,13 +1,15 @@
 import { NavLink, Outlet, useMatches } from "react-router";
 import { useAuth } from "../auth/AuthContext";
+import type { Me } from "../auth/types";
 import { buttonClass } from "../shared/buttonClass";
 import { cn } from "@/lib/utils";
 
-const navItems: { to: string; label: string; manage?: true }[] = [
+// A section that takes a capability is offered only to people who hold it:
+// anyone else would land on a refusal.
+const navItems: { to: string; label: string; capability?: keyof Me["global_capabilities"] }[] = [
   { to: "/stacks", label: "Stacks" },
-  { to: "/templates", label: "Templates" },
-  // Only for people who manage platform access: anyone else would land on a refusal.
-  { to: "/access", label: "Access", manage: true }
+  { to: "/templates", label: "Templates", capability: "can_read_templates" },
+  { to: "/access", label: "Access", capability: "can_manage_platform_access" }
 ];
 
 const isDebug = import.meta.env.DEV || import.meta.env.VITE_DEBUG === "true";
@@ -43,7 +45,7 @@ export default function AppShell() {
           <nav className="flex items-center gap-1" aria-label="Primary">
             {/* The section you are in is marked, with the muted fill its
                 hover shows; NavLink sets aria-current="page" on it. */}
-            {navItems.filter((item) => !item.manage || me?.global_capabilities.can_manage_platform_access).map((item) => (
+            {navItems.filter((item) => !item.capability || me?.global_capabilities[item.capability]).map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}
@@ -92,6 +94,7 @@ function DebugPanel() {
     ["Tenant", me?.tenant_id ?? "-"],
     ["can_create_stack", me?.global_capabilities.can_create_stack.toString() ?? "-"],
     ["can_manage_templates", me?.global_capabilities.can_manage_templates.toString() ?? "-"],
+    ["can_read_templates", me?.global_capabilities.can_read_templates.toString() ?? "-"],
     ["can_manage_platform_access", me?.global_capabilities.can_manage_platform_access.toString() ?? "-"]
   ];
 
