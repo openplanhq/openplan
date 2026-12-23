@@ -615,6 +615,8 @@ func TestCallback_CookieOfAnUnknownSessionDoesNotStopTheSignIn(t *testing.T) {
 
 	response := h.signInAgain(t, "cookie-forgotten")
 
+	// The cookie alone doesn't show it: the failure page would carry one too.
+	assert.Equal(t, http.StatusFound, response.Code)
 	assert.Equal(t, http.StatusOK, h.meWithSession(sessionCookieFrom(response)).Code)
 }
 
