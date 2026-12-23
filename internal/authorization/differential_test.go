@@ -163,28 +163,6 @@ func TestTransactionalReadPageMatchesUpstream(t *testing.T) {
 	}
 }
 
-// TestTransactionalReadAuthorizationModelMatchesUpstream is the model-side
-// mirror, over the model bootstrap actually writes.
-func TestTransactionalReadAuthorizationModelMatchesUpstream(t *testing.T) {
-	ctx := context.Background()
-	pool := testPool(t)
-	auth, err := authorization.New(ctx, pool, newTestStoreName(t))
-	require.NoError(t, err)
-	t.Cleanup(auth.Close)
-	store := newTestDatastore(t, pool)
-
-	want, err := store.ReadAuthorizationModel(ctx, auth.StoreID(), auth.ModelID())
-	require.NoError(t, err)
-
-	tx, err := pool.Begin(ctx)
-	require.NoError(t, err)
-	defer tx.Rollback(ctx)
-	got, err := store.ReadAuthorizationModel(authorization.WithTx(ctx, tx), auth.StoreID(), auth.ModelID())
-	require.NoError(t, err)
-
-	require.True(t, proto.Equal(want, got), "the model read on a transaction must match upstream's")
-}
-
 // readRows returns every column of a table except those expected to differ
 // between two separate writes: the store id chosen by the test, the ULID minted
 // per row, and the insertion timestamp.

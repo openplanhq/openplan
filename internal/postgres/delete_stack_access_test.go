@@ -26,7 +26,8 @@ import (
 
 type access struct {
 	fixture
-	auth *authorization.Authorization
+	auth      *authorization.Authorization
+	storeName string // OpenFGA's store
 }
 
 func withAccess(t *testing.T) access {
@@ -44,7 +45,7 @@ func withAccess(t *testing.T) access {
 	require.NoError(t, err)
 	t.Cleanup(auth.Close)
 
-	a := access{fixture: fixture{t: t, pool: pool, store: postgres.NewStore(pool)}, auth: auth}
+	a := access{fixture: fixture{t: t, pool: pool, store: postgres.NewStore(pool)}, auth: auth, storeName: schema}
 	a.stackTemplate(tenantA, webTemplate)
 	a.ranOn(domain.OperationPlan, domain.TemplateRunCompleted, map[domain.RunPhase][]domain.TemplateRunStep{
 		domain.RunPhasePlan: {domain.TemplateRunStepPlanning},

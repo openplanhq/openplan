@@ -2,7 +2,9 @@ package authorization
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,23 +16,31 @@ import (
 	"github.com/openfga/openfga/pkg/storage/sqlcommon"
 )
 
-// Datastore is OpenFGA's Postgres datastore with one behaviour added: a call
-// made under a context carrying a pgx.Tx runs on that transaction.
+// Datastore is OpenFGA's Postgres datastore made safe on the application's
+// pool: nothing it does holds one connection while it waits for another, or
+// for someone who does. With every connection held that way none comes back,
+// and the API deadlocks (#995).
 //
-// Everything else -- stores, assertions, the changelog, the reads Check uses --
-// is upstream's, inherited by embedding. Four methods are overridden:
+// Everything else -- stores, assertions, the changelog, a check's lookup of one
+// tuple -- is upstream's, inherited by embedding. What is overridden:
 //
-//	Write                  → must be atomic with a domain change
-//	ReadAuthorizationModel → OpenFGA reads the model to validate every Write
-//	ReadPage               → ListGrants reads inside the role-change transaction
-//	Querier                → keeps OpenFGA's reads on the three methods above
+//	Write, ReadPage        → run on the transaction in the caller's context,
+//	                         which holds a connection already: a tuple write is
+//	                         atomic with a domain change, and ListGrants reads
+//	                         inside the role-change transaction
+//	Read, ReadUsersetTuples,
+//	ReadStartingWithUser   → give their connection back before their first row
+//	ReadAuthorizationModel → answers from memory once a model has been read
+//	Querier                → keeps OpenFGA's reads on the methods above
 //
-// The two reads are there because a transaction already holds a connection. A
-// read that went to the pool would need a second, and with every connection
-// held by a transaction waiting for one, the API deadlocks -- permanently,
-// because OpenFGA strips cancellation from the contexts it hands a datastore.
+// A check's reads don't run on the caller's transaction, so Can and CanAll
+// refuse to be asked inside one (refuseInTransaction).
 type Datastore struct {
 	*postgres.Datastore
+
+	// models are the models read so far, by store and model id. A model never
+	// changes once written, and a process uses one.
+	models sync.Map
 }
 
 // newDatastore builds a datastore over an existing pool. The pool is already
@@ -69,18 +79,26 @@ func (store *Datastore) Write(
 	return writeOnTx(ctx, tx, storeID, deletes, writes, storage.NewTupleWriteOptions(opts...), time.Now().UTC())
 }
 
-// ReadAuthorizationModel loads a model, on the caller's transaction when there
-// is one. OpenFGA reads the model to validate every write, so this is on the
-// path of every Grant.
+// ReadAuthorizationModel loads a model, from Postgres the first time only. New
+// loads the one this process uses, so no request waits for a connection to
+// read it.
 //
-//	WithTx(ctx, tx) → query on tx, no second connection taken
-//	bare ctx        → upstream's, on the pool
+// OpenFGA needs the model for every write and check, and forgets it after a
+// week. Everyone who then needs it waits for whoever reads it first. If that
+// were a check waiting for a connection, and every connection were held by a
+// transaction waiting for the model, none of them would finish.
 func (store *Datastore) ReadAuthorizationModel(ctx context.Context, storeID, modelID string) (*openfgav1.AuthorizationModel, error) {
-	tx, ok := TxFrom(ctx)
-	if !ok {
-		return store.Datastore.ReadAuthorizationModel(ctx, storeID, modelID)
+	key := [2]string{storeID, modelID}
+	known, _ := store.models.Load(key)
+	if model, ok := known.(*openfgav1.AuthorizationModel); ok {
+		return model, nil
 	}
-	return readAuthorizationModelOnTx(ctx, tx, storeID, modelID)
+	model, err := store.Datastore.ReadAuthorizationModel(ctx, storeID, modelID)
+	if err != nil {
+		return nil, err
+	}
+	store.models.Store(key, model)
+	return model, nil
 }
 
 // ReadPage reads one page of tuples, on the caller's transaction when there is
@@ -94,6 +112,95 @@ func (store *Datastore) ReadPage(ctx context.Context, storeID string, filter sto
 		return store.Datastore.ReadPage(ctx, storeID, filter, options)
 	}
 	return readPageOnTx(ctx, tx, storeID, filter, options)
+}
+
+// Read, ReadUsersetTuples and ReadStartingWithUser are upstream's, with their
+// rows read whole.
+func (store *Datastore) Read(ctx context.Context, storeID string, filter storage.ReadFilter, options storage.ReadOptions) (storage.TupleIterator, error) {
+	return readWhole(store.Datastore.Read(ctx, storeID, filter, options))
+}
+
+func (store *Datastore) ReadUsersetTuples(ctx context.Context, storeID string, filter storage.ReadUsersetTuplesFilter, options storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
+	return readWhole(store.Datastore.ReadUsersetTuples(ctx, storeID, filter, options))
+}
+
+func (store *Datastore) ReadStartingWithUser(ctx context.Context, storeID string, filter storage.ReadStartingWithUserFilter, options storage.ReadStartingWithUserOptions) (storage.TupleIterator, error) {
+	return readWhole(store.Datastore.ReadStartingWithUser(ctx, storeID, filter, options))
+}
+
+// wholeRead is an iterator that reads every row when it is first asked for one.
+//
+// Upstream's keeps its connection from its first row until it is asked past its
+// last or stopped, and a check that merges several relations keeps each one's
+// first row while it asks for the next one's. can_administer is "admin or
+// root", so an admin's check kept the connection its admin row came on and
+// waited for another to look for root; four of those at once stopped a pool of
+// four for good. A bigger pool only takes more checks to stop.
+//
+// The rows wait in memory instead. The model keeps them few: a check follows
+// one stack's parent, or one person's roles on the platform.
+type wholeRead struct {
+	storage.TupleIterator // upstream's
+
+	mu   sync.Mutex // OpenFGA may stop an iterator while another goroutine reads it
+	rows storage.TupleIterator
+	err  error
+}
+
+func readWhole(rows storage.TupleIterator, err error) (storage.TupleIterator, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &wholeRead{TupleIterator: rows}, nil
+}
+
+// whole is every row, read on the first call. A read that fails part way
+// stays failed: the rows before the failure would pass for all there are, and
+// a missing one reads as "not permitted".
+func (read *wholeRead) whole(ctx context.Context) (storage.TupleIterator, error) {
+	read.mu.Lock()
+	defer read.mu.Unlock()
+	if read.rows != nil || read.err != nil {
+		return read.rows, read.err
+	}
+	var tuples []*openfgav1.Tuple
+	for {
+		tuple, err := read.TupleIterator.Next(ctx)
+		if errors.Is(err, storage.ErrIteratorDone) {
+			read.rows = storage.NewStaticTupleIterator(tuples)
+			return read.rows, nil
+		}
+		if err != nil {
+			read.TupleIterator.Stop()
+			read.err = err
+			return nil, err
+		}
+		tuples = append(tuples, tuple)
+	}
+}
+
+func (read *wholeRead) Next(ctx context.Context) (*openfgav1.Tuple, error) {
+	rows, err := read.whole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return rows.Next(ctx)
+}
+
+func (read *wholeRead) Head(ctx context.Context) (*openfgav1.Tuple, error) {
+	rows, err := read.whole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return rows.Head(ctx)
+}
+
+// Stop leaves nothing to read. There is no connection to give back: whole did,
+// or was never called.
+func (read *wholeRead) Stop() {
+	read.mu.Lock()
+	defer read.mu.Unlock()
+	read.rows = storage.NewStaticTupleIterator(nil)
 }
 
 // Querier offers OpenFGA no typed-query backend, so its reads go through the
