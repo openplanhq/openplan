@@ -5,6 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/app"
@@ -576,6 +579,43 @@ func TestTemplateRead_FailingToAnswerIsNotARefusal(t *testing.T) {
 
 	require.ErrorContains(t, err, "connection reset")
 	require.NotErrorIs(t, err, app.ErrForbidden)
+}
+
+// rolesUnreadable is an engine that answers checks but can't list a person's
+// roles.
+type rolesUnreadable struct{ storage.OpenFGADatastore }
+
+func (rolesUnreadable) ReadPage(context.Context, string, storage.ReadFilter, storage.ReadPageOptions) ([]*openfgav1.Tuple, string, error) {
+	return nil, "", errors.New("connection reset")
+}
+
+func givenRolesUnreadable(t *testing.T, w *apptest.World) {
+	t.Helper()
+	auth, err := authorization.NewWithDatastore(t.Context(), rolesUnreadable{memory.New()}, "openplan")
+	require.NoError(t, err)
+	t.Cleanup(auth.Close)
+	w.Service.Authorization = auth
+}
+
+func TestTemplateRead_RolesThatCannotBeReadAreNotARefusal(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	givenRolesUnreadable(t, w)
+
+	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+
+	require.ErrorContains(t, err, "read stack roles:")
+	require.NotErrorIs(t, err, app.ErrForbidden)
+}
+
+// Answering "no" instead would take the Templates link away during an outage.
+func TestResolvePlatformCapabilities_RolesThatCannotBeReadAreAnError(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenRolesUnreadable(t, w)
+
+	_, err := w.Service.ResolvePlatformCapabilities(apptest.As(tess), apptest.Tenant)
+
+	require.ErrorContains(t, err, "read stack roles:")
 }
 
 // everyRead is each read of the three tables, by name.

@@ -17,7 +17,7 @@ export const STACK_ROLES = [
   { value: "owner", description: "Manages who has access, and does what an approver does.", icon: Shield },
   { value: "approver", description: "Approves plans, and does what an operator does.", icon: Stamp },
   { value: "operator", description: "Plans, applies and edits variables.", icon: Wrench },
-  { value: "viewer", description: "Sees the stack, its runs and their logs.", icon: Eye }
+  { value: "viewer", description: "Sees the stack, its runs and their logs, and every template.", icon: Eye }
 ] as const satisfies readonly RoleDefinition[];
 
 // The platform's grantable roles (#424). Root sits above admin but is set by
