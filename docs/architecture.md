@@ -793,8 +793,9 @@ through `destroying` to `destroyed` as a first destroy does, or back to
 and apply stay refused until it is destroyed.
 
 A run in flight cannot be stopped. A plan waiting for approval can be
-discarded, which ends the run `canceled` in one write and drops the saved
-plan's key; nothing is running at that point, so there is nothing to unwind.
+discarded, which in one transaction ends the run `canceled`, drops the saved
+plan's key and records an audit event naming who discarded it; nothing is
+running at that point, so there is nothing to unwind.
 
 Only one unfinished run can target a `StackTemplate` at a time: the unique index `template_runs_in_flight_idx` refuses a second.
 

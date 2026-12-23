@@ -92,8 +92,8 @@ What a production install relies on. The
 - **Keys.** The credential encryption key can't be rotated (#324), and an
   encrypted value isn't bound to the column it was written to (#810).
 - **The audit trail** has no reader but SQL (#327) and isn't append-only in
-  the database itself. Besides access changes, approvals and deleted stacks it
-  records only refusals.
+  the database itself. Besides access changes, approvals, discarded plans and
+  deleted stacks it records only refusals.
 - **TLS to Postgres and Valkey** isn't required. Postgres's default tries TLS
   without checking the certificate and falls back to plaintext; Valkey uses
   TLS only with a `rediss://` URL.

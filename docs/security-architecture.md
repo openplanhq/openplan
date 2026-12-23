@@ -280,6 +280,7 @@ records the operation attempted, a stable reason and the id it targeted.
 |---|---|---|
 | `grant`, `revoke` | A stack is created and its creator becomes owner; a stack or platform role is granted, changed or revoked | In the change's transaction: the change doesn't commit without it |
 | `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, the stack, the run (as the id it targeted), the tenant, the outcome and the request id | In the approval's transaction |
+| `run_discarded` | A plan waiting for approval, or approved and not yet applying, is discarded. It records whoever discarded it, and the rest as an approval does. A discard that comes too late records nothing | In the discard's transaction |
 | `stack_deleted` | A stack is deleted. It ends every role on the stack, so none of them gets a `revoke` of its own. A delete refused because something may still be running records nothing | In the delete's transaction |
 | `failed_access_attempt` | A permission check refuses a write (reason `forbidden` or `not_found`) | After the refusal, outside any transaction |
 | `grant` or `revoke`, failed | The last-owner guard refuses a change (`last_owner`) | The same |
@@ -294,9 +295,9 @@ records the operation attempted, a stable reason and the id it targeted.
 - Reads aren't audited, nor sign-ins, nor an outage, which says nothing about
   the caller. Nor are other writes: registering, re-pointing, syncing or
   deleting a template; installing one, or changing its configuration or
-  revision; starting a run, except with auto-approve; discarding a plan or
-  ending a run; connecting or disconnecting AWS; adding or deleting an
-  Environment entry, which records nobody anywhere.
+  revision; starting a run, except with auto-approve; ending a run;
+  connecting or disconnecting AWS; adding or deleting an Environment entry,
+  which records nobody anywhere.
 - openplan only appends to the table, but the database doesn't enforce it.
   Nothing in openplan reads it yet (#327); query it with SQL.
 - No event holds a token, a password or a secret.
