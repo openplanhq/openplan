@@ -60,6 +60,9 @@ var (
 	// ErrTemplateInUse refuses deleting a template while a stack has an
 	// install of it that isn't destroyed.
 	ErrTemplateInUse = errors.New("template is installed in a stack")
+	// ErrStackInUse refuses deleting a stack while anything in it may still
+	// be running.
+	ErrStackInUse = errors.New("stack may still have something running")
 	// ErrTemplateRunLogLive and ErrTemplateRunLogLost refuse a log body that
 	// is not in the object store: one still being written, or one that
 	// never will be.
@@ -95,6 +98,16 @@ type (
 // appears; every other repository method keeps opening its own transaction.
 type TxRepo interface {
 	CreateStack(ctx context.Context, stack domain.Stack) error
+	// HoldStack keeps the stack from being deleted until the transaction
+	// ends, for a write that adds something to it. It is ErrNotFound when the
+	// tenant has no such stack, or it has been deleted.
+	HoldStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) error
+	// DeleteStack deletes the stack with its Environment entries and AWS
+	// connections, its installs' included, and keeps its installs and their
+	// runs as history. It is a StackInUseError while anything in the stack
+	// may still be running, and ErrNotFound when the tenant has no such
+	// stack, or it has been deleted already.
+	DeleteStack(ctx context.Context, stack domain.StackDelete) error
 	// CreateTemplate stores the template unless one of its repository and
 	// root path already exists, and returns whichever is stored, so
 	// registering a path twice, on any refs, lands on one template.

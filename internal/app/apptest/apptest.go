@@ -175,6 +175,56 @@ func (s *Store) CreateStack(_ context.Context, stack domain.Stack) error {
 	return nil
 }
 
+func (s *Store) HoldStack(ctx context.Context, tenantID domain.TenantID, id domain.StackID) error {
+	_, err := s.GetStack(ctx, tenantID, id)
+	return err
+}
+
+// DeleteStack follows the Postgres store: refused by any install that may
+// have something running, and the stack's entries and connections go with it.
+// The fake keeps no run's steps, so an install counts as applied from its last
+// apply alone.
+func (s *Store) DeleteStack(ctx context.Context, stack domain.StackDelete) error {
+	if _, err := s.GetStack(ctx, stack.TenantID, stack.StackID); err != nil {
+		return err
+	}
+	var blockers []domain.StackBlocker
+	installs := map[domain.StackTemplateID]bool{}
+	for _, install := range s.StackTemplates {
+		if install.StackID != stack.StackID {
+			continue
+		}
+		installs[install.ID] = true
+		blocker := domain.StackBlocker{StackTemplateID: install.ID, Key: install.Key}
+		for _, run := range s.Runs {
+			if run.StackTemplateID == install.ID && !run.Status.Terminal() {
+				blocker.RunNumber, blocker.RunStatus = run.RunNumber, run.Status
+			}
+		}
+		blocker.Reason = domain.DeleteBlockReason(install.Lifecycle, install.LastAppliedRunID != "", blocker.RunNumber != 0)
+		if blocker.Reason != "" {
+			blockers = append(blockers, blocker)
+		}
+	}
+	if len(blockers) > 0 {
+		slices.SortFunc(blockers, func(a, b domain.StackBlocker) int { return cmp.Compare(a.Key, b.Key) })
+		return &app.StackInUseError{Blockers: blockers}
+	}
+	for id := range installs {
+		install := s.StackTemplates[id]
+		install.Lifecycle, install.TemplateID = domain.StackTemplateDestroyed, ""
+		s.StackTemplates[id] = install
+	}
+	s.Credentials = slices.DeleteFunc(s.Credentials, func(credential domain.Credential) bool {
+		return credential.StackID == stack.StackID || installs[credential.StackTemplateID]
+	})
+	s.AWSConnections = slices.DeleteFunc(s.AWSConnections, func(connection domain.AWSConnection) bool {
+		return connection.StackID == stack.StackID || installs[connection.StackTemplateID]
+	})
+	delete(s.Stacks, stack.StackID)
+	return nil
+}
+
 func (s *Store) GetStack(_ context.Context, tenantID domain.TenantID, id domain.StackID) (domain.Stack, error) {
 	stack, ok := s.Stacks[id]
 	if !ok || stack.TenantID != tenantID {

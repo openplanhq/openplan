@@ -20,6 +20,14 @@ func (repo *txRepo) CreateStack(ctx context.Context, stack domain.Stack) error {
 	return insertStack(ctx, repo.tx, stack)
 }
 
+func (repo *txRepo) HoldStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) error {
+	return holdStack(ctx, repo.tx, tenantID, stackID)
+}
+
+func (repo *txRepo) DeleteStack(ctx context.Context, stack domain.StackDelete) error {
+	return deleteStack(ctx, repo.tx, stack)
+}
+
 func (repo *txRepo) CreateTemplate(ctx context.Context, template domain.Template) (domain.Template, error) {
 	return createTemplate(ctx, repo.tx, template)
 }

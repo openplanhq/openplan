@@ -66,19 +66,26 @@ func createTemplateSync(ctx context.Context, exec pgxExecutor, templateSync doma
 	return nil
 }
 
-// CreateCredential stores one already-encrypted credential under exactly one scope owner.
+// CreateCredential stores one already-encrypted credential under exactly one
+// scope owner. It is ErrNotFound when the owner's stack is gone, so no secret
+// is stored in a deleted one.
 func (store *Store) CreateCredential(ctx context.Context, credential domain.Credential) error {
-	_, err := store.pool.Exec(ctx, `
-		insert into scoped_credentials (id, tenant_id, stack_id, stack_template_id, name, ciphertext, sensitive, created_at)
-		values ($1, $2, nullif($3, ''), nullif($4, ''), $5, $6, $7, $8)
-	`, credential.ID, credential.TenantID, credential.StackID, credential.StackTemplateID, credential.Name, credential.Ciphertext, credential.Sensitive, credential.CreatedAt)
-	if duplicateConstraint(err, "scoped_credentials_stack_name_idx") || duplicateConstraint(err, "scoped_credentials_template_name_idx") {
-		return app.ErrDuplicateCredentialName
-	}
-	if err != nil {
-		return fmt.Errorf("create credential: %w", err)
-	}
-	return nil
+	return store.withTx(ctx, "create credential", func(tx pgx.Tx) error {
+		if err := holdOwnerStack(ctx, tx, credential.TenantID, credential.StackID, credential.StackTemplateID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			insert into scoped_credentials (id, tenant_id, stack_id, stack_template_id, name, ciphertext, sensitive, created_at)
+			values ($1, $2, nullif($3, ''), nullif($4, ''), $5, $6, $7, $8)
+		`, credential.ID, credential.TenantID, credential.StackID, credential.StackTemplateID, credential.Name, credential.Ciphertext, credential.Sensitive, credential.CreatedAt)
+		if duplicateConstraint(err, "scoped_credentials_stack_name_idx") || duplicateConstraint(err, "scoped_credentials_template_name_idx") {
+			return app.ErrDuplicateCredentialName
+		}
+		if err != nil {
+			return fmt.Errorf("create credential: %w", err)
+		}
+		return nil
+	})
 }
 
 // ListCredentials returns encrypted credential records owned directly by one
@@ -862,6 +869,7 @@ func (store *Store) GetStack(ctx context.Context, tenantID domain.TenantID, stac
 		from stacks
 		where tenant_id = $1
 			and id = $2
+			and deleted_at is null
 	`, tenantID, stackID)
 	stack, err := scanStack(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -878,6 +886,7 @@ func (store *Store) ListStacks(ctx context.Context, tenantID domain.TenantID) ([
 		select`+stackColumns+`
 		from stacks
 		where tenant_id = $1
+			and deleted_at is null
 		order by created_at desc, id desc
 	`, tenantID)
 }
@@ -891,6 +900,7 @@ func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID
 		select`+stackColumns+`
 		from stacks
 		where tenant_id = $1
+			and deleted_at is null
 			and ($2::timestamptz is null or (created_at, id) < ($2, $3))
 			and ($5::text = '' or name ilike $6 escape '\' or slug ilike $6 escape '\')
 		order by created_at desc, id desc
@@ -983,43 +993,39 @@ func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domai
 	}
 	desiredTemplateRevisionID := stackTemplate.DesiredTemplateRevisionID
 
-	// A new install has no pending plan and no last apply: both point at its
-	// runs, which come after it.
-	result, err := store.pool.Exec(ctx, `
-		insert into stack_templates (
-			id,
-			tenant_id,
-			stack_id,
+	return store.withTx(ctx, "create stack template", func(tx pgx.Tx) error {
+		if err := holdStack(ctx, tx, stackTemplate.TenantID, stackTemplate.StackID); err != nil {
+			return err
+		}
+		// A new install has no pending plan and no last apply: both point at its
+		// runs, which come after it.
+		_, err := tx.Exec(ctx, `
+			insert into stack_templates (
+				id,
+				tenant_id,
+				stack_id,
+				key,
+				template_id,
+				desired_template_revision_id,
+				workspace_name,
+				installed_config_json,
+				desired_config_json,
+				created_by,
+				lifecycle
+			) values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8::jsonb, $9::jsonb, $10, $11)
+		`,
+			stackTemplate.ID,
+			stackTemplate.TenantID,
+			stackTemplate.StackID,
 			key,
-			template_id,
-			desired_template_revision_id,
-			workspace_name,
-			installed_config_json,
-			desired_config_json,
-			created_by,
-			lifecycle
+			stackTemplate.TemplateID,
+			desiredTemplateRevisionID,
+			stackTemplate.WorkspaceName,
+			configJSON,
+			desiredConfigJSON,
+			stackTemplate.CreatedBy,
+			stackTemplate.Lifecycle,
 		)
-		select $1, $2, $3, $4, $5, nullif($6, ''), $7, $8::jsonb, $9::jsonb, $10, $11
-		where exists (
-			select 1
-			from stacks
-			where tenant_id = $2
-				and id = $3
-		)
-	`,
-		stackTemplate.ID,
-		stackTemplate.TenantID,
-		stackTemplate.StackID,
-		key,
-		stackTemplate.TemplateID,
-		desiredTemplateRevisionID,
-		stackTemplate.WorkspaceName,
-		configJSON,
-		desiredConfigJSON,
-		stackTemplate.CreatedBy,
-		stackTemplate.Lifecycle,
-	)
-	if err != nil {
 		if duplicateConstraint(err, "stack_templates_active_key_idx") {
 			return app.ErrDuplicateStackTemplateKey
 		}
@@ -1031,12 +1037,11 @@ func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domai
 			foreignKeyViolation(err, "stack_templates_desired_template_revision_id_fkey") {
 			return app.ErrNotFound
 		}
-		return fmt.Errorf("create stack template: %w", err)
-	}
-	if result.RowsAffected() == 0 {
-		return app.ErrNotFound
-	}
-	return nil
+		if err != nil {
+			return fmt.Errorf("create stack template: %w", err)
+		}
+		return nil
+	})
 }
 
 func (store *Store) GetTemplateRevision(ctx context.Context, tenantID domain.TenantID, templateRevisionID domain.TemplateRevisionID) (domain.TemplateRevision, error) {
@@ -1123,10 +1128,14 @@ func (store *Store) CreateTemplateRun(ctx context.Context, run domain.TemplateRu
 // number is max + 1 within the stack template, computed by the insert itself;
 // see migration 0022 for why that needs no counter. A new run has not
 // finished, so it is stored without a completion time, and one with no
-// creation time is given the time it is stored. It is refused while another
-// run is in flight, and when the stack template's lifecycle, as of the
-// commit, doesn't let the run's operation start.
+// creation time is given the time it is stored. It is refused when the stack
+// template or its stack is gone, while another run is in flight, and when the
+// stack template's lifecycle, as of the commit, doesn't let the run's
+// operation start.
 func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.TemplateRun) (int, error) {
+	if err := holdStackOf(ctx, exec, run.TenantID, run.StackTemplateID); err != nil {
+		return 0, err
+	}
 	var runNumber int
 	err := exec.QueryRow(ctx, `
 		insert into template_runs (
@@ -1212,9 +1221,6 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 			and id = $2
 		for no key update
 	`, run.TenantID, run.StackTemplateID).Scan(&lifecycle)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, app.ErrNotFound
-	}
 	if err != nil {
 		return 0, fmt.Errorf("read stack template lifecycle: %w", err)
 	}

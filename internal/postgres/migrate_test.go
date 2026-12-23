@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/postgres"
 	"github.com/vishu42/openplan/internal/postgres/postgrestest"
@@ -332,6 +333,30 @@ func poolOnSchema(t *testing.T, config *pgx.ConnConfig) *pgxpool.Pool {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	return pool
+}
+
+const deletedStacks = "0064_deleted_stacks"
+
+func TestMigrationLeavesEveryStackThereIsUndeleted(t *testing.T) {
+	t.Parallel()
+	pool := installedBefore(t, deletedStacks, "stack-1")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	stacks, err := postgres.NewStore(pool).ListStacks(t.Context(), "tenant-a")
+	require.NoError(t, err)
+	require.Len(t, stacks, 1)
+	assert.Equal(t, domain.StackID("stack-1"), stacks[0].ID)
+}
+
+func TestMigrationKeepsAStacksSlugItsOwn(t *testing.T) {
+	t.Parallel()
+	pool := installedBefore(t, deletedStacks, "stack-1")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	err := postgres.NewStore(pool).CreateStack(t.Context(), stack(tenantA, "stack-2", "web"))
+	assert.ErrorIs(t, err, app.ErrDuplicateStackSlug)
 }
 
 func TestMigrateFromTwoReplicasAtOnceSucceedsForBothAndAppliesEachMigrationOnce(t *testing.T) {
