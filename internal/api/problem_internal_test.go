@@ -58,6 +58,7 @@ var documentedProblems = map[error]problemOf{
 	app.ErrStackTemplateRevisionNotChangeable: {http.StatusConflict, "https://openplan.run/problems/stack-template-revision-not-changeable"},
 	app.ErrRevisionNotInstallable:             {http.StatusConflict, "https://openplan.run/problems/revision-not-installable"},
 	app.ErrTemplateInUse:                      {http.StatusConflict, "https://openplan.run/problems/template-in-use"},
+	app.ErrStackInUse:                         {http.StatusConflict, "https://openplan.run/problems/stack-in-use"},
 	app.ErrDuplicateStackSlug:                 {http.StatusConflict, "https://openplan.run/problems/duplicate-slug"},
 	app.ErrDuplicateStackTemplateKey:          {http.StatusConflict, "https://openplan.run/problems/duplicate-stack-template-key"},
 	app.ErrDuplicateCredentialName:            {http.StatusConflict, "https://openplan.run/problems/duplicate-credential-name"},
@@ -122,6 +123,23 @@ func TestWriteAppError_SpecificSentinelWinsOverInvalidCommandItIsJoinedWith(t *t
 	assert.Equal(t, http.StatusConflict, response.Code)
 	assert.JSONEq(t, `{"type":"https://openplan.run/problems/stack-template-not-runnable","title":"The template can't run","status":409,`+
 		`"detail":"The template is being torn down, or has no revision to run. One whose destroy failed can only be destroyed again.","request_id":"req-1"}`, response.Body.String())
+}
+
+func TestWriteAppError_StackInUseSaysWhatToDoAboutEachInstallInTheWay(t *testing.T) {
+	response := renderAppError(&app.StackInUseError{Blockers: []domain.StackBlocker{
+		{StackTemplateID: "st-1", Key: "vpc", Reason: domain.StackBlockedByInfrastructure},
+		{StackTemplateID: "st-2", Key: "eks", Reason: domain.StackBlockedByFailedDestroy},
+		{StackTemplateID: "st-3", Key: "db", Reason: domain.StackBlockedByRun, RunNumber: 4, RunStatus: domain.TemplateRunWaitingApproval},
+		{StackTemplateID: "st-4", Key: "dns", Reason: domain.StackBlockedByRun, RunNumber: 2, RunStatus: domain.TemplateRunRunning},
+	}})
+
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/stack-in-use","title":"The stack is in use","status":409,"request_id":"req-1",`+
+		`"detail":"Still in the way: vpc (destroy it), eks (its destroy failed: destroy it again), `+
+		`db (run #4 is waiting for approval: approve or discard it), dns (run #2 hasn't finished: wait for it, or end it if its workflow is gone).",`+
+		`"blockers":[{"stack_template_id":"st-1","key":"vpc","reason":"not_destroyed"},`+
+		`{"stack_template_id":"st-2","key":"eks","reason":"destroy_failed"},`+
+		`{"stack_template_id":"st-3","key":"db","reason":"run_unfinished","run_number":4,"run_status":"waiting_approval"},`+
+		`{"stack_template_id":"st-4","key":"dns","reason":"run_unfinished","run_number":2,"run_status":"running"}]}`, response.Body.String())
 }
 
 // detail never comes from err.Error(): the chain names call sites and ids.

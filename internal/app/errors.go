@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/vishu42/openplan/internal/domain"
 )
@@ -125,6 +126,22 @@ func (e *PlanStaleError) Error() string {
 
 func (e *PlanStaleError) Unwrap() error { return ErrStackTemplatePlanStale }
 
+// StackInUseError names every install that keeps a stack from being deleted,
+// and why. It wraps ErrStackInUse.
+type StackInUseError struct {
+	Blockers []domain.StackBlocker
+}
+
+func (e *StackInUseError) Error() string {
+	keys := make([]string, len(e.Blockers))
+	for i, blocker := range e.Blockers {
+		keys[i] = fmt.Sprintf("%s (%s)", blocker.Key, blocker.Reason)
+	}
+	return fmt.Sprintf("%v: %s", ErrStackInUse, strings.Join(keys, ", "))
+}
+
+func (e *StackInUseError) Unwrap() error { return ErrStackInUse }
+
 // Sentinels lists every exported error of this package. The API's test
 // checks that each has a problem type, so a new sentinel can't reach a client
 // as an unexplained 500; a test here checks the list is complete.
@@ -154,6 +171,7 @@ func Sentinels() []error {
 		ErrCredentialEncryptionUnavailable,
 		ErrAWSConnectionExists,
 		ErrTemplateInUse,
+		ErrStackInUse,
 		ErrTemplateRunLogLive,
 		ErrTemplateRunLogLost,
 		ErrForbidden,

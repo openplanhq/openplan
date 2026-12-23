@@ -30,6 +30,8 @@ type templateRunResponse struct {
 	TriggerActorDisplayName string                         `json:"trigger_actor_display_name"`
 	CreatedAt               time.Time                      `json:"created_at"`
 	CompletedAt             time.Time                      `json:"completed_at,omitzero"`
+	DiscardedBy             string                         `json:"discarded_by"`
+	DiscardedByDisplayName  string                         `json:"discarded_by_display_name"`
 	ErrorSummary            string                         `json:"error_summary"`
 	CommandError            string                         `json:"command_error"`
 	FailedCommand           string                         `json:"failed_command"`
@@ -227,6 +229,8 @@ func newTemplateRunResponse(run domain.TemplateRun) templateRunResponse {
 		TriggerActorDisplayName: run.TriggerActorDisplayName,
 		CreatedAt:               run.CreatedAt,
 		CompletedAt:             run.CompletedAt,
+		DiscardedBy:             string(run.DiscardedBy),
+		DiscardedByDisplayName:  run.DiscardedByDisplayName,
 		ErrorSummary:            run.ErrorSummary,
 		CommandError:            run.CommandError,
 		FailedCommand:           string(run.FailedCommand),

@@ -230,6 +230,8 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("GET", "/attention", server.handleListAttention)
 	// Reads one stack with installed templates.
 	server.handleTenantRoute("GET", "/stacks/{stack_id}", server.handleGetStack)
+	// Deletes a stack nothing of which can still be running.
+	server.handleTenantRoute("DELETE", "/stacks/{stack_id}", server.handleDeleteStack)
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/credentials", stackCredentials.create)
 	server.handleTenantRoute("GET", "/stacks/{stack_id}/credentials", stackCredentials.list)
 	server.handleTenantRoute("DELETE", "/stacks/{stack_id}/credentials/{credential_id}", stackCredentials.delete)
@@ -822,6 +824,14 @@ func (server *Server) handleGetStack(response http.ResponseWriter, request *http
 	}
 
 	writeJSON(response, http.StatusOK, newStackViewResponse(view, server.identity))
+}
+
+func (server *Server) handleDeleteStack(response http.ResponseWriter, request *http.Request) {
+	err := server.service.DeleteStack(request.Context(), app.DeleteStackCommand{
+		TenantID: domain.TenantID(request.PathValue("tenant_id")),
+		StackID:  domain.StackID(request.PathValue("stack_id")),
+	})
+	writeNoContent(response, err)
 }
 
 // credentialRoutes serves one scope's credentials: a stack's, or a stack

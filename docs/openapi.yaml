@@ -790,6 +790,38 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      tags: [Stacks]
+      summary: Delete a stack
+      description: |
+        Deletes the stack for everyone, for a caller who manages its access:
+        its owners, platform administrators and root. It can't be undone.
+
+        Refused while anything in the stack may still be running. A template
+        no apply ever started on isn't in the way, and goes with the stack;
+        any other has to be destroyed first, including one whose only apply
+        failed.
+
+        The stack's Environment entries, AWS connections and role grants are
+        erased, and so are its templates'. Afterwards the stack and
+        everything under it is `404` to everyone, and a new stack can take
+        its slug. openplan keeps its runs and their logs, out of the API's
+        reach.
+      operationId: deleteStack
+      responses:
+        "204":
+          description: Deleted.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: |
+            Something in the stack may still be running (`stack-in-use`).
+            `blockers` has an entry for each template in the way.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500": { $ref: "#/components/responses/InternalError" }
 
   /v1/tenants/{tenant_id}/stacks/{stack_id}/templates:
     parameters:
@@ -2060,6 +2092,10 @@ paths:
         and its plan can never be applied. A run that is planning or applying
         cannot be stopped.
 
+        Anyone who can operate the stack may discard a plan, whoever started
+        or approved it. The run says who did, as `discarded_by`, and the
+        discard is recorded in the audit trail.
+
         The body is optional: send no body to discard without a reason.
       operationId: discardRun
       requestBody:
@@ -2748,6 +2784,7 @@ components:
             - https://openplan.run/problems/stack-template-revision-not-changeable
             - https://openplan.run/problems/revision-not-installable
             - https://openplan.run/problems/template-in-use
+            - https://openplan.run/problems/stack-in-use
             - https://openplan.run/problems/duplicate-slug
             - https://openplan.run/problems/duplicate-stack-template-key
             - https://openplan.run/problems/duplicate-credential-name
@@ -2782,7 +2819,35 @@ components:
             One entry per field problem. Present on `validation-failed`,
             `invalid-query` and the `duplicate-*` types.
           items: { $ref: "#/components/schemas/ProblemFieldError" }
+        blockers:
+          type: array
+          description: |
+            One entry per template that keeps a stack from being deleted.
+            Present on `stack-in-use`.
+          items: { $ref: "#/components/schemas/StackBlocker" }
       required: [type, title, status, request_id]
+
+    StackBlocker:
+      type: object
+      description: One installed template that keeps its stack from being deleted.
+      properties:
+        stack_template_id: { type: string }
+        key: { type: string }
+        reason:
+          type: string
+          description: |
+            - `run_unfinished`: a run of it hasn't finished. Approve or
+              discard a plan waiting for approval; wait for any other run, or
+              end it if its workflow is gone.
+            - `destroy_failed`: its last destroy stopped part way. Destroy it
+              again.
+            - `not_destroyed`: it may have something running. Destroy it.
+          enum: [run_unfinished, destroy_failed, not_destroyed]
+        run_number:
+          type: integer
+          description: The unfinished run's number. Present on `run_unfinished`.
+        run_status: { $ref: "#/components/schemas/TemplateRunStatus" }
+      required: [stack_template_id, key, reason]
 
     ProblemFieldError:
       type: object
@@ -3708,6 +3773,16 @@ components:
           type: string
           format: date-time
           description: Absent until the run ends.
+        discarded_by:
+          type: string
+          description: |
+            Who discarded the run's plan, which ended the run, so
+            `completed_at` is when. Empty for a run that ended any other way.
+        discarded_by_display_name:
+          type: string
+          description: |
+            `discarded_by` for people to read, as `trigger_actor_display_name`
+            is for `trigger_actor`. Display only.
         error_summary:
           type: string
           description: Why the run failed, from its failed workflow execution. Empty otherwise.
@@ -3787,7 +3862,8 @@ components:
       required:
         [id, tenant_id, stack_template_id, template_revision_id, operation,
          source_ref, resolved_commit_sha, status, step, trigger_actor,
-         trigger_actor_display_name, created_at, error_summary, command_error,
+         trigger_actor_display_name, created_at, discarded_by,
+         discarded_by_display_name, error_summary, command_error,
          failed_command, failed_command_line, run_number, auto_approve,
          plan_summary, plan_changes]
 

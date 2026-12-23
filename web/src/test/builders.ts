@@ -79,6 +79,8 @@ export function buildRun(overrides: Partial<TemplateRun> = {}): TemplateRun {
     trigger_actor: "user-1",
     trigger_actor_display_name: "Ada",
     created_at: "2026-03-14T05:21:00Z",
+    discarded_by: "",
+    discarded_by_display_name: "",
     error_summary: "",
     command_error: "",
     failed_command: "",

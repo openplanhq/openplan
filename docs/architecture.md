@@ -429,6 +429,37 @@ team        = payments
 region      = us-east-1
 ```
 
+### Deleting A Stack
+
+A stack can be deleted once nothing in it can still be running, so openplan
+never loses track of something in a cloud account (#990). Each installed
+template has to be destroyed, or one no apply ever started on
+(`domain.DeleteBlockReason`). That is read from its runs, not from its last
+apply alone, which a first apply that failed part way doesn't set: a run that
+reached its `applying` step may have changed something, however it ended, and so
+may one that recorded no step at all, as runs from before migration 0029 didn't.
+An unfinished run is in the way too.
+
+The stack's row is marked, with who deleted it and when, not removed. What
+goes and what stays:
+
+| Goes | Stays |
+|---|---|
+| The stack, from every list and read | Its row, its installed templates, their runs, plan changes and logs |
+| Its Environment entries and AWS connections, and its templates' | The audit trail |
+| Every role on it, and its link to the platform | The roles made in AWS for a connection |
+| Its hold on its slug, and its templates' on the registry's | The registry's templates |
+
+What stays is history that no route can read, since nobody can view the stack.
+[Operations](operations.md#a-deleted-stacks-history) says how to read it with SQL.
+
+The row is also the lock (`internal/postgres/delete_stack.go`). A delete takes
+it `for update`, then looks at what is in the stack. Every write to what is in
+a stack, an install or its configuration, a run's start, a role, an Environment
+entry or an AWS connection, takes it `for key share` first, in its own
+transaction, and finds no stack once a delete has won. So a delete either sees
+what was written, and is refused or takes it too, or the write is `404`.
+
 ## StackTemplate Model
 
 A `StackTemplate` is one installed template inside one stack.
@@ -488,7 +519,7 @@ Whether the template can run at all (`StackTemplateLifecycle.CanRun`):
 |---|---|---|
 | `active` | any | the install |
 | `destroying` | none | a destroy run's `destroying` event |
-| `destroyed` | none; it lets go of its template, which can then be deleted | the `destroyed` event |
+| `destroyed` | none; it lets go of its template, which can then be deleted | the `destroyed` event, or deleting the stack of a template no apply ever started on |
 | `failed` | a destroy, which plans what is left (#576, #901) | a destroy run that fails after `destroying` |
 | `orphaned` | none | nothing yet: the value is allowed, not written |
 
@@ -762,8 +793,9 @@ through `destroying` to `destroyed` as a first destroy does, or back to
 and apply stay refused until it is destroyed.
 
 A run in flight cannot be stopped. A plan waiting for approval can be
-discarded, which ends the run `canceled` in one write and drops the saved
-plan's key; nothing is running at that point, so there is nothing to unwind.
+discarded, which in one transaction ends the run `canceled`, drops the saved
+plan's key and records an audit event naming who discarded it; nothing is
+running at that point, so there is nothing to unwind.
 
 Only one unfinished run can target a `StackTemplate` at a time: the unique index `template_runs_in_flight_idx` refuses a second.
 
