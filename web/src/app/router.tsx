@@ -157,24 +157,29 @@ const routeConfig: RouteObject[] = [
           // before a template id.
           {
             path: "templates",
-            element: <TemplatesLayout />,
+            element: <RequireCapability capability="can_read_templates" mode="route" />,
             handle: canvas,
             children: [
-              { index: true, element: <TemplatesPage /> },
               {
-                path: "new",
-                element: <RequireCapability capability="can_manage_templates" mode="route" />,
-                children: [{ index: true, element: <RegisterTemplateScreen /> }]
-              },
-              {
-                path: ":templateId",
-                element: <TemplateScreen />,
+                element: <TemplatesLayout />,
                 children: [
-                  // A loader redirect, so the old /templates/:id links land
-                  // on Variables before anything renders.
-                  { index: true, loader: ({ params }) => redirect(templatePath(params.templateId ?? "")) },
-                  { path: "variables", element: <RegistryVariablesTab /> },
-                  { path: "revisions", element: <RevisionsTab /> }
+                  { index: true, element: <TemplatesPage /> },
+                  {
+                    path: "new",
+                    element: <RequireCapability capability="can_manage_templates" mode="route" />,
+                    children: [{ index: true, element: <RegisterTemplateScreen /> }]
+                  },
+                  {
+                    path: ":templateId",
+                    element: <TemplateScreen />,
+                    children: [
+                      // A loader redirect, so the old /templates/:id links land
+                      // on Variables before anything renders.
+                      { index: true, loader: ({ params }) => redirect(templatePath(params.templateId ?? "")) },
+                      { path: "variables", element: <RegistryVariablesTab /> },
+                      { path: "revisions", element: <RevisionsTab /> }
+                    ]
+                  }
                 ]
               }
             ]

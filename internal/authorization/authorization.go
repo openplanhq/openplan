@@ -19,7 +19,7 @@ import (
 // never have to know the number. The 13-stack case in #220 is what found it.
 const maxChecksPerBatch = 50
 
-// readPageSize is how many stored tuples one ListGrants page asks for.
+// readPageSize is how many stored tuples one eachTuple page asks for.
 const readPageSize = 100
 
 // Check is one question within CanAll: a relation on an object, for the subject
@@ -156,7 +156,7 @@ func (auth *Authorization) ListGrants(ctx context.Context, object Object) ([]Gra
 
 	var grants []Grant
 	seenGrants := map[string]struct{}{}
-	err := auth.eachTuple(ctx, object, func(key *openfgav1.TupleKey) error {
+	err := auth.eachTuple(ctx, &openfgav1.ReadRequestTupleKey{Object: object.String()}, func(key *openfgav1.TupleKey) error {
 		grant, err := grantFromTuple(key, object)
 		if errors.Is(err, errNotAGrant) {
 			return nil
@@ -185,13 +185,56 @@ func (auth *Authorization) ListGrants(ctx context.Context, object Object) ([]Gra
 	return grants, nil
 }
 
-// eachTuple calls visit with every tuple stored against object, grants or not,
+// StackRolesOf returns every role subject holds on a stack, in no order:
+// ListGrants from the other side, for a question no one stack can answer. It
+// reads the stored roles, not what they derive, so a role someone holds on the
+// platform, which reaches every stack, isn't among them.
+//
+// One indexed read answers it however many stacks there are, where asking
+// about each stack costs a check apiece. Like ListGrants, it fails on a tuple
+// that can't be trusted. Tuples carry no tenant and don't say that the stack
+// still exists: the caller has to.
+//
+//	alice owns one and views two       → [{alice, owner, one}, {alice, viewer, two}]
+//	alice is platform admin            → []
+//	alice holds nothing, bob owns one  → []
+func (auth *Authorization) StackRolesOf(ctx context.Context, subject string) ([]Grant, error) {
+	holder, err := SubjectFromOIDCSub(subject)
+	if err != nil {
+		return nil, fmt.Errorf("%w: authorization subject: %w", ErrInvalidInput, err)
+	}
+	var grants []Grant
+	filter := &openfgav1.ReadRequestTupleKey{User: holder.String(), Object: string(TypeStack) + ":"}
+	if err := auth.eachTuple(ctx, filter, func(key *openfgav1.TupleKey) error {
+		_, stackID, _ := strings.Cut(key.GetObject(), ":")
+		stack, err := ObjectFromID(TypeStack, stackID)
+		if err != nil {
+			return fmt.Errorf("%w: object is not canonical", errMalformedTuple)
+		}
+		grant, err := grantFromTuple(key, stack)
+		if err != nil {
+			return err
+		}
+		// Counting someone else's role as the holder's would let in a person
+		// who holds none.
+		if grant.Subject() != holder {
+			return fmt.Errorf("%w: subject is not the one requested", errMalformedTuple)
+		}
+		grants = append(grants, grant)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read stack roles: %w", err)
+	}
+	return grants, nil
+}
+
+// eachTuple calls visit with every stored tuple filter matches, grants or not,
 // reading pages until OpenFGA stops returning a token.
-func (auth *Authorization) eachTuple(ctx context.Context, object Object, visit func(*openfgav1.TupleKey) error) error {
+func (auth *Authorization) eachTuple(ctx context.Context, filter *openfgav1.ReadRequestTupleKey, visit func(*openfgav1.TupleKey) error) error {
 	return eachPage(errors.New("repeated continuation token"), func(token string) (string, error) {
 		response, err := auth.server.Read(ctx, &openfgav1.ReadRequest{
 			StoreId:           auth.storeID,
-			TupleKey:          &openfgav1.ReadRequestTupleKey{Object: object.String()},
+			TupleKey:          filter,
 			PageSize:          wrapperspb.Int32(readPageSize),
 			ContinuationToken: token,
 		})
@@ -263,7 +306,7 @@ func (auth *Authorization) RevokeAll(ctx context.Context, object Object) error {
 	// Read to the end before the first delete: a page's token is a position
 	// among the tuples, which deleting some would move.
 	var keys []*openfgav1.TupleKeyWithoutCondition
-	if err := auth.eachTuple(ctx, object, func(key *openfgav1.TupleKey) error {
+	if err := auth.eachTuple(ctx, &openfgav1.ReadRequestTupleKey{Object: object.String()}, func(key *openfgav1.TupleKey) error {
 		keys = append(keys, &openfgav1.TupleKeyWithoutCondition{User: key.GetUser(), Relation: key.GetRelation(), Object: key.GetObject()})
 		return nil
 	}); err != nil {

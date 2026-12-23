@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { Link } from "react-router";
+import RequireCapability from "../../auth/RequireCapability";
 import StatusLabel from "../../shared/StatusLabel";
 import { revisionIndicator } from "../templates/revisionIndicator";
 import type { Template, TemplateRevision } from "../../api/types";
@@ -73,9 +74,11 @@ export default function TemplateSearch({
         empty={
           <>
             <span>No templates match this search.</span>
-            <Link to="/templates/new" className="font-medium text-primary hover:underline">
-              Register template
-            </Link>
+            <RequireCapability capability="can_manage_templates">
+              <Link to="/templates/new" className="font-medium text-primary hover:underline">
+                Register template
+              </Link>
+            </RequireCapability>
           </>
         }
         count={countLabel(matches.length, shown.length, query.trim() !== "")}

@@ -36,6 +36,9 @@ type globalCapabilities struct {
 	// CanManageTemplates gates registering, syncing and deleting a template, so
 	// the screens hide those buttons rather than leave them to earn a 403.
 	CanManageTemplates bool `json:"can_manage_templates"`
+	// CanReadTemplates gates the Templates nav item and /templates. A role on
+	// any stack gives it, not only a platform role.
+	CanReadTemplates bool `json:"can_read_templates"`
 	// CanManagePlatformAccess gates the Access nav item and /access, where
 	// platform roles are granted.
 	CanManagePlatformAccess bool `json:"can_manage_platform_access"`

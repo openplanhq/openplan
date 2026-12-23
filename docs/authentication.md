@@ -590,6 +590,10 @@ every permission of the role below it. The derived relations are exactly:
 `parent` is the platform, so a platform `admin` or `root` holds every stack
 permission, and a platform `viewer` or `editor` can view every stack.
 
+Holding any role on any stack also reads the template catalog, which the model
+can't express: see "Reading templates" in the
+[security architecture](security-architecture.md#reading-templates).
+
 `operator` always means the per-stack OpenFGA role in this repository. The
 person or pipeline that configures and deploys the services is the deployment
 administrator.
@@ -644,13 +648,13 @@ the stack it belongs to.
 | Route | Required permission |
 |---|---|
 | `POST /templates` | Platform `can_manage_templates` |
-| `GET /templates` | Platform `can_read_template` |
-| `GET /templates/{template_id}` | Platform `can_read_template` |
+| `GET /templates` | Platform `can_read_template`, or a role on any stack |
+| `GET /templates/{template_id}` | Platform `can_read_template`, or a role on any stack |
 | `PATCH /templates/{template_id}` | Platform `can_manage_templates` |
 | `DELETE /templates/{template_id}` | Platform `can_manage_templates` |
 | `POST /templates/{template_id}/syncs` | Platform `can_manage_templates` |
-| `GET /templates/{template_id}/revisions` | Platform `can_read_template` |
-| `GET /template-revisions/{template_revision_id}/variables` | Platform `can_read_template` |
+| `GET /templates/{template_id}/revisions` | Platform `can_read_template`, or a role on any stack |
+| `GET /template-revisions/{template_revision_id}/variables` | Platform `can_read_template`, or a role on any stack |
 | `POST /stacks` | Platform `can_create_stack` |
 | `GET /stacks` | `can_view`, checked in `BatchCheck` batches until the page is full; a platform `can_administer` skips the per-stack check |
 | `GET /attention` | `can_view`: only the stacks the caller can view are read |

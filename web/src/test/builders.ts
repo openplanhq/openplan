@@ -187,7 +187,7 @@ export function buildMe(overrides: Partial<Me> = {}): Me {
     sub: "user-1",
     display_name: "Ada",
     tenant_id: "tenant-1",
-    global_capabilities: { can_create_stack: false, can_manage_templates: false, can_manage_platform_access: false },
+    global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: false, can_manage_platform_access: false },
     ...overrides
   };
 }

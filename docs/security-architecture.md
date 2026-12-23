@@ -129,7 +129,8 @@ request's tenant before it is authorized. The UI reads the tenant from
 ## Roles and permissions
 
 Every grant is an OpenFGA tuple, and the model in
-`internal/authorization/authorization-model.fga` derives every permission.
+`internal/authorization/authorization-model.fga` derives every permission but
+one: that [any role reads templates](#reading-templates).
 Nothing caches a decision: OpenFGA's caches are off, so each request is checked
 against the tuples as they stand, and a revoked role stops working on the next
 request. A live-log stream already open checks again every 20 seconds that
@@ -175,11 +176,27 @@ Only direct roles can be granted. A derived permission can't be written, and
 neither can `parent` or `root`. A person holds one role on a stack: granting
 another replaces it, though two concurrent changes can leave them two (#422).
 
+### Reading templates
+
+Anyone who holds a role, on the platform or on any stack, may read every
+template, its revisions and their variables (#968): installing a template and
+editing its variables take them. Only a platform `editor` and up may change
+one. Being signed in is not enough, since anyone your identity provider lets
+in can sign in.
+
+A platform role gives this through the model's `can_read_template`. A stack
+role can't: a check is about one object, and nothing on the platform says who
+holds a role on a stack. So the api reads the caller's own grants on every
+request (`canReadTemplates` in `internal/app/authorization.go`) and counts
+those on a stack that exists in the request's tenant. Nothing is stored
+beside the grants, so losing the last one, by a revocation or with its stack,
+ends it on the next request.
+
 ### What each operation needs
 
 | Operation | Needs |
 |---|---|
-| Read templates, their revisions and variables | Platform `can_read_template`: any platform role |
+| Read templates, their revisions and variables | Any role: platform `can_read_template`, or a role on any stack |
 | Register a template, re-point it, sync it or delete it | Platform `can_manage_templates`: editor and up |
 | Create a stack | Platform `can_create_stack`: editor and up |
 | List, grant and revoke platform roles; search everyone who has signed in | Platform `can_manage_platform_access`: admin and root |

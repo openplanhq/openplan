@@ -10,6 +10,10 @@ import { router } from "./router";
 const emptyPage = () => json({ items: [], next_cursor: null });
 
 const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
+const TEMPLATES = "/v1/tenants/tenant-1/templates";
+
+/** Holds a role on some stack, which is all it takes to read templates. */
+const stackViewer = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 
 // The app at url, signed in as me, against a server with no stacks but what
 // more answers.
@@ -106,8 +110,27 @@ describe("router", () => {
     expect(await screen.findByRole("heading", { name: "No stacks yet" })).toBeInTheDocument();
   });
 
+  it("shows the templates to someone who may read them", async () => {
+    await openApp("/templates", stackViewer);
+
+    expect(await screen.findByRole("heading", { name: "No templates yet" })).toBeInTheDocument();
+  });
+
+  it.each(["/templates", "/templates/new", "/templates/tpl-1/variables"])("refuses %s to someone who may not read templates, without asking for them", async (url) => {
+    const requests = await openApp(url);
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+    expect(requests.map((request) => request.url).filter((asked) => asked.startsWith(TEMPLATES))).toEqual([]);
+  });
+
+  it("refuses Register template to someone who may only read templates", async () => {
+    await openApp("/templates/new", stackViewer);
+
+    expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
+  });
+
   it("sends an old template link to its Variables tab", async () => {
-    await openApp("/templates/tpl-1");
+    await openApp("/templates/tpl-1", stackViewer);
 
     await screen.findByRole("link", { name: "Templates", current: "page" });
     expect(router.state.location.pathname).toBe("/templates/tpl-1/variables");

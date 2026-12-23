@@ -2,8 +2,12 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/app"
@@ -133,8 +137,23 @@ var stackReads = []struct {
 	},
 }
 
-// platformReads is every read of something the platform holds. Stack roles
-// don't reach the platform, so the refused caller also owns the stack.
+// templateReads is every read of the template catalog. Any role opens it, on
+// the platform or on any stack of the tenant (#968).
+var templateReads = []struct {
+	name string
+	read read
+	// elsewhere is the same read of a target that doesn't exist; for the
+	// list, of a tenant with nothing in it.
+	elsewhere read
+}{
+	{name: "list templates", read: listTemplates(apptest.Tenant), elsewhere: listTemplates("tenant-empty")},
+	{name: "get template", read: getTemplate(apptest.TemplateID), elsewhere: getTemplate("tpl-missing")},
+	{name: "list a template's revisions", read: listRevisions(apptest.TemplateID), elsewhere: listRevisions("tpl-missing")},
+	{name: "get revision variables", read: getVariables(apptest.RevisionID), elsewhere: getVariables("rev-missing")},
+}
+
+// platformReads is every read that takes a platform role. Stack roles don't
+// reach the platform, so the refused caller also owns the stack.
 var platformReads = []struct {
 	name                        string
 	platformRole, platformShort authorization.Relation
@@ -143,26 +162,6 @@ var platformReads = []struct {
 	// or a search, of a tenant with nothing in it, or for no one there is.
 	elsewhere read
 }{
-	{
-		name: "list templates takes platform view", platformRole: authorization.RelationViewer, platformShort: none,
-		read:      listTemplates(apptest.Tenant),
-		elsewhere: listTemplates("tenant-empty"),
-	},
-	{
-		name: "get template takes platform view", platformRole: authorization.RelationViewer, platformShort: none,
-		read:      getTemplate(apptest.TemplateID),
-		elsewhere: getTemplate("tpl-missing"),
-	},
-	{
-		name: "list a template's revisions takes platform view", platformRole: authorization.RelationViewer, platformShort: none,
-		read:      listRevisions(apptest.TemplateID),
-		elsewhere: listRevisions("tpl-missing"),
-	},
-	{
-		name: "get revision variables takes platform view", platformRole: authorization.RelationViewer, platformShort: none,
-		read:      getVariables(apptest.RevisionID),
-		elsewhere: getVariables("rev-missing"),
-	},
 	{
 		// The grants carry each person's email.
 		name: "list platform grants takes platform administration", platformRole: authorization.RelationAdmin, platformShort: authorization.RelationEditor,
@@ -438,10 +437,208 @@ func TestPlatformRead_StrangerIsRefusedWhetherOrNotTheTargetExists(t *testing.T)
 	}
 }
 
-// everyRead is each read of both tables, by name.
+// tess holds only the roles a test gives her, and olga owns the fixture's
+// stack beside her: someone else's role must never count as tess's.
+const (
+	tess = "tess"
+	olga = "olga"
+)
+
+func TestTemplateRead_AnyStackRoleMayRead(t *testing.T) {
+	for _, tc := range templateReads {
+		for _, role := range []authorization.Relation{
+			authorization.RelationViewer, authorization.RelationOperator, authorization.RelationApprover, authorization.RelationOwner,
+		} {
+			t.Run(tc.name+" as stack "+role.String(), func(t *testing.T) {
+				w := apptest.NewWorld(t)
+				givenEveryReadTarget(w)
+				w.GrantStack(tess, role)
+
+				err := tc.read(apptest.As(tess), w.Service)
+
+				require.NoError(t, err)
+			})
+		}
+	}
+}
+
+func TestTemplateRead_PlatformViewerMayRead(t *testing.T) {
+	for _, tc := range templateReads {
+		t.Run(tc.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenEveryReadTarget(w)
+			w.GrantPlatform(tess, authorization.RelationViewer)
+
+			err := tc.read(apptest.As(tess), w.Service)
+
+			require.NoError(t, err)
+		})
+	}
+}
+
+// Anyone the identity provider lets in can sign in, so a session alone opens
+// nothing, and the refusal says nothing about what exists.
+func TestTemplateRead_SomeoneWithNoRoleIsRefusedWhetherOrNotTheTargetExists(t *testing.T) {
+	for _, tc := range templateReads {
+		t.Run(tc.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenEveryReadTarget(w)
+			w.GrantStack(olga, authorization.RelationOwner)
+
+			there := tc.read(apptest.As(tess), w.Service)
+			notThere := tc.elsewhere(apptest.As(tess), w.Service)
+
+			require.ErrorIs(t, there, app.ErrForbidden)
+			require.ErrorIs(t, notThere, app.ErrForbidden)
+		})
+	}
+}
+
+func TestTemplateRead_LosingTheLastStackRoleEndsIt(t *testing.T) {
+	for _, tc := range templateReads {
+		t.Run(tc.name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			givenEveryReadTarget(w)
+			w.GrantStack(olga, authorization.RelationOwner)
+			w.GrantStack(tess, authorization.RelationOperator)
+			require.NoError(t, tc.read(apptest.As(tess), w.Service))
+			require.NoError(t, w.Service.RevokeStackRole(apptest.As(olga), app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: tess}))
+
+			err := tc.read(apptest.As(tess), w.Service)
+
+			require.ErrorIs(t, err, app.ErrForbidden)
+		})
+	}
+}
+
+func TestTemplateRead_DeletingTheOnlyStackHeldEndsIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now)
+	w.GrantOn(olga, "stack-2", authorization.RelationOwner)
+	w.GrantOn(tess, "stack-2", authorization.RelationOperator)
+	require.NoError(t, listTemplates(apptest.Tenant)(apptest.As(tess), w.Service))
+	require.NoError(t, w.Service.DeleteStack(apptest.As(olga), app.DeleteStackCommand{TenantID: apptest.Tenant, StackID: "stack-2"}))
+
+	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+
+	require.ErrorIs(t, err, app.ErrForbidden)
+}
+
+func TestTemplateRead_LosingOneOfTwoStackRolesKeepsIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now)
+	w.GrantStack(olga, authorization.RelationOwner)
+	w.GrantStack(tess, authorization.RelationOperator)
+	w.GrantOn(tess, "stack-2", authorization.RelationViewer)
+	require.NoError(t, w.Service.RevokeStackRole(apptest.As(olga), app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: tess}))
+
+	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+
+	require.NoError(t, err)
+}
+
+// A tuple carries no tenant, so the role alone doesn't say whose stack it is
+// on (#741).
+func TestTemplateRead_RoleOnAnotherTenantsStackIsRefused(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.GivenStackIn("tenant-2", "stack-9", "Ledger", apptest.Now)
+	w.GrantOn(tess, "stack-9", authorization.RelationOwner)
+
+	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+
+	require.ErrorIs(t, err, app.ErrForbidden)
+}
+
+func TestTemplateRead_RoleOnAStackThatIsGoneIsRefused(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.GrantOn(tess, "stack-gone", authorization.RelationOwner)
+
+	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+
+	require.ErrorIs(t, err, app.ErrForbidden)
+}
+
+// The roles that don't count are skipped, whichever comes first.
+func TestTemplateRead_RoleHereCountsBesideOneInAnotherTenant(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.GivenStackIn("tenant-2", "stack-9", "Ledger", apptest.Now)
+	w.GrantOn(tess, "stack-9", authorization.RelationOwner)
+	w.GrantStack(tess, authorization.RelationViewer)
+
+	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+
+	require.NoError(t, err)
+}
+
+// stacksUnreadable is a store whose stacks can't be looked up.
+type stacksUnreadable struct{ app.StackRepository }
+
+func (stacksUnreadable) GetStack(context.Context, domain.TenantID, domain.StackID) (domain.Stack, error) {
+	return domain.Stack{}, errors.New("connection reset")
+}
+
+// An outage says nothing about who the caller is, so it is never a refusal.
+func TestTemplateRead_FailingToAnswerIsNotARefusal(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.GrantStack(tess, authorization.RelationViewer)
+	w.Service.Stacks = stacksUnreadable{w.Store}
+
+	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+
+	require.ErrorContains(t, err, "connection reset")
+	require.NotErrorIs(t, err, app.ErrForbidden)
+}
+
+// rolesUnreadable is an engine that answers checks but can't list a person's
+// roles.
+type rolesUnreadable struct{ storage.OpenFGADatastore }
+
+func (rolesUnreadable) ReadPage(context.Context, string, storage.ReadFilter, storage.ReadPageOptions) ([]*openfgav1.Tuple, string, error) {
+	return nil, "", errors.New("connection reset")
+}
+
+func givenRolesUnreadable(t *testing.T, w *apptest.World) {
+	t.Helper()
+	auth, err := authorization.NewWithDatastore(t.Context(), rolesUnreadable{memory.New()}, "openplan")
+	require.NoError(t, err)
+	t.Cleanup(auth.Close)
+	w.Service.Authorization = auth
+}
+
+func TestTemplateRead_RolesThatCannotBeReadAreNotARefusal(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	givenRolesUnreadable(t, w)
+
+	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+
+	require.ErrorContains(t, err, "read stack roles:")
+	require.NotErrorIs(t, err, app.ErrForbidden)
+}
+
+// Answering "no" instead would take the Templates link away during an outage.
+func TestResolvePlatformCapabilities_RolesThatCannotBeReadAreAnError(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenRolesUnreadable(t, w)
+
+	_, err := w.Service.ResolvePlatformCapabilities(apptest.As(tess), apptest.Tenant)
+
+	require.ErrorContains(t, err, "read stack roles:")
+}
+
+// everyRead is each read of the three tables, by name.
 func everyRead() map[string]read {
 	reads := map[string]read{}
 	for _, tc := range stackReads {
+		reads[tc.name] = tc.read
+	}
+	for _, tc := range templateReads {
 		reads[tc.name] = tc.read
 	}
 	for _, tc := range platformReads {

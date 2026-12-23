@@ -1596,7 +1596,7 @@ func (service *Service) ListTemplates(ctx context.Context, command ListTemplates
 	if err != nil {
 		return Page[domain.Template]{}, err
 	}
-	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
+	if err := service.authorizeTemplateRead(ctx, command.TenantID); err != nil {
 		return Page[domain.Template]{}, err
 	}
 
@@ -1614,7 +1614,7 @@ func (service *Service) GetTemplate(ctx context.Context, command GetTemplateComm
 	if err := validateTemplateID(command.TemplateID); err != nil {
 		return domain.Template{}, err
 	}
-	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
+	if err := service.authorizeTemplateRead(ctx, command.TenantID); err != nil {
 		return domain.Template{}, err
 	}
 
@@ -1657,7 +1657,7 @@ func (service *Service) ListTemplateRevisionsForTemplate(ctx context.Context, co
 	if err != nil {
 		return Page[domain.TemplateRevision]{}, err
 	}
-	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
+	if err := service.authorizeTemplateRead(ctx, command.TenantID); err != nil {
 		return Page[domain.TemplateRevision]{}, err
 	}
 
@@ -1761,7 +1761,7 @@ func (service *Service) GetTemplateRevisionVariables(ctx context.Context, comman
 	if err := validateGetTemplateRevisionVariablesCommand(command); err != nil {
 		return nil, err
 	}
-	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
+	if err := service.authorizeTemplateRead(ctx, command.TenantID); err != nil {
 		return nil, err
 	}
 

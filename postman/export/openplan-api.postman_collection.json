@@ -185,7 +185,7 @@
     },
     {
       "name": "Templates",
-      "description": "Registering Terraform sources as templates, and syncing them into immutable, reusable revisions.",
+      "description": "Registering Terraform sources as templates, and syncing them into\nimmutable, reusable revisions. Anyone who holds a role, on the platform\nor on any stack, may read every template; changing one takes a platform\neditor or administrator.\n",
       "item": [
         {
           "name": "Register a template",

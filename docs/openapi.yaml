@@ -151,7 +151,11 @@ tags:
   - name: Identity
     description: Who the caller is and what they may do platform-wide.
   - name: Templates
-    description: Registering Terraform sources as templates, and syncing them into immutable, reusable revisions.
+    description: |
+      Registering Terraform sources as templates, and syncing them into
+      immutable, reusable revisions. Anyone who holds a role, on the platform
+      or on any stack, may read every template; changing one takes a platform
+      editor or administrator.
   - name: Stacks
     description: Grouping installed templates into one environment or service.
   - name: Credentials
@@ -2903,10 +2907,13 @@ components:
           properties:
             can_create_stack: { type: boolean }
             can_manage_templates: { type: boolean }
+            can_read_templates:
+              type: boolean
+              description: May read every template, its revisions and their variables. Anyone who holds a role, on the platform or on any stack.
             can_manage_platform_access:
               type: boolean
               description: May grant and revoke platform roles. Platform administrators and root.
-          required: [can_create_stack, can_manage_templates, can_manage_platform_access]
+          required: [can_create_stack, can_manage_templates, can_read_templates, can_manage_platform_access]
         tenant_id:
           type: string
           description: The tenant this deployment serves. Use it in every tenant-scoped path.
@@ -4073,7 +4080,8 @@ components:
       enum: [viewer, operator, approver, owner]
       description: |
         A stack role. `viewer` reads; `operator` starts runs; `approver`
-        releases runs waiting on approval; `owner` also manages access.
+        releases runs waiting on approval; `owner` also manages access. Any
+        of them also reads the template catalog.
 
         A stack must keep at least one owner — the request that would remove
         the last one is refused.
