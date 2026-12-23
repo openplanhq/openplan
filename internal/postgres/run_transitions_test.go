@@ -124,6 +124,34 @@ func TestClaimingARunAgainAfterALostAcknowledgementReportsTheClaimOnce(t *testin
 	assert.Equal(t, 1, f.count(`select count(*) from template_run_workflow_executions where phase = 'apply'`))
 }
 
+func TestADiscardedRunReadsWhoDiscardedIt(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunWaitingApproval)
+	discarded, err := discard(f, webRun) // as user-2
+	require.NoError(t, err)
+	require.True(t, discarded)
+
+	got, err := f.store.GetTemplateRun(t.Context(), tenantA, webRun)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.UserID("user-2"), got.DiscardedBy)
+}
+
+func TestARunEndedByHandReadsAsDiscardedByNobody(t *testing.T) {
+	t.Parallel()
+	// Ending a run records its operator where a discard records its own, but
+	// the run had no plan to discard: it failed.
+	f := runIn(t, domain.TemplateRunRunning)
+	ended, err := end(f)
+	require.NoError(t, err)
+	require.True(t, ended)
+
+	got, err := f.store.GetTemplateRun(t.Context(), tenantA, webRun)
+
+	require.NoError(t, err)
+	assert.Empty(t, got.DiscardedBy)
+}
+
 func TestADiscardAndItsAuditEventAreUndoneTogether(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunWaitingApproval)

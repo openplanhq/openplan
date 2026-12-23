@@ -630,6 +630,7 @@ func (s *Store) DiscardTemplateRun(_ context.Context, discard domain.TemplateRun
 	if !ok || (run.Status != domain.TemplateRunWaitingApproval && run.Status != domain.TemplateRunApproved) {
 		return false, nil
 	}
+	run.DiscardedBy = discard.RequestedBy
 	s.Runs[run.ID] = withStatus(run, domain.TemplateRunCanceled)
 	return true, nil
 }

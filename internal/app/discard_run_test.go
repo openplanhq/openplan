@@ -72,3 +72,14 @@ func TestDiscardRun_DiscardIsUndoneWhenItCannotBeAudited(t *testing.T) {
 	require.ErrorIs(t, err, w.Store.RefuseAudit)
 	assert.Equal(t, before, w.Store.Clone())
 }
+
+func TestGetTemplateRun_NamesWhoDiscardedThePlan(t *testing.T) {
+	w := discardWorld(t, domain.TemplateRunWaitingApproval)
+	w.SignedIn(operator, "Olly Reed")
+	require.NoError(t, w.Service.DiscardRun(apptest.As(operator), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID}))
+
+	run, err := w.Service.GetTemplateRun(apptest.As(operator), app.GetTemplateRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+
+	require.NoError(t, err)
+	assert.Equal(t, "Olly Reed", run.DiscardedByDisplayName)
+}

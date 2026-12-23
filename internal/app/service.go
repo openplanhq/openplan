@@ -1124,7 +1124,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 
 	// Labelled before the run is created, so a failed lookup starts nothing
 	// rather than reporting an error for a run that did start.
-	if err := service.labelTriggerActors(ctx, &run); err != nil {
+	if err := service.labelRunActors(ctx, &run); err != nil {
 		return domain.TemplateRun{}, fmt.Errorf("start template run: %w", err)
 	}
 
@@ -2538,7 +2538,7 @@ func (service *Service) describeTemplateRun(ctx context.Context, run *domain.Tem
 		return fmt.Errorf("list template run executions: %w", err)
 	}
 	run.Executions = executions
-	return service.labelTriggerActors(ctx, run)
+	return service.labelRunActors(ctx, run)
 }
 
 // ListTemplateRuns returns tenant-owned runs for one stack template, most recent first,
@@ -2570,7 +2570,7 @@ func (service *Service) ListTemplateRuns(ctx context.Context, command ListTempla
 	if len(page.Items) == 0 {
 		return page, nil
 	}
-	if err := service.labelTriggerActors(ctx, pointers(page.Items)...); err != nil {
+	if err := service.labelRunActors(ctx, pointers(page.Items)...); err != nil {
 		return Page[domain.TemplateRun]{}, fmt.Errorf("list template runs: %w", err)
 	}
 
@@ -2601,30 +2601,32 @@ func (service *Service) GetTemplateRunByNumber(ctx context.Context, command GetT
 	return run, nil
 }
 
-// labelTriggerActors fills each run's TriggerActorDisplayName, and each of its
-// executions' ActorDisplayName: the users projection's name for the subject,
-// or the subject itself when it has no row, as a grants list labels one. One
-// lookup covers every run.
-func (service *Service) labelTriggerActors(ctx context.Context, runs ...*domain.TemplateRun) error {
+// labelRunActors fills the display name of everyone on each run: who started
+// it, who discarded it (empty when nobody did), and the actor of each of its
+// executions. A name is the users projection's for the subject, or the subject
+// itself when it has no row, as a grants list labels one. One lookup covers
+// every run.
+func (service *Service) labelRunActors(ctx context.Context, runs ...*domain.TemplateRun) error {
 	if err := service.requireUserRepository(); err != nil {
 		return err
 	}
 	subs := make([]string, 0, len(runs))
 	for _, run := range runs {
-		subs = append(subs, string(run.TriggerActor))
+		subs = append(subs, string(run.TriggerActor), string(run.DiscardedBy))
 		for _, execution := range run.Executions {
 			subs = append(subs, string(execution.Actor))
 		}
 	}
 	profiles, err := service.Users.UsersBySubs(ctx, subs)
 	if err != nil {
-		return fmt.Errorf("look up trigger actors: %w", err)
+		return fmt.Errorf("look up run actors: %w", err)
 	}
 	label := func(sub domain.UserID) string {
 		return profiles[string(sub)].nameOr(string(sub))
 	}
 	for _, run := range runs {
 		run.TriggerActorDisplayName = label(run.TriggerActor)
+		run.DiscardedByDisplayName = label(run.DiscardedBy)
 		for i := range run.Executions {
 			run.Executions[i].ActorDisplayName = label(run.Executions[i].Actor)
 		}
