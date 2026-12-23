@@ -3058,10 +3058,19 @@ components:
           items: { type: string }
         status: { $ref: "#/components/schemas/TemplateRevisionStatus" }
         created_at: { type: string, format: date-time }
+        in_latest_history:
+          type: [boolean, "null"]
+          description: |
+            Whether this commit is in the history of the template's latest
+            commit: `true` once the branch it came from is merged, `false`
+            while the latest lacks it, or when a squash or rebase merge
+            rewrote it. `null` when openplan doesn't know: it asks only about
+            revisions from another ref than the template's own, at each sync,
+            and the history can't always be read.
       required:
         [id, tenant_id, template_id, repo_owner, repo_name, source_ref,
          resolved_commit_sha, commit_subject, root_path, name, description,
-         status, created_at]
+         status, created_at, in_latest_history]
 
     TemplateRevisionStatus:
       type: string

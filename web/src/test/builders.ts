@@ -46,6 +46,7 @@ export function buildRevision(overrides: Partial<TemplateRevision> = {}): Templa
     tags: [],
     status: "active",
     created_at: "2026-03-14T05:21:00Z",
+    in_latest_history: null,
     ...overrides
   };
 }

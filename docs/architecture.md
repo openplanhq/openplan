@@ -364,6 +364,15 @@ commit that fails validation is tried once, not every interval. Only branches ar
 each template's own ref. A new revision moves no stack: nothing is planned or applied until someone
 changes a stack's revision.
 
+A template can hold revisions from other refs than its own, and a stack can run one. Once that branch
+is merged, following the template loses nothing, but the revision still names the branch it was first
+synced from. So a sync of a template that has such revisions also fetches the history of the
+template's latest commit, commits only and no files, and records on each whether that history has it
+(`template_revisions.in_latest_history`, #978). It is null, not known, for the template's own ref,
+from the moment latest moves until a sync answers again, and when the history can't be fetched, which
+never fails the sync. A squash or rebase merge rewrites commits, so a branch merged that way reads as
+not contained.
+
 ```text
 TemplateSyncWorkflow
   -> generate GitHub App installation token
@@ -373,6 +382,7 @@ TemplateSyncWorkflow
   -> parse Terraform root module files
   -> extract variable metadata
   -> persist template metadata and inferred variables
+  -> for revisions from other refs: is each in the latest commit's history?
   -> mark template active or invalid
 ```
 

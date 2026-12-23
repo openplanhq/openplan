@@ -541,3 +541,160 @@ func TestListAllTemplatesReadsEveryTenantsTemplatesByRepository(t *testing.T) {
 	require.NotNil(t, templates[1].LatestSync)
 	assert.Equal(t, domain.TemplateSyncStateInvalid, templates[1].LatestSync.Status)
 }
+
+// givenFeatureRevisions is tmpl-1 on main at commit bbb, with aaa and ccc first
+// synced from feat/x.
+func (f fixture) givenFeatureRevisions() {
+	f.t.Helper()
+	_, err := f.store.CreateTemplate(f.t.Context(), source("tmpl-1", "main"))
+	require.NoError(f.t, err)
+	f.recordSync("sync-a", "feat/x", "aaa")
+	f.recordSync("sync-c", "feat/x", "ccc")
+	f.recordSync("sync-b", "main", "bbb")
+}
+
+// inLatestHistory is each of tmpl-1's revisions' answer, by commit.
+func (f fixture) inLatestHistory() map[string]*bool {
+	f.t.Helper()
+	revisions, err := f.store.ListTemplateRevisionsBySourcePage(f.t.Context(), tenantA, "tmpl-1", nil, 100)
+	require.NoError(f.t, err)
+	answers := map[string]*bool{}
+	for _, revision := range revisions {
+		answers[revision.ResolvedCommitSHA] = revision.InLatestHistory
+	}
+	return answers
+}
+
+func TestRevisionsFromOtherRefsLeavesOutTheTemplatesOwn(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+
+	latest, commits, err := f.store.RevisionsFromOtherRefs(t.Context(), tenantA, "tmpl-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, "bbb", latest)
+	assert.ElementsMatch(t, []string{"aaa", "ccc"}, commits)
+}
+
+func TestRecordingHistoryAnswersOnlyTheCommitsNamed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+	f.recordSync("sync-d", "feat/x", "ddd")
+
+	err := f.store.RecordInLatestHistory(t.Context(), tenantA, "tmpl-1", "bbb", map[string]bool{"aaa": true, "ccc": false})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]*bool{"aaa": new(true), "ccc": new(false), "ddd": nil, "bbb": nil}, f.inLatestHistory())
+}
+
+func TestHistoryReadAgainstAnOlderLatestIsDropped(t *testing.T) {
+	t.Parallel()
+	// Two syncs can overlap: the slower one read its history before latest
+	// moved to bbb, so its answers are about a commit no longer latest.
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+
+	err := f.store.RecordInLatestHistory(t.Context(), tenantA, "tmpl-1", "older", map[string]bool{"aaa": true})
+
+	require.NoError(t, err)
+	assert.Nil(t, f.inLatestHistory()["aaa"])
+}
+
+func TestHistoryRecordedWhileASyncMovesLatestIsDropped(t *testing.T) {
+	t.Parallel()
+	// The other sync has moved latest to aaa and forgotten the old answers,
+	// but not committed: these answers wait for it, then find bbb is no
+	// longer latest.
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+	store, name := f.namedStore()
+	moving, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = moving.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = moving.Exec(t.Context(), `
+		update templates set latest_template_revision_id = (select id from template_revisions where resolved_commit_sha = 'aaa')
+		where id = 'tmpl-1'`)
+	require.NoError(t, err)
+	_, err = moving.Exec(t.Context(), `update template_revisions set in_latest_history = null where template_id = 'tmpl-1'`)
+	require.NoError(t, err)
+	recorded := make(chan error, 1)
+	go func() {
+		recorded <- store.RecordInLatestHistory(t.Context(), tenantA, "tmpl-1", "bbb", map[string]bool{"ccc": true})
+	}()
+	f.waitForLockWaiters(name, 1)
+
+	require.NoError(t, moving.Commit(t.Context()))
+
+	require.NoError(t, <-recorded)
+	assert.Nil(t, f.inLatestHistory()["ccc"])
+}
+
+func TestTwoSyncsAnsweringAtOnceTakeTurns(t *testing.T) {
+	t.Parallel()
+	// Each writes the same revisions, in no set order: side by side they
+	// deadlock, and one sync's answers are lost. The transaction held open
+	// here is the first one's.
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+	store, name := f.namedStore()
+	first, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = first.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = first.Exec(t.Context(), `select 1 from templates where id = 'tmpl-1' for share`)
+	require.NoError(t, err)
+	second := make(chan error, 1)
+	go func() {
+		second <- store.RecordInLatestHistory(t.Context(), tenantA, "tmpl-1", "bbb", map[string]bool{"aaa": true})
+	}()
+
+	f.waitForLockWaiters(name, 1)
+
+	require.NoError(t, first.Commit(t.Context()))
+	require.NoError(t, <-second)
+	assert.Equal(t, new(true), f.inLatestHistory()["aaa"])
+}
+
+func TestMovingLatestForgetsWhatWasInItsHistory(t *testing.T) {
+	t.Parallel()
+	// The next answer may never come, if GitHub can't be reached: until it
+	// does, an answer about the old latest must not stand in for it.
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+	require.NoError(t, f.store.RecordInLatestHistory(t.Context(), tenantA, "tmpl-1", "bbb", map[string]bool{"aaa": true, "ccc": false}))
+
+	f.recordSync("sync-e", "main", "eee")
+
+	answers := f.inLatestHistory()
+	assert.Nil(t, answers["aaa"])
+	assert.Nil(t, answers["ccc"])
+}
+
+func TestMovingLatestKeepsAnotherTemplatesHistoryAnswers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+	other := source("tmpl-2", "main")
+	other.RootPath = "db"
+	_, err := f.store.CreateTemplate(t.Context(), other)
+	require.NoError(t, err)
+	f.exec(`
+		insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref, resolved_commit_sha, root_path, name, description, tags_json, status, in_latest_history)
+		values ('rev-other', $1, 'tmpl-2', 'acme', 'infra', 'feat/x', 'aaa', 'db', 'infra', '', '[]', 'active', true)`, tenantA)
+
+	f.recordSync("sync-e", "main", "eee")
+
+	assert.Equal(t, 1, f.count(`select count(*) from template_revisions where id = 'rev-other' and in_latest_history`))
+}
+
+func TestSyncingTheCommitAlreadyLatestKeepsItsHistoryAnswers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+	require.NoError(t, f.store.RecordInLatestHistory(t.Context(), tenantA, "tmpl-1", "bbb", map[string]bool{"aaa": true}))
+
+	f.recordSync("sync-e", "main", "bbb")
+
+	assert.Equal(t, new(true), f.inLatestHistory()["aaa"])
+}

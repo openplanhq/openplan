@@ -208,6 +208,8 @@ type templateRevisionResponse struct {
 	Tags              []string  `json:"tags"`
 	Status            string    `json:"status"`
 	CreatedAt         time.Time `json:"created_at"`
+	// InLatestHistory is null when not known, never left out.
+	InLatestHistory *bool `json:"in_latest_history"`
 }
 
 func newTemplateRunResponse(run domain.TemplateRun) templateRunResponse {
@@ -359,5 +361,6 @@ func newTemplateRevisionResponse(revision domain.TemplateRevision) templateRevis
 		Tags:              tags,
 		Status:            string(revision.Status),
 		CreatedAt:         revision.CreatedAt,
+		InLatestHistory:   revision.InLatestHistory,
 	}
 }

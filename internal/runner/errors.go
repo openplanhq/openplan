@@ -33,6 +33,7 @@ const (
 	GitCommandCheckout    GitCommand = "checkout"
 	GitCommandResolveHead GitCommand = "resolve_head"
 	GitCommandLsRemote    GitCommand = "ls_remote"
+	GitCommandHistory     GitCommand = "history"
 )
 
 // GitCommandError identifies which git operation failed. Callers can recover

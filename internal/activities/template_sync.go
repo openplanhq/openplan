@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/hashicorp/hcl/v2"
@@ -32,6 +34,12 @@ type TemplateSyncStore interface {
 	// whose ID the store assigns, and the sync, completed. It fails wrapping
 	// os.ErrNotExist when the template no longer exists.
 	RecordSyncedTemplateRevision(context.Context, domain.TemplateSyncID, domain.TemplateRevision, []domain.TemplateVariable) (domain.TemplateRevision, error)
+	// RevisionsFromOtherRefs is the template's latest commit, empty when it
+	// has none, and the commits of its revisions from other refs than its own.
+	RevisionsFromOtherRefs(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID) (latest string, commits []string, err error)
+	// RecordInLatestHistory records, by commit, which of the template's
+	// revisions latest's history has, unless latest has moved since.
+	RecordInLatestHistory(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, latest string, answers map[string]bool) error
 }
 
 type TemplateSyncActivities struct {
@@ -184,12 +192,49 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 	if err != nil {
 		return domain.TemplateSyncActivityOutput{}, fmt.Errorf("persist synced template revision: %w", err)
 	}
+	// The sync is recorded: what is left unanswered here stays not known until
+	// the next one, and must not fail it.
+	if err := activities.recordLatestHistory(ctx, input, repoPath, credential); err != nil {
+		slog.WarnContext(ctx, "template sync could not tell which revisions the latest contains", "template_id", input.TemplateID, "error", err)
+	}
 
 	return domain.TemplateSyncActivityOutput{
 		Recorded:           true,
 		TemplateRevisionID: persisted.ID,
 		ResolvedCommitSHA:  persisted.ResolvedCommitSHA,
 	}, nil
+}
+
+// latestHistoryTimeout bounds a sync's look at the latest's history. One of
+// 170,000 commits took 13 seconds (2026-12-23).
+const latestHistoryTimeout = 2 * time.Minute
+
+// syncReportMargin is what that look leaves of the activity's own time, so the
+// sync, recorded by then, reports before Temporal gives the attempt up and
+// runs it again. It covers a git that is slow to stop (10 seconds).
+const syncReportMargin = 30 * time.Second
+
+// recordLatestHistory records which of the template's revisions from other refs
+// its latest commit contains, so a stack on a branch that was since merged can
+// be told of newer ones (#978). A template with none, which is most, fetches
+// nothing. The clone may be of another ref, so the history asked for is the
+// latest's by commit, never the clone's HEAD.
+func (activities *TemplateSyncActivities) recordLatestHistory(ctx context.Context, input domain.TemplateSyncActivityInput, repoPath string, credential runner.GitCredential) error {
+	until := time.Now().Add(latestHistoryTimeout)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-syncReportMargin).Before(until) {
+		until = deadline.Add(-syncReportMargin)
+	}
+	ctx, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
+	latest, commits, err := activities.store.RevisionsFromOtherRefs(ctx, input.TenantID, input.TemplateID)
+	if err != nil || latest == "" || len(commits) == 0 {
+		return err
+	}
+	answers, err := activities.git.InHistory(ctx, repoPath, latest, commits, credential)
+	if err != nil {
+		return err
+	}
+	return activities.store.RecordInLatestHistory(ctx, input.TenantID, input.TemplateID, latest, answers)
 }
 
 // maxCommitSubjectRunes keeps every real subject whole (convention is 50 to 72
