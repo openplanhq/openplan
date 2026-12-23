@@ -17,30 +17,44 @@ import (
 // away, whoever started or approved it. So the discard and the record of who
 // did it stand or fall together, and nothing else is recorded as a discard.
 
+// discarder is not who started run #7 (olly), so a record that names the wrong
+// one of the two shows.
+const discarder = "dana"
+
 // discardWorld is run #7 in status, with an operator to discard it.
 func discardWorld(t *testing.T, status domain.TemplateRunStatus) *apptest.World {
 	t.Helper()
 	w := apptest.NewWorld(t)
 	w.GivenPlanWaitingApproval()
 	w.GivenRunStatus(status)
-	w.GrantStack(operator, authorization.RelationOperator)
+	w.GrantStack(discarder, authorization.RelationOperator)
 	return w
 }
 
 func TestDiscardRun_DiscardIsAudited(t *testing.T) {
 	w := discardWorld(t, domain.TemplateRunWaitingApproval)
 
-	err := w.Service.DiscardRun(apptest.As(operator), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+	err := w.Service.DiscardRun(apptest.As(discarder), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.SecurityAuditEvent{{
-		ActorSubject: operator,
+		ActorSubject: discarder,
 		Action:       domain.AuditActionRunDiscarded,
 		TenantID:     apptest.Tenant,
 		StackID:      apptest.StackID,
 		Outcome:      domain.AuditOutcomeSuccess,
 		TargetID:     string(apptest.RunID),
 	}}, w.Store.Audit)
+}
+
+func TestDiscardRun_DiscardIsAuditedWithTheRequestsID(t *testing.T) {
+	w := discardWorld(t, domain.TemplateRunWaitingApproval)
+
+	err := w.Service.DiscardRun(app.WithRequestID(apptest.As(discarder), "req-1"), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Audit, 1)
+	assert.Equal(t, "req-1", w.Store.Audit[0].CorrelationID)
 }
 
 func TestDiscardRun_RunWithNothingLeftToDiscardRecordsNoDiscard(t *testing.T) {
@@ -52,7 +66,7 @@ func TestDiscardRun_RunWithNothingLeftToDiscardRecordsNoDiscard(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := discardWorld(t, status)
 
-			err := w.Service.DiscardRun(apptest.As(operator), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+			err := w.Service.DiscardRun(apptest.As(discarder), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 			require.ErrorIs(t, err, app.ErrRunNotDiscardable)
 			assert.Empty(t, w.Store.Audit)
@@ -67,7 +81,7 @@ func TestDiscardRun_DiscardIsUndoneWhenItCannotBeAudited(t *testing.T) {
 	w.Store.RefuseAudit = errors.New("audit insert failed")
 	before := w.Store.Clone()
 
-	err := w.Service.DiscardRun(apptest.As(operator), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+	err := w.Service.DiscardRun(apptest.As(discarder), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.ErrorIs(t, err, w.Store.RefuseAudit)
 	assert.Equal(t, before, w.Store.Clone())
@@ -75,11 +89,11 @@ func TestDiscardRun_DiscardIsUndoneWhenItCannotBeAudited(t *testing.T) {
 
 func TestGetTemplateRun_NamesWhoDiscardedThePlan(t *testing.T) {
 	w := discardWorld(t, domain.TemplateRunWaitingApproval)
-	w.SignedIn(operator, "Olly Reed")
-	require.NoError(t, w.Service.DiscardRun(apptest.As(operator), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID}))
+	w.SignedIn(discarder, "Dana Reed")
+	require.NoError(t, w.Service.DiscardRun(apptest.As(discarder), app.DiscardRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID}))
 
-	run, err := w.Service.GetTemplateRun(apptest.As(operator), app.GetTemplateRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+	run, err := w.Service.GetTemplateRun(apptest.As(discarder), app.GetTemplateRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
 	require.NoError(t, err)
-	assert.Equal(t, "Olly Reed", run.DiscardedByDisplayName)
+	assert.Equal(t, "Dana Reed", run.DiscardedByDisplayName)
 }
