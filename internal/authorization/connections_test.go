@@ -245,6 +245,11 @@ func TestTupleReadsAndWritesInsideATransactionNeedNoSecondConnection(t *testing.
 	defer tx.Rollback(context.Background())
 	inTx := authorization.WithTx(ctx, tx)
 
+	// OpenFGA reads tuples under a context that never ends, so a read that asked
+	// for a second connection would wait past the test's own limit.
+	stuck := time.AfterFunc(2*patience, func() { panic("a transaction waits for a second connection") })
+	defer stuck.Stop()
+
 	require.NoError(t, auth.Grant(inTx, newGrant(t, "vera", "one", authorization.RelationViewer)))
 	require.NoError(t, auth.Revoke(inTx, newGrant(t, "olive", "one", authorization.RelationOwner)))
 	granted, err := auth.ListGrants(inTx, stack)

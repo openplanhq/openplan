@@ -37,6 +37,10 @@ func (a access) overConnections(size int32) *app.Service {
 	auth, err := authorization.New(a.t.Context(), pool, a.storeName)
 	require.NoError(a.t, err)
 	a.t.Cleanup(auth.Close)
+	// OpenFGA reads tuples under a context that never ends, so a request
+	// stopped in one would wait past its own limit.
+	stuck := time.AfterFunc(2*patience, func() { panic("a request still waits for a connection") })
+	a.t.Cleanup(func() { stuck.Stop() })
 	a.auth = auth
 	return a.serviceOver(postgres.NewStore(pool))
 }
