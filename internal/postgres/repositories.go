@@ -396,9 +396,11 @@ func (store *Store) RevisionsFromOtherRefs(ctx context.Context, tenantID domain.
 // template's latest are dropped: another sync moved it while this one read the
 // history, and will answer itself.
 //
-// The template's row is locked for share, which waits for a sync moving
-// latest. Without it, that sync could clear the old answers and commit between
-// this statement's check of latest and its write.
+// The template's row is locked as recordLatestTemplateRevision locks it, so
+// this waits for a sync moving latest: without it, that sync could clear the
+// old answers and commit between this statement's check of latest and its
+// write. A share lock would do for that, but would let two of these write the
+// same revisions side by side, in no set order, and deadlock.
 func (store *Store) RecordInLatestHistory(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, latest string, answers map[string]bool) error {
 	commits := make([]string, 0, len(answers))
 	contained := make([]bool, 0, len(answers))
@@ -413,7 +415,7 @@ func (store *Store) RecordInLatestHistory(ctx context.Context, tenantID domain.T
 			where t.tenant_id = $1
 				and t.id = $2
 				and latest.resolved_commit_sha = $3
-			for share of t
+			for no key update of t
 		)
 		update template_revisions r
 		set in_latest_history = answer.contained

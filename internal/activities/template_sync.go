@@ -205,9 +205,14 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 	}, nil
 }
 
-// latestHistoryTimeout leaves the rest of the activity's five minutes to the
-// sync itself. A history of 170,000 commits took 13 seconds (2026-12-23).
+// latestHistoryTimeout bounds a sync's look at the latest's history. One of
+// 170,000 commits took 13 seconds (2026-12-23).
 const latestHistoryTimeout = 2 * time.Minute
+
+// syncReportMargin is what that look leaves of the activity's own time, so the
+// sync, recorded by then, reports before Temporal gives the attempt up and
+// runs it again. It covers a git that is slow to stop (10 seconds).
+const syncReportMargin = 30 * time.Second
 
 // recordLatestHistory records which of the template's revisions from other refs
 // its latest commit contains, so a stack on a branch that was since merged can
@@ -215,7 +220,11 @@ const latestHistoryTimeout = 2 * time.Minute
 // nothing. The clone may be of another ref, so the history asked for is the
 // latest's by commit, never the clone's HEAD.
 func (activities *TemplateSyncActivities) recordLatestHistory(ctx context.Context, input domain.TemplateSyncActivityInput, repoPath string, credential runner.GitCredential) error {
-	ctx, cancel := context.WithTimeout(ctx, latestHistoryTimeout)
+	until := time.Now().Add(latestHistoryTimeout)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-syncReportMargin).Before(until) {
+		until = deadline.Add(-syncReportMargin)
+	}
+	ctx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
 	latest, commits, err := activities.store.RevisionsFromOtherRefs(ctx, input.TenantID, input.TemplateID)
 	if err != nil || latest == "" || len(commits) == 0 {

@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,15 +54,23 @@ type fakeGit struct {
 	history    string
 	historyErr error
 	fetched    []string
+	// cloneTakes is how long a clone runs, and historyHangs makes a fetch
+	// run until its context ends.
+	cloneTakes   time.Duration
+	historyHangs bool
 }
 
 const headSHA = "0123456789abcdef0123456789abcdef01234567"
 
 var headLog = headSHA + "\nAdd the VPC module\n"
 
-func (g *fakeGit) Run(_ context.Context, _ string, _ []string, stdout, stderr io.Writer, _ string, args ...string) error {
+func (g *fakeGit) Run(ctx context.Context, _ string, _ []string, stdout, stderr io.Writer, _ string, args ...string) error {
 	if slices.Contains(args, "fetch") {
 		g.fetched = append(g.fetched, args[len(args)-1])
+		if g.historyHangs {
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		return g.historyErr
 	}
 	if slices.Contains(args, "rev-list") {
@@ -81,6 +91,7 @@ func (g *fakeGit) Run(_ context.Context, _ string, _ []string, stdout, stderr io
 		return err
 	}
 	g.clones++
+	time.Sleep(g.cloneTakes)
 	dest := args[len(args)-1]
 	if g.cloneErr != nil {
 		output := g.cloneOutput
@@ -346,6 +357,34 @@ func TestSyncTemplateCompletesWhenTheHistoryCannotBeAnswered(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, output.Recorded)
 			assert.Nil(t, f.store.answers)
+		})
+	}
+}
+
+func TestSyncTemplateGivesUpOnAHangingHistoryBeforeTheActivityTimesOut(t *testing.T) {
+	// Temporal drops the result of an attempt that outlives its five minutes
+	// and runs a sync already recorded again.
+	cases := map[string]struct{ cloneTakes, want time.Duration }{
+		// Two minutes of its own.
+		"after a quick clone": {cloneTakes: 0, want: 2 * time.Minute},
+		// 5m less the 30 seconds kept back.
+		"after a slow clone": {cloneTakes: 4 * time.Minute, want: 4*time.Minute + 30*time.Second},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, cloneTakes: c.cloneTakes, historyHangs: true})
+				f.store.latest, f.store.fromOtherRefs = headSHA, []string{"aaa"}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				defer cancel()
+				started := time.Now()
+
+				output, err := f.activities().SyncTemplate(ctx, syncInput)
+
+				require.NoError(t, err)
+				assert.True(t, output.Recorded)
+				assert.Equal(t, c.want, time.Since(started))
+			})
 		})
 	}
 }

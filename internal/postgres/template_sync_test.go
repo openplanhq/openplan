@@ -631,6 +631,31 @@ func TestHistoryRecordedWhileASyncMovesLatestIsDropped(t *testing.T) {
 	assert.Nil(t, f.inLatestHistory()["ccc"])
 }
 
+func TestTwoSyncsAnsweringAtOnceTakeTurns(t *testing.T) {
+	t.Parallel()
+	// Each writes the same revisions, in no set order: side by side they
+	// deadlock, and one sync's answers are lost. The transaction held open
+	// here is the first one's.
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+	store, name := f.namedStore()
+	first, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = first.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = first.Exec(t.Context(), `select 1 from templates where id = 'tmpl-1' for share`)
+	require.NoError(t, err)
+	second := make(chan error, 1)
+	go func() {
+		second <- store.RecordInLatestHistory(t.Context(), tenantA, "tmpl-1", "bbb", map[string]bool{"aaa": true})
+	}()
+
+	f.waitForLockWaiters(name, 1)
+
+	require.NoError(t, first.Commit(t.Context()))
+	require.NoError(t, <-second)
+	assert.Equal(t, new(true), f.inLatestHistory()["aaa"])
+}
+
 func TestMovingLatestForgetsWhatWasInItsHistory(t *testing.T) {
 	t.Parallel()
 	// The next answer may never come, if GitHub can't be reached: until it
@@ -644,6 +669,23 @@ func TestMovingLatestForgetsWhatWasInItsHistory(t *testing.T) {
 	answers := f.inLatestHistory()
 	assert.Nil(t, answers["aaa"])
 	assert.Nil(t, answers["ccc"])
+}
+
+func TestMovingLatestKeepsAnotherTemplatesHistoryAnswers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.givenFeatureRevisions()
+	other := source("tmpl-2", "main")
+	other.RootPath = "db"
+	_, err := f.store.CreateTemplate(t.Context(), other)
+	require.NoError(t, err)
+	f.exec(`
+		insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref, resolved_commit_sha, root_path, name, description, tags_json, status, in_latest_history)
+		values ('rev-other', $1, 'tmpl-2', 'acme', 'infra', 'feat/x', 'aaa', 'db', 'infra', '', '[]', 'active', true)`, tenantA)
+
+	f.recordSync("sync-e", "main", "eee")
+
+	assert.Equal(t, 1, f.count(`select count(*) from template_revisions where id = 'rev-other' and in_latest_history`))
 }
 
 func TestSyncingTheCommitAlreadyLatestKeepsItsHistoryAnswers(t *testing.T) {
