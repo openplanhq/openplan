@@ -216,6 +216,46 @@ for its row here: a run whose start is still pending has no workflow yet,
 and gets one when the start goes through. Don't delete a pending row to
 clear it: nothing else would start its run or sync.
 
+## What a delete can leave running
+
+openplan deletes a stack once each template that was applied in it is
+destroyed, and it takes the destroy's word for that. A destroy that finds
+nothing to remove counts. That is right when there is nothing there, and wrong
+when the template has lost its state: one with no remote backend does after
+every run (#573), and one whose backend settings changed since the apply reads
+another state. What it created stays up, and deleting the stack then erases
+openplan's copy of the credentials that could clean it up.
+
+Before you delete a stack that was really applied, open each destroy's log. One
+that says `No changes` after an apply that added something removed nothing. The
+log of the last apply lists what to look for in the cloud account; after the
+delete, find it as below.
+
+## A deleted stack's history
+
+Deleting a stack keeps its runs and their logs, but nothing in openplan shows
+them, since nobody has access to the stack any more. An operator can read them
+in Postgres (above says how to get there). Find the stack, then its runs:
+
+```sql
+select id, name, slug, deleted_by, deleted_at
+from stacks
+where deleted_at is not null
+order by deleted_at desc;
+
+select st.key, r.run_number, r.operation, r.status, r.trigger_actor, r.created_at, log.object_key
+from stack_templates st
+join template_runs r on r.stack_template_id = st.id
+left join template_run_logs log on log.run_id = r.id
+where st.stack_id = '<stack id>'
+order by st.key, r.run_number, log.seq;
+```
+
+`object_key` is where the log is in the artifact store. Who had access to the
+stack, and who deleted it, is in `security_audit_log` under the same
+`stack_id`. Its Environment entries and AWS connections are erased, and can't be
+brought back.
+
 ## Upgrading
 
 The steps are in the README ("Upgrading", for Compose) and the chart's

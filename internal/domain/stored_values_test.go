@@ -205,6 +205,7 @@ func TestStoredSpelling_AuditActionAndOutcome(t *testing.T) {
 		string(domain.AuditActionApprovalGranted):     "approval_granted",
 		string(domain.AuditActionApprovalRejected):    "approval_rejected",
 		string(domain.AuditActionRunDiscarded):        "run_discarded",
+		string(domain.AuditActionStackDeleted):        "stack_deleted",
 		string(domain.AuditOutcomeSuccess):            "success",
 		string(domain.AuditOutcomeFailure):            "failure",
 	}
@@ -222,6 +223,7 @@ func TestStoredSpelling_AuditOperation(t *testing.T) {
 		domain.AuditOperationChangeTemplateRef:           "change_template_ref",
 		domain.AuditOperationDeleteTemplate:              "delete_template",
 		domain.AuditOperationCreateStack:                 "create_stack",
+		domain.AuditOperationDeleteStack:                 "delete_stack",
 		domain.AuditOperationAssignPlatformRole:          "assign_platform_role",
 		domain.AuditOperationRevokePlatformRole:          "revoke_platform_role",
 		domain.AuditOperationAddTemplateToStack:          "add_template_to_stack",

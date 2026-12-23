@@ -60,6 +60,9 @@ var (
 	// ErrTemplateInUse refuses deleting a template while a stack has an
 	// install of it that isn't destroyed.
 	ErrTemplateInUse = errors.New("template is installed in a stack")
+	// ErrStackInUse refuses deleting a stack while an install in it isn't
+	// destroyed, or has a run unfinished.
+	ErrStackInUse = errors.New("stack has installs that are not destroyed")
 	// ErrTemplateRunLogLive and ErrTemplateRunLogLost refuse a log body that
 	// is not in the object store: one still being written, or one that
 	// never will be.
@@ -95,6 +98,17 @@ type (
 // appears; every other repository method keeps opening its own transaction.
 type TxRepo interface {
 	CreateStack(ctx context.Context, stack domain.Stack) error
+	// HoldStack keeps the stack from being deleted until the transaction
+	// ends, for a write that adds something to it. It is ErrNotFound when the
+	// tenant has no such stack, or it has been deleted.
+	HoldStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) error
+	// DeleteStack deletes the stack with its Environment entries and AWS
+	// connections, its installs' included, and keeps its installs and their
+	// runs as history. It is a StackInUseError while an install that was, or
+	// may have been, applied isn't destroyed or a run is unfinished, and
+	// ErrNotFound when the tenant has no such stack, or it has been deleted
+	// already.
+	DeleteStack(ctx context.Context, stack domain.StackDelete) error
 	// CreateTemplate stores the template unless one of its repository and
 	// root path already exists, and returns whichever is stored, so
 	// registering a path twice, on any refs, lands on one template.
@@ -1957,10 +1971,15 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 
 	// Everything below runs inside the transaction, including the read the
 	// last-owner guard depends on, so the guard and the write see one state.
+	// The stack is held first: a role granted as it is deleted would outlive
+	// it, and open what is left of it to whoever got the role.
 	// #422: under READ COMMITTED that read takes no lock, so two demotions of
 	// different owners can still both pass it.
 	var before []authorization.Grant
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
+		if err := repository.HoldStack(ctx, command.TenantID, command.StackID); err != nil {
+			return err
+		}
 		var err error
 		before, err = service.convergeGrant(ctx, object, subject, desired, func(grants, held []authorization.Grant) error {
 			if desired != authorization.RelationOwner && soleOwner(grants, held) {
@@ -2037,6 +2056,9 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 	// transaction. Outside it, two concurrent revokes could each see two owners,
 	// each pass the guard, and leave the stack with none.
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
+		if err := repository.HoldStack(ctx, command.TenantID, command.StackID); err != nil {
+			return err
+		}
 		currentGrants, err := service.Authorization.ListGrants(ctx, object)
 		if err != nil {
 			return err

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,9 @@ type problemDocument struct {
 	// RequestID matches the response's X-Request-Id and the API's log lines.
 	RequestID string              `json:"request_id,omitempty"`
 	Errors    []problemFieldError `json:"errors,omitempty"`
+	// Blockers is stack-in-use's extension: what keeps the stack from being
+	// deleted, for a client to lead the person to each.
+	Blockers []problemStackBlocker `json:"blockers,omitempty"`
 }
 
 // problemFieldError is one entry of the errors extension, shaped like RFC
@@ -44,6 +48,16 @@ type problemFieldError struct {
 	Parameter string    `json:"parameter,omitempty"`
 	Issue     app.Issue `json:"issue"`
 	Detail    string    `json:"detail"`
+}
+
+// problemStackBlocker is one entry of the blockers extension. The run's fields
+// are set when an unfinished run is the reason.
+type problemStackBlocker struct {
+	StackTemplateID domain.StackTemplateID   `json:"stack_template_id"`
+	Key             string                   `json:"key"`
+	Reason          domain.StackBlockReason  `json:"reason"`
+	RunNumber       int                      `json:"run_number,omitempty"`
+	RunStatus       domain.TemplateRunStatus `json:"run_status,omitempty"`
 }
 
 func problemTypeURI(slug string) string { return problemTypeBase + slug }
@@ -152,6 +166,12 @@ var problemTypes = []problemType{
 		sentinel: app.ErrTemplateInUse, status: http.StatusConflict, slug: "template-in-use",
 		title:  "The template is in use",
 		detail: "A stack still has this template installed. Destroy it there, then delete the template.",
+	},
+	{
+		sentinel: app.ErrStackInUse, status: http.StatusConflict, slug: "stack-in-use",
+		title:      "The stack is in use",
+		detail:     "Something in this stack may still be running. Destroy its templates, then delete the stack.",
+		occurrence: stackInUseDetail,
 	},
 	{
 		sentinel: app.ErrDuplicateStackSlug, status: http.StatusConflict, slug: "duplicate-slug",
@@ -316,6 +336,9 @@ func (row problemType) problem(err error) problemDocument {
 		return blankProblem(row.status, detail)
 	}
 	problem := problemDocument{Type: problemTypeURI(row.slug), Title: row.title, Status: row.status, Detail: detail}
+	if inUse, ok := errors.AsType[*app.StackInUseError](err); ok {
+		problem.Blockers = problemStackBlockers(inUse.Blockers)
+	}
 	if row.field != "" {
 		problem.Errors = []problemFieldError{{
 			Pointer: jsonPointer([]string{row.field}), Issue: app.IssueDuplicate, Detail: row.detail,
@@ -358,6 +381,38 @@ func runWorkflowRunningDetail(err error) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("Run #%d's workflow is still running in Temporal, so it will finish the run itself. Wait for it, or terminate the workflow in Temporal first.", running.RunNumber), true
+}
+
+// stackInUseDetail names each install that keeps a stack from being deleted,
+// and what to do about it.
+func stackInUseDetail(err error) (string, bool) {
+	inUse, ok := errors.AsType[*app.StackInUseError](err)
+	if !ok {
+		return "", false
+	}
+	steps := make([]string, len(inUse.Blockers))
+	for i, blocker := range inUse.Blockers {
+		steps[i] = fmt.Sprintf("%s (%s)", cmp.Or(blocker.Key, string(blocker.StackTemplateID)), unblockStep(blocker))
+	}
+	return "Still in the way: " + strings.Join(steps, ", ") + ".", true
+}
+
+// unblockStep is what a person does so that blocker is no longer in the way.
+func unblockStep(blocker domain.StackBlocker) string {
+	switch {
+	case blocker.Reason == domain.StackBlockedByRun && blocker.RunStatus == domain.TemplateRunWaitingApproval:
+		return fmt.Sprintf("run #%d is waiting for approval: approve or discard it", blocker.RunNumber)
+	case blocker.Reason == domain.StackBlockedByRun:
+		return fmt.Sprintf("run #%d hasn't finished: wait for it, or end it if its workflow is gone", blocker.RunNumber)
+	case blocker.Reason == domain.StackBlockedByFailedDestroy:
+		return "its destroy failed: destroy it again"
+	default:
+		return "destroy it"
+	}
+}
+
+func problemStackBlockers(blockers []domain.StackBlocker) []problemStackBlocker {
+	return mapItems(blockers, func(blocker domain.StackBlocker) problemStackBlocker { return problemStackBlocker(blocker) })
 }
 
 func planStaleDetail(err error) (string, bool) {

@@ -511,6 +511,20 @@ func TestTemplateRead_LosingTheLastStackRoleEndsIt(t *testing.T) {
 	}
 }
 
+func TestTemplateRead_DeletingTheOnlyStackHeldEndsIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenEveryReadTarget(w)
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now)
+	w.GrantOn(olga, "stack-2", authorization.RelationOwner)
+	w.GrantOn(tess, "stack-2", authorization.RelationOperator)
+	require.NoError(t, listTemplates(apptest.Tenant)(apptest.As(tess), w.Service))
+	require.NoError(t, w.Service.DeleteStack(apptest.As(olga), app.DeleteStackCommand{TenantID: apptest.Tenant, StackID: "stack-2"}))
+
+	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+
+	require.ErrorIs(t, err, app.ErrForbidden)
+}
+
 func TestTemplateRead_LosingOneOfTwoStackRolesKeepsIt(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenEveryReadTarget(w)

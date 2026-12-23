@@ -1,0 +1,28 @@
+$kind: http-request
+description: |-
+  Deletes the stack for everyone, for a caller who manages its access:
+  its owners, platform administrators and root. It can't be undone.
+
+  Refused until every template in the stack is destroyed, and while a
+  run is unfinished. A template no apply ever started on isn't in the
+  way, and goes with the stack; one whose only apply failed is. A
+  destroy is taken at its word, so one that found nothing to remove
+  counts.
+
+  The stack's Environment entries, AWS connections and role grants are
+  erased, and so are its templates'. Afterwards the stack and
+  everything under it is `404` to everyone, and a new stack can take
+  its slug. openplan keeps its runs and their logs, out of the API's
+  reach.
+
+  Skipped unless you set delete_stack_id. `409` until every template applied in the stack is destroyed.
+method: DELETE
+url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{delete_stack_id}}'
+scripts:
+  - type: beforeRequest
+    code: if (!pm.environment.get('delete_stack_id')) { pm.execution.skipRequest(); }
+    language: text/javascript
+  - type: afterResponse
+    code: pm.test('status is one of 204, 409', () => pm.expect(pm.response.code).to.be.oneOf([204, 409]));
+    language: text/javascript
+order: 5000

@@ -15,6 +15,7 @@ import type {
   PlanResourceChange,
   ProblemFieldError,
   Stack,
+  StackBlocker,
   StackListItem,
   StackTemplate,
   StackView,
@@ -36,6 +37,7 @@ export class ApiRequestError extends Error {
   readonly title: string;
   readonly detail: string;
   readonly errors: ProblemFieldError[];
+  readonly blockers: StackBlocker[];
   readonly requestId: string;
 
   constructor(problem: ApiProblem) {
@@ -46,6 +48,7 @@ export class ApiRequestError extends Error {
     this.title = problem.title;
     this.detail = problem.detail ?? "";
     this.errors = problem.errors ?? [];
+    this.blockers = problem.blockers ?? [];
     this.requestId = problem.request_id ?? "";
   }
 }
@@ -203,6 +206,12 @@ export function createStack(tenantID: string, body: CreateStackRequest): Promise
     method: "POST",
     body: JSON.stringify(body)
   });
+}
+
+// Refused with stack-in-use, naming what is in the way, until every template
+// applied in the stack is destroyed.
+export function deleteStack(tenantID: string, stackID: string): Promise<void> {
+  return requestNoContent(tenantPath(tenantID, "stacks", stackID), { method: "DELETE" });
 }
 
 /** One page of the stacks the caller can view, newest first; q matches name or slug. */

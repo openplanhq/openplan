@@ -676,6 +676,15 @@ describe("StacksListScreen's preview", () => {
     expect(screen.getByRole("link", { name: "Access" })).toHaveAttribute("href", "/stacks/stack-1/access");
   });
 
+  it("leaves the stack's Settings to its own page", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, { can_manage_access: true }) });
+    renderStacks();
+
+    await screen.findByRole("link", { name: "Access" });
+
+    expect(screen.queryByRole("link", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
   it("does not link to Environment or Access for someone who cannot manage the stack's access", async () => {
     routesWith();
     renderStacks();

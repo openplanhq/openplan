@@ -1,9 +1,11 @@
 import { screen } from "@testing-library/react";
 import { Outlet, Route, Routes, useOutletContext } from "react-router";
 import { describe, expect, it } from "vitest";
+import { queryKeys } from "../api/queryKeys";
+import { createQueryClient } from "../app/queryClient";
 import { buildMe, buildStackView } from "../test/builders";
-import { json, problem, stubFetch } from "../test/fetch";
-import { renderPage } from "../test/render";
+import { json, problem, stubFetch, stubRoutes } from "../test/fetch";
+import { renderPage, testQueryClient } from "../test/render";
 import RequireCapability from "./RequireCapability";
 
 const platformEditor = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
@@ -131,6 +133,26 @@ describe("RequireCapability as a route guard", () => {
     stubFetch(problem({ type: "about:blank", title: "No", status }, status));
 
     renderPage(<GuardedRoute capability="can_view" />, { url: "/stacks/stack-1" });
+
+    expect(await screen.findByText("Page not found")).toBeInTheDocument();
+  });
+
+  it("says not found once a stack read before answers 404, as one deleted since does", async () => {
+    stubRoutes({ "/v1/tenants/tenant-1/stacks/stack-1": problem({ type: "about:blank", title: "Not Found", status: 404 }, 404) });
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.stack("tenant-1", "stack-1"), buildStackView());
+
+    renderPage(<GuardedRoute capability="can_view" />, { url: "/stacks/stack-1", queryClient });
+
+    expect(await screen.findByText("Page not found")).toBeInTheDocument();
+  });
+
+  it("says not found on the first 404, without waiting out the retries", async () => {
+    stubRoutes({ "/v1/tenants/tenant-1/stacks/stack-1": problem({ type: "about:blank", title: "Not Found", status: 404 }, 404) });
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(queryKeys.stack("tenant-1", "stack-1"), buildStackView());
+
+    renderPage(<GuardedRoute capability="can_view" />, { url: "/stacks/stack-1", queryClient });
 
     expect(await screen.findByText("Page not found")).toBeInTheDocument();
   });

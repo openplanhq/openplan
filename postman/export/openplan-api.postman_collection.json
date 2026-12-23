@@ -675,6 +675,47 @@
           }
         },
         {
+          "name": "Delete a stack",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get('delete_stack_id')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of 204, 409', () =\u003e pm.expect(pm.response.code).to.be.oneOf([204, 409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{delete_stack_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stacks",
+                "{{delete_stack_id}}"
+              ]
+            },
+            "description": "Deletes the stack for everyone, for a caller who manages its access:\nits owners, platform administrators and root. It can't be undone.\n\nRefused until every template in the stack is destroyed, and while a\nrun is unfinished. A template no apply ever started on isn't in the\nway, and goes with the stack; one whose only apply failed is. A\ndestroy is taken at its word, so one that found nothing to remove\ncounts.\n\nThe stack's Environment entries, AWS connections and role grants are\nerased, and so are its templates'. Afterwards the stack and\neverything under it is `404` to everyone, and a new stack can take\nits slug. openplan keeps its runs and their logs, out of the API's\nreach.\n\nSkipped unless you set delete_stack_id. `409` until every template applied in the stack is destroyed."
+          }
+        },
+        {
           "name": "Install a template revision into a stack",
           "event": [
             {

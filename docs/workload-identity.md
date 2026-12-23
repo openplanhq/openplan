@@ -146,8 +146,9 @@ level and below: the template's Environment over both connections, the
 stack's over the stack's connection only. The Cloud credentials page says
 when a key or a role set by hand wins.
 
-**Disconnecting** stops runs signing in with the roles. The roles stay in AWS
-until you delete the connection's CloudFormation stack (`openplan-…`) there.
+**Disconnecting** stops runs signing in with the roles, and deleting the
+openplan stack disconnects it. The roles stay in AWS until you delete the
+connection's CloudFormation stack (`openplan-…`) there.
 
 ## Set up AWS by hand
 

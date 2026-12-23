@@ -65,6 +65,7 @@ export const problemTypes = {
   stackTemplateRevisionNotChangeable: `${problemBase}stack-template-revision-not-changeable`,
   revisionNotInstallable: `${problemBase}revision-not-installable`,
   templateInUse: `${problemBase}template-in-use`,
+  stackInUse: `${problemBase}stack-in-use`,
   duplicateSlug: `${problemBase}duplicate-slug`,
   duplicateStackTemplateKey: `${problemBase}duplicate-stack-template-key`,
   duplicateCredentialName: `${problemBase}duplicate-credential-name`,
@@ -107,6 +108,17 @@ export interface ApiProblem {
   detail?: string;
   request_id?: string;
   errors?: ProblemFieldError[];
+  blockers?: StackBlocker[];
+}
+
+// One template that keeps its stack from being deleted, on stack-in-use.
+export interface StackBlocker {
+  stack_template_id: string;
+  key: string;
+  reason: "run_unfinished" | "destroy_failed" | "not_destroyed";
+  // The unfinished run's, when a run is the reason.
+  run_number?: number;
+  run_status?: TemplateRunStatus;
 }
 
 // A template's newest sync. completed_at is left out until it ends.

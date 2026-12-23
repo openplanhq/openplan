@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"github.com/openfga/openfga/pkg/storage"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -284,6 +286,40 @@ func (auth *Authorization) Revoke(ctx context.Context, grants ...Grant) error {
 		Deletes:              &openfgav1.WriteRequestDeletes{TupleKeys: keys},
 	}); err != nil {
 		return fmt.Errorf("revoke: %w", err)
+	}
+	return nil
+}
+
+// RevokeAll removes every tuple stored against object: the grants on it, and
+// the structural edges Revoke can't name, such as the parent edge that lets
+// platform roles reach a stack. It is for an object that is going away, so
+// nobody can reach what is left of it, and belongs in the transaction that
+// removes the object. A tuple the model couldn't have stored goes too: here
+// there is no answer to get wrong by trusting it.
+//
+//	alice owns stack one, and it has its parent edge → neither is left
+//	nothing is stored on it                          → nil
+func (auth *Authorization) RevokeAll(ctx context.Context, object Object) error {
+	if !object.Valid() {
+		return fmt.Errorf("%w: invalid object to revoke", ErrInvalidInput)
+	}
+	// Read to the end before the first delete: a page's token is a position
+	// among the tuples, which deleting some would move.
+	var keys []*openfgav1.TupleKeyWithoutCondition
+	if err := auth.eachTuple(ctx, &openfgav1.ReadRequestTupleKey{Object: object.String()}, func(key *openfgav1.TupleKey) error {
+		keys = append(keys, &openfgav1.TupleKeyWithoutCondition{User: key.GetUser(), Relation: key.GetRelation(), Object: key.GetObject()})
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read tuples on %s: %w", object, err)
+	}
+	for chunk := range slices.Chunk(keys, storage.DefaultMaxTuplesPerWrite) {
+		if _, err := auth.server.Write(ctx, &openfgav1.WriteRequest{
+			StoreId:              auth.storeID,
+			AuthorizationModelId: auth.modelID,
+			Deletes:              &openfgav1.WriteRequestDeletes{TupleKeys: chunk},
+		}); err != nil {
+			return fmt.Errorf("revoke everything on %s: %w", object, err)
+		}
 	}
 	return nil
 }

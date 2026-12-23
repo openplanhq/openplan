@@ -16,6 +16,7 @@ const (
 	AuditActionApprovalGranted     AuditAction = "approval_granted"
 	AuditActionApprovalRejected    AuditAction = "approval_rejected"
 	AuditActionRunDiscarded        AuditAction = "run_discarded"
+	AuditActionStackDeleted        AuditAction = "stack_deleted"
 )
 
 // AuditOutcome reports whether the audited operation succeeded or failed.
@@ -37,6 +38,7 @@ const (
 	AuditOperationChangeTemplateRef           AuditOperation = "change_template_ref"
 	AuditOperationDeleteTemplate              AuditOperation = "delete_template"
 	AuditOperationCreateStack                 AuditOperation = "create_stack"
+	AuditOperationDeleteStack                 AuditOperation = "delete_stack"
 	AuditOperationAssignPlatformRole          AuditOperation = "assign_platform_role"
 	AuditOperationRevokePlatformRole          AuditOperation = "revoke_platform_role"
 	AuditOperationAddTemplateToStack          AuditOperation = "add_template_to_stack"

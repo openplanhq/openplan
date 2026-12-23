@@ -614,6 +614,11 @@ process at startup; see
   exists is therefore always one its creator can reach, and a failed grant
   leaves no stack behind. Creation is synchronous: the response describes a
   usable stack, and there is nothing to poll.
+- Deleting a stack removes every relationship stored on it, the `parent` edge
+  with the grants, in the transaction that marks it deleted and records the
+  audit event. Every route under a stack asks whether the caller can view it,
+  so from that commit it is `404` for everyone, platform administrators
+  included.
 - Role changes are the same shape. The current grants are read, the last-owner
   guard is applied, and the converging writes are made — all inside the
   transaction that records the audit event. Reading inside it is what closes
@@ -654,6 +659,7 @@ the stack it belongs to.
 | `GET /stacks` | `can_view`, checked in `BatchCheck` batches until the page is full; a platform `can_administer` skips the per-stack check |
 | `GET /attention` | `can_view`: only the stacks the caller can view are read |
 | `GET /stacks/{stack_id}` | `can_view` |
+| `DELETE /stacks/{stack_id}` | `can_manage_access` |
 | `POST /stacks/{stack_id}/templates` | `can_operate` |
 | `POST`, `GET /stacks/{stack_id}/credentials`; `DELETE /stacks/{stack_id}/credentials/{credential_id}` | `can_manage_credentials` |
 | `GET /stacks/{stack_id}/template-credentials` | `can_manage_credentials` |
