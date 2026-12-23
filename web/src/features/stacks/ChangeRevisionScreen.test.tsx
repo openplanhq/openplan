@@ -201,6 +201,73 @@ describe("ChangeRevisionScreen", () => {
     ).toBeInTheDocument();
   });
 
+  describe("for a stack installed from another branch", () => {
+    const WARNING = "Moving to main may drop changes made on feat/karpenter.";
+
+    /** Installed at feat-1, which main's latest, rev-3, contains or not. */
+    function installedOnFeature(inLatest: Partial<TemplateRevision>, target = page([region, ids, zone])) {
+      return routesWith({
+        stack: stackRead(INSTALLED, operator, { desired_template_revision_id: "feat-1", source_ref: "feat/karpenter" }),
+        revisions: page([{ ...feature, ...inLatest }, rev3, rev2]),
+        variables: { "feat-1": page([region, ids, legacy]), "rev-3": target, "rev-2": page([region]) }
+      });
+    }
+
+    it("warns first that an unmerged branch's changes may be dropped", async () => {
+      installedOnFeature({ in_latest_history: false });
+
+      renderChangeRevision();
+
+      // The notes are one list, the config's below it.
+      const notes = (await screen.findByText(/may drop changes/)).closest("ul") as HTMLElement;
+      const [first, second] = within(notes).getAllByRole("listitem");
+      expect(first).toHaveTextContent(WARNING);
+      expect(second).toHaveTextContent("zone is new in this revision.");
+    });
+
+    it("warns when the change does nothing else to the config", async () => {
+      installedOnFeature({ in_latest_history: false }, page([region, ids, legacy]));
+
+      renderChangeRevision();
+
+      expect(await screen.findByText(/may drop changes/)).toHaveTextContent(WARNING);
+    });
+
+    it("stops warning once another revision than the latest is chosen", async () => {
+      const user = userEvent.setup();
+      installedOnFeature({ in_latest_history: false });
+      renderChangeRevision();
+      await screen.findByText(/may drop changes/);
+
+      await user.click(screen.getByRole("combobox", { name: "Revision" }));
+      await user.click(await screen.findByRole("option", { name: /Drop legacy/ }));
+
+      await waitFor(() => expect(screen.queryByText(/may drop changes/)).not.toBeInTheDocument());
+    });
+
+    it.each([
+      ["is merged", { in_latest_history: true }],
+      ["isn't known to be merged", { in_latest_history: null }],
+      ["comes without an answer", { in_latest_history: undefined }]
+    ])("doesn't warn when the branch %s", async (_, inLatest) => {
+      installedOnFeature(inLatest);
+
+      renderChangeRevision();
+
+      await changeButton();
+      expect(screen.queryByText(/may drop changes/)).not.toBeInTheDocument();
+    });
+  });
+
+  it("doesn't warn on the template's own branch, whatever an older answer says", async () => {
+    routesWith({ revisions: page([rev3, rev2, { ...rev1, in_latest_history: false }]) });
+
+    renderChangeRevision();
+
+    await changeButton();
+    expect(screen.queryByText(/may drop changes/)).not.toBeInTheDocument();
+  });
+
   it("carries the installed values over into the proposed revision's fields", async () => {
     routesWith();
 

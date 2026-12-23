@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { queryKeys } from "../../api/queryKeys";
-import type { StackTemplate, TemplateRun } from "../../api/types";
+import type { StackTemplate, TemplateRevision, TemplateRun } from "../../api/types";
 import { buildRevision, buildRun, buildStackTemplate, buildStackView, buildTemplate } from "../../test/builders";
 import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
 import { renderTemplateSection } from "../../test/render";
@@ -151,17 +151,47 @@ describe("TemplatePanel's update notice", () => {
     expect(screen.queryByText("update available")).not.toBeInTheDocument();
   });
 
-  // Following the template's branch would drop what only the other one has.
-  it("is absent when the template was installed from another branch", async () => {
+  /** network installed at rev-1, first synced from feat/karpenter, which
+      the template's latest contains or not as inLatest says. */
+  function installedFromAFeatureBranch(inLatest: Partial<TemplateRevision>) {
     const onFeature = { source_ref: "feat/karpenter" };
     updateRoutes({
       stack: json(buildStackView(operator, [{ ...network, ...onFeature }])),
-      revisions: page([rev2, { ...rev1, ...onFeature }])
+      revisions: page([rev2, { ...rev1, ...onFeature, ...inLatest }])
     });
+  }
+
+  it("links to Change revision when the branch the stack was installed from is merged", async () => {
+    installedFromAFeatureBranch({ in_latest_history: true });
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole("link", { name: "update available" }));
+
+    expect(await screen.findByText("the template's change-revision section")).toBeInTheDocument();
+  });
+
+  // Following the template's branch would drop what only the other one has, or
+  // might: openplan claims no update it isn't sure of. An api older than the
+  // field doesn't send it.
+  it.each([
+    ["isn't merged", { in_latest_history: false }],
+    ["isn't known to be merged", { in_latest_history: null }],
+    ["comes without an answer", { in_latest_history: undefined }]
+  ])("is absent when the branch the stack was installed from %s", async (_, inLatest) => {
+    installedFromAFeatureBranch(inLatest);
 
     await renderSettled();
 
     expect(screen.queryByText("update available")).not.toBeInTheDocument();
+  });
+
+  // The template was moved to the branch the stack runs, after a sync had
+  // answered for the old one.
+  it("shows for the template's own branch, whatever an older answer says", async () => {
+    updateRoutes({ revisions: page([rev2, { ...rev1, in_latest_history: false }]) });
+    renderPanel();
+
+    expect(await screen.findByRole("link", { name: "update available" })).toBeInTheDocument();
   });
 
   it("is absent when only another branch has a newer revision", async () => {

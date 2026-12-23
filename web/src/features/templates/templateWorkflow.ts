@@ -77,6 +77,17 @@ export function defaultRevision(
 }
 
 /**
+ * Whether the template's latest contains a revision's commit, so that moving
+ * from the one to the other drops nothing: true on the template's own ref,
+ * otherwise what the last sync found in the latest's history (#978), and null
+ * when that isn't known. The ref alone can't say: a revision keeps the branch
+ * it was first synced from, also once that branch is merged.
+ */
+export function latestContains(template: Pick<Template, "source_ref">, revision: TemplateRevision): boolean | null {
+  return revision.source_ref === template.source_ref ? true : (revision.in_latest_history ?? null);
+}
+
+/**
  * Whether a template matches what someone typed in the list's filter: its
  * name, where its code lives (owner/repo/path, as its row shows it), its
  * branch, description or tags, ignoring case and the spaces around the query.

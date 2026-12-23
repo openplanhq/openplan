@@ -11,7 +11,7 @@ import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import { lifecycleLockReason } from "../runs/lockReasons";
 import RevisionColumns from "../templates/RevisionColumns";
 import RevisionSubject from "../templates/RevisionSubject";
-import { defaultRevision, shortCommitSHA } from "../templates/templateWorkflow";
+import { defaultRevision, latestContains, shortCommitSHA } from "../templates/templateWorkflow";
 import { useStackTemplate } from "./stackTemplateContext";
 import {
   configFromVariableValues,
@@ -65,6 +65,11 @@ export default function ChangeRevisionScreen() {
   // unmerged branch, so the person picks.
   const targetRevision =
     candidates.find((revision) => revision.id === chosenTargetID) ?? candidates.find((revision) => revision.id === latestID) ?? null;
+
+  // The stack runs a branch the template's latest doesn't contain, and latest
+  // is what it would move to. Not known claims nothing.
+  const installed = revisions.find((revision) => revision.id === stackTemplate.desired_template_revision_id);
+  const leavesBranch = targetRevision !== null && targetRevision.id === latestID && template && installed && latestContains(template, installed) === false;
 
   const currentVariablesQuery = useTemplateRevisionVariablesQuery(tenantID, stackTemplate.desired_template_revision_id);
   const targetVariablesQuery = useTemplateRevisionVariablesQuery(tenantID, targetRevision?.id ?? "");
@@ -267,11 +272,17 @@ export default function ChangeRevisionScreen() {
               <LoadingLine>Loading variables for the selected revision…</LoadingLine>
             ) : targetRevision === null ? null : (
               <>
-                {/* What the change does to the config, stated outright: new
-                    variables in muted text, dropped ones in warning, since
-                    their values will be lost. */}
-                {(partition.added.length > 0 || partition.removed.length > 0 || nowSensitive.length > 0) && (
+                {/* What the change does, stated outright: the unmerged branch it
+                    leaves, then to the config, new variables in muted text,
+                    dropped ones in warning, since their values will be lost. */}
+                {(leavesBranch || partition.added.length > 0 || partition.removed.length > 0 || nowSensitive.length > 0) && (
                   <ul className="flex flex-col gap-1 text-meta">
+                    {leavesBranch && (
+                      <li className="text-warning wrap-anywhere">
+                        Moving to <span className="font-mono">{template.source_ref}</span> may drop changes made on{" "}
+                        <span className="font-mono">{installed.source_ref}</span>.
+                      </li>
+                    )}
                     {partition.added.map((variable) => (
                       <li key={`added-${variable.name}`} className="text-muted-foreground wrap-anywhere">
                         <span className="font-mono text-code-foreground">{variable.name}</span> is new in this revision.
