@@ -5,6 +5,9 @@ description: |-
   rather than rendering, so the authorization code leaves the address bar
   and the browser history.
 
+  A session the browser already held ends once the new one is stored. A
+  sign-in that fails leaves it alone.
+
   Every failure renders one identical page. Distinguishing "bad state"
   from "expired code" from "nonce mismatch" would tell an attacker which
   check they tripped.

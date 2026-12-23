@@ -3003,7 +3003,7 @@
                 }
               ]
             },
-            "description": "Redeems the authorization code on the back channel, verifies the ID\ntoken and its nonce, and hands the browser a session cookie. Redirects\nrather than rendering, so the authorization code leaves the address bar\nand the browser history.\n\nEvery failure renders one identical page. Distinguishing \"bad state\"\nfrom \"expired code\" from \"nonce mismatch\" would tell an attacker which\ncheck they tripped.\n\nOnly the identity provider can complete a sign-in, with a real code and the transaction cookie. Sent from here it shows the one failure page every cause gets."
+            "description": "Redeems the authorization code on the back channel, verifies the ID\ntoken and its nonce, and hands the browser a session cookie. Redirects\nrather than rendering, so the authorization code leaves the address bar\nand the browser history.\n\nA session the browser already held ends once the new one is stored. A\nsign-in that fails leaves it alone.\n\nEvery failure renders one identical page. Distinguishing \"bad state\"\nfrom \"expired code\" from \"nonce mismatch\" would tell an attacker which\ncheck they tripped.\n\nOnly the identity provider can complete a sign-in, with a real code and the transaction cookie. Sent from here it shows the one failure page every cause gets."
           }
         },
         {

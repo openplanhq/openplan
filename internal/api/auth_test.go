@@ -28,6 +28,8 @@ import (
 // sessions is the session table, keyed by the hash of the cookie's value.
 type sessions struct {
 	rows map[string]authentication.Session
+	// failCreate, when set, fails every create, as a database outage would.
+	failCreate error
 	// failRevoke, when set, fails every revoke, as a database outage would.
 	failRevoke error
 	// failLookup, when set, fails every read, as a database outage would.
@@ -35,6 +37,9 @@ type sessions struct {
 }
 
 func (s *sessions) CreateSession(_ context.Context, session authentication.Session) error {
+	if s.failCreate != nil {
+		return s.failCreate
+	}
 	s.rows[session.IDHash] = session
 	return nil
 }
@@ -200,9 +205,14 @@ func (h *authHarness) send(request *http.Request, cookies ...*http.Cookie) *http
 	return serve(h.server, anonymous, request)
 }
 
+// sessionCookie is the session cookie with value.
+func sessionCookie(value string) *http.Cookie {
+	return &http.Cookie{Name: authentication.SessionCookieName, Value: value}
+}
+
 // meWithSession is GET /v1/me carrying the session cookie value cookie.
 func (h *authHarness) meWithSession(cookie string) *httptest.ResponseRecorder {
-	return h.send(newRequest(http.MethodGet, "/v1/me", ""), &http.Cookie{Name: authentication.SessionCookieName, Value: cookie})
+	return h.send(newRequest(http.MethodGet, "/v1/me", ""), sessionCookie(cookie))
 }
 
 func TestSession_LiveCookieReachesTheRouteAsItsSubject(t *testing.T) {
@@ -567,11 +577,115 @@ func TestCallback_IdPErrorIsTheSignInFailedPage(t *testing.T) {
 	assert.Equal(t, signInFailedPage, response.Body.String())
 }
 
+// Signing in again, as another account or the same one, replaces the browser's
+// session cookie. The session the old cookie names ends with it, or a copy of
+// that cookie would go on working after the person signs out.
+
+// signInAgain signs uma in from a browser that already holds the session
+// cookie value held.
+func (h *authHarness) signInAgain(t *testing.T, held string) *httptest.ResponseRecorder {
+	t.Helper()
+	transaction, state := h.login(t, "/")
+	return h.callback("code=code-1&state="+url.QueryEscape(state), transaction, sessionCookie(held))
+}
+
+func TestCallback_EndsTheSessionTheBrowserAlreadyHeld(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	h.givenSession("ottos-cookie", "otto", "sid-5")
+
+	h.signInAgain(t, "ottos-cookie")
+
+	assert.Equal(t, http.StatusUnauthorized, h.meWithSession("ottos-cookie").Code)
+}
+
+func TestCallback_LeavesSessionsInOtherBrowsers(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	h.givenSession("laptop", "uma", "sid-1")
+	h.givenSession("phone", "uma", "sid-2")
+	h.givenSession("ottos", "otto", "sid-5")
+
+	h.signInAgain(t, "laptop")
+
+	assert.Equal(t, http.StatusOK, h.meWithSession("phone").Code)
+	assert.Equal(t, http.StatusOK, h.meWithSession("ottos").Code)
+}
+
+func TestCallback_CookieOfAnUnknownSessionDoesNotStopTheSignIn(t *testing.T) {
+	h := newAuthHarness(t, nil)
+
+	response := h.signInAgain(t, "cookie-forgotten")
+
+	// The cookie alone doesn't show it: the failure page would carry one too.
+	assert.Equal(t, http.StatusFound, response.Code)
+	assert.Equal(t, http.StatusOK, h.meWithSession(sessionCookieFrom(response)).Code)
+}
+
+// Anyone can send a browser to the callback, so one that fails must not sign
+// the person out of the session they have.
+func TestCallback_FailedSignInLeavesTheSessionTheBrowserHeld(t *testing.T) {
+	now := time.Now().Unix()
+	for name, failed := range map[string]struct {
+		query    string
+		issuedAt int64
+	}{
+		"error from the IdP":             {"error=access_denied&state=state-1", now},
+		"state that is not the login's":  {"code=code-1&state=attackers-state", now},
+		"expired transaction":            {"code=code-1&state=state-1", 1},
+		"code the IdP refuses to redeem": {"code=code-9&state=state-1", now},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newAuthHarness(t, nil)
+			h.idp.nonce = "nonce-1"
+			h.givenSession("cookie-1", "uma", "sid-1")
+
+			response := h.callback(failed.query, sealedTransaction(t, h.sealer, failed.issuedAt, "/"), sessionCookie("cookie-1"))
+
+			assert.Equal(t, http.StatusUnauthorized, response.Code)
+			assert.Equal(t, http.StatusOK, h.meWithSession("cookie-1").Code)
+		})
+	}
+}
+
+func TestCallback_SignInThatCannotBeStoredLeavesTheSessionTheBrowserHeld(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	h.givenSession("cookie-1", "uma", "sid-1")
+	h.sessions.failCreate = errors.New("connection refused")
+
+	response := h.signInAgain(t, "cookie-1")
+
+	assert.Equal(t, signInFailedPage, response.Body.String())
+	assert.Equal(t, http.StatusOK, h.meWithSession("cookie-1").Code)
+}
+
+// The new session is stored by then. Failing the sign-in would leave the
+// person with a session they never got the cookie for.
+func TestCallback_HeldSessionThatCannotBeEndedDoesNotStopTheSignIn(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	h.givenSession("cookie-1", "uma", "sid-1")
+	h.sessions.failRevoke = errors.New("connection refused")
+
+	response := h.signInAgain(t, "cookie-1")
+
+	assert.Equal(t, http.StatusFound, response.Code)
+	assert.Equal(t, http.StatusOK, h.meWithSession(sessionCookieFrom(response)).Code)
+}
+
+func TestCallback_HeldSessionThatCannotBeEndedIsLogged(t *testing.T) {
+	logs := captureLogs(t)
+	h := newAuthHarness(t, nil)
+	h.givenSession("cookie-1", "uma", "sid-1")
+	h.sessions.failRevoke = errors.New("connection refused")
+
+	h.signInAgain(t, "cookie-1")
+
+	assert.Subset(t, logLine(t, logs, "auth callback: failed to revoke the previous session"), map[string]any{"level": "ERROR", "error": "connection refused"})
+}
+
 func TestLogout_EndsTheSession(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.givenSession("cookie-1", "uma", "sid-1")
 
-	h.send(newRequest(http.MethodPost, "/v1/auth/logout", ""), &http.Cookie{Name: authentication.SessionCookieName, Value: "cookie-1"})
+	h.send(newRequest(http.MethodPost, "/v1/auth/logout", ""), sessionCookie("cookie-1"))
 
 	assert.Equal(t, http.StatusUnauthorized, h.meWithSession("cookie-1").Code)
 }
@@ -582,7 +696,7 @@ func TestLogout_SendsTheBrowserToEndTheIdPSession(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.givenSession("cookie-1", "uma", "sid-1")
 
-	response := h.send(newRequest(http.MethodPost, "/v1/auth/logout", ""), &http.Cookie{Name: authentication.SessionCookieName, Value: "cookie-1"})
+	response := h.send(newRequest(http.MethodPost, "/v1/auth/logout", ""), sessionCookie("cookie-1"))
 
 	assert.Equal(t, http.StatusSeeOther, response.Code)
 	assert.Equal(t, "https://idp.example/logout?id_token_hint=id-token-of-cookie-1&post_logout_redirect_uri=https%3A%2F%2Fopenplan.example%2F",
