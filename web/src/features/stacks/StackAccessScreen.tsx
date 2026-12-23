@@ -33,8 +33,12 @@ export default function StackAccessScreen() {
 
   // Your own grant changed: re-read the stack, so if you can no longer
   // manage its access the panel turns into its refusal, as the route's guard
-  // draws it; the rail and the stack's header stay.
-  const onOwnAccessChanged = () => void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackId) });
+  // draws it; the rail and the stack's header stay. And re-read /v1/me: this
+  // may have been the role that let you read templates.
+  const onOwnAccessChanged = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+  };
 
   // A refusal fills the panel on its own, as the route's guard draws one,
   // rather than sitting under the section's title.

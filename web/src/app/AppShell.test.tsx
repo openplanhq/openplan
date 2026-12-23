@@ -8,7 +8,9 @@ import { buildMe } from "../test/builders";
 import { testQueryClient } from "../test/render";
 import AppShell from "./AppShell";
 
-const platformAdmin = buildMe({ display_name: "Ada Lovelace", global_capabilities: { can_create_stack: true, can_manage_templates: true, can_manage_platform_access: true } });
+// Holds a role on some stack and none on the platform: they read templates, and that's all.
+const stackViewer = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
+const platformAdmin = buildMe({ display_name: "Ada Lovelace", global_capabilities: { can_create_stack: true, can_manage_templates: true, can_read_templates: true, can_manage_platform_access: true } });
 
 // The shell at url, with a page under it; /templates is on the canvas.
 function renderShell(url: string, me: Me = buildMe(), logout = () => {}) {
@@ -44,8 +46,14 @@ describe("AppShell", () => {
     expect(screen.getByText("the stacks page")).toBeInTheDocument();
   });
 
-  it("offers Stacks and Templates to everyone", () => {
+  it("offers only Stacks to someone with no role", () => {
     renderShell("/stacks");
+
+    expect(navLinks()).toEqual(["Stacks"]);
+  });
+
+  it("offers Templates to someone who may read them", () => {
+    renderShell("/stacks", stackViewer);
 
     expect(navLinks()).toEqual(["Stacks", "Templates"]);
   });
@@ -57,7 +65,7 @@ describe("AppShell", () => {
   });
 
   it("marks the section the page is in", () => {
-    renderShell("/templates");
+    renderShell("/templates", stackViewer);
 
     expect(screen.getByRole("link", { name: "Templates" })).toHaveAttribute("aria-current", "page");
   });

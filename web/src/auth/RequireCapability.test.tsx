@@ -6,7 +6,7 @@ import { json, problem, stubFetch } from "../test/fetch";
 import { renderPage } from "../test/render";
 import RequireCapability from "./RequireCapability";
 
-const platformEditor = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: false, can_manage_platform_access: false } });
+const platformEditor = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 
 // A guarded route, as the router mounts one: the guard, then the page.
 function GuardedRoute({ capability }: { capability: "can_view" | "can_operate" }) {

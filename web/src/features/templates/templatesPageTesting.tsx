@@ -13,8 +13,9 @@ import TemplatesPage, { TemplatesLayout } from "./TemplatesPage";
 import VariablesTab from "./VariablesTab";
 
 // The templates screens' tests share this: the API paths they read, and the
-// page mounted as the router mounts it (app/router.tsx), less the shell and
-// the old-link redirect, which router.test.tsx covers.
+// page mounted as the router mounts it (app/router.tsx), less the shell, the
+// guard on reading templates and the old-link redirect, which router.test.tsx
+// covers.
 
 export const TEMPLATES = "/v1/tenants/tenant-1/templates";
 export const templateAt = (templateID: string) => `${TEMPLATES}/${templateID}`;
@@ -27,9 +28,9 @@ export const never = () => new Promise<Response>(() => {});
 export const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500);
 
 /** Someone who can register, sync, change and delete templates. */
-export const publisher = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: true, can_manage_platform_access: false } });
+export const publisher = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: true, can_read_templates: true, can_manage_platform_access: false } });
 /** Someone who can only look. */
-export const viewer = buildMe();
+export const viewer = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 
 /** The list's links to template pages, leaving out its rows' links out to GitHub. */
 export function templatePageLinks() {
