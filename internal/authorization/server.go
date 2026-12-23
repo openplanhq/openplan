@@ -73,6 +73,11 @@ func New(ctx context.Context, pool *pgxpool.Pool, storeName string) (*Authorizat
 	if err != nil {
 		return nil, err
 	}
+	// Into the datastore's memory, where every later read finds it.
+	if _, err := datastore.ReadAuthorizationModel(ctx, auth.storeID, auth.modelID); err != nil {
+		auth.Close()
+		return nil, fmt.Errorf("authorization: read model: %w", err)
+	}
 	return auth, nil
 }
 

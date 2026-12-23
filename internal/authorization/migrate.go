@@ -2,9 +2,12 @@ package authorization
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
+	"slices"
+	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/openfga/openfga/pkg/server/config"
@@ -33,14 +36,18 @@ func Migrate(ctx context.Context, databaseURL string) error {
 	if databaseURL == "" {
 		return fmt.Errorf("authorization: database url is required")
 	}
-	lockConfig, err := pgx.ParseConfig(databaseURL)
+	poolConfig, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return fmt.Errorf("authorization: parse database url: %w", err)
 	}
-	return migrationlock.Hold(ctx, lockConfig, func() error {
+	migrationURL, err := withoutPoolSettings(databaseURL)
+	if err != nil {
+		return err
+	}
+	return migrationlock.Hold(ctx, poolConfig.ConnConfig, func() error {
 		if err := migrate.RunMigrations(migrate.MigrationConfig{
 			Engine:      "postgres",
-			URI:         databaseURL,
+			URI:         migrationURL,
 			Timeout:     config.DefaultDatastorePingRetryMaxElapsedTime,
 			PingTimeout: config.DefaultDatastorePingTimeout,
 		}); err != nil {
@@ -48,6 +55,26 @@ func Migrate(ctx context.Context, databaseURL string) error {
 		}
 		return nil
 	})
+}
+
+// withoutPoolSettings is databaseURL without the settings meant for pgxpool,
+// such as pool_max_conns. pgxpool takes them out itself, but the migrations
+// connect without it and would send them to Postgres, which refuses the
+// connection.
+func withoutPoolSettings(databaseURL string) (string, error) {
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		// The cause repeats the URL, password included.
+		return "", errors.New("authorization: the database url is not a valid URL")
+	}
+	// The rest stays as it was written: url.Values would encode a space as
+	// "+", which pgx reads as a plus.
+	settings := slices.DeleteFunc(strings.Split(parsed.RawQuery, "&"), func(setting string) bool {
+		name, _, _ := strings.Cut(setting, "=")
+		return strings.HasPrefix(name, "pool_")
+	})
+	parsed.RawQuery = strings.Join(settings, "&")
+	return parsed.String(), nil
 }
 
 // requireMigratedSchema fails before the server starts when OpenFGA's tables

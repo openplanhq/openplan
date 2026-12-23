@@ -197,7 +197,7 @@ func concretePool(pool postgresPool) (*pgxpool.Pool, error) {
 func defaultAPIDependencies() apiDependencies {
 	return apiDependencies{
 		newPostgresPool: func(ctx context.Context, databaseURL string) (postgresPool, error) {
-			return pgxpool.New(ctx, databaseURL)
+			return postgres.NewPool(ctx, databaseURL)
 		},
 		migratePostgres: func(ctx context.Context, pool postgresPool) error {
 			pgxPool, err := concretePool(pool)

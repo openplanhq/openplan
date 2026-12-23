@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 	"github.com/openfga/openfga/pkg/storage"
@@ -22,6 +23,13 @@ const maxChecksPerBatch = 50
 // readPageSize is how many stored tuples one eachTuple page asks for.
 const readPageSize = 100
 
+// checkTimeout is how long OpenFGA gets for one question or one batch, waiting
+// for connections included. It is far past the milliseconds either needs, so
+// that a busy or slow database makes a list slow rather than fail. A request has no deadline of its own, so
+// without one a check that can't finish waits, with what it holds, for as long
+// as its caller does.
+const checkTimeout = 30 * time.Second
+
 // Check is one question within CanAll: a relation on an object, for the subject
 // the batch is about.
 type Check struct {
@@ -34,9 +42,11 @@ type Check struct {
 // It answers only allowed or denied; every other outcome is an error, never a
 // decision, so a dependency failure can never read as a grant.
 //
-//	alice may view stack one → true, nil
-//	alice may not view it    → false, nil
-//	OpenFGA cannot answer    → false, error (never a decision)
+//	alice may view stack one  → true, nil
+//	alice may not view it     → false, nil
+//	OpenFGA cannot answer     → false, error (never a decision)
+//	no answer in checkTimeout → false, error
+//	ctx carries a transaction → false, error (refuseInTransaction)
 func (auth *Authorization) Can(ctx context.Context, subject string, relation Relation, object Object) (bool, error) {
 	subjectID, err := SubjectFromOIDCSub(subject)
 	if err != nil {
@@ -45,6 +55,11 @@ func (auth *Authorization) Can(ctx context.Context, subject string, relation Rel
 	if !relation.Valid() || !object.Valid() {
 		return false, fmt.Errorf("%w: invalid authorization check", ErrInvalidInput)
 	}
+	if err := refuseInTransaction(ctx); err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
 
 	response, err := auth.server.Check(ctx, &openfgav1.CheckRequest{
 		StoreId:              auth.storeID,
@@ -74,7 +89,7 @@ func (auth *Authorization) Can(ctx context.Context, subject string, relation Rel
 //	 12 checks → 1 request,  12 answers in input order
 //	 52 checks → 2 requests (50 + 2), 52 answers in input order  [#220]
 //	  0 checks → nil, nil
-//	OpenFGA cannot answer → nil, error
+//	OpenFGA cannot answer → nil, error, as for Can
 func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []Check) ([]bool, error) {
 	if len(checks) == 0 {
 		return nil, nil
@@ -82,6 +97,9 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 	subjectID, err := SubjectFromOIDCSub(subject)
 	if err != nil {
 		return nil, fmt.Errorf("%w: authorization subject: %w", ErrInvalidInput, err)
+	}
+	if err := refuseInTransaction(ctx); err != nil {
+		return nil, err
 	}
 
 	results := make([]bool, len(checks))
@@ -104,11 +122,13 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 			}
 		}
 
-		response, err := auth.server.BatchCheck(ctx, &openfgav1.BatchCheckRequest{
+		batchCtx, cancel := context.WithTimeout(ctx, checkTimeout)
+		response, err := auth.server.BatchCheck(batchCtx, &openfgav1.BatchCheckRequest{
 			StoreId:              auth.storeID,
 			AuthorizationModelId: auth.modelID,
 			Checks:               items,
 		})
+		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("batch check: %w", err)
 		}
@@ -131,6 +151,17 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 		}
 	}
 	return results, nil
+}
+
+// refuseInTransaction refuses a check under a ctx that carries a transaction:
+// check before opening one. A check's reads go to the pool, which that
+// transaction and others like it may have emptied, and they wouldn't see what
+// it has written: a role it just revoked would still count.
+func refuseInTransaction(ctx context.Context) error {
+	if _, inTx := TxFrom(ctx); inTx {
+		return errors.New("authorization: a permission can't be checked inside a transaction")
+	}
+	return nil
 }
 
 // ListGrants returns every direct role assignment on one object, sorted by
