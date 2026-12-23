@@ -192,13 +192,16 @@ describe("StackSettingsScreen", () => {
     expect(screen.getByText("the templates page")).toBeInTheDocument();
   });
 
-  it("ends where a delete does when someone else deleted the stack first", async () => {
+  // Someone else deleted it first, or the person's access to it ended: the
+  // server answers both the same.
+  it("says the stack is no longer there for them, not that it was deleted, when the delete finds none", async () => {
     routesWith(notFound());
     renderSettings();
 
     await confirmDelete();
 
-    expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
+    expect(await screen.findByText("the stacks page at /stacks")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Payments is no longer there for you. It was deleted, or your access to it ended.");
   });
 
   describe("refused because something may still be running", () => {

@@ -1,9 +1,9 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { buildMe, buildStackTemplate, buildStackView } from "../test/builders";
-import { json, noContent, stubRoutes } from "../test/fetch";
+import { inTurn, json, noContent, stubRoutes } from "../test/fetch";
 import { testQueryClient } from "../test/render";
 import { router } from "./router";
 
@@ -17,7 +17,7 @@ const stackViewer = buildMe({ global_capabilities: { can_create_stack: false, ca
 
 // The app at url, signed in as me, against a server with no stacks but what
 // more answers.
-async function openApp(url: string, me = buildMe(), more: Record<string, Response> = {}) {
+async function openApp(url: string, me = buildMe(), more: Record<string, Response | (() => Response)> = {}) {
   const requests = stubRoutes({
     "/v1/me": json(me),
     "/v1/tenants/tenant-1/stacks": emptyPage(),
@@ -108,6 +108,21 @@ describe("router", () => {
 
     expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "No stacks yet" })).toBeInTheDocument();
+  });
+
+  it("drops the Templates link once someone deletes the only stack that gave it", async () => {
+    await openApp("/stacks/stack-1/settings", stackViewer, {
+      "/v1/me": inTurn(json(stackViewer), json(buildMe())),
+      [STACK]: json(buildStackView({ can_manage_access: true })),
+      [`DELETE ${STACK}`]: noContent()
+    });
+    await screen.findByRole("link", { name: "Templates" });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+    fireEvent.click(within(screen.getByRole("group", { name: "Confirm" })).getByRole("button", { name: "Delete stack" }));
+
+    await screen.findByText("Deleted Payments.");
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Templates" })).not.toBeInTheDocument());
   });
 
   it("shows the templates to someone who may read them", async () => {

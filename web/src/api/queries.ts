@@ -398,21 +398,31 @@ export function useCreateStackMutation(tenantID: string) {
 // A deleted stack leaves the lists. Both are dropped, not read again here, so
 // the stacks page the person lands on next never shows it for a moment first.
 // Its own read is asked for again instead: whoever is still on one of its pages
-// is told it isn't there. A stack someone else deleted first is as gone as this
-// asked for.
+// is told it isn't there. So is /v1/me, since it may have been the only stack
+// that let them read templates.
+//
+// It resolves to whether this deleted the stack. A 404 is false, not a failure:
+// the stack isn't there for the person either way, but the server says the same
+// of one deleted already and of one their access to ended.
 export function useDeleteStackMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (stackID: string) =>
-      client.deleteStack(tenantID, stackID).catch((error: unknown) => {
-        if (classifyQueryError(error) !== 404) {
-          throw error;
+    mutationFn: async (stackID: string) => {
+      try {
+        await client.deleteStack(tenantID, stackID);
+        return true;
+      } catch (error) {
+        if (classifyQueryError(error) === 404) {
+          return false;
         }
-      }),
+        throw error;
+      }
+    },
     onSuccess: (_, stackID) => {
       queryClient.removeQueries({ queryKey: queryKeys.stacks(tenantID) });
       queryClient.removeQueries({ queryKey: queryKeys.attention(tenantID) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.me });
     }
   });
 }

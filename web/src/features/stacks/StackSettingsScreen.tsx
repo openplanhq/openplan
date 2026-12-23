@@ -23,9 +23,9 @@ import { cn } from "@/lib/utils";
 // everyday work.
 //
 // Delete asks first, in place, then calls the server, which decides: only it
-// knows whether anything in the stack may still be running. Refused, the page
-// lists what has to be done first, a line a template, each a link to where it
-// is done. Gone, the person is on /stacks, which says so. An answer that lands
+// knows whether an apply ever started on each template. Refused, the page lists
+// what has to be done first, a line a template, each a link to where it is
+// done. Gone, the person is on /stacks, which says so. An answer that lands
 // after they left the page moves nobody.
 export default function StackSettingsScreen() {
   const { stackId = "" } = useParams<{ stackId: string }>();
@@ -81,9 +81,9 @@ function StackSettings({ stackId }: { stackId: string }) {
             busy={deleteStack.isPending}
             onConfirm={() =>
               deleteStack.mutate(stackId, {
-                onSuccess: () => {
+                onSuccess: (deleted) => {
                   // Replace: Back must not return to the address of a stack that is gone.
-                  const state: DeletedLocationState = { deleted: name };
+                  const state: DeletedLocationState = deleted ? { deleted: name } : { gone: name };
                   navigate("/stacks", { replace: true, state });
                 },
                 onError: () => {

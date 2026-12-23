@@ -208,8 +208,8 @@ export function createStack(tenantID: string, body: CreateStackRequest): Promise
   });
 }
 
-// Refused with stack-in-use, naming what is in the way, while anything in the
-// stack may still be running.
+// Refused with stack-in-use, naming what is in the way, until every template
+// applied in the stack is destroyed.
 export function deleteStack(tenantID: string, stackID: string): Promise<void> {
   return requestNoContent(tenantPath(tenantID, "stacks", stackID), { method: "DELETE" });
 }
