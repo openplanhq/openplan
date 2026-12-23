@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"github.com/openfga/openfga/pkg/storage"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -154,35 +156,24 @@ func (auth *Authorization) ListGrants(ctx context.Context, object Object) ([]Gra
 
 	var grants []Grant
 	seenGrants := map[string]struct{}{}
-	err := eachPage(fmt.Errorf("read grants on %s: repeated continuation token", object), func(token string) (string, error) {
-		response, err := auth.server.Read(ctx, &openfgav1.ReadRequest{
-			StoreId:           auth.storeID,
-			TupleKey:          &openfgav1.ReadRequestTupleKey{Object: object.String()},
-			PageSize:          wrapperspb.Int32(readPageSize),
-			ContinuationToken: token,
-		})
+	err := auth.eachTuple(ctx, object, func(key *openfgav1.TupleKey) error {
+		grant, err := grantFromTuple(key, object)
+		if errors.Is(err, errNotAGrant) {
+			return nil
+		}
 		if err != nil {
-			return "", fmt.Errorf("read grants on %s: %w", object, err)
+			return err
 		}
-		for _, stored := range response.GetTuples() {
-			grant, err := grantFromTuple(stored.GetKey(), object)
-			if errors.Is(err, errNotAGrant) {
-				continue
-			}
-			if err != nil {
-				return "", fmt.Errorf("read grants on %s: %w", object, err)
-			}
-			key := grant.Subject().String() + "\x00" + grant.Relation().String()
-			if _, duplicate := seenGrants[key]; duplicate {
-				return "", fmt.Errorf("read grants on %s: duplicate grant", object)
-			}
-			seenGrants[key] = struct{}{}
-			grants = append(grants, grant)
+		seen := grant.Subject().String() + "\x00" + grant.Relation().String()
+		if _, duplicate := seenGrants[seen]; duplicate {
+			return errors.New("duplicate grant")
 		}
-		return response.GetContinuationToken(), nil
+		seenGrants[seen] = struct{}{}
+		grants = append(grants, grant)
+		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read grants on %s: %w", object, err)
 	}
 
 	sort.Slice(grants, func(i, j int) bool {
@@ -192,6 +183,28 @@ func (auth *Authorization) ListGrants(ctx context.Context, object Object) ([]Gra
 		return grants[i].Relation().String() < grants[j].Relation().String()
 	})
 	return grants, nil
+}
+
+// eachTuple calls visit with every tuple stored against object, grants or not,
+// reading pages until OpenFGA stops returning a token.
+func (auth *Authorization) eachTuple(ctx context.Context, object Object, visit func(*openfgav1.TupleKey) error) error {
+	return eachPage(errors.New("repeated continuation token"), func(token string) (string, error) {
+		response, err := auth.server.Read(ctx, &openfgav1.ReadRequest{
+			StoreId:           auth.storeID,
+			TupleKey:          &openfgav1.ReadRequestTupleKey{Object: object.String()},
+			PageSize:          wrapperspb.Int32(readPageSize),
+			ContinuationToken: token,
+		})
+		if err != nil {
+			return "", err
+		}
+		for _, stored := range response.GetTuples() {
+			if err := visit(stored.GetKey()); err != nil {
+				return "", err
+			}
+		}
+		return response.GetContinuationToken(), nil
+	})
 }
 
 // Grant adds direct role assignments.
@@ -230,6 +243,40 @@ func (auth *Authorization) Revoke(ctx context.Context, grants ...Grant) error {
 		Deletes:              &openfgav1.WriteRequestDeletes{TupleKeys: keys},
 	}); err != nil {
 		return fmt.Errorf("revoke: %w", err)
+	}
+	return nil
+}
+
+// RevokeAll removes every tuple stored against object: the grants on it, and
+// the structural edges Revoke can't name, such as the parent edge that lets
+// platform roles reach a stack. It is for an object that is going away, so
+// nobody can reach what is left of it, and belongs in the transaction that
+// removes the object. A tuple the model couldn't have stored goes too: here
+// there is no answer to get wrong by trusting it.
+//
+//	alice owns stack one, and it has its parent edge → neither is left
+//	nothing is stored on it                          → nil
+func (auth *Authorization) RevokeAll(ctx context.Context, object Object) error {
+	if !object.Valid() {
+		return fmt.Errorf("%w: invalid object to revoke", ErrInvalidInput)
+	}
+	// Read to the end before the first delete: a page's token is a position
+	// among the tuples, which deleting some would move.
+	var keys []*openfgav1.TupleKeyWithoutCondition
+	if err := auth.eachTuple(ctx, object, func(key *openfgav1.TupleKey) error {
+		keys = append(keys, &openfgav1.TupleKeyWithoutCondition{User: key.GetUser(), Relation: key.GetRelation(), Object: key.GetObject()})
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read tuples on %s: %w", object, err)
+	}
+	for chunk := range slices.Chunk(keys, storage.DefaultMaxTuplesPerWrite) {
+		if _, err := auth.server.Write(ctx, &openfgav1.WriteRequest{
+			StoreId:              auth.storeID,
+			AuthorizationModelId: auth.modelID,
+			Deletes:              &openfgav1.WriteRequestDeletes{TupleKeys: chunk},
+		}); err != nil {
+			return fmt.Errorf("revoke everything on %s: %w", object, err)
+		}
 	}
 	return nil
 }

@@ -444,6 +444,66 @@ func TestRevokeRefusesAnEmptyMutation(t *testing.T) {
 	require.ErrorIs(t, err, authorization.ErrInvalidInput)
 }
 
+func TestRevokeAllRemovesEveryGrantOnTheObject(t *testing.T) {
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	grant(t, auth, "bob", "one", authorization.RelationViewer)
+
+	require.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+
+	assert.Empty(t, listGrants(t, auth, "one"))
+}
+
+func TestRevokeAllCutsThePlatformsReachToTheObject(t *testing.T) {
+	// A platform admin reaches a stack through its parent edge, which
+	// ListGrants leaves out and Revoke can't name.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	parent, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, stackObject(t, "one"), authorization.RelationParent)
+	require.NoError(t, err)
+	admin, err := authorization.NewGrant(subject(t, "ada"), authorization.Platform, authorization.RelationAdmin)
+	require.NoError(t, err)
+	require.NoError(t, auth.Grant(ctx, parent, admin))
+
+	require.NoError(t, auth.RevokeAll(ctx, stackObject(t, "one")))
+
+	allowed, err := auth.Can(ctx, "ada", authorization.RelationCanView, stackObject(t, "one"))
+	require.NoError(t, err)
+	assert.False(t, allowed)
+}
+
+func TestRevokeAllLeavesOtherObjectsAlone(t *testing.T) {
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	grant(t, auth, "alice", "two", authorization.RelationOwner)
+
+	require.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+
+	assert.Equal(t, []string{"user:alice owner stack:two"}, listGrants(t, auth, "two"))
+}
+
+func TestRevokeAllRemovesMoreGrantsThanOneWriteTakes(t *testing.T) {
+	// OpenFGA refuses more than 100 tuples in one write.
+	auth, _ := newAuthorization(t)
+	grantViewers(t, auth, "one", 201)
+
+	require.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+
+	assert.Empty(t, listGrants(t, auth, "one"))
+}
+
+func TestRevokeAllOnAnObjectNobodyHoldsAnythingOnDoesNothing(t *testing.T) {
+	auth, _ := newAuthorization(t)
+
+	assert.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+}
+
+func TestRevokeAllRefusesAZeroObjectAsInvalidInput(t *testing.T) {
+	auth, _ := newAuthorization(t)
+
+	assert.ErrorIs(t, auth.RevokeAll(context.Background(), authorization.Object{}), authorization.ErrInvalidInput)
+}
+
 // newAuthorization returns an engine over a fresh in-memory datastore, and
 // that datastore, so a test can plant what the server itself would refuse.
 func newAuthorization(t *testing.T) (*authorization.Authorization, storage.OpenFGADatastore) {
