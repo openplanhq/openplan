@@ -60,19 +60,16 @@ func TestEveryRoleOpensAStackOverOneConnection(t *testing.T) {
 					hold(t, auth, sub, object, relation)
 				}
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), patience)
-			defer cancel()
+			ctx := patient(t)
 
 			// OpenFGA resolves a check in one of two ways, partly at random and
 			// then by which has been quicker, and only one merges reads. A
 			// process that has just started all but always tries that one, so
 			// several of them do.
 			for range 5 {
-				started, err := authorization.New(ctx, pool, storeName)
-				require.NoError(t, err)
-				t.Cleanup(started.Close)
+				fresh := startOver(t, pool, storeName)
 				for range 5 {
-					answers, err := started.CanAll(ctx, sub, checks)
+					answers, err := fresh.CanAll(ctx, sub, checks)
 
 					require.NoError(t, err)
 					require.Equal(t, role.want, answers)
@@ -92,8 +89,7 @@ func TestMoreReadersThanConnectionsAreAllAnswered(t *testing.T) {
 		{Relation: authorization.RelationCanManageAccess, Object: stack},
 	}
 	hold(t, auth, "ada", authorization.Platform, authorization.RelationAdmin)
-	ctx, cancel := context.WithTimeout(t.Context(), patience)
-	defer cancel()
+	ctx := patient(t)
 
 	results := make([]error, 40)
 	var readers sync.WaitGroup
@@ -224,8 +220,7 @@ func TestACheckInsideATransactionIsRefused(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), patience)
-			defer cancel()
+			ctx := patient(t)
 			tx, err := pool.Begin(ctx)
 			require.NoError(t, err)
 			defer tx.Rollback(context.Background())
@@ -244,8 +239,7 @@ func TestTupleReadsAndWritesInsideATransactionNeedNoSecondConnection(t *testing.
 	auth := authorizationOver(t, pool, newTestStoreName(t))
 	stack := stackObject(t, "one")
 	hold(t, auth, "olive", stack, authorization.RelationOwner)
-	ctx, cancel := context.WithTimeout(t.Context(), patience)
-	defer cancel()
+	ctx := patient(t)
 	tx, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer tx.Rollback(context.Background())
@@ -271,11 +265,8 @@ func TestTupleReadsAndWritesInsideATransactionNeedNoSecondConnection(t *testing.
 func TestAWriteInsideATransactionDoesNotWaitForACheckWaitingForItsConnection(t *testing.T) {
 	asked := make(acquireStarts, 1)
 	pool := sizedPool(t, 1, func(config *pgxpool.Config) { config.ConnConfig.Tracer = asked })
-	auth, err := authorization.New(t.Context(), pool, newTestStoreName(t))
-	require.NoError(t, err)
-	t.Cleanup(auth.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), patience)
-	defer cancel()
+	auth := startOver(t, pool, newTestStoreName(t))
+	ctx := patient(t)
 	tx, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer tx.Rollback(context.Background())
@@ -416,16 +407,34 @@ func sizedPool(t *testing.T, size int32, configure ...func(*pgxpool.Config)) *pg
 	return pool
 }
 
+// patient is a context that ends when patience runs out, or the test does.
+func patient(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// startOver starts authorization over pool. New waits for a connection however
+// long it takes, so it is given up on here.
+func startOver(t *testing.T, pool *pgxpool.Pool, storeName string) *authorization.Authorization {
+	t.Helper()
+	done := make(chan started, 1)
+	go func() {
+		auth, err := authorization.New(t.Context(), pool, storeName)
+		done <- started{auth, err}
+	}()
+	return receive(t, done)
+}
+
 // authorizationOver is authorization over pool, in a store that knows stack
 // one, linked to the platform.
 func authorizationOver(t *testing.T, pool *pgxpool.Pool, storeName string) *authorization.Authorization {
 	t.Helper()
-	auth, err := authorization.New(t.Context(), pool, storeName)
-	require.NoError(t, err)
-	t.Cleanup(auth.Close)
+	auth := startOver(t, pool, storeName)
 	parent, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, stackObject(t, "one"), authorization.RelationParent)
 	require.NoError(t, err)
-	require.NoError(t, auth.Grant(t.Context(), parent))
+	require.NoError(t, auth.Grant(patient(t), parent))
 	return auth
 }
 
@@ -444,7 +453,7 @@ func hold(t *testing.T, auth *authorization.Authorization, sub string, object au
 	}
 	role, err := assign(subject, object, relation)
 	require.NoError(t, err)
-	require.NoError(t, auth.Grant(t.Context(), role))
+	require.NoError(t, auth.Grant(patient(t), role))
 }
 
 // readStartingWithAlice reads the stacks alice views, in the order of their ids.
