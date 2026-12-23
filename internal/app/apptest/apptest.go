@@ -77,6 +77,7 @@ type State struct {
 	Enqueued          []queue.Request
 	Approvals         []domain.TemplateRunApproval
 	Ends              []domain.TemplateRunEnd
+	Deletes           []domain.StackDelete
 	Audit             []domain.SecurityAuditEvent
 }
 
@@ -93,6 +94,7 @@ func (s State) Clone() State {
 		Enqueued:          slices.Clone(s.Enqueued),
 		Approvals:         slices.Clone(s.Approvals),
 		Ends:              slices.Clone(s.Ends),
+		Deletes:           slices.Clone(s.Deletes),
 		Audit:             slices.Clone(s.Audit),
 	}
 }
@@ -222,6 +224,7 @@ func (s *Store) DeleteStack(ctx context.Context, stack domain.StackDelete) error
 		return connection.StackID == stack.StackID || installs[connection.StackTemplateID]
 	})
 	delete(s.Stacks, stack.StackID)
+	s.Deletes = append(s.Deletes, stack)
 	return nil
 }
 

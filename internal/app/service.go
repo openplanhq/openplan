@@ -1970,10 +1970,15 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 
 	// Everything below runs inside the transaction, including the read the
 	// last-owner guard depends on, so the guard and the write see one state.
+	// The stack is held first: a role granted as it is deleted would outlive
+	// it, and open what is left of it to whoever got the role.
 	// #422: under READ COMMITTED that read takes no lock, so two demotions of
 	// different owners can still both pass it.
 	var before []authorization.Grant
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
+		if err := repository.HoldStack(ctx, command.TenantID, command.StackID); err != nil {
+			return err
+		}
 		var err error
 		before, err = service.convergeGrant(ctx, object, subject, desired, func(grants, held []authorization.Grant) error {
 			if desired != authorization.RelationOwner && soleOwner(grants, held) {
@@ -2050,6 +2055,9 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 	// transaction. Outside it, two concurrent revokes could each see two owners,
 	// each pass the guard, and leave the stack with none.
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
+		if err := repository.HoldStack(ctx, command.TenantID, command.StackID); err != nil {
+			return err
+		}
 		currentGrants, err := service.Authorization.ListGrants(ctx, object)
 		if err != nil {
 			return err

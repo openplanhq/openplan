@@ -73,6 +73,13 @@ var guardedWrites = []struct {
 		},
 	},
 	{
+		name: "delete stack takes access management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationDeleteStack,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.DeleteStack(ctx, app.DeleteStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID})
+		},
+	},
+	{
 		name: "assign platform role takes platform administration", stackRole: authorization.RelationOwner, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationAssignPlatformRole,
 		write: func(ctx context.Context, s *app.Service) error {

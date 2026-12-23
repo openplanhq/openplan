@@ -52,6 +52,41 @@ func TestCreateStack_PlatformViewerIsForbidden(t *testing.T) {
 	assert.JSONEq(t, forbiddenBody, response.Body.String())
 }
 
+func TestDeleteStack_Is204AndTheStackIsGone(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("olive", authorization.RelationOwner)
+
+	response := h.call("olive", http.MethodDelete, tenantRoot+"/stacks/stack-1", "")
+
+	assert.Equal(t, http.StatusNoContent, response.Code)
+	assert.Empty(t, response.Body.String())
+	assert.JSONEq(t, notFoundBody, h.call("olive", http.MethodGet, tenantRoot+"/stacks/stack-1", "").Body.String())
+}
+
+func TestDeleteStack_WithSomethingInTheWayIsStackInUse(t *testing.T) {
+	h := waitingPlanHarness(t)
+	h.world.GrantStack("olive", authorization.RelationOwner)
+
+	response := h.call("olive", http.MethodDelete, tenantRoot+"/stacks/stack-1", "")
+
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/stack-in-use","title":"The stack is in use","status":409,"request_id":"req-1",`+
+		`"detail":"Still in the way: st-1 (run #7 is waiting for approval: approve or discard it).",`+
+		`"blockers":[{"stack_template_id":"st-1","key":"","reason":"run_unfinished","run_number":7,"run_status":"waiting_approval"}]}`,
+		response.Body.String())
+}
+
+func TestDeleteStack_ApproverIsForbidden(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("abe", authorization.RelationApprover)
+
+	response := h.call("abe", http.MethodDelete, tenantRoot+"/stacks/stack-1", "")
+
+	assert.JSONEq(t, forbiddenBody, response.Body.String())
+}
+
 // A credential has no read of its own, so its 201 carries no Location, and a
 // value defaults to sensitive and never comes back.
 func TestCreateCredential_SensitiveByDefaultAndItsValueIsNotReturned(t *testing.T) {
