@@ -233,6 +233,21 @@ describe("ChangeRevisionScreen", () => {
       expect(await screen.findByText(/may drop changes/)).toHaveTextContent(WARNING);
     });
 
+    // The template was pointed at the stack's branch, which hasn't synced: its
+    // latest is still main's, and that is what the line names.
+    it("warns while the template's latest is still the branch it followed before", async () => {
+      routesWith({
+        stack: stackRead(INSTALLED, operator, { desired_template_revision_id: "feat-1", source_ref: "feat/karpenter" }),
+        template: json(buildTemplate({ latest_template_revision_id: "rev-3", source_ref: "feat/karpenter" })),
+        revisions: page([{ ...feature, in_latest_history: false }, rev3, rev2]),
+        variables: { "feat-1": page([region, ids, legacy]), "rev-3": page([region, ids, zone]) }
+      });
+
+      renderChangeRevision();
+
+      expect(await screen.findByText(/may drop changes/)).toHaveTextContent(WARNING);
+    });
+
     it("stops warning once another revision than the latest is chosen", async () => {
       const user = userEvent.setup();
       installedOnFeature({ in_latest_history: false });
@@ -257,15 +272,6 @@ describe("ChangeRevisionScreen", () => {
       await changeButton();
       expect(screen.queryByText(/may drop changes/)).not.toBeInTheDocument();
     });
-  });
-
-  it("doesn't warn on the template's own branch, whatever an older answer says", async () => {
-    routesWith({ revisions: page([rev3, rev2, { ...rev1, in_latest_history: false }]) });
-
-    renderChangeRevision();
-
-    await changeButton();
-    expect(screen.queryByText(/may drop changes/)).not.toBeInTheDocument();
   });
 
   it("carries the installed values over into the proposed revision's fields", async () => {

@@ -185,13 +185,19 @@ describe("TemplatePanel's update notice", () => {
     expect(screen.queryByText("update available")).not.toBeInTheDocument();
   });
 
-  // The template was moved to the branch the stack runs, after a sync had
-  // answered for the old one.
-  it("shows for the template's own branch, whatever an older answer says", async () => {
-    updateRoutes({ revisions: page([rev2, { ...rev1, in_latest_history: false }]) });
-    renderPanel();
+  // The template now follows the branch the stack runs, but until that branch
+  // syncs, its latest is still main's: following it would drop the branch.
+  it("is absent while the template's latest is still the branch it followed before", async () => {
+    const onFeature = { source_ref: "feat/karpenter" };
+    updateRoutes({
+      stack: json(buildStackView(operator, [{ ...network, ...onFeature }])),
+      template: json(buildTemplate({ latest_template_revision_id: "rev-2", ...onFeature })),
+      revisions: page([rev2, { ...rev1, ...onFeature, in_latest_history: false }])
+    });
 
-    expect(await screen.findByRole("link", { name: "update available" })).toBeInTheDocument();
+    await renderSettled();
+
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
   });
 
   it("is absent when only another branch has a newer revision", async () => {

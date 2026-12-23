@@ -279,7 +279,7 @@ export default function ChangeRevisionScreen() {
                   <ul className="flex flex-col gap-1 text-meta">
                     {leavesBranch && (
                       <li className="text-warning wrap-anywhere">
-                        Moving to <span className="font-mono">{template.source_ref}</span> may drop changes made on{" "}
+                        Moving to <span className="font-mono">{targetRevision.source_ref}</span> may drop changes made on{" "}
                         <span className="font-mono">{installed.source_ref}</span>.
                       </li>
                     )}
