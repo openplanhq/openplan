@@ -133,7 +133,7 @@ Every grant is an OpenFGA tuple, and the model in
 one: that [any role reads templates](#reading-templates).
 Nothing caches a decision: OpenFGA's caches are off, so each request is checked
 against the tuples as they stand, and a revoked role stops working on the next
-request. A check with no answer after 10 seconds is an error, never a refusal.
+request. A check with no answer after 30 seconds is an error, never a refusal.
 A live-log stream already open checks again every 20 seconds that its viewer's
 session is still live and that they may still view the stack, and ends when
 either fails, so a revocation or a logout reaches it within 20 seconds.

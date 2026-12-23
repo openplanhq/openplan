@@ -290,7 +290,7 @@ func TestAWriteInsideATransactionDoesNotWaitForACheckWaitingForItsConnection(t *
 	assert.NoError(t, <-checked)
 }
 
-// A check with no answer after 10 seconds is an error. It must not be read as
+// A check with no answer after 30 seconds is an error. It must not be read as
 // "not permitted" either: here the reads that find no role answer, and the one
 // that would find the platform's reach, the stack's parent, never does.
 func TestACheckThatRunsOutOfTimeIsAnErrorNotADenial(t *testing.T) {
@@ -318,7 +318,7 @@ func TestACheckThatRunsOutOfTimeIsAnErrorNotADenial(t *testing.T) {
 
 				require.Error(t, err)
 				assert.False(t, answered)
-				assert.Equal(t, 10*time.Second, time.Since(asked))
+				assert.Equal(t, 30*time.Second, time.Since(asked))
 			})
 		})
 	}
@@ -327,10 +327,10 @@ func TestACheckThatRunsOutOfTimeIsAnErrorNotADenial(t *testing.T) {
 // The limit is for one batch, so a long list, such as every stack in a tenant,
 // may take longer than that in all.
 func TestAListOfChecksMayTakeLongerThanOneOfItsBatches(t *testing.T) {
-	// 51 checks are a batch of 50 and one of 1, each waiting 6 seconds.
+	// 51 checks are a batch of 50 and one of 1, each waiting 20 seconds.
 	checks, _ := alternatingViewOperateChecks(t, stackObject(t, "one"), 51)
 	synctest.Test(t, func(t *testing.T) {
-		auth, err := authorization.NewWithDatastore(t.Context(), slowParents{memory.New(), 6 * time.Second}, "openplan")
+		auth, err := authorization.NewWithDatastore(t.Context(), slowParents{memory.New(), 20 * time.Second}, "openplan")
 		require.NoError(t, err)
 		defer auth.Close()
 		asked := time.Now()
@@ -339,7 +339,7 @@ func TestAListOfChecksMayTakeLongerThanOneOfItsBatches(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, make([]bool, 51), answers)
-		assert.Equal(t, 12*time.Second, time.Since(asked))
+		assert.Equal(t, 40*time.Second, time.Since(asked))
 	})
 }
 

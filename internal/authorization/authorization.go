@@ -23,11 +23,12 @@ const maxChecksPerBatch = 50
 // readPageSize is how many stored tuples one eachTuple page asks for.
 const readPageSize = 100
 
-// checkTimeout is how long OpenFGA gets for one question or one batch, far past
-// the milliseconds either needs. A request has no deadline of its own, so
+// checkTimeout is how long OpenFGA gets for one question or one batch, waiting
+// for connections included. It is far past the milliseconds either needs, so
+// that a busy or slow database makes a list slow rather than fail. A request has no deadline of its own, so
 // without one a check that can't finish waits, with what it holds, for as long
 // as its caller does.
-const checkTimeout = 10 * time.Second
+const checkTimeout = 30 * time.Second
 
 // Check is one question within CanAll: a relation on an object, for the subject
 // the batch is about.

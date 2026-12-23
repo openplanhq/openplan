@@ -24,6 +24,21 @@ func TestMigrateTakesAURLThatSizesThePool(t *testing.T) {
 	require.NoError(t, authorization.Migrate(t.Context(), sized.String()))
 }
 
+// A space in a setting's value has to reach Postgres as a space, whether or
+// not a pool setting is taken out beside it.
+func TestMigrateLeavesTheRestOfTheURLAsWritten(t *testing.T) {
+	testPool(t) // skips without a database
+	dsn := os.Getenv("OPENPLAN_POSTGRES_TEST_DSN")
+	for name, settings := range map[string]string{
+		"with no pool setting":  "&options=-c%20statement_timeout%3D60000",
+		"between pool settings": "&pool_max_conns=3&options=-c%20statement_timeout%3D60000&pool_min_conns=1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, authorization.Migrate(t.Context(), dsn+settings))
+		})
+	}
+}
+
 func TestMigrateDoesNotShowThePasswordOfAURLItCannotRead(t *testing.T) {
 	for name, databaseURL := range map[string]string{
 		"a bad pool size":     "postgres://openplan:hunter2@localhost/openplan?pool_max_conns=many",

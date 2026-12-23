@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -67,9 +67,13 @@ func withoutPoolSettings(databaseURL string) (string, error) {
 		// The cause repeats the URL, password included.
 		return "", errors.New("authorization: the database url is not a valid URL")
 	}
-	query := parsed.Query()
-	maps.DeleteFunc(query, func(name string, _ []string) bool { return strings.HasPrefix(name, "pool_") })
-	parsed.RawQuery = query.Encode()
+	// The rest stays as it was written: url.Values would encode a space as
+	// "+", which pgx reads as a plus.
+	settings := slices.DeleteFunc(strings.Split(parsed.RawQuery, "&"), func(setting string) bool {
+		name, _, _ := strings.Cut(setting, "=")
+		return strings.HasPrefix(name, "pool_")
+	})
+	parsed.RawQuery = strings.Join(settings, "&")
 	return parsed.String(), nil
 }
 

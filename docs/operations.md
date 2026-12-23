@@ -276,7 +276,9 @@ by 3 desc` shows who holds them now.
 To change the api's 10, add `pool_max_conns` to its database URL
 (`POSTGRES_URL`, or `postgres.urlSecret` in the chart) and restart it:
 `postgres://.../openplan?sslmode=require&pool_max_conns=5`. Any number from 1
-works. A smaller one only makes a busy api slower.
+works. A smaller one makes a busy api slower, and a permission check that has
+no answer after 30 seconds, waiting for a connection included, ends as an
+error (`500`).
 
 ## Upgrading
 
