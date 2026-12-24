@@ -7,9 +7,8 @@ import { createCn } from "cn/config"
 export const cn = createCn({
   extend: {
     theme: {
-      text: ["page-title", "title", "wordmark", "section-title", "label", "body", "meta", "caption", "tiny", "log"],
+      text: ["page-title", "title", "section-title", "label", "body", "meta", "tiny"],
       radius: ["panel"],
-      leading: ["label"],
       container: ["beside-slug"],
     },
   },

@@ -22,7 +22,7 @@ export default function AttentionChips({ attention, single = false }: { attentio
       </Chip>
       {more > 0 && (
         <>
-          <span aria-hidden="true" className="text-caption font-medium text-muted-foreground">
+          <span aria-hidden="true" className="text-meta font-medium text-muted-foreground">
             +{more}
           </span>
           <span className="sr-only">, {rest.map((mark) => mark.label).join(", ")}</span>

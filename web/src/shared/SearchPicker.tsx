@@ -52,7 +52,7 @@ export default function SearchPicker<Item>({ query, onQueryChange, onPick, input
         <ComboboxEmpty className={cn("flex-col items-start justify-start px-4 py-3 text-left text-meta", emptyClassName)}>{empty}</ComboboxEmpty>
         <ComboboxList className="max-h-96 min-h-0 divide-y divide-divider p-0">{children}</ComboboxList>
         {root.items.length > 0 && (
-          <div className="flex items-center justify-between gap-4 border-t border-divider bg-canvas px-4 py-2 text-caption text-muted-foreground">
+          <div className="flex items-center justify-between gap-4 border-t border-divider bg-canvas px-4 py-2 text-meta text-muted-foreground">
             <span>{count}</span>
             <span aria-hidden="true" className="whitespace-nowrap pointer-coarse:hidden">
               ↑ ↓ to move · Enter to choose · Esc to close
@@ -64,7 +64,7 @@ export default function SearchPicker<Item>({ query, onQueryChange, onPick, input
   );
 }
 
-/** openplan UI's ChoiceRow: a name over a caption line, and what sits at its
+/** openplan UI's ChoiceRow: a name over a line of meta, and what sits at its
     right. A choice that can't be picked keeps its place, its name muted. */
 export function ChoiceRow<Item>({ value, disabled = false, name, caption, aside }: { value: Item; disabled?: boolean; name: ReactNode; caption: ReactNode; aside?: ReactNode }) {
   return (

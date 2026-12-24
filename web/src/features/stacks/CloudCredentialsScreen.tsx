@@ -154,7 +154,9 @@ function NotConnected({ stackName, canManage, onConnect, focusOnMount }: { stack
 }
 
 // "the Environment's role", the widest words, plus the cell's padding; an
-// account is 12 mono digits. The template's name takes what is left.
+// account is 12 mono digits. The template's name takes what is left, down to
+// the 160px it has in the preview's table; narrower than that (608px in all)
+// the table scrolls, the name held.
 const SIGNS_IN_WIDTH = "w-40";
 const ACCOUNT_WIDTH = "w-32";
 
@@ -194,7 +196,7 @@ function TemplateConnections({
       <h4 id="aws-templates" className="text-section-title">
         Templates
       </h4>
-      <DataTable columns={[undefined, SIGNS_IN_WIDTH, SIGNS_IN_WIDTH, ACCOUNT_WIDTH]} headings={["Template", "Plans", "Applies", "Account"]} cellClass={metaCellClass}>
+      <DataTable columns={[undefined, SIGNS_IN_WIDTH, SIGNS_IN_WIDTH, ACCOUNT_WIDTH]} headings={["Template", "Plans", "Applies", "Account"]} cellClass={metaCellClass} pinFirstColumn label="Templates" className="min-w-152">
         {templates.map((stackTemplate) => (
           <TemplateConnectionRow
             key={stackTemplate.id}

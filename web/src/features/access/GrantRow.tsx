@@ -57,12 +57,12 @@ export default function GrantRow({
             {isMe && <span className="shrink-0 text-label font-normal whitespace-pre text-muted-foreground">{" (you)"}</span>}
           </span>
           {unknown ? (
-            <span title={grant.user_sub} className="truncate font-mono text-caption text-muted-foreground">
+            <span title={grant.user_sub} className="truncate font-mono text-meta text-muted-foreground">
               {grant.user_sub}
             </span>
           ) : (
             grant.email && (
-              <span title={grant.email} className="truncate text-caption text-muted-foreground">
+              <span title={grant.email} className="truncate text-meta text-muted-foreground">
                 {grant.email}
               </span>
             )

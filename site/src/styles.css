@@ -1,14 +1,16 @@
 @import "tailwindcss";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
-/* The app's theme, read only: every colour, radius and type step on the page is the app's. */
+/* The app's theme, read only: every colour and radius on the page is the app's. */
 @import "../../web/src/styles/theme.css";
 
 /* The site's own type steps, for its prose only. The app's steps are sized
    for a dense console read up close; on a page of wide drawings and big
    section spacing they read as captions, so headings and copy here step up
    one scale (about 1.2 per step from 15px copy). Anything that copies the
-   app (the hero's run, chips, buttons, code) keeps the app's steps. */
+   app (the hero's run, chips, buttons, code) uses the steps after them: the
+   app's as they were before it moved to a 16px base, kept here until the site
+   moves too. */
 @theme {
   --text-copy: 0.9375rem;
   --text-copy--line-height: 1.6;
@@ -22,6 +24,17 @@
   --text-hero-phone--line-height: 1.12;
   --text-hero: 2.375rem;
   --text-hero--line-height: 1.12;
+
+  --text-page-title: 1.5rem;
+  --text-page-title--line-height: 1.2;
+  --text-body: 0.875rem;
+  --text-body--line-height: calc(1.25 / 0.875);
+  --text-sm: 0.875rem;
+  --text-sm--line-height: calc(1.25 / 0.875);
+  --text-meta: 0.8125rem;
+  --text-meta--line-height: calc(1.125 / 0.8125);
+  --text-xs: 0.75rem;
+  --text-xs--line-height: calc(1 / 0.75);
 }
 /* The feature drawings' dot grid and animations. */
 @import "./drawings.css";

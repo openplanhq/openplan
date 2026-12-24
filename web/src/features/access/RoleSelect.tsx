@@ -79,12 +79,12 @@ export default function RoleSelect({
                   value={role.value}
                   className="flex cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 outline-none select-none data-highlighted:bg-primary-tint pointer-coarse:min-h-11"
                 >
-                  <role.icon aria-hidden="true" strokeWidth={2.25} className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                  <role.icon aria-hidden="true" strokeWidth={2.25} className="h-lh w-3.5 shrink-0 text-muted-foreground" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <Select.ItemText className="text-label">{role.value}</Select.ItemText>
-                    <span className="text-caption text-muted-foreground">{role.description}</span>
+                    <span className="text-meta text-muted-foreground">{role.description}</span>
                   </span>
-                  <Select.ItemIndicator className="mt-0.5 flex size-4 shrink-0 text-primary">
+                  <Select.ItemIndicator className="flex h-lh shrink-0 items-center text-primary">
                     <Check aria-hidden="true" className="size-4" />
                   </Select.ItemIndicator>
                 </Select.Item>

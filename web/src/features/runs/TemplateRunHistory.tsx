@@ -16,17 +16,17 @@ import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import LoadMoreButton from "../../shared/LoadMoreButton";
 
-// Run | Status | Changes | Started | By, each as a share of the table's 606px
+// Run | Status | Changes | Started | By, each as a share of the table's 610px
 // minimum (min-w-runs-table), where it is its widest real string plus its
-// padding, measured in Geist at 13px: the run "#10420" (46.8, mono), a 6px gap
-// and the destroy TinyTag (42.2), in the first column's 24: 120; "waiting for
-// approval" with its icon (142): 160; "+128 ~12 −34" (93.6): 112; "59 minutes
-// ago" (92.3): 110, each in a middle column's 16; a name, 80 in the last
+// padding, measured in Geist at meta: the run "#10420" (48, mono), a 6px gap
+// and the destroy TinyTag (43.2), in the first column's 24: 122; "waiting for
+// approval" with its icon (144.9): 161; "+128 ~12 −34" (96): 112; "59 minutes
+// ago" (94.7): 111, each in a middle column's 16; a name, 80 in the last
 // column's 24: 104. A wider panel grows every column in the same proportion,
 // so the spare width spreads across the row instead of pooling after a short
 // name (#803). A narrower one scrolls the table with the run held, and the
 // name, last, is what the cut lands on.
-const COLUMNS = ["w-120/606", "w-160/606", "w-112/606", "w-110/606", "w-104/606"];
+const COLUMNS = ["w-122/610", "w-161/610", "w-112/610", "w-111/610", "w-104/610"];
 const HEADINGS = ["Run", "Status", "Changes", "Started", "By"];
 
 interface TemplateRunHistoryProps {

@@ -231,7 +231,7 @@ function linkIssuer(link: string): string {
 export function InfoNote({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <p className={cn("flex gap-1.5 text-meta text-muted-foreground", className)}>
-      <Info aria-hidden="true" strokeWidth={2.25} className="mt-0.5 size-3.5 shrink-0" />
+      <Info aria-hidden="true" strokeWidth={2.25} className="h-lh w-3.5 shrink-0" />
       <span>{children}</span>
     </p>
   );
@@ -529,7 +529,7 @@ function FinishSteps({ account }: { account: string }) {
     <ol className="flex max-w-155 flex-col gap-3.5">
       {steps.map((step, index) => (
         <li key={index} className="flex gap-3 text-body">
-          <span aria-hidden="true" className="flex size-5.5 shrink-0 items-center justify-center rounded-full border text-caption font-medium text-muted-foreground">
+          <span aria-hidden="true" className="mt-0.5 flex size-5.5 shrink-0 items-center justify-center rounded-full border text-meta font-medium text-muted-foreground">
             {index + 1}
           </span>
           <span>{step}</span>

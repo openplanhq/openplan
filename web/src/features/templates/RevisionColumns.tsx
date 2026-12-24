@@ -23,7 +23,7 @@ export default function RevisionColumns({
   className?: string;
 }) {
   return (
-    <span className={cn("flex min-w-0 items-center gap-x-4 text-caption text-muted-foreground", className)}>
+    <span className={cn("flex min-w-0 items-center gap-x-4 text-meta text-muted-foreground", className)}>
       <span title={revision.source_ref} className="flex w-46 shrink-0 items-center gap-1 font-mono">
         <GitBranch aria-hidden="true" className="size-3 shrink-0 text-subtle-foreground" />
         <span className="min-w-0 truncate">{revision.source_ref}</span>

@@ -61,7 +61,7 @@ export default function PersonPicker({
         className="flex h-9 min-w-0 items-center gap-2 rounded-lg border border-primary/35 bg-primary-soft pr-1 pl-3 pointer-coarse:h-11"
       >
         <span className="truncate text-label text-primary-strong">{picked.display_name}</span>
-        {picked.email && <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">{picked.email}</span>}
+        {picked.email && <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{picked.email}</span>}
         <button
           type="button"
           aria-label={`Clear ${picked.display_name}`}
@@ -134,7 +134,7 @@ function PersonChoice({ user, query, roles, held, isMe }: { user: UserProfile; q
           {isMe && <span className="font-normal text-muted-foreground"> (you)</span>}
         </>
       }
-      caption={user.email && <span className="truncate text-caption text-muted-foreground">{user.email}</span>}
+      caption={user.email && <span className="truncate text-meta text-muted-foreground">{user.email}</span>}
       aside={
         held && (
           <RoleLabel roles={roles} role={held} className="shrink-0 text-muted-foreground">

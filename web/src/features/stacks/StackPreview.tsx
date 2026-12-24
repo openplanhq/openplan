@@ -23,14 +23,14 @@ import { cn } from "@/lib/utils";
 
 // openplan UI's ResourceRow as table cells: template | status | time since.
 // Status and time are as wide as their widest real string plus padding
-// (measured in Geist at 13px: "waiting for approval" with its icon 142px in
-// the middle column's 16; "59 minutes ago" 92px in the last column's 24). The
+// (measured in Geist at meta: "waiting for approval" with its icon 145px in
+// the middle column's 16; "59 minutes ago" 95px in the last column's 24). The
 // template takes the rest, down to the table's measured minimum
 // (min-w-preview-table), so nothing scrolls at 1024. There is no action
 // column: a status that needs a person is the link to it, so nothing appears
 // or moves when a plan starts to wait (#789).
-const STATUS_WIDTH = "w-40";
-const TIME_WIDTH = "w-29";
+const STATUS_WIDTH = "w-41";
+const TIME_WIDTH = "w-30";
 
 // openplan UI's PreviewPanel: the right side of the stacks index, the
 // selected stack at a glance, with links into its sections and its own page.
@@ -160,7 +160,7 @@ function TemplateSource({ stackTemplate }: { stackTemplate: StackTemplate }) {
         site="GitHub"
         term="Repository"
         label={source}
-        className="flex min-w-0 items-baseline text-caption text-muted-foreground"
+        className="flex min-w-0 items-baseline text-meta text-muted-foreground"
       >
         <MiddleCut value={source} />
       </ExternalLink>

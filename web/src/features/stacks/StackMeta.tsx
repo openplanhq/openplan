@@ -11,7 +11,7 @@ export default function StackMeta({ stack }: { stack: Pick<Stack, "slug" | "slug
   }
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {!stack.slug_is_derived && <span className="font-mono text-caption text-muted-foreground">{stack.slug}</span>}
+      {!stack.slug_is_derived && <span className="font-mono text-meta text-muted-foreground">{stack.slug}</span>}
       {tags.map(([key, value]) => (
         <Tag key={key}>
           {key}: {value}

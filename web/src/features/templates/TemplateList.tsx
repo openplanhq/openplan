@@ -23,14 +23,14 @@ const COLUMNS = [undefined, "w-1/3", "w-36"];
 const HEADINGS = ["Template", "Revision", "Last sync"];
 // Last sync's heading sits over its times, at the row's right edge.
 const HEADING_CLASSES = [undefined, undefined, "text-right"];
-// A cell's lines: the first the 20px of a name, the second 16px, so every
-// cell's first and second lines share a baseline across the row.
+// A cell's first line is as tall as a name's (26px) whatever it holds, so
+// every cell's first and second lines share a baseline across the row.
 const cellClass = cn(tableCellClass, "py-2 align-top");
 const iconClass = "size-3.5 shrink-0 text-subtle-foreground";
 // A value that links out to GitHub: above the row's stretched link, so it
 // takes its own clicks and its title shows on hover; a flex box, so a value
 // cut in the middle still cuts.
-const valueLinkClass = "relative z-1 flex min-w-0 text-caption";
+const valueLinkClass = "relative z-1 flex min-w-0 text-meta";
 
 // /templates' list: every template on one row, narrowed by the filter.
 // The rows are already in name order. A row says which template it is (its
@@ -75,7 +75,7 @@ function TemplateRow({ template, tag, filter }: { template: Template; tag: strin
     <TableRow className="relative border-divider hover:bg-primary-tint">
       <TableCell className={cellClass}>
         <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="flex h-5 min-w-0 items-center">
+          <span className="flex h-6.5 min-w-0 items-center">
             <Link
               to={templatePath(template.id)}
               className={cn(
@@ -116,7 +116,7 @@ function TemplateRow({ template, tag, filter }: { template: Template; tag: strin
           {/* Centred in the 20px line, 12px mono text sits a pixel above the
               name's 14px baseline; a pixel down puts them on one line
               (measured at 1280). */}
-          <span className="flex h-5 min-w-0 items-center gap-1.5 pt-px">
+          <span className="flex h-6.5 min-w-0 items-center gap-1.5 pt-px">
             <GitBranch aria-hidden="true" strokeWidth={2.25} className={iconClass} />
             <ExternalLink href={refURL(template)} site="GitHub" term="Ref" label={template.source_ref} arrow={false} className={valueLinkClass}>
               <MiddleCut value={template.source_ref} hits={filterHits(template.source_ref, filter)} />
@@ -140,7 +140,7 @@ function TemplateRow({ template, tag, filter }: { template: Template; tag: strin
       </TableCell>
       <TableCell className={cn(cellClass, "text-right")}>
         {/* Above the row's link, so the time's card opens on hover. */}
-        <span className="relative z-1 inline-flex h-5 items-center">
+        <span className="relative z-1 inline-flex h-6.5 items-center align-top">
           <LastSync template={template} />
         </span>
       </TableCell>

@@ -16,7 +16,7 @@ export default function RootRow({ me }: { me?: { display_name: string; email?: s
             <span className="truncate text-label text-foreground">{me ? me.display_name : "Root"}</span>
             {me && <span className="shrink-0 text-label font-normal whitespace-pre text-muted-foreground">{" (you)"}</span>}
           </span>
-          {me?.email && <span className="truncate text-caption text-muted-foreground">{me.email}</span>}
+          {me?.email && <span className="truncate text-meta text-muted-foreground">{me.email}</span>}
         </div>
         {/* A quiet RoleSelect pulls back by its own padding, so a plain label
             at the cell's edge lines up with the roles below. */}
