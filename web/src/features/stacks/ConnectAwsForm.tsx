@@ -373,7 +373,7 @@ const APPLY_CHOICES = [
 
 // A native radio or checkbox in the primary colour, its focus the ring every
 // control has, set on the first line of its label.
-const choiceClass = "mt-0.5 size-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+const choiceClass = "mt-1.25 size-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
 /** What one role may do: its presets, and its own ARNs when that is the pick. */
 function RoleChoice({
@@ -429,7 +429,7 @@ function Choice({ name, checked, onChange, label, policy }: { name: string; chec
       <input type="radio" name={name} className={choiceClass} checked={checked} onChange={onChange} />
       <span className="flex flex-col gap-0.5">
         <span className="text-body">{label}</span>
-        {policy && <span className="font-mono text-caption text-muted-foreground">{policy}</span>}
+        {policy && <span className="font-mono text-meta text-muted-foreground">{policy}</span>}
       </span>
     </label>
   );

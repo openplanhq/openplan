@@ -18,8 +18,9 @@ const currentLinkClass = "border-primary/35 bg-primary-soft text-primary-strong 
 // and Settings are for the people who manage its access; Cloud credentials is
 // for everyone who can view the stack, who read how it signs in to AWS there.
 // On the stack's page the section it shows is marked current. What follows
-// them (the preview's Open stack) shares their row. The row holds its
-// buttons: a long stack name wraps instead.
+// them (the preview's Open stack) shares their row. In a header without
+// room for the row beside the stack's name it goes under the name, and wraps
+// there when it is wider than the panel (the preview in a 1024px window).
 //
 // Settings is on the stack's own page alone, which passes current: it holds
 // only what ends the stack, so it isn't a click away from every stack looked
@@ -37,7 +38,7 @@ export default function StackSectionLinks({ stackId, current, children }: { stac
     </Link>
   );
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {gate(link("environment", <KeyRound data-icon="inline-start" aria-hidden="true" />, "Environment"))}
       {link("cloud-credentials", <Cloud data-icon="inline-start" aria-hidden="true" />, "Cloud credentials")}
       {gate(link("access", <Users data-icon="inline-start" aria-hidden="true" />, "Access"))}

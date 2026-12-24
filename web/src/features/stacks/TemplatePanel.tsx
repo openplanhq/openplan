@@ -95,7 +95,7 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
                 <StackTemplateStatusLabel stackTemplate={stackTemplate} attention={attention} />
               )}
               <Separator />
-              <span className="font-mono text-caption">{stackTemplate.source_ref}</span>
+              <span className="font-mono text-meta">{stackTemplate.source_ref}</span>
               {!destroyed && <UpdateNotice stackId={stackId} stackTemplate={stackTemplate} />}
             </div>
           </div>

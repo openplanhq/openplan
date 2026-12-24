@@ -46,13 +46,13 @@ export default function RevisionsTab() {
               <TableCell className={cellClass}>
                 <span className="flex items-center gap-1.5">
                   <GitCommitHorizontal aria-hidden="true" className="size-3.5 shrink-0 text-subtle-foreground" />
-                  <ExternalLink href={commitURL(templateRevision)} site="GitHub" term="Commit" className="text-caption">
+                  <ExternalLink href={commitURL(templateRevision)} site="GitHub" term="Commit" className="text-meta">
                     {shortCommitSHA(templateRevision.resolved_commit_sha)}
                   </ExternalLink>
                 </span>
               </TableCell>
               <TableCell className={cellClass}>
-                <span title={templateRevision.source_ref} className="flex min-w-0 items-center gap-1.5 font-mono text-caption">
+                <span title={templateRevision.source_ref} className="flex min-w-0 items-center gap-1.5 font-mono text-meta">
                   <GitBranch aria-hidden="true" className="size-3.5 shrink-0 text-subtle-foreground" />
                   <span className="min-w-0 truncate">{templateRevision.source_ref}</span>
                 </span>

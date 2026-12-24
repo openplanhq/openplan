@@ -162,7 +162,7 @@ export default function TemplatePanel() {
     <ErrorPanel title="Could not delete this template" details={remove.refusal.message} />
   ) : null;
   const source = (
-    <ul aria-label="Source on GitHub" className="flex min-w-0 flex-wrap items-start gap-x-6 gap-y-2 text-caption">
+    <ul aria-label="Source on GitHub" className="flex min-w-0 flex-wrap items-start gap-x-6 gap-y-2 text-meta">
       <SourceFact icon={BookMarked} term="Repository" href={repositoryURL(template)}>
         {`${template.repo_owner}/${template.repo_name}`}
       </SourceFact>
@@ -181,7 +181,7 @@ export default function TemplatePanel() {
       <p className="max-w-170 text-meta text-foreground">{description}</p>
     ) : (
       <RequireCapability capability="can_manage_templates">
-        <p className="text-caption text-muted-foreground">No description</p>
+        <p className="text-meta text-muted-foreground">No description</p>
       </RequireCapability>
     );
   const about =
@@ -320,10 +320,10 @@ function useTemplateDelete(id: string) {
 function SourceFact({ icon: Icon, term, href, mono = true, children }: { icon: LucideIcon; term: string; href: string; mono?: boolean; children: string }) {
   return (
     <li className="flex min-w-0 items-start gap-1.5">
-      <span title={term} className="mt-px flex shrink-0 text-subtle-foreground">
+      <span title={term} className="flex h-lh shrink-0 items-center text-subtle-foreground">
         <Icon aria-hidden="true" className="size-3.5" />
       </span>
-      <ExternalLink href={href} site="GitHub" term={term} mono={mono} className="text-caption">
+      <ExternalLink href={href} site="GitHub" term={term} mono={mono} className="text-meta">
         {children}
       </ExternalLink>
     </li>

@@ -238,7 +238,7 @@ export default function CredentialsPanel({ kind, emptyTitle, emptyDescription, c
                 />
               )}
               {strayLineBreak && (
-                <p id={lineBreakNoteId} className="text-caption text-muted-foreground">
+                <p id={lineBreakNoteId} className="text-meta text-muted-foreground">
                   Ends with a line break, which is saved as part of the value.
                 </p>
               )}

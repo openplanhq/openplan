@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import Breadcrumb from "./Breadcrumb";
 import type { Crumb } from "./Breadcrumb";
 
-// openplan UI's page header: a 24px title, an optional trail of
+// openplan UI's page header: a page-title, an optional trail of
 // the pages above it ending in this one, a line under the title (the attention
 // summary), and the page's one action, right-aligned with the bottom of the
 // title block. The title keeps at least 240px beside it; with less (a stack's

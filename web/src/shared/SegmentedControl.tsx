@@ -13,7 +13,7 @@ interface SegmentedOption<Value extends string> {
  * under, so it never reads as a second row of them.
  *
  * The track is muted with 2px around and between the options; an option is
- * 28px tall (44px on a coarse pointer), 13px medium text, and the pressed one
+ * 28px tall (44px on a coarse pointer), medium meta text, and the pressed one
  * is a card with a border.
  */
 export default function SegmentedControl<Value extends string>({

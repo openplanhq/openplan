@@ -12,10 +12,10 @@ import { cn } from "@/lib/utils";
 import { ACTION_ORDER, actionLook, changeReason, changesNote, diffLines, isApplied } from "./planChanges";
 
 // Every cell sets its text in meta itself, as the runs table's do, so the
-// three share one baseline: the table's own 14px would put a 13px cell off its
-// neighbours. Each keeps 16px at both sides, header included, rather than the
+// three share one baseline: the table's own body size would put a meta cell
+// off its neighbours. Each keeps 16px at both sides, header included, rather than the
 // table rule's 8px between columns: ChangeDetail's inset counts on it.
-const cellClass = "px-4 py-3.5 text-meta whitespace-normal";
+const cellClass = "px-4 py-3 text-meta whitespace-normal";
 
 // How many rows show before Show more, per filter.
 const CHANGES_PAGE = 50;
@@ -205,7 +205,7 @@ function FilterButton({
         </span>
       )}
       {label}
-      <span className="text-caption text-subtle-foreground">{count}</span>
+      <span className="text-meta text-subtle-foreground">{count}</span>
     </button>
   );
 }
@@ -268,7 +268,7 @@ const SIGN_WORDS = { "+": "added", "-": "removed", "~": "changed", " ": "" } as 
 function ChangeDetail({ id, change }: { id: string; change: PlanResourceChange }) {
   const { lines, unchanged } = diffLines(change);
   return (
-    <div id={id} className="py-3 pr-4 pl-39 font-mono text-log whitespace-pre-wrap text-code-foreground">
+    <div id={id} className="py-3 pr-4 pl-39 font-mono text-meta whitespace-pre-wrap text-code-foreground">
       {lines.length === 0 && unchanged === 0 && <p>No attributes to show.</p>}
       {lines.map((line) => (
         <p key={line.key} className="wrap-anywhere">

@@ -160,7 +160,7 @@ export default function TemplateSync({
       <div className="-mt-5 flex flex-col" role="status" aria-live="polite">
         {syncing ? (
           <p className="mt-5">
-            <StatusLabel icon={LoaderCircle} tone="settled" className="text-caption">
+            <StatusLabel icon={LoaderCircle} tone="settled" className="text-meta">
               <span>
                 syncing
                 <When at={when} />
@@ -169,7 +169,7 @@ export default function TemplateSync({
           </p>
         ) : completed ? (
           <p className="mt-5">
-            <StatusLabel icon={Check} tone="settled" className="text-caption">
+            <StatusLabel icon={Check} tone="settled" className="text-meta">
               {/* One run of text, so the time follows the words at a space,
                   not at the label's wider icon gap. */}
               <span>
@@ -183,7 +183,7 @@ export default function TemplateSync({
                   <>
                     {somethingNew ? "synced commit" : "up to date at commit"}{" "}
                     {/* The words before it say what it is, so no term. */}
-                    <ExternalLink href={commitURL({ ...template, resolved_commit_sha: found })} site="GitHub" className="text-caption">
+                    <ExternalLink href={commitURL({ ...template, resolved_commit_sha: found })} site="GitHub" className="text-meta">
                       {shortCommitSHA(found)}
                     </ExternalLink>
                     {otherRef && (
@@ -204,7 +204,7 @@ export default function TemplateSync({
           // No sync to speak of (none requested, or one that ended without
           // a revision): the template simply has nothing to install yet.
           <p className="mt-5">
-            <StatusLabel icon={Minus} tone="idle" className="text-caption">
+            <StatusLabel icon={Minus} tone="idle" className="text-meta">
               no revision
             </StatusLabel>
           </p>
@@ -259,7 +259,7 @@ function Subject({ text }: { text: string }) {
   return (
     <>
       {" · "}
-      <RevisionSubject subject={text} className="inline-block max-w-120 align-bottom text-caption font-normal" />
+      <RevisionSubject subject={text} className="inline-block max-w-120 align-bottom text-meta font-normal" />
     </>
   );
 }

@@ -227,11 +227,11 @@ export default function ChangeRevisionScreen() {
                       <>
                         <RevisionSubject subject={targetRevision.commit_subject} className="font-normal" />
                         {/* Beside a subject the branch and commit step back; alone, they are the value. */}
-                        <span className={cn("flex shrink-0 items-center gap-1", targetRevision.commit_subject && "text-caption text-muted-foreground")}>
+                        <span className={cn("flex shrink-0 items-center gap-1", targetRevision.commit_subject && "text-meta text-muted-foreground")}>
                           <GitBranch aria-hidden="true" className="size-3" />
                           {targetRevision.source_ref}
                         </span>
-                        <span className={cn("shrink-0", targetRevision.commit_subject && "text-caption text-muted-foreground")}>
+                        <span className={cn("shrink-0", targetRevision.commit_subject && "text-meta text-muted-foreground")}>
                           {shortCommitSHA(targetRevision.resolved_commit_sha)}
                         </span>
                       </>

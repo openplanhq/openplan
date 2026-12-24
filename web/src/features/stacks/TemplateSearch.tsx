@@ -94,7 +94,7 @@ export default function TemplateSearch({
           />
         )}
       </SearchPicker>
-      <p id={hintId} className="text-caption text-muted-foreground">
+      <p id={hintId} className="text-meta text-muted-foreground">
         {pluralCount(templates.length, "template", "templates")} in{" "}
         {pluralCount(repositoryCount, "repository", "repositories")}.
       </p>
@@ -119,7 +119,7 @@ export function TemplateSource({
   // The root path adds nothing at the repository root, or when it is the name.
   const showPath = templateRootPathLabel(root_path, templateDisplayName(template)) !== "";
   return (
-    <span className={cn("font-mono text-caption text-muted-foreground", className)}>
+    <span className={cn("font-mono text-meta text-muted-foreground", className)}>
       <Highlighted text={`${repo_owner}/${repo_name}`} hits={repositoryHits} markClassName="font-medium" />
       {showPath && (
         <>

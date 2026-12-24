@@ -44,7 +44,7 @@ export default function Field({ id, label, mono = false, detail, describedBy, er
       })}
       {error ? <ErrorLine id={`${id}-error`} live={liveError}>{error}</ErrorLine> : null}
       {hint ? (
-        <p id={`${id}-hint`} className="text-caption text-muted-foreground">
+        <p id={`${id}-hint`} className="text-meta text-muted-foreground">
           {hint}
         </p>
       ) : null}

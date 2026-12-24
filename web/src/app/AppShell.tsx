@@ -43,7 +43,7 @@ export default function AppShell() {
       <header className="sticky top-0 z-5 flex h-top-bar items-center justify-between gap-6 border-b bg-background px-6">
         <div className="flex items-center gap-8">
           <div className="flex items-baseline gap-2">
-            <span className="text-wordmark">openplan</span>
+            <span className="text-title">openplan</span>
             <RunningVersion />
           </div>
           <nav className="flex items-center gap-1" aria-label="Primary">
@@ -62,7 +62,7 @@ export default function AppShell() {
         </div>
         {/* openplan has one tenant, so the header names no tenant: the
             right side is who you are and the way out (#488). */}
-        <div className="flex min-w-0 items-center gap-3 text-body text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-3 text-meta text-muted-foreground">
           {status === "loading" && <span>Loading...</span>}
           {me && (
             <>
@@ -102,7 +102,7 @@ function RunningVersion() {
   const isCommit = version !== undefined && /^[0-9a-f]{40}$/.test(version);
   return (
     <span
-      className="min-w-14.5 font-mono text-caption whitespace-nowrap text-muted-foreground"
+      className="min-w-16 font-mono text-meta whitespace-nowrap text-muted-foreground"
       title={version && `The API is running ${isCommit ? `commit ${version}` : version}`}
     >
       {(isCommit ? version.slice(0, 8) : version) ?? <>&nbsp;</>}
@@ -124,7 +124,7 @@ function DebugPanel() {
   ];
 
   return (
-    <details className="mx-6 my-8 border-t pt-4 font-mono text-caption">
+    <details className="mx-6 my-8 border-t pt-4 font-mono text-meta">
       <summary className="cursor-pointer tracking-wide text-muted-foreground uppercase">IDs (debug)</summary>
       <dl className="mt-4 grid gap-2">
         {rows.map(([label, value]) => (

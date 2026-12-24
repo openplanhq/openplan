@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 // "latest"), drawn the same on every screen and never coloured by its value.
 export default function Tag({ children }: { children: ReactNode }) {
   return (
-    <span className="rounded-sm border bg-canvas px-1.75 py-px font-mono text-caption text-tag-foreground">
+    <span className="inline-flex h-6 items-center rounded-sm border bg-canvas px-1.75 font-mono text-meta text-tag-foreground">
       {children}
     </span>
   );

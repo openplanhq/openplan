@@ -180,7 +180,7 @@ export default function RegisterTemplatePanel() {
           <div role="status">
             {busy && (
               <div className="mt-5 flex items-start gap-3 rounded-lg border px-5 py-4">
-                <Loader2 aria-hidden="true" className="mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground" />
+                <Loader2 aria-hidden="true" className="h-lh w-4 shrink-0 animate-spin text-muted-foreground" />
                 <span className="flex min-w-0 flex-col gap-1">
                   <span className="text-label">
                     Registering <span className="font-mono text-meta wrap-anywhere">{target}</span>

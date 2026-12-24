@@ -238,11 +238,13 @@ function AttentionSummary({ items }: { items: AttentionItem[] }) {
       <Icon aria-hidden="true" className={cn("size-4 shrink-0", tone)} />
       <span className={cn("font-medium underline-offset-3 group-hover:underline", tone)}>{summary.lead}</span>
       <Separator />
-      <span>{summary.breakdown}</span>
-      <ArrowRight
-        aria-hidden="true"
-        className="size-4 shrink-0 text-subtle-foreground transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none"
-      />
+      <span className="flex items-center gap-2">
+        {summary.breakdown}
+        <ArrowRight
+          aria-hidden="true"
+          className="size-4 shrink-0 text-subtle-foreground transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none"
+        />
+      </span>
     </Link>
   );
 }
@@ -273,7 +275,7 @@ function StackRow({ stack, selected, attention }: { stack: StackListItem; select
           </span>
           {/* A slug the name already gives would only repeat it. */}
           {!stack.slug_is_derived && (
-            <span className="min-w-0 truncate font-mono text-caption text-muted-foreground" title={stack.slug}>
+            <span className="min-w-0 truncate font-mono text-meta text-muted-foreground" title={stack.slug}>
               {stack.slug}
             </span>
           )}
@@ -292,7 +294,7 @@ function TemplateCount({ templates, selected }: { templates: number; selected: b
   const empty = templates === 0;
   return (
     <span
-      className={cn("flex items-center gap-1.25 text-caption", empty && !selected ? "text-subtle-foreground" : "text-muted-foreground")}
+      className={cn("flex items-center gap-1.25 text-meta", empty && !selected ? "text-subtle-foreground" : "text-muted-foreground")}
     >
       <Layers aria-hidden="true" className="size-3 shrink-0" strokeWidth={2.25} />
       {empty ? (
