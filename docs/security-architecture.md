@@ -123,14 +123,14 @@ openplan is single-tenant. Every install serves the built-in tenant
 `{tenant_id}` before its handler runs: any other value, or a path id Postgres
 text can't hold (a NUL or invalid UTF-8), is a `404` that says nothing about
 what exists. OpenFGA's tuples carry no tenant, so a stack is looked up in the
-request's tenant before it is authorized. The UI reads the tenant from
+request's tenant before it is authorized, and each tenant has a template
+catalog of its own, with the tenant's id. The UI reads the tenant from
 `GET /v1/me` and has no setting of its own.
 
 ## Roles and permissions
 
 Every grant is an OpenFGA tuple, and the model in
-`internal/authorization/authorization-model.fga` derives every permission but
-one: that [any role reads templates](#reading-templates).
+`internal/authorization/authorization-model.fga` derives every permission.
 Nothing caches a decision: OpenFGA's caches are off, so each request is checked
 against the tuples as they stand, and a revoked role stops working on the next
 request. A check with no answer after 30 seconds is an error, never a refusal.
@@ -184,20 +184,39 @@ editing its variables take them. Only a platform `editor` and up may change
 one. Being signed in is not enough, since anyone your identity provider lets
 in can sign in.
 
-A platform role gives this through the model's `can_read_template`. A stack
-role can't: a check is about one object, and nothing on the platform says who
-holds a role on a stack. So the api reads the caller's own grants on every
-request (`canReadTemplates` in `internal/app/authorization.go`) and counts
-those on a stack that exists in the request's tenant. Nothing is stored
-beside the grants, so losing the last one, by a revocation or with its stack,
-ends it on the next request.
+Templates are in a `catalog`, one object per tenant, inside the platform and
+beside the stacks. Both questions are asked of it:
+
+| | `can_view` | `can_manage` |
+|---|---|---|
+| Holds a role on any of the tenant's stacks | yes | no |
+| Platform `viewer` | yes | no |
+| Platform `editor`, `admin`, `root` | yes | yes |
+| Signed in, no role | no | no |
+
+A platform role reaches the catalog through its `parent` edge, as it reaches a
+stack. A stack role doesn't reach it: it counts on its stack only. Instead the
+catalog names each stack's `member` group, everyone who holds one of the four
+roles on that stack, as a `viewer`. That is one tuple per stack, written when
+the stack is created and removed when it is deleted. Nothing is stored per
+person, so losing the last role, by a revocation or with its stack, ends it on
+the next request. The grant API can't write to the catalog.
+
+At every start the api adds what is missing: the catalog's `parent` edge, and
+the tuple of any stack without one, such as those from before there was a
+catalog. While an upgrade rolls out, a stack made by a replica still on the
+old version waits for the next start of the api: until then, someone whose only
+role is on that stack can't read templates.
+
+`member` holds direct roles only. Naming `can_view` instead would follow every
+stack's `parent` edge, a full check for each stack.
 
 ### What each operation needs
 
 | Operation | Needs |
 |---|---|
-| Read templates, their revisions and variables | Any role: platform `can_read_template`, or a role on any stack |
-| Register a template, re-point it, sync it or delete it | Platform `can_manage_templates`: editor and up |
+| Read templates, their revisions and variables | Catalog `can_view`: any role |
+| Register a template, re-point it, sync it or delete it | Catalog `can_manage`: platform editor and up |
 | Create a stack | Platform `can_create_stack`: editor and up |
 | List, grant and revoke platform roles; search everyone who has signed in | Platform `can_manage_platform_access`: admin and root |
 | Read a stack and what's in it: installed templates, runs, logs, plan changes, AWS connections; see what needs attention | `can_view` |
