@@ -62,8 +62,10 @@ the tag the image runs under.
 
 **The app and the API give the api's own version.** The api, the executor and
 the web server are three images of one version, and differ only in the middle
-of an upgrade. Then the executor's log has its own, and the image tag is the
-only record of the web server's: anyone can fetch its files without signing
+of an upgrade, or when one of them can't start: Kubernetes then keeps the old
+one running, and the app still shows the new version. So after an upgrade, see
+that every pod is ready too. The executor's log has its own version, and the
+image tag is the only record of the web server's: anyone can fetch its files without signing
 in, so they don't say. For the same reason the api gives its version only to
 someone signed in.
 

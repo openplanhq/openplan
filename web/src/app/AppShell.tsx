@@ -94,7 +94,7 @@ export default function AppShell() {
 // can't hold one of their own, since anyone can fetch them without signing in.
 function RunningVersion({ version }: { version: string }) {
   return (
-    <span className="font-mono text-caption text-muted-foreground" title={`The API is running ${version}`}>
+    <span className="font-mono text-caption whitespace-nowrap text-muted-foreground" title={`The API is running ${version}`}>
       {version.startsWith("sha-") ? version.slice(0, "sha-".length + 8) : version}
     </span>
   );
