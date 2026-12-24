@@ -8,7 +8,7 @@ assignees: ""
 
 <!--
 A good bug report here is a reproduction. The fastest ones come with the exact
-commands, the exact output, and the commit you were on.
+commands, the exact output, and the version you were on.
 
 If you cannot reproduce it, say so and describe what you saw. "I could not
 reproduce, may have been a transient" is a useful report; a guess dressed as a
@@ -55,7 +55,8 @@ not paraphrase the error message -- the wording is often the whole clue.
 
 <!-- Delete the lines that do not apply. -->
 
-- openplan commit:
+- openplan version (beside its name at the top of every page, or on the first
+  line the api logs), or the commit if it says `dev`:
 - Go version (`go version`):
 - Node version (`node --version`, if you touched the UI):
 - Terraform or OpenTofu version, if the report is about a run:
