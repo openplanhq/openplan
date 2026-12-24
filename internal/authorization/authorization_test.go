@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -548,6 +549,47 @@ func TestRevokeRemovesTheGrantAndItsAccess(t *testing.T) {
 	assert.False(t, allowed)
 }
 
+func TestEnsureAddsWhatIsMissingBesideWhatIsThere(t *testing.T) {
+	auth, datastore := newAuthorization(t)
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, "one")...))
+
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, "one", "two")...))
+
+	assert.Equal(t, []string{"stack:one#member", "stack:two#member"}, catalogViewers(t, auth, datastore))
+}
+
+func TestEnsureWritesMoreGrantsThanOneWriteTakes(t *testing.T) {
+	// OpenFGA refuses more than 100 tuples in one write.
+	auth, datastore := newAuthorization(t)
+	stacks := make([]string, 201)
+	for index := range stacks {
+		stacks[index] = fmt.Sprintf("stack-%03d", index)
+	}
+
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, stacks...)...))
+
+	assert.Len(t, catalogViewers(t, auth, datastore), 201)
+}
+
+func TestEnsureSucceedsWhenAnotherReplicaWritesFirst(t *testing.T) {
+	// Two replicas starting together both find the grant missing. The one that
+	// writes second is refused, though what it wanted is now there.
+	datastore := &beatenOnce{OpenFGADatastore: memory.New()}
+	auth := start(t, datastore, "openplan")
+
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, "one")...))
+
+	assert.Equal(t, []string{"stack:one#member"}, catalogViewers(t, auth, datastore))
+}
+
+func TestEnsureReturnsAnErrorWhenTheWriteKeepsFailing(t *testing.T) {
+	auth := start(t, tuplesUnwritable{memory.New()}, "openplan")
+
+	err := auth.Ensure(context.Background(), catalogGrants(t, "one")...)
+
+	require.ErrorContains(t, err, "ensure: ")
+}
+
 func TestRevokeRefusesAnEmptyMutation(t *testing.T) {
 	auth, _ := newAuthorization(t)
 
@@ -604,6 +646,15 @@ func TestRevokeAllRemovesMoreGrantsThanOneWriteTakes(t *testing.T) {
 	assert.Empty(t, listGrants(t, auth, "one"))
 }
 
+func TestRevokeAllTakesTheStackOutOfTheCatalog(t *testing.T) {
+	auth, datastore := newAuthorization(t)
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, "one", "two")...))
+
+	require.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+
+	assert.Equal(t, []string{"stack:two#member"}, catalogViewers(t, auth, datastore))
+}
+
 func TestRevokeAllOnAnObjectNobodyHoldsAnythingOnDoesNothing(t *testing.T) {
 	auth, _ := newAuthorization(t)
 
@@ -641,6 +692,60 @@ type tuplesUnreadable struct {
 
 func (tuplesUnreadable) ReadPage(context.Context, string, storage.ReadFilter, storage.ReadPageOptions) ([]*openfgav1.Tuple, string, error) {
 	return nil, "", errors.New("the tuples cannot be read")
+}
+
+// tuplesUnwritable is a datastore that refuses every tuple write.
+type tuplesUnwritable struct {
+	storage.OpenFGADatastore
+}
+
+func (tuplesUnwritable) Write(context.Context, string, storage.Deletes, storage.Writes, ...storage.TupleWriteOption) error {
+	return errors.New("the tuples cannot be written")
+}
+
+// beatenOnce is a datastore where another replica's identical write lands just
+// before this one's first, which then conflicts with it.
+type beatenOnce struct {
+	storage.OpenFGADatastore
+	beaten bool
+}
+
+func (store *beatenOnce) Write(ctx context.Context, storeID string, deletes storage.Deletes, writes storage.Writes, opts ...storage.TupleWriteOption) error {
+	if err := store.OpenFGADatastore.Write(ctx, storeID, deletes, writes, opts...); err != nil || store.beaten {
+		return err
+	}
+	store.beaten = true
+	return storage.ErrWriteConflictOnInsert
+}
+
+// catalogGrants puts each stack's members among the viewers of the catalog.
+func catalogGrants(t *testing.T, stackIDs ...string) []authorization.Grant {
+	t.Helper()
+	grants := make([]authorization.Grant, len(stackIDs))
+	for index, stackID := range stackIDs {
+		grant, err := authorization.NewCatalogGrant(stackObject(t, stackID), catalogObject(t, "default"))
+		require.NoError(t, err)
+		grants[index] = grant
+	}
+	return grants
+}
+
+// catalogViewers is who the catalog names as a viewer, as stored, in order.
+func catalogViewers(t *testing.T, auth *authorization.Authorization, datastore storage.OpenFGADatastore) []string {
+	t.Helper()
+	tuples, err := datastore.Read(context.Background(), auth.StoreID(), storage.ReadFilter{Object: "catalog:default", Relation: "viewer"}, storage.ReadOptions{})
+	require.NoError(t, err)
+	defer tuples.Stop()
+	viewers := []string{}
+	for {
+		stored, err := tuples.Next(context.Background())
+		if errors.Is(err, storage.ErrIteratorDone) {
+			slices.Sort(viewers)
+			return viewers
+		}
+		require.NoError(t, err)
+		viewers = append(viewers, stored.GetKey().GetUser())
+	}
 }
 
 // subjectIgnored is a datastore that reads every subject's tuples, whoever it

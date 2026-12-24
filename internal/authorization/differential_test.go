@@ -39,6 +39,7 @@ func TestTransactionalWriteMatchesUpstream(t *testing.T) {
 		tuple.NewTupleKey("stack:diff", "owner", "user:alice"),
 		tuple.NewTupleKey("stack:diff", "viewer", "user:bob"),
 		tuple.NewTupleKey("stack:diff", "parent", "platform:openplan"),
+		tuple.NewTupleKey("catalog:diff", "viewer", "stack:diff#member"),
 	}
 
 	// Upstream path: no transaction on the context, so Write falls through.
@@ -77,9 +78,11 @@ func TestTransactionalDeleteMatchesUpstream(t *testing.T) {
 	seed := storage.Writes{
 		tuple.NewTupleKey("stack:del", "owner", "user:alice"),
 		tuple.NewTupleKey("stack:del", "viewer", "user:bob"),
+		tuple.NewTupleKey("catalog:del", "viewer", "stack:del#member"),
 	}
 	doomed := storage.Deletes{
 		{Object: "stack:del", Relation: "viewer", User: "user:bob"},
+		{Object: "catalog:del", Relation: "viewer", User: "stack:del#member"},
 	}
 
 	require.NoError(t, store.Write(ctx, upstreamStore, nil, seed))

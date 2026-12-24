@@ -28,6 +28,12 @@ tuples:
   - user: user:platform-viewer
     relation: viewer
     object: platform:openplan
+  - user: platform:openplan
+    relation: parent
+    object: catalog:default
+  - user: stack:example#member
+    relation: viewer
+    object: catalog:default
   # stack:orphan deliberately has no parent tuple.
   - user: user:owner
     relation: owner
@@ -188,3 +194,88 @@ tests:
           can_view: true
           can_manage_access: true
           can_manage_credentials: true
+
+  # Every template is in the catalog. A platform role reaches it as it reaches a
+  # stack. A stack role doesn't: the stack's people do, because the catalog
+  # names them as a viewer.
+  - name: who reads and who changes the template catalog
+    check:
+      - user: user:root
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: true
+      - user: user:admin
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: true
+      - user: user:editor
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: true
+      - user: user:platform-viewer
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:owner
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:operator
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:approver
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:viewer
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:unrelated
+        object: catalog:default
+        assertions:
+          can_view: false
+          can_manage: false
+
+  # The group the catalog names holds the stack's own roles and nobody else.
+  # Someone who only reaches the stack through the platform is not in it: a
+  # group that followed parent would cost a full check for every stack.
+  - name: a stack's members hold a role on the stack itself
+    check:
+      - user: user:owner
+        object: stack:example
+        assertions:
+          member: true
+      - user: user:operator
+        object: stack:example
+        assertions:
+          member: true
+      - user: user:approver
+        object: stack:example
+        assertions:
+          member: true
+      - user: user:viewer
+        object: stack:example
+        assertions:
+          member: true
+      - user: user:admin
+        object: stack:example
+        assertions:
+          member: false
+      - user: user:platform-viewer
+        object: stack:example
+        assertions:
+          member: false
+      - user: user:unrelated
+        object: stack:example
+        assertions:
+          member: false

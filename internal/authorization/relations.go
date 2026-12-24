@@ -170,6 +170,8 @@ var (
 
 	// Platform capabilities. Each gates a route; the tiers they derive from
 	// live in the model, not here, so re-tiering one never touches Go.
+	RelationCanManage = mustRelation("can_manage")
+
 	RelationCanAdminister           = mustRelation("can_administer")
 	RelationCanCreateStack          = mustRelation("can_create_stack")
 	RelationCanReadTemplate         = mustRelation("can_read_template")

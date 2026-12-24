@@ -2,6 +2,7 @@ package authorization_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -99,6 +100,37 @@ func TestMoreReadersThanConnectionsAreAllAnswered(t *testing.T) {
 	readers.Wait()
 
 	assert.Equal(t, make([]error, 40), results)
+}
+
+func TestTheCatalogIsAnsweredOverOneConnectionHoweverManyStacksItNames(t *testing.T) {
+	// The catalog names every stack's members, so someone who holds no role is
+	// the longest question: none of the stacks lets them in.
+	pool := sizedPool(t, 1)
+	storeName := newTestStoreName(t)
+	auth := startOver(t, pool, storeName)
+	stacks := make([]string, 100)
+	for index := range stacks {
+		stacks[index] = fmt.Sprintf("stack-%03d", index)
+	}
+	ctx := patient(t)
+	require.NoError(t, auth.Ensure(ctx, catalogGrants(t, stacks...)...))
+	catalog := catalogObject(t, "default")
+
+	// Several fresh processes, for the reason TestEveryRoleOpensAStack gives.
+	for range 5 {
+		fresh := startOver(t, pool, storeName)
+		allowed, results := make([]bool, 40), make([]error, 40)
+		var readers sync.WaitGroup
+		for reader := range results {
+			readers.Go(func() {
+				allowed[reader], results[reader] = fresh.Can(ctx, "nobody", authorization.RelationCanView, catalog)
+			})
+		}
+		readers.Wait()
+
+		require.Equal(t, make([]error, 40), results)
+		require.Equal(t, make([]bool, 40), allowed)
+	}
 }
 
 // The contract the two above rest on, for each read OpenFGA is answered with
