@@ -97,6 +97,12 @@ export function getMe(): Promise<Me> {
   return requestJSON("/v1/me");
 }
 
+/** The build of openplan the api is: a release (v0.6.0), the commit of any
+    other published build, or dev. */
+export function getVersion(): Promise<{ version: string }> {
+  return requestJSON("/v1/version");
+}
+
 // Encodes every segment, fixed ones included (they encode to themselves).
 function tenantPath(tenantID: string, ...segments: string[]): string {
   return ["/v1/tenants", ...[tenantID, ...segments].map((segment) => encodeURIComponent(segment))].join("/");

@@ -1,10 +1,9 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import type { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildRun, buildStackView, buildTemplate } from "../test/builders";
-import { json, noContent, problem, stubFetch } from "../test/fetch";
+import { json, noContent, problem, stubFetch, stubRoutes } from "../test/fetch";
 import { testQueryClient } from "../test/render";
 import {
   cachedTemplateRuns,
@@ -25,7 +24,8 @@ import {
   useTemplateRunQuery,
   useTemplateRunsQuery,
   useTemplatesQuery,
-  useUpdateStackTemplateConfigMutation
+  useUpdateStackTemplateConfigMutation,
+  useVersionQuery
 } from "./queries";
 import { queryKeys } from "./queryKeys";
 import type { Template, TemplateSyncStatus } from "./types";
@@ -52,6 +52,41 @@ const page = <T,>(items: T[], next_cursor: string | null = null) => json({ items
 function isInvalidated(queryClient: QueryClient, key: readonly unknown[]) {
   return queryClient.getQueryState(key)?.isInvalidated;
 }
+
+// The library's own client reads again on every mount and focus, and tries a
+// failure three times more, so what these count is the query's doing.
+describe("the running version", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is read once a page load, whoever mounts it and whenever the window is returned to", async () => {
+    const requests = stubRoutes({ "/v1/version": json({ version: "v0.6.0" }) });
+    const queryClient = new QueryClient();
+    const first = hook(() => useVersionQuery(), queryClient);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+
+    first.unmount();
+    hook(() => useVersionQuery(), queryClient);
+    window.dispatchEvent(new Event("visibilitychange"));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    expect(requests).toHaveLength(1);
+  });
+
+  it("is not asked for again after a failure", async () => {
+    const requests = stubRoutes({ "/v1/version": problem({ type: "about:blank", title: "Not Found", status: 404 }, 404) });
+    hook(() => useVersionQuery(), new QueryClient());
+
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    expect(requests).toHaveLength(1);
+  });
+});
 
 describe("polling", () => {
   beforeEach(() => {

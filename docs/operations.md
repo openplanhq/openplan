@@ -46,7 +46,7 @@ openplan's public address; ask the api itself.
 
 - **In the app,** beside openplan's name at the top of every page. It is the
   version when the page loaded, so reload to see an upgrade.
-- **From a script,** `openplan_version` in `GET /v1/me`.
+- **From a script,** `GET /v1/version`, which answers `{"version": "v0.6.0"}`.
 - **In the logs,** `version` on the first line each process writes:
   `openplan API starting` and `openplan executor starting`. It is there even
   when the start then fails.
@@ -54,7 +54,7 @@ openplan's public address; ask the api itself.
 | It says | What is running |
 | --- | --- |
 | `v0.6.0` | That release. |
-| `sha-6aea832e...` | A build of that commit, from `develop`, `main` or a pull request. The app shows the first 8 characters of the commit; the API and the logs have all 40. |
+| `6aea832e...` | A build of that commit, from `develop`, `main` or a pull request. The app shows its first 8 characters; the API and the logs say all 40. |
 | `dev` | A build made anywhere else: `docker compose up --build`, `go run`. Nothing records which commit it was. An image you publish yourself says what you pass as `--build-arg OPENPLAN_VERSION=...`. |
 
 The version is part of the image, so no setting changes it, and neither does
@@ -76,8 +76,8 @@ limit in a pipeline: a version that never arrives, or a session that ends,
 keeps it waiting.
 
 ```bash
-want=v0.6.0   # or sha-<the full commit>
-until [ "$(curl -sf -b "$jar" "$host/v1/me" | jq -r .openplan_version)" = "$want" ]; do sleep 10; done
+want=v0.6.0   # or the full commit
+until [ "$(curl -sf -b "$jar" "$host/v1/version" | jq -r .version)" = "$want" ]; do sleep 10; done
 ```
 
 ## Logs

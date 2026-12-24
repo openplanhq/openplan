@@ -1,0 +1,16 @@
+$kind: http-request
+description: |-
+  For a person to tell what they are looking at, and for a script to
+  wait until a deploy is live. Anyone signed in may ask; without a
+  session no answer says it, since the exact version tells a stranger
+  which known holes to try.
+
+  It is the api's own version. The executor and the web server can run
+  another in the middle of an upgrade.
+method: GET
+url: '{{base_url}}/v1/version'
+scripts:
+  - type: afterResponse
+    code: pm.test('status is 200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 3000

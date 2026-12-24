@@ -13,6 +13,15 @@ function nextCursor<T>(page: ListPage<T>): string | undefined {
 }
 
 /**
+ * Which openplan is running, read once a page load: a new api comes with a new
+ * page. A failure isn't tried again, since nobody is waiting on the answer and
+ * an api too old to have one never will.
+ */
+export function useVersionQuery() {
+  return useQuery({ queryKey: queryKeys.version, queryFn: client.getVersion, staleTime: Infinity, retry: false });
+}
+
+/**
  * The stacks the caller can view, a page at a time, newest first. q filters
  * on the server, so a stack beyond the loaded pages is still found. Each q is
  * its own list; the previous one stays on screen while the next loads.

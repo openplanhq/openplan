@@ -1,4 +1,5 @@
 import { NavLink, Outlet, useMatches } from "react-router";
+import { useVersionQuery } from "../api/queries";
 import { useAuth } from "../auth/AuthContext";
 import type { Me } from "../auth/types";
 import { buttonClass } from "../shared/buttonClass";
@@ -43,7 +44,7 @@ export default function AppShell() {
         <div className="flex items-center gap-8">
           <div className="flex items-baseline gap-2">
             <span className="text-wordmark">openplan</span>
-            {me?.openplan_version && <RunningVersion version={me.openplan_version} />}
+            <RunningVersion />
           </div>
           <nav className="flex items-center gap-1" aria-label="Primary">
             {/* The section you are in is marked, with the muted fill its
@@ -89,13 +90,22 @@ export default function AppShell() {
 }
 
 // Which openplan this is, for a bug report or to see that an upgrade landed. A
-// release shows whole (v0.6.0); any other build is named by its commit, cut to
-// 8 characters. It is the api's version, so its tooltip says so: the web files
-// can't hold one of their own, since anyone can fetch them without signing in.
-function RunningVersion({ version }: { version: string }) {
+// release shows whole (v0.6.0), any other build as the first 8 characters of its
+// commit. It is the api's version, so its tooltip says so: the web files can't
+// hold one of their own, since anyone can fetch them without signing in.
+//
+// It keeps its line and room for 8 characters while there is no version to show,
+// so nothing beside it moves when one arrives, and nothing is said if none does.
+function RunningVersion() {
+  const { data } = useVersionQuery();
+  const version = data?.version;
+  const isCommit = version !== undefined && /^[0-9a-f]{40}$/.test(version);
   return (
-    <span className="font-mono text-caption whitespace-nowrap text-muted-foreground" title={`The API is running ${version}`}>
-      {version.startsWith("sha-") ? version.slice(0, "sha-".length + 8) : version}
+    <span
+      className="min-w-14.5 font-mono text-caption whitespace-nowrap text-muted-foreground"
+      title={version && `The API is running ${isCommit ? `commit ${version}` : version}`}
+    >
+      {(isCommit ? version.slice(0, 8) : version) ?? <>&nbsp;</>}
     </span>
   );
 }

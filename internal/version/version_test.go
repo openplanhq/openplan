@@ -67,7 +67,7 @@ var buildSteps = regexp.MustCompile(`(?m)^(?:FROM|ARG|RUN|COPY|ADD) .*$`)
 func TestWorkflowsPassTheVersionToEveryImageTheyPush(t *testing.T) {
 	for workflow, want := range map[string]string{
 		"publish.yml":        "OPENPLAN_VERSION=${{ needs.plan.outputs.image_version }}",
-		"preview-images.yml": "OPENPLAN_VERSION=sha-${{ github.event.pull_request.head.sha }}",
+		"preview-images.yml": "OPENPLAN_VERSION=${{ github.event.pull_request.head.sha }}",
 	} {
 		t.Run(workflow, func(t *testing.T) {
 			passed := buildArgs(t, "../../.github/workflows/"+workflow)
