@@ -240,10 +240,12 @@ export default function AccessList({
 
   return (
     <section aria-label={copy.listLabel} className={cn("rounded-panel border bg-card", className)}>
-      {/* Add a person: who, their role, and Grant access. */}
+      {/* Add a person: who, their role, and Grant access. In a narrow panel
+          (a 1024px window) the search takes a row of its own, with room for
+          the names it finds. */}
       <div className="flex flex-col gap-3 border-b border-divider px-5 py-4">
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-start gap-2">
+          <div className="min-w-0 flex-1 basis-75">
             <PersonPicker
               useSearch={useSearch}
               roles={roles}
