@@ -41,20 +41,21 @@ func requirePrincipalAndAuthorizer(ctx context.Context, auth *authorization.Auth
 	return principal, nil
 }
 
-// authorizePlatform answers "may the request's principal do relation to the
-// platform singleton?" -- the global questions that used to be answered from
-// IdP role claims.
+// authorizeObject answers "may the request's principal do relation to object?"
+// for an object everyone may know exists: the platform and the template
+// catalog. A stack goes through authorizeStack, which doesn't say that it's
+// there.
 //
-// The relation is always a capability (can_create_stack, can_read_template),
-// never a tier. Which tier satisfies a capability is the model's business, so
-// re-tiering one is a model deploy that never touches this package.
+// The relation is always a capability (can_create_stack), never a tier. Which
+// tier satisfies a capability is the model's business, so re-tiering one is a
+// model deploy that never touches this package.
 //
-//	principal holds platform editor, RelationCanCreateStack   → nil
-//	principal holds platform viewer, RelationCanCreateStack   → ErrForbidden
-//	principal holds platform viewer, RelationCanReadTemplate  → nil
-//	OpenFGA unreachable                                       → error (never a decision)
-func authorizePlatform(ctx context.Context, auth *authorization.Authorization, relation authorization.Relation) error {
-	allowed, err := checkPlatform(ctx, auth, relation)
+//	platform editor, the platform, RelationCanCreateStack  → nil
+//	platform viewer, the platform, RelationCanCreateStack  → ErrForbidden
+//	stack viewer, the catalog, RelationCanView             → nil
+//	OpenFGA unreachable                                    → error (never a decision)
+func authorizeObject(ctx context.Context, auth *authorization.Authorization, object authorization.Object, relation authorization.Relation) error {
+	allowed, err := checkObject(ctx, auth, object, relation)
 	if err != nil {
 		return err
 	}
@@ -64,71 +65,38 @@ func authorizePlatform(ctx context.Context, auth *authorization.Authorization, r
 	return nil
 }
 
-// checkPlatform is authorizePlatform for callers that branch on the answer
-// rather than refusing, which is the administrator list bypass below.
-func checkPlatform(ctx context.Context, auth *authorization.Authorization, relation authorization.Relation) (bool, error) {
+// checkObject is authorizeObject for callers that branch on the answer rather
+// than refusing, which is the administrator list bypass below.
+func checkObject(ctx context.Context, auth *authorization.Authorization, object authorization.Object, relation authorization.Relation) (bool, error) {
 	principal, err := requirePrincipalAndAuthorizer(ctx, auth)
 	if err != nil {
 		return false, err
 	}
-	return auth.Can(ctx, principal.Subject, relation, authorization.Platform)
+	return auth.Can(ctx, principal.Subject, relation, object)
 }
 
-// authorizeTemplateRead answers "may the request's principal read the template
-// catalog?". Nothing about the target is looked up, so a refusal says nothing
-// about what exists.
+// catalogOf is the object that holds the tenant's templates: what reading and
+// changing them is asked of. The tenant is the catalog's id, so a role on
+// another tenant's stack opens nothing here.
+func catalogOf(tenantID domain.TenantID) (authorization.Object, error) {
+	catalog, err := authorization.CatalogOf(string(tenantID))
+	if err != nil {
+		return authorization.Object{}, fmt.Errorf("template catalog: %w", err)
+	}
+	return catalog, nil
+}
+
+// authorizeTemplateRead answers "may the request's principal read the tenant's
+// templates?": anyone who holds a role, on the platform or on one of its
+// stacks (#968). Being signed in is not enough, since an identity provider such
+// as GitHub lets anyone sign in. Nothing about the target is looked up, so a
+// refusal says nothing about what exists.
 func (service *Service) authorizeTemplateRead(ctx context.Context, tenantID domain.TenantID) error {
-	allowed, err := service.canReadTemplates(ctx, tenantID)
+	catalog, err := catalogOf(tenantID)
 	if err != nil {
 		return err
 	}
-	if !allowed {
-		return ErrForbidden
-	}
-	return nil
-}
-
-// canReadTemplates is the one rule for reading templates: any role opens the
-// whole catalog, on the platform or on any stack of the tenant (#968). Being
-// signed in is not enough, since an identity provider such as GitHub lets
-// anyone sign in.
-//
-// The stack half is asked here because the model can't answer it: a check is
-// about one object, and nothing on the platform says who holds a role on a
-// stack. Storing that would be a second record of every grant to keep in step;
-// the grants themselves can't drift, so losing the last role ends this on the
-// next request.
-//
-//	platform viewer, no stack role                 → true
-//	viewer of a stack of the tenant                → true
-//	owner of another tenant's stack, or a gone one → false
-//	signed in, no role                             → false
-//	OpenFGA or Postgres unreachable                → error (never a decision)
-func (service *Service) canReadTemplates(ctx context.Context, tenantID domain.TenantID) (bool, error) {
-	principal, err := requirePrincipalAndAuthorizer(ctx, service.Authorization)
-	if err != nil {
-		return false, err
-	}
-	allowed, err := service.Authorization.Can(ctx, principal.Subject, authorization.RelationCanReadTemplate, authorization.Platform)
-	if err != nil || allowed {
-		return allowed, err
-	}
-	roles, err := service.Authorization.StackRolesOf(ctx, principal.Subject)
-	if err != nil {
-		return false, err
-	}
-	// A tuple carries no tenant, so a role counts only once its stack is found
-	// in the request's, as in authorizeTenantStack.
-	for _, role := range roles {
-		_, err := service.Stacks.GetStack(ctx, tenantID, domain.StackID(role.Object().ID()))
-		if err == nil {
-			return true, nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return false, err
-		}
-	}
-	return false, nil
+	return authorizeObject(ctx, service.Authorization, catalog, authorization.RelationCanView)
 }
 
 // authorizeStack answers "may the request's principal do relation to this
@@ -220,7 +188,7 @@ func accessibleStacks(
 	// Unlike authorizeStack, the bypass is kept here rather than left to the
 	// model: one Check replaces a BatchCheck fan-out over every stack in the
 	// tenant, all of which the model would answer true anyway.
-	administrator, err := checkPlatform(ctx, auth, authorization.RelationCanAdminister)
+	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationCanAdminister)
 	if err != nil {
 		return nil, err
 	}
@@ -331,16 +299,25 @@ type writeAttempt struct {
 // because reads write no audit event. A body is validated after the guard, so a
 // caller with no access can't avoid the record by sending a bad one.
 
-func (service *Service) guardPlatformWrite(ctx context.Context, attempt writeAttempt, relation authorization.Relation) (authentication.Principal, error) {
+func (service *Service) guardObjectWrite(ctx context.Context, attempt writeAttempt, object authorization.Object, relation authorization.Relation) (authentication.Principal, error) {
 	principal, err := requirePrincipalAndAuthorizer(ctx, service.Authorization)
 	if err != nil {
 		return authentication.Principal{}, err
 	}
-	if err := authorizePlatform(ctx, service.Authorization, relation); err != nil {
+	if err := authorizeObject(ctx, service.Authorization, object, relation); err != nil {
 		service.auditRefusal(ctx, principal, attempt, "", err)
 		return authentication.Principal{}, err
 	}
 	return principal, nil
+}
+
+// guardCatalogWrite guards every change to a template of the attempt's tenant.
+func (service *Service) guardCatalogWrite(ctx context.Context, attempt writeAttempt) (authentication.Principal, error) {
+	catalog, err := catalogOf(attempt.TenantID)
+	if err != nil {
+		return authentication.Principal{}, err
+	}
+	return service.guardObjectWrite(ctx, attempt, catalog, authorization.RelationCanManage)
 }
 
 func (service *Service) guardStackWrite(ctx context.Context, attempt writeAttempt, stackID domain.StackID, relation authorization.Relation) (authentication.Principal, domain.Stack, error) {
@@ -449,22 +426,26 @@ func (service *Service) auditRefusal(ctx context.Context, principal authenticati
 // field names keep the wire contract the web client already reads; what
 // changed is where the answers come from.
 type PlatformCapabilities struct {
-	CanCreateStack     bool
-	CanManageTemplates bool
-	// CanReadTemplates is the one a stack role gives too: see canReadTemplates.
+	CanCreateStack          bool
+	CanManageTemplates      bool
 	CanReadTemplates        bool
 	CanManagePlatformAccess bool
 }
 
-// platformCapabilityRelations is the order a platform BatchCheck is built in,
-// and ResolvePlatformCapabilities decodes its results. The two are
-// positional and must agree, so they are kept adjacent rather than written out
-// separately at the point of use.
-var platformCapabilityRelations = []authorization.Relation{
-	authorization.RelationCanCreateStack,
-	authorization.RelationCanManageTemplates,
-	authorization.RelationCanManagePlatformAccess,
-}
+// platformCapabilityRelations and catalogCapabilityRelations are the order each
+// BatchCheck is built in, and ResolvePlatformCapabilities decodes their
+// results. They are positional and must agree, so they are kept adjacent
+// rather than written out separately at the point of use.
+var (
+	platformCapabilityRelations = []authorization.Relation{
+		authorization.RelationCanCreateStack,
+		authorization.RelationCanManagePlatformAccess,
+	}
+	catalogCapabilityRelations = []authorization.Relation{
+		authorization.RelationCanManage,
+		authorization.RelationCanView,
+	}
+)
 
 // ResolvePlatformCapabilities answers every global question: the global half of
 // GET /v1/me. An unauthenticated caller or a missing authorizer is an error, as
@@ -472,19 +453,23 @@ var platformCapabilityRelations = []authorization.Relation{
 // before any tuple exists, so all-false is a legitimate answer rather than a
 // failure.
 func (service *Service) ResolvePlatformCapabilities(ctx context.Context, tenantID domain.TenantID) (PlatformCapabilities, error) {
-	results, err := batchCheckObject(ctx, service.Authorization, authorization.Platform, platformCapabilityRelations)
+	platform, err := batchCheckObject(ctx, service.Authorization, authorization.Platform, platformCapabilityRelations)
 	if err != nil {
 		return PlatformCapabilities{}, err
 	}
-	canReadTemplates, err := service.canReadTemplates(ctx, tenantID)
+	catalog, err := catalogOf(tenantID)
+	if err != nil {
+		return PlatformCapabilities{}, err
+	}
+	templates, err := batchCheckObject(ctx, service.Authorization, catalog, catalogCapabilityRelations)
 	if err != nil {
 		return PlatformCapabilities{}, err
 	}
 	return PlatformCapabilities{
-		CanCreateStack:          results[0],
-		CanManageTemplates:      results[1],
-		CanReadTemplates:        canReadTemplates,
-		CanManagePlatformAccess: results[2],
+		CanCreateStack:          platform[0],
+		CanManagePlatformAccess: platform[1],
+		CanManageTemplates:      templates[0],
+		CanReadTemplates:        templates[1],
 	}, nil
 }
 
@@ -611,7 +596,7 @@ func ResolveStacksCapabilities(ctx context.Context, auth *authorization.Authoriz
 	if err != nil {
 		return nil, err
 	}
-	administrator, err := checkPlatform(ctx, auth, authorization.RelationCanAdminister)
+	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationCanAdminister)
 	if err != nil {
 		return nil, err
 	}

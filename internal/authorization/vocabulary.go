@@ -100,6 +100,7 @@ const (
 	TypeUser     ObjectType = "user"
 	TypeStack    ObjectType = "stack"
 	TypePlatform ObjectType = "platform"
+	TypeCatalog  ObjectType = "catalog"
 )
 
 // PlatformID is the id of the platform singleton. Every global authorization
@@ -111,6 +112,9 @@ const PlatformID = "openplan"
 // Subject is the tuple's user slot: who is acting.
 type Subject struct {
 	identifier
+	// members makes it everyone who holds a role on the stack it names rather
+	// than the stack, which can't act. Only StackMembers sets it.
+	members bool
 }
 
 // subjectTypes are the object types allowed in a tuple's user slot. This is the
@@ -188,7 +192,35 @@ func SubjectFromOIDCSub(sub string) (Subject, error) {
 //	SubjectFromOIDCSub("alice").Valid()  → true
 //	Subject{}.Valid()                    → false
 func (subject Subject) Valid() bool {
+	if subject.members {
+		return subject.valid() && subject.objectType == TypeStack
+	}
 	return subject.valid() && subjectTypes[subject.objectType]
+}
+
+// String renders the subject as a tuple's user slot holds it.
+//
+//	SubjectFromOIDCSub("alice").String()  → "user:alice"
+//	StackMembers(stack:abc).String()      → "stack:abc#member"
+func (subject Subject) String() string {
+	if subject.members {
+		return subject.identifier.String() + "#member"
+	}
+	return subject.identifier.String()
+}
+
+// StackMembers is everyone who holds a role on stack, as the one subject a
+// grant on another object can name. Who that is follows the stack's roles:
+// nothing is stored per person.
+//
+//	StackMembers(stack:abc)          → Subject{"stack:abc#member"}, nil
+//	StackMembers(platform:openplan)  → Subject{}, ErrInvalidInput
+func StackMembers(stack Object) (Subject, error) {
+	subject := Subject{identifier: stack.identifier, members: true}
+	if !subject.Valid() {
+		return Subject{}, fmt.Errorf("%w: only a stack has members", ErrInvalidInput)
+	}
+	return subject, nil
 }
 
 // Object is the tuple's object slot: the resource being acted on.
@@ -215,6 +247,13 @@ func ObjectFromID(objectType ObjectType, id string) (Object, error) {
 		return Object{}, fmt.Errorf("%w: %s identifier is too long", ErrInvalidInput, objectType)
 	}
 	return Object{identifier: ident}, nil
+}
+
+// CatalogOf returns the object that holds every template of a tenant.
+//
+//	CatalogOf("default")  → Object{"catalog:default"}, nil
+func CatalogOf(tenantID string) (Object, error) {
+	return ObjectFromID(TypeCatalog, tenantID)
 }
 
 // Valid reports whether the object is a canonical, validated identifier. Any
@@ -271,6 +310,18 @@ func NewGrant(subject Subject, object Object, relation Relation) (Grant, error) 
 		return Grant{}, fmt.Errorf("%w: invalid direct role grant", ErrInvalidInput)
 	}
 	return grant, nil
+}
+
+// NewCatalogGrant lets everyone who holds a role on stack read the templates in
+// catalog. A stack that exists has this one grant, beside its roles.
+//
+//	NewCatalogGrant(stack:abc, catalog:default)  → {stack:abc#member, viewer, catalog:default}
+func NewCatalogGrant(stack, catalog Object) (Grant, error) {
+	members, err := StackMembers(stack)
+	if err != nil {
+		return Grant{}, err
+	}
+	return NewGrant(members, catalog, RelationViewer)
 }
 
 // Subject returns the grant subject.

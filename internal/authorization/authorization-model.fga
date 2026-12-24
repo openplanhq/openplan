@@ -19,10 +19,6 @@ type platform
     # Capabilities. What routes check. Each one gates a real route; retiring a
     # route retires its capability.
     define can_create_stack: can_edit
-    define can_manage_templates: can_edit
-    # A role on any stack reads templates too, which the platform can't see:
-    # internal/app asks for it beside this (canReadTemplates).
-    define can_read_template: can_view
     # Granting and revoking platform roles, and the platform-wide person
     # search that picking someone for a role needs.
     define can_manage_platform_access: can_administer
@@ -35,6 +31,11 @@ type stack
     define viewer: [user]
     define parent: [platform]
 
+    # Everyone who holds a role on this stack, as a group another scope can
+    # name. Direct roles only: the catalog names this group for every stack, and
+    # can_view would follow parent on each, a full check apiece (#1005).
+    define member: owner or operator or approver or viewer
+
     # A ladder: viewer < operator < approver < owner. Each rung includes the
     # one below it, so one grant per user is always enough to express a role.
     define can_manage_access: owner or can_administer from parent
@@ -45,3 +46,15 @@ type stack
     define can_approve: can_manage_access or approver
     define can_operate: can_approve or operator
     define can_view: can_operate or viewer or can_view from parent
+
+# Holds every template of one tenant; its id is the tenant's. Inside the
+# platform, beside the stacks.
+type catalog
+  relations
+    define parent: [platform]
+    # Given to each stack's members when the stack is created, so a stack role
+    # itself still counts only on its stack.
+    define viewer: [stack#member]
+
+    define can_manage: can_edit from parent
+    define can_view: viewer or can_view from parent

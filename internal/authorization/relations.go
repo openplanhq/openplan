@@ -168,12 +168,13 @@ var (
 	RelationCanManageAccess      = mustRelation("can_manage_access")
 	RelationCanManageCredentials = mustRelation("can_manage_credentials")
 
+	// The template catalog's, beside can_view.
+	RelationCanManage = mustRelation("can_manage")
+
 	// Platform capabilities. Each gates a route; the tiers they derive from
 	// live in the model, not here, so re-tiering one never touches Go.
 	RelationCanAdminister           = mustRelation("can_administer")
 	RelationCanCreateStack          = mustRelation("can_create_stack")
-	RelationCanReadTemplate         = mustRelation("can_read_template")
-	RelationCanManageTemplates      = mustRelation("can_manage_templates")
 	RelationCanManagePlatformAccess = mustRelation("can_manage_platform_access")
 )
 

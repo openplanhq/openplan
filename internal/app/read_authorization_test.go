@@ -3,9 +3,9 @@ package app_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
-	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/stretchr/testify/require"
@@ -575,61 +575,66 @@ func TestTemplateRead_RoleHereCountsBesideOneInAnotherTenant(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// stacksUnreadable is a store whose stacks can't be looked up.
-type stacksUnreadable struct{ app.StackRepository }
-
-func (stacksUnreadable) GetStack(context.Context, domain.TenantID, domain.StackID) (domain.Stack, error) {
-	return domain.Stack{}, errors.New("connection reset")
-}
-
-// An outage says nothing about who the caller is, so it is never a refusal.
-func TestTemplateRead_FailingToAnswerIsNotARefusal(t *testing.T) {
+func TestTemplateRead_CreatingAStackLetsItsPeopleRead(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenEveryReadTarget(w)
-	w.GrantStack(tess, authorization.RelationViewer)
-	w.Service.Stacks = stacksUnreadable{w.Store}
+	w.GrantPlatform(olga, authorization.RelationEditor)
+	stack, err := w.Service.CreateStack(apptest.As(olga), app.CreateStackCommand{TenantID: apptest.Tenant, Name: "Billing"})
+	require.NoError(t, err)
+	w.GrantOn(tess, stack.ID, authorization.RelationViewer)
 
-	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+	err = listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
 
-	require.ErrorContains(t, err, "connection reset")
-	require.NotErrorIs(t, err, app.ErrForbidden)
+	require.NoError(t, err)
 }
 
-// rolesUnreadable is an engine that answers checks but can't list a person's
-// roles.
-type rolesUnreadable struct{ storage.OpenFGADatastore }
+// catalogUnreadable is an engine that can't read what is stored on a template
+// catalog. It answers everything else, so a failure it causes is about
+// templates.
+type catalogUnreadable struct{ storage.OpenFGADatastore }
 
-func (rolesUnreadable) ReadPage(context.Context, string, storage.ReadFilter, storage.ReadPageOptions) ([]*openfgav1.Tuple, string, error) {
-	return nil, "", errors.New("connection reset")
+func (store catalogUnreadable) Read(ctx context.Context, storeID string, filter storage.ReadFilter, options storage.ReadOptions) (storage.TupleIterator, error) {
+	if strings.HasPrefix(filter.Object, "catalog:") {
+		return nil, errors.New("connection reset")
+	}
+	return store.OpenFGADatastore.Read(ctx, storeID, filter, options)
 }
 
-func givenRolesUnreadable(t *testing.T, w *apptest.World) {
+func (store catalogUnreadable) ReadUsersetTuples(ctx context.Context, storeID string, filter storage.ReadUsersetTuplesFilter, options storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
+	if strings.HasPrefix(filter.Object, "catalog:") {
+		return nil, errors.New("connection reset")
+	}
+	return store.OpenFGADatastore.ReadUsersetTuples(ctx, storeID, filter, options)
+}
+
+func givenCatalogUnreadable(t *testing.T, w *apptest.World) {
 	t.Helper()
-	auth, err := authorization.NewWithDatastore(t.Context(), rolesUnreadable{memory.New()}, "openplan")
+	auth, err := authorization.NewWithDatastore(t.Context(), catalogUnreadable{memory.New()}, "openplan")
 	require.NoError(t, err)
 	t.Cleanup(auth.Close)
 	w.Service.Authorization = auth
 }
 
-func TestTemplateRead_RolesThatCannotBeReadAreNotARefusal(t *testing.T) {
+// An outage says nothing about who the caller is, so it is never a refusal.
+func TestTemplateRead_ACatalogThatCannotBeReadIsNotARefusal(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenEveryReadTarget(w)
-	givenRolesUnreadable(t, w)
+	givenCatalogUnreadable(t, w)
 
 	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
 
-	require.ErrorContains(t, err, "read stack roles:")
+	require.Error(t, err)
 	require.NotErrorIs(t, err, app.ErrForbidden)
 }
 
 // Answering "no" instead would take the Templates link away during an outage.
-func TestResolvePlatformCapabilities_RolesThatCannotBeReadAreAnError(t *testing.T) {
+func TestResolvePlatformCapabilities_ACatalogThatCannotBeReadIsAnError(t *testing.T) {
 	w := apptest.NewWorld(t)
-	givenRolesUnreadable(t, w)
+	givenCatalogUnreadable(t, w)
 
 	_, err := w.Service.ResolvePlatformCapabilities(apptest.As(tess), apptest.Tenant)
 
-	require.ErrorContains(t, err, "read stack roles:")
+	require.Error(t, err)
 }
 
 // everyRead is each read of the three tables, by name.

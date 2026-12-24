@@ -294,6 +294,49 @@ func TestNewStructuralRelationshipRefusesAZeroObject(t *testing.T) {
 	require.ErrorIs(t, err, authorization.ErrInvalidInput)
 }
 
+func TestCatalogOfNamesTheTenantsCatalog(t *testing.T) {
+	catalog, err := authorization.CatalogOf("default")
+
+	require.NoError(t, err)
+	assert.Equal(t, "catalog:default", catalog.String())
+}
+
+func TestStackMembersNamesTheGroup(t *testing.T) {
+	members, err := authorization.StackMembers(stackObject(t, "abc"))
+
+	require.NoError(t, err)
+	assert.Equal(t, "stack:abc#member", members.String())
+	assert.True(t, members.Valid())
+}
+
+func TestStackMembersRefusesAnythingButAStack(t *testing.T) {
+	for name, object := range map[string]authorization.Object{
+		"the platform": authorization.Platform,
+		"a catalog":    catalogObject(t, "default"),
+		"a zero value": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := authorization.StackMembers(object)
+
+			require.ErrorIs(t, err, authorization.ErrInvalidInput)
+		})
+	}
+}
+
+func TestNewCatalogGrantMakesAStacksMembersViewers(t *testing.T) {
+	grant, err := authorization.NewCatalogGrant(stackObject(t, "abc"), catalogObject(t, "default"))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"stack:abc#member viewer catalog:default"}, render([]authorization.Grant{grant}))
+}
+
+func catalogObject(t *testing.T, tenantID string) authorization.Object {
+	t.Helper()
+	catalog, err := authorization.CatalogOf(tenantID)
+	require.NoError(t, err)
+	return catalog
+}
+
 func subject(t *testing.T, sub string) authorization.Subject {
 	t.Helper()
 	subject, err := authorization.SubjectFromOIDCSub(sub)

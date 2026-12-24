@@ -216,49 +216,6 @@ func (auth *Authorization) ListGrants(ctx context.Context, object Object) ([]Gra
 	return grants, nil
 }
 
-// StackRolesOf returns every role subject holds on a stack, in no order:
-// ListGrants from the other side, for a question no one stack can answer. It
-// reads the stored roles, not what they derive, so a role someone holds on the
-// platform, which reaches every stack, isn't among them.
-//
-// One indexed read answers it however many stacks there are, where asking
-// about each stack costs a check apiece. Like ListGrants, it fails on a tuple
-// that can't be trusted. Tuples carry no tenant and don't say that the stack
-// still exists: the caller has to.
-//
-//	alice owns one and views two       → [{alice, owner, one}, {alice, viewer, two}]
-//	alice is platform admin            → []
-//	alice holds nothing, bob owns one  → []
-func (auth *Authorization) StackRolesOf(ctx context.Context, subject string) ([]Grant, error) {
-	holder, err := SubjectFromOIDCSub(subject)
-	if err != nil {
-		return nil, fmt.Errorf("%w: authorization subject: %w", ErrInvalidInput, err)
-	}
-	var grants []Grant
-	filter := &openfgav1.ReadRequestTupleKey{User: holder.String(), Object: string(TypeStack) + ":"}
-	if err := auth.eachTuple(ctx, filter, func(key *openfgav1.TupleKey) error {
-		_, stackID, _ := strings.Cut(key.GetObject(), ":")
-		stack, err := ObjectFromID(TypeStack, stackID)
-		if err != nil {
-			return fmt.Errorf("%w: object is not canonical", errMalformedTuple)
-		}
-		grant, err := grantFromTuple(key, stack)
-		if err != nil {
-			return err
-		}
-		// Counting someone else's role as the holder's would let in a person
-		// who holds none.
-		if grant.Subject() != holder {
-			return fmt.Errorf("%w: subject is not the one requested", errMalformedTuple)
-		}
-		grants = append(grants, grant)
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read stack roles: %w", err)
-	}
-	return grants, nil
-}
-
 // eachTuple calls visit with every stored tuple filter matches, grants or not,
 // reading pages until OpenFGA stops returning a token.
 func (auth *Authorization) eachTuple(ctx context.Context, filter *openfgav1.ReadRequestTupleKey, visit func(*openfgav1.TupleKey) error) error {
@@ -305,6 +262,42 @@ func (auth *Authorization) Grant(ctx context.Context, grants ...Grant) error {
 	return nil
 }
 
+// ensureAttempts is how often Ensure tries one write: enough for ten replicas
+// that start at the same moment to each lose to every other.
+const ensureAttempts = 10
+
+// Ensure adds the grants that aren't there yet, however many there are. It is
+// for what must hold at start, so it takes several writes and is not all or
+// nothing: run again, it adds the rest.
+//
+//	Ensure(ctx, one)       → one is there
+//	Ensure(ctx, one, two)  → two is added beside it
+func (auth *Authorization) Ensure(ctx context.Context, grants ...Grant) error {
+	keys, err := writeKeys(grants)
+	if err != nil {
+		return err
+	}
+	for chunk := range slices.Chunk(keys, storage.DefaultMaxTuplesPerWrite) {
+		// OpenFGA skips the grants it finds, but not one that another replica,
+		// starting alongside, adds between its look and its write. That write
+		// fails, and the next look finds the grant.
+		for attempt := 1; ; attempt++ {
+			_, err := auth.server.Write(ctx, &openfgav1.WriteRequest{
+				StoreId:              auth.storeID,
+				AuthorizationModelId: auth.modelID,
+				Writes:               &openfgav1.WriteRequestWrites{TupleKeys: chunk, OnDuplicate: "ignore"},
+			})
+			if err == nil {
+				break
+			}
+			if attempt == ensureAttempts {
+				return fmt.Errorf("ensure: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 // Revoke removes direct role assignments, the mirror of Grant.
 func (auth *Authorization) Revoke(ctx context.Context, grants ...Grant) error {
 	keys, err := deleteKeys(grants)
@@ -323,25 +316,33 @@ func (auth *Authorization) Revoke(ctx context.Context, grants ...Grant) error {
 
 // RevokeAll removes every tuple stored against object: the grants on it, and
 // the structural edges Revoke can't name, such as the parent edge that lets
-// platform roles reach a stack. It is for an object that is going away, so
-// nobody can reach what is left of it, and belongs in the transaction that
+// platform roles reach a stack. A stack's members lose what they were given as
+// a group, their place in the catalog. It is for an object that is going away,
+// so nobody can reach what is left of it, and belongs in the transaction that
 // removes the object. A tuple the model couldn't have stored goes too: here
 // there is no answer to get wrong by trusting it.
 //
 //	alice owns stack one, and it has its parent edge → neither is left
+//	the catalog names stack one's members            → it no longer does
 //	nothing is stored on it                          → nil
 func (auth *Authorization) RevokeAll(ctx context.Context, object Object) error {
 	if !object.Valid() {
 		return fmt.Errorf("%w: invalid object to revoke", ErrInvalidInput)
 	}
+	filters := []*openfgav1.ReadRequestTupleKey{{Object: object.String()}}
+	if members, err := StackMembers(object); err == nil {
+		filters = append(filters, &openfgav1.ReadRequestTupleKey{User: members.String(), Object: string(TypeCatalog) + ":"})
+	}
 	// Read to the end before the first delete: a page's token is a position
 	// among the tuples, which deleting some would move.
 	var keys []*openfgav1.TupleKeyWithoutCondition
-	if err := auth.eachTuple(ctx, &openfgav1.ReadRequestTupleKey{Object: object.String()}, func(key *openfgav1.TupleKey) error {
-		keys = append(keys, &openfgav1.TupleKeyWithoutCondition{User: key.GetUser(), Relation: key.GetRelation(), Object: key.GetObject()})
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read tuples on %s: %w", object, err)
+	for _, filter := range filters {
+		if err := auth.eachTuple(ctx, filter, func(key *openfgav1.TupleKey) error {
+			keys = append(keys, &openfgav1.TupleKeyWithoutCondition{User: key.GetUser(), Relation: key.GetRelation(), Object: key.GetObject()})
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read tuples on %s: %w", object, err)
+		}
 	}
 	for chunk := range slices.Chunk(keys, storage.DefaultMaxTuplesPerWrite) {
 		if _, err := auth.server.Write(ctx, &openfgav1.WriteRequest{

@@ -563,7 +563,7 @@ out of scope here and in the security architecture.
 
 ## OpenFGA Stack Authorization
 
-The model defines `user`, `platform` and `stack` types. On a stack, only the
+The model defines `user`, `platform`, `stack` and `catalog` types. On a stack, only the
 four direct stack roles can be assigned to a user; the permission relations
 are derived and cannot be assigned directly. The platform roles (`viewer`,
 `editor`, `admin`, `root`) are under "Platform roles" in the
@@ -590,8 +590,14 @@ every permission of the role below it. The derived relations are exactly:
 `parent` is the platform, so a platform `admin` or `root` holds every stack
 permission, and a platform `viewer` or `editor` can view every stack.
 
-Holding any role on any stack also reads the template catalog, which the model
-can't express: see "Reading templates" in the
+Templates are in the tenant's `catalog`, whose `parent` is the platform too:
+
+- `can_manage = can_edit from parent`
+- `can_view = viewer or can_view from parent`
+
+Its `viewer`s are never people. They are each stack's
+`member = owner or operator or approver or viewer`, so holding any role on any
+stack reads the templates: see "Reading templates" in the
 [security architecture](security-architecture.md#reading-templates).
 
 `operator` always means the per-stack OpenFGA role in this repository. The
@@ -609,13 +615,14 @@ process at startup; see
 
 - Stack creation requires `can_create_stack` on the platform singleton. The
   stack row, the audit event, the `owner` relationship for the creator's
-  immutable subject, and the `parent` edge that lets platform administrators
-  reach the stack are all written in **one Postgres transaction**. A stack that
+  immutable subject, the `parent` edge that lets platform administrators
+  reach the stack, and the stack's place in the template catalog are all written
+  in **one Postgres transaction**. A stack that
   exists is therefore always one its creator can reach, and a failed grant
   leaves no stack behind. Creation is synchronous: the response describes a
   usable stack, and there is nothing to poll.
 - Deleting a stack removes every relationship stored on it, the `parent` edge
-  with the grants, in the transaction that marks it deleted and records the
+  with the grants, and its place in the template catalog, in the transaction that marks it deleted and records the
   audit event. Every route under a stack asks whether the caller can view it,
   so from that commit it is `404` for everyone, platform administrators
   included.
@@ -647,14 +654,14 @@ the stack it belongs to.
 
 | Route | Required permission |
 |---|---|
-| `POST /templates` | Platform `can_manage_templates` |
-| `GET /templates` | Platform `can_read_template`, or a role on any stack |
-| `GET /templates/{template_id}` | Platform `can_read_template`, or a role on any stack |
-| `PATCH /templates/{template_id}` | Platform `can_manage_templates` |
-| `DELETE /templates/{template_id}` | Platform `can_manage_templates` |
-| `POST /templates/{template_id}/syncs` | Platform `can_manage_templates` |
-| `GET /templates/{template_id}/revisions` | Platform `can_read_template`, or a role on any stack |
-| `GET /template-revisions/{template_revision_id}/variables` | Platform `can_read_template`, or a role on any stack |
+| `POST /templates` | Catalog `can_manage` |
+| `GET /templates` | Catalog `can_view` |
+| `GET /templates/{template_id}` | Catalog `can_view` |
+| `PATCH /templates/{template_id}` | Catalog `can_manage` |
+| `DELETE /templates/{template_id}` | Catalog `can_manage` |
+| `POST /templates/{template_id}/syncs` | Catalog `can_manage` |
+| `GET /templates/{template_id}/revisions` | Catalog `can_view` |
+| `GET /template-revisions/{template_revision_id}/variables` | Catalog `can_view` |
 | `POST /stacks` | Platform `can_create_stack` |
 | `GET /stacks` | `can_view`, checked in `BatchCheck` batches until the page is full; a platform `can_administer` skips the per-stack check |
 | `GET /attention` | `can_view`: only the stacks the caller can view are read |
