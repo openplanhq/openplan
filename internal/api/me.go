@@ -14,9 +14,6 @@ type meResponse struct {
 	Email              string             `json:"email,omitempty"`
 	GlobalCapabilities globalCapabilities `json:"global_capabilities"`
 	TenantID           string             `json:"tenant_id"`
-	// OpenplanVersion is this api's own build (internal/version). The executor
-	// and the web server run another only in the middle of an upgrade.
-	OpenplanVersion string `json:"openplan_version"`
 	// SessionExpiresAt is when this session ends: the earlier of its idle and
 	// absolute bounds, both of which openplan owns. It lets the web client
 	// re-authenticate at a quiet moment instead of being interrupted by a 401.
@@ -50,7 +47,7 @@ type globalCapabilities struct {
 // meFromPrincipal maps the authenticated principal and its resolved platform
 // capabilities to a meResponse. The capabilities are passed in rather than
 // derived here, because answering them is an OpenFGA call the app layer owns.
-func meFromPrincipal(principal authentication.Principal, tenantID domain.TenantID, capabilities globalCapabilities, version string) meResponse {
+func meFromPrincipal(principal authentication.Principal, tenantID domain.TenantID, capabilities globalCapabilities) meResponse {
 	sessionExpiresAt := ""
 	if !principal.ExpiresAt.IsZero() {
 		sessionExpiresAt = principal.ExpiresAt.UTC().Format(time.RFC3339)
@@ -62,7 +59,6 @@ func meFromPrincipal(principal authentication.Principal, tenantID domain.TenantI
 		Email:              principal.Email,
 		GlobalCapabilities: capabilities,
 		TenantID:           string(tenantID),
-		OpenplanVersion:    version,
 		SessionExpiresAt:   sessionExpiresAt,
 	}
 }

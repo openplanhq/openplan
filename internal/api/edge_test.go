@@ -89,13 +89,36 @@ func TestUnauthorized_MiddlewaresBodyEqualsTheAPIs(t *testing.T) {
 	assert.Equal(t, apis.Header().Get("Content-Type"), middlewares.Header().Get("Content-Type"))
 }
 
-// The exact version tells a stranger which known holes to try, so only
-// /v1/me, behind a session, says it (TestSession_LiveCookieReachesTheRouteAsItsSubject).
+// Anyone signed in may ask, uma with no role included.
+func TestVersion_ASessionIsToldTheApisOwn(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	h.givenSession("cookie-1", "uma", "sid-1")
+
+	response := h.send(newRequest(http.MethodGet, "/v1/version", ""), sessionCookie("cookie-1"))
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"version":"v9.8.7"}`, response.Body.String())
+}
+
+// The handler refuses an anonymous request itself, so the route left off the
+// middleware would still not answer.
+func TestVersion_WithoutAPrincipalIs401(t *testing.T) {
+	h := newHarness(t)
+
+	response := h.call(anonymous, http.MethodGet, "/v1/version", "")
+
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.JSONEq(t, unauthorizedBody, response.Body.String())
+}
+
+// The exact version tells a stranger which known holes to try, so no answer
+// that needs no session says it.
 func TestVersion_NoAnswerWithoutASessionHoldsIt(t *testing.T) {
 	requests := map[string]struct{ method, path string }{
 		"the caller's identity":      {http.MethodGet, "/v1/me"},
 		"a tenant route":             {http.MethodGet, tenantRoot + "/stacks"},
-		"a path nothing serves":      {http.MethodGet, "/v1/version"},
+		"the version itself":         {http.MethodGet, "/v1/version"},
+		"a path nothing serves":      {http.MethodGet, "/v1/does-not-exist"},
 		"the liveness probe":         {http.MethodGet, "/healthz"},
 		"the readiness probe":        {http.MethodGet, "/readyz"},
 		"starting a sign-in":         {http.MethodGet, "/v1/auth/login"},

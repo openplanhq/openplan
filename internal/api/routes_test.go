@@ -419,7 +419,7 @@ func TestMe_PlatformAdminHoldsEveryGlobalCapability(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"sub":"ada","display_name":"ada",`+
 		`"global_capabilities":{"can_create_stack":true,"can_manage_templates":true,"can_read_templates":true,"can_manage_platform_access":true},`+
-		`"tenant_id":"tenant-1","openplan_version":"v9.8.7"}`, response.Body.String())
+		`"tenant_id":"tenant-1"}`, response.Body.String())
 }
 
 // A stack role opens the template catalog, so the client can show it, and
@@ -434,7 +434,7 @@ func TestMe_StackOwnerWithNoPlatformRoleMayOnlyReadTemplates(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"sub":"olive","display_name":"olive",`+
 		`"global_capabilities":{"can_create_stack":false,"can_manage_templates":false,"can_read_templates":true,"can_manage_platform_access":false},`+
-		`"tenant_id":"tenant-1","openplan_version":"v9.8.7"}`, response.Body.String())
+		`"tenant_id":"tenant-1"}`, response.Body.String())
 }
 
 // A revision that declares no variables still answers a list, not null:

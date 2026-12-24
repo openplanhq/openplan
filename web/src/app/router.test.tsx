@@ -20,6 +20,7 @@ const stackViewer = buildMe({ global_capabilities: { can_create_stack: false, ca
 async function openApp(url: string, me = buildMe(), more: Record<string, Response | (() => Response)> = {}) {
   const requests = stubRoutes({
     "/v1/me": json(me),
+    "/v1/version": json({ version: "v0.6.0" }),
     "/v1/tenants/tenant-1/stacks": emptyPage(),
     "/v1/tenants/tenant-1/attention": emptyPage(),
     "/v1/tenants/tenant-1/templates": emptyPage(),

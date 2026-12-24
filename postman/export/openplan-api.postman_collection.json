@@ -8,7 +8,7 @@
   "item": [
     {
       "name": "Health",
-      "description": "Liveness and readiness, for probes and smoke checks.",
+      "description": "Liveness and readiness, for probes and smoke checks, and which version is running.",
       "item": [
         {
           "name": "Report process liveness",
@@ -144,6 +144,35 @@
               "body": "{\n  \"status\": \"unavailable\",\n  \"dependencies\": {\n    \"postgres\": \"down\",\n    \"temporal\": \"up\",\n    \"valkey\": \"up\"\n  }\n}"
             }
           ]
+        },
+        {
+          "name": "Read which version of openplan is running",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/version",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "version"
+              ]
+            },
+            "description": "For a person to tell what they are looking at, and for a script to\nwait until a deploy is live. Anyone signed in may ask; without a\nsession no answer says it, since the exact version tells a stranger\nwhich known holes to try.\n\nIt is the api's own version. The executor and the web server can run\nanother in the middle of an upgrade."
+          }
         }
       ]
     },
