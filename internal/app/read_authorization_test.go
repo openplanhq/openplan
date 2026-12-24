@@ -575,32 +575,39 @@ func TestTemplateRead_RoleHereCountsBesideOneInAnotherTenant(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// stacksUnreadable is a store whose stacks can't be looked up.
-type stacksUnreadable struct{ app.StackRepository }
-
-func (stacksUnreadable) GetStack(context.Context, domain.TenantID, domain.StackID) (domain.Stack, error) {
-	return domain.Stack{}, errors.New("connection reset")
-}
-
-// An outage says nothing about who the caller is, so it is never a refusal.
-func TestTemplateRead_FailingToAnswerIsNotARefusal(t *testing.T) {
+func TestTemplateRead_CreatingAStackLetsItsPeopleRead(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenEveryReadTarget(w)
-	w.GrantStack(tess, authorization.RelationViewer)
-	w.Service.Stacks = stacksUnreadable{w.Store}
+	w.GrantPlatform(olga, authorization.RelationEditor)
+	stack, err := w.Service.CreateStack(apptest.As(olga), app.CreateStackCommand{TenantID: apptest.Tenant, Name: "Billing"})
+	require.NoError(t, err)
+	w.GrantOn(tess, stack.ID, authorization.RelationViewer)
 
-	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
+	err = listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
 
-	require.ErrorContains(t, err, "connection reset")
-	require.NotErrorIs(t, err, app.ErrForbidden)
+	require.NoError(t, err)
 }
 
-// rolesUnreadable is an engine that answers checks but can't list a person's
-// roles.
+// rolesUnreadable is an engine whose stored roles can't be read, so it can
+// answer nothing about anyone.
 type rolesUnreadable struct{ storage.OpenFGADatastore }
 
-func (rolesUnreadable) ReadPage(context.Context, string, storage.ReadFilter, storage.ReadPageOptions) ([]*openfgav1.Tuple, string, error) {
-	return nil, "", errors.New("connection reset")
+var errRolesUnreadable = errors.New("connection reset")
+
+func (rolesUnreadable) Read(context.Context, string, storage.ReadFilter, storage.ReadOptions) (storage.TupleIterator, error) {
+	return nil, errRolesUnreadable
+}
+
+func (rolesUnreadable) ReadUserTuple(context.Context, string, storage.ReadUserTupleFilter, storage.ReadUserTupleOptions) (*openfgav1.Tuple, error) {
+	return nil, errRolesUnreadable
+}
+
+func (rolesUnreadable) ReadUsersetTuples(context.Context, string, storage.ReadUsersetTuplesFilter, storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
+	return nil, errRolesUnreadable
+}
+
+func (rolesUnreadable) ReadStartingWithUser(context.Context, string, storage.ReadStartingWithUserFilter, storage.ReadStartingWithUserOptions) (storage.TupleIterator, error) {
+	return nil, errRolesUnreadable
 }
 
 func givenRolesUnreadable(t *testing.T, w *apptest.World) {
@@ -611,6 +618,7 @@ func givenRolesUnreadable(t *testing.T, w *apptest.World) {
 	w.Service.Authorization = auth
 }
 
+// An outage says nothing about who the caller is, so it is never a refusal.
 func TestTemplateRead_RolesThatCannotBeReadAreNotARefusal(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenEveryReadTarget(w)
@@ -618,7 +626,7 @@ func TestTemplateRead_RolesThatCannotBeReadAreNotARefusal(t *testing.T) {
 
 	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
 
-	require.ErrorContains(t, err, "read stack roles:")
+	require.Error(t, err)
 	require.NotErrorIs(t, err, app.ErrForbidden)
 }
 
@@ -629,7 +637,7 @@ func TestResolvePlatformCapabilities_RolesThatCannotBeReadAreAnError(t *testing.
 
 	_, err := w.Service.ResolvePlatformCapabilities(apptest.As(tess), apptest.Tenant)
 
-	require.ErrorContains(t, err, "read stack roles:")
+	require.Error(t, err)
 }
 
 // everyRead is each read of the three tables, by name.

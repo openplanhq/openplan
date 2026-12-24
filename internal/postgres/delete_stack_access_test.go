@@ -11,6 +11,7 @@ import (
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/authorization"
+	"github.com/vishu42/openplan/internal/bootstrap"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/postgres"
 	"github.com/vishu42/openplan/internal/postgres/postgrestest"
@@ -59,6 +60,7 @@ func withAccess(t *testing.T) access {
 	require.NoError(t, err)
 	require.NoError(t, auth.Grant(t.Context(), parent))
 	require.NoError(t, auth.Grant(t.Context(), root))
+	require.NoError(t, bootstrap.SeedCatalog(t.Context(), auth, tenantA, []domain.Stack{{ID: "stack-1"}}))
 	require.NoError(t, auth.Grant(t.Context(),
 		a.grant("olive", a.stackObject(), authorization.RelationOwner),
 		a.grant("vera", a.stackObject(), authorization.RelationViewer),
@@ -93,8 +95,14 @@ func (a access) grant(sub string, object authorization.Object, relation authoriz
 func (a access) serviceOver(store *postgres.Store) *app.Service {
 	return app.NewService(app.Service{
 		Authorization: a.auth, Work: store, Stacks: store, StackTemplates: store, TemplateRuns: store,
-		TemplateRevisions: store, Audit: store, Users: store,
+		TemplateRevisions: store, Templates: store, Audit: store, Users: store,
 	})
+}
+
+// catalogPlaces is how often the template catalog names stack-1's members.
+func (a access) catalogPlaces() int {
+	a.t.Helper()
+	return a.count(`select count(*) from tuple where store = $1 and object_type = 'catalog' and _user = 'stack:stack-1#member'`, a.auth.StoreID())
 }
 
 // roles are who holds a role on stack-1.
@@ -153,6 +161,23 @@ func TestADeletedStackIsNotThereForAnyone(t *testing.T) {
 	}
 }
 
+func TestADeletedStacksPeopleLoseTheTemplates(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	service := a.serviceOver(a.store)
+	listTemplates := func(sub string) error {
+		_, err := service.ListTemplates(as(t.Context(), sub), app.ListTemplatesCommand{TenantID: tenantA, Page: app.PageRequest{Limit: 10}})
+		return err
+	}
+	require.NoError(t, listTemplates("vera"))
+
+	require.NoError(t, deleteAsOlive(t.Context(), service))
+
+	assert.ErrorIs(t, listTemplates("vera"), app.ErrForbidden)
+	assert.NoError(t, listTemplates("ada"), "a platform admin reads them whatever stacks there are")
+	assert.Zero(t, a.catalogPlaces())
+}
+
 func TestADeleteThatCannotBeAuditedChangesNothing(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -163,6 +188,7 @@ func TestADeleteThatCannotBeAuditedChangesNothing(t *testing.T) {
 	assert.Equal(t, 1, a.count(`select count(*) from stacks where deleted_at is null`))
 	assert.Equal(t, 1, a.count(`select count(*) from scoped_credentials`))
 	assert.Equal(t, []string{"olive=owner", "vera=viewer"}, a.roles())
+	assert.Equal(t, 1, a.catalogPlaces())
 	adminStillViews, err := a.auth.Can(t.Context(), "ada", authorization.RelationCanView, a.stackObject())
 	require.NoError(t, err)
 	assert.True(t, adminStillViews)

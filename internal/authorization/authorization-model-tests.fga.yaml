@@ -92,8 +92,6 @@ tests:
           can_edit: true
           can_view: true
           can_create_stack: true
-          can_manage_templates: true
-          can_read_template: true
           can_manage_platform_access: true
       - user: user:admin
         object: platform:openplan
@@ -102,8 +100,6 @@ tests:
           can_edit: true
           can_view: true
           can_create_stack: true
-          can_manage_templates: true
-          can_read_template: true
           can_manage_platform_access: true
       - user: user:editor
         object: platform:openplan
@@ -112,8 +108,6 @@ tests:
           can_edit: true
           can_view: true
           can_create_stack: true
-          can_manage_templates: true
-          can_read_template: true
           can_manage_platform_access: false
       - user: user:platform-viewer
         object: platform:openplan
@@ -122,9 +116,6 @@ tests:
           can_edit: false
           can_view: true
           can_create_stack: false
-          # A platform viewer may read the catalog but never publish to it.
-          can_manage_templates: false
-          can_read_template: true
           can_manage_platform_access: false
       - user: user:unrelated
         object: platform:openplan
@@ -133,8 +124,6 @@ tests:
           can_edit: false
           can_view: false
           can_create_stack: false
-          can_manage_templates: false
-          can_read_template: false
           can_manage_platform_access: false
 
   # Platform tiers reach stacks monotonically: administrators get everything,

@@ -216,49 +216,6 @@ func (auth *Authorization) ListGrants(ctx context.Context, object Object) ([]Gra
 	return grants, nil
 }
 
-// StackRolesOf returns every role subject holds on a stack, in no order:
-// ListGrants from the other side, for a question no one stack can answer. It
-// reads the stored roles, not what they derive, so a role someone holds on the
-// platform, which reaches every stack, isn't among them.
-//
-// One indexed read answers it however many stacks there are, where asking
-// about each stack costs a check apiece. Like ListGrants, it fails on a tuple
-// that can't be trusted. Tuples carry no tenant and don't say that the stack
-// still exists: the caller has to.
-//
-//	alice owns one and views two       → [{alice, owner, one}, {alice, viewer, two}]
-//	alice is platform admin            → []
-//	alice holds nothing, bob owns one  → []
-func (auth *Authorization) StackRolesOf(ctx context.Context, subject string) ([]Grant, error) {
-	holder, err := SubjectFromOIDCSub(subject)
-	if err != nil {
-		return nil, fmt.Errorf("%w: authorization subject: %w", ErrInvalidInput, err)
-	}
-	var grants []Grant
-	filter := &openfgav1.ReadRequestTupleKey{User: holder.String(), Object: string(TypeStack) + ":"}
-	if err := auth.eachTuple(ctx, filter, func(key *openfgav1.TupleKey) error {
-		_, stackID, _ := strings.Cut(key.GetObject(), ":")
-		stack, err := ObjectFromID(TypeStack, stackID)
-		if err != nil {
-			return fmt.Errorf("%w: object is not canonical", errMalformedTuple)
-		}
-		grant, err := grantFromTuple(key, stack)
-		if err != nil {
-			return err
-		}
-		// Counting someone else's role as the holder's would let in a person
-		// who holds none.
-		if grant.Subject() != holder {
-			return fmt.Errorf("%w: subject is not the one requested", errMalformedTuple)
-		}
-		grants = append(grants, grant)
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read stack roles: %w", err)
-	}
-	return grants, nil
-}
-
 // eachTuple calls visit with every stored tuple filter matches, grants or not,
 // reading pages until OpenFGA stops returning a token.
 func (auth *Authorization) eachTuple(ctx context.Context, filter *openfgav1.ReadRequestTupleKey, visit func(*openfgav1.TupleKey) error) error {

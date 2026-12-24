@@ -24,6 +24,7 @@ import (
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/authorization"
+	"github.com/vishu42/openplan/internal/bootstrap"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/queue"
 )
@@ -969,6 +970,7 @@ func NewWorld(t *testing.T) *World {
 	auth, err := authorization.NewWithDatastore(context.Background(), memory.New(), "openplan")
 	require.NoError(t, err)
 	t.Cleanup(auth.Close)
+	require.NoError(t, bootstrap.SeedCatalog(context.Background(), auth, Tenant, nil))
 
 	s := NewStore()
 	cipher := &Cipher{sealed: map[string]string{}}
@@ -1086,15 +1088,18 @@ func (w *World) GivenStack() {
 }
 
 // GivenStackIn stores a stack of tenantID, its slug its name lowercased, and
-// links it to the platform, as CreateStack does, so platform roles reach it.
-// There is one platform for the whole deployment, so a stack of another
-// tenant is linked to the same one.
+// links it to the platform and to its tenant's template catalog, as CreateStack
+// does, so platform roles reach it and its people read the templates. There is
+// one platform for the whole deployment, so a stack of another tenant is linked
+// to the same one.
 func (w *World) GivenStackIn(tenantID domain.TenantID, id domain.StackID, name string, createdAt time.Time) {
 	w.t.Helper()
-	w.Store.Stacks[id] = domain.Stack{ID: id, TenantID: tenantID, Name: name, Slug: strings.ToLower(name), Status: domain.StackStatusReady, CreatedAt: createdAt}
+	stack := domain.Stack{ID: id, TenantID: tenantID, Name: name, Slug: strings.ToLower(name), Status: domain.StackStatusReady, CreatedAt: createdAt}
+	w.Store.Stacks[id] = stack
 	parent, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, StackObjectOf(w.t, id), authorization.RelationParent)
 	require.NoError(w.t, err)
 	require.NoError(w.t, w.Auth.Grant(context.Background(), parent))
+	require.NoError(w.t, bootstrap.SeedCatalog(context.Background(), w.Auth, tenantID, []domain.Stack{stack}))
 }
 
 // GivenRevision stores an active revision of the fixture's template with the
