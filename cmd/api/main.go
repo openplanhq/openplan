@@ -478,6 +478,15 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, ownVer
 	if err := bootstrap.SeedRoot(ctx, auth, cfg.Security.Root.Subjects...); err != nil {
 		return fmt.Errorf("seed root: %w", err)
 	}
+	// Before serving too: until it has run, a stack from before the template
+	// catalog leaves its people unable to read templates.
+	stacks, err := store.ListStacks(ctx, cfg.Security.TenantID)
+	if err != nil {
+		return fmt.Errorf("list stacks for the template catalog: %w", err)
+	}
+	if err := bootstrap.SeedCatalog(ctx, auth, cfg.Security.TenantID, stacks); err != nil {
+		return err
+	}
 
 	// Before the handler, which reports on it at /readyz; closed after the
 	// control plane stops using it, since defers run last-in first-out.
