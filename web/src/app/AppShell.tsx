@@ -89,13 +89,15 @@ export default function AppShell() {
 }
 
 // Which openplan this is, for a bug report or to see that an upgrade landed. A
-// release shows whole (v0.6.0); any other build is named by its commit, cut to
-// 8 characters. It is the api's version, so its tooltip says so: the web files
-// can't hold one of their own, since anyone can fetch them without signing in.
+// release shows whole (v0.6.0). Any other build is named by its commit, without
+// the "sha-" its image tag starts with, and cut to 8 characters. It is the api's
+// version, so its tooltip says so: the web files can't hold one of their own,
+// since anyone can fetch them without signing in.
 function RunningVersion({ version }: { version: string }) {
+  const commit = version.startsWith("sha-") ? version.slice("sha-".length) : "";
   return (
-    <span className="font-mono text-caption whitespace-nowrap text-muted-foreground" title={`The API is running ${version}`}>
-      {version.startsWith("sha-") ? version.slice(0, "sha-".length + 8) : version}
+    <span className="font-mono text-caption whitespace-nowrap text-muted-foreground" title={`The API is running ${commit ? `commit ${commit}` : version}`}>
+      {commit.slice(0, 8) || version}
     </span>
   );
 }

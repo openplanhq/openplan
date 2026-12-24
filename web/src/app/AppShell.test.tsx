@@ -85,13 +85,13 @@ describe("AppShell", () => {
   it("shortens the commit of a build that isn't a release", () => {
     renderShell("/stacks", buildMe({ openplan_version: "sha-6aea832e41d07bb29c5f3e8a1d6047f29b3ce581" }));
 
-    expect(within(screen.getByRole("banner")).getByText("sha-6aea832e")).toBeInTheDocument();
+    expect(within(screen.getByRole("banner")).getByText("6aea832e")).toBeInTheDocument();
   });
 
   it("gives a commit whole on hover, and says it is the API's", () => {
     renderShell("/stacks", buildMe({ openplan_version: "sha-6aea832e41d07bb29c5f3e8a1d6047f29b3ce581" }));
 
-    expect(screen.getByText("sha-6aea832e")).toHaveAttribute("title", "The API is running sha-6aea832e41d07bb29c5f3e8a1d6047f29b3ce581");
+    expect(screen.getByText("6aea832e")).toHaveAttribute("title", "The API is running commit 6aea832e41d07bb29c5f3e8a1d6047f29b3ce581");
   });
 
   it("says a local build is one", () => {
