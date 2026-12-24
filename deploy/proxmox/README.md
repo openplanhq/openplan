@@ -304,6 +304,10 @@ The password goes to curl on stdin, so it never shows in a process list.
 With Playwright, open the instance, choose Sign in, then "Log in with
 Email", and fill in the form.
 
+**Which commit is live.** `openplan_version` in that last answer is `sha-` and
+the commit the instance runs, on prod and on a preview alike. The runbook has
+[a loop that waits for one](../../docs/operations.md#which-version-is-running).
+
 **Change things in previews, not prod.** The admin can create stacks and
 apply real infrastructure. On prod, an agent should only look.
 

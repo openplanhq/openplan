@@ -2,9 +2,11 @@ package api_test
 
 import (
 	"net/http"
+	"net/http/httputil"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/api"
 	"github.com/vishu42/openplan/internal/app/apptest"
@@ -85,6 +87,35 @@ func TestUnauthorized_MiddlewaresBodyEqualsTheAPIs(t *testing.T) {
 
 	assert.JSONEq(t, apis.Body.String(), middlewares.Body.String())
 	assert.Equal(t, apis.Header().Get("Content-Type"), middlewares.Header().Get("Content-Type"))
+}
+
+// The exact version tells a stranger which known holes to try, so only
+// /v1/me, behind a session, says it (TestSession_LiveCookieReachesTheRouteAsItsSubject).
+func TestVersion_NoAnswerWithoutASessionHoldsIt(t *testing.T) {
+	requests := map[string]struct{ method, path string }{
+		"the caller's identity":      {http.MethodGet, "/v1/me"},
+		"a tenant route":             {http.MethodGet, tenantRoot + "/stacks"},
+		"a path nothing serves":      {http.MethodGet, "/v1/version"},
+		"the liveness probe":         {http.MethodGet, "/healthz"},
+		"the readiness probe":        {http.MethodGet, "/readyz"},
+		"starting a sign-in":         {http.MethodGet, "/v1/auth/login"},
+		"a sign-in's callback":       {http.MethodGet, "/v1/auth/callback"},
+		"signing out":                {http.MethodPost, "/v1/auth/logout"},
+		"the provider's sign-out":    {http.MethodPost, "/v1/auth/backchannel-logout"},
+		"the identity issuer":        {http.MethodGet, "/oidc/.well-known/openid-configuration"},
+		"the identity issuer's keys": {http.MethodGet, "/oidc/.well-known/jwks.json"},
+	}
+	for name, request := range requests {
+		t.Run(name, func(t *testing.T) {
+			h := newAuthHarness(t, nil)
+
+			response := h.send(newRequest(request.method, request.path, ""))
+
+			answer, err := httputil.DumpResponse(response.Result(), true)
+			require.NoError(t, err)
+			assert.NotContains(t, string(answer), runningVersion)
+		})
+	}
 }
 
 func TestTenantRoute_AnotherTenantIs404(t *testing.T) {

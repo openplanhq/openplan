@@ -108,6 +108,9 @@ jobs:
       chart_version: ${{ steps.tags.outputs.chart_version }}
       app_version: ${{ steps.tags.outputs.app_version }}
       chart_repo: ${{ steps.tags.outputs.chart_repo }}
+      # What the api and executor images say they are (internal/version): the
+      # release, or the commit of any other build.
+      image_version: ${{ steps.tags.outputs.image_version }}
       # What the build and chart jobs check out: the release's tag on a manual
       # re-publish, and empty, the ref that triggered the run, otherwise.
       ref: ${{ steps.tags.outputs.ref }}
@@ -156,6 +159,7 @@ jobs:
             ref="refs/tags/v$version"
           fi
 
+          image_version="sha-$GITHUB_SHA"
           chart_version=""
           app_version=""
           chart_repo=""
@@ -179,6 +183,7 @@ jobs:
             major="$(echo "$version" | cut -d. -f1)"
             minor="$(echo "$version" | cut -d. -f1,2)"
             tags="$version,v$version,v$minor,v$major,latest"
+            image_version="v$version"
             chart_version="$version"
             app_version="$version"
             chart_repo=charts
@@ -187,6 +192,7 @@ jobs:
 
           {
             echo "tags=$tags"
+            echo "image_version=$image_version"
             echo "chart_version=$chart_version"
             echo "app_version=$app_version"
             echo "chart_repo=$chart_repo"
@@ -277,6 +283,7 @@ jobs:
           provenance: false
           push: true
           tags: ${{ steps.taglists.outputs.api }}
+          build-args: OPENPLAN_VERSION=${{ needs.plan.outputs.image_version }}
           cache-from: type=gha,scope=api-${{ matrix.arch }}
           cache-to: type=gha,scope=api-${{ matrix.arch }},mode=max
 
@@ -289,6 +296,7 @@ jobs:
           provenance: false
           push: true
           tags: ${{ steps.taglists.outputs.executor }}
+          build-args: OPENPLAN_VERSION=${{ needs.plan.outputs.image_version }}
           cache-from: type=gha,scope=executor-${{ matrix.arch }}
           cache-to: type=gha,scope=executor-${{ matrix.arch }},mode=max
 

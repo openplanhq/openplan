@@ -2896,8 +2896,8 @@ components:
     Me:
       type: object
       description: |
-        Who the caller is, what they may do platform-wide, and the tenant this
-        deployment serves.
+        Who the caller is, what they may do platform-wide, and the tenant and
+        the version of openplan this deployment serves.
       properties:
         sub:
           type: string
@@ -2919,6 +2919,15 @@ components:
         tenant_id:
           type: string
           description: The tenant this deployment serves. Use it in every tenant-scoped path.
+        openplan_version:
+          type: string
+          example: v0.6.0
+          description: |
+            The version of openplan that answered: `v` and the number of a
+            release, `sha-` and the full commit of any other published build,
+            or `dev` for a build made anywhere else. It is the api's own. The
+            executor and the web server run another only in the middle of an
+            upgrade. No answer that needs no session says it.
         session_expires_at:
           type: string
           format: date-time
@@ -2928,7 +2937,7 @@ components:
             re-authenticate at a quiet moment instead of being interrupted by
             a `401`. It is not a control — the API rejects an expired session
             regardless of what the browser believes.
-      required: [sub, display_name, global_capabilities, tenant_id]
+      required: [sub, display_name, global_capabilities, tenant_id, openplan_version]
 
     UserProfile:
       type: object

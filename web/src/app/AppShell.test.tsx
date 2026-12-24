@@ -76,6 +76,37 @@ describe("AppShell", () => {
     expect(within(screen.getByRole("banner")).getByText("Ada Lovelace")).toBeInTheDocument();
   });
 
+  it("says which release is running", () => {
+    renderShell("/stacks", buildMe({ openplan_version: "v0.6.0" }));
+
+    expect(within(screen.getByRole("banner")).getByText("v0.6.0")).toBeInTheDocument();
+  });
+
+  it("shortens the commit of a build that isn't a release", () => {
+    renderShell("/stacks", buildMe({ openplan_version: "sha-6aea832e41d07bb29c5f3e8a1d6047f29b3ce581" }));
+
+    expect(within(screen.getByRole("banner")).getByText("sha-6aea832e")).toBeInTheDocument();
+  });
+
+  it("gives a commit whole on hover, and says it is the API's", () => {
+    renderShell("/stacks", buildMe({ openplan_version: "sha-6aea832e41d07bb29c5f3e8a1d6047f29b3ce581" }));
+
+    expect(screen.getByText("sha-6aea832e")).toHaveAttribute("title", "The API is running sha-6aea832e41d07bb29c5f3e8a1d6047f29b3ce581");
+  });
+
+  it("says a local build is one", () => {
+    renderShell("/stacks", buildMe({ openplan_version: "dev" }));
+
+    expect(within(screen.getByRole("banner")).getByText("dev")).toBeInTheDocument();
+  });
+
+  // Mid-upgrade, a new page can be answered by the api it is replacing.
+  it("names no version when the api is too old to say", () => {
+    renderShell("/stacks", buildMe({ openplan_version: undefined }));
+
+    expect(screen.queryByTitle(/The API is running/)).toBeNull();
+  });
+
   it("logs out from the header", () => {
     const logout = vi.fn();
     renderShell("/stacks", buildMe(), logout);

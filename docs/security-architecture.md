@@ -205,7 +205,7 @@ ends it on the next request.
 | Approve a plan; start a run with auto-approve | `can_approve` |
 | List, add and delete Environment entries; connect or disconnect AWS | `can_manage_credentials` |
 | List, grant and revoke stack roles; delete the stack | `can_manage_access` |
-| Read your own identity (`/v1/me`) and the work you queued | A session |
+| Read your own identity and openplan's version (`/v1/me`), and the work you queued | A session |
 
 A caller who can't view a stack is told it isn't there, `404`, for a write as
 for a read, so a refusal never confirms that a hidden stack exists. Only a
@@ -278,7 +278,8 @@ text. These are the answers a security rule decides:
 | The stack's last owner | `409 last-owner` | Only to a caller who may manage the stack's access |
 
 Without a session, an unknown path is a `401` too, so a caller who isn't
-signed in can't learn which paths exist. No error body quotes a token, a
+signed in can't learn which paths exist. Nor does any answer tell them which
+version of openplan is running. No error body quotes a token, a
 claim, a Go error or a dependency's answer. A `500` says nothing about its
 cause; the api logs the cause under the request id the response carries.
 

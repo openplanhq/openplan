@@ -46,6 +46,7 @@ type Server struct {
 	closeLiveStreams   sync.Once
 	auth               AuthConfig
 	identity           *workloadidentity.Issuer
+	version            string
 	mux                *http.ServeMux
 	handler            http.Handler
 	// What /readyz checks, and how long it may take; see WithReadiness.
@@ -79,6 +80,12 @@ func WithWorkloadIdentity(issuer *workloadidentity.Issuer) ServerOption {
 			server.identity = issuer
 		}
 	}
+}
+
+// WithVersion is the version of openplan GET /v1/me answers with. Put it in no
+// answer that needs no session: it tells a stranger which known holes to try.
+func WithVersion(version string) ServerOption {
+	return func(server *Server) { server.version = version }
 }
 
 // CloseLiveStreams ends every open live log stream as still live, so each
@@ -193,7 +200,7 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.mux.HandleFunc("GET "+workloadIdentityJWKSPath, server.handleWorkloadIdentityDocument((*workloadidentity.Issuer).JWKS))
 
 	// Identity route.
-	// Returns the authenticated principal's identity, global capabilities, and configured tenant.
+	// Returns the authenticated principal's identity, global capabilities, configured tenant and openplan's version.
 	server.mux.HandleFunc("GET /v1/me", server.handleMe)
 
 	// Template routes.
@@ -378,7 +385,7 @@ func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, opti
 }
 
 // handleMe returns the authenticated principal's identity, global capabilities,
-// and the configured tenant ID.
+// the configured tenant ID and the version of openplan that is running.
 func (server *Server) handleMe(response http.ResponseWriter, request *http.Request) {
 	principal, ok := authentication.PrincipalFromContext(request.Context())
 	if !ok {
@@ -390,7 +397,7 @@ func (server *Server) handleMe(response http.ResponseWriter, request *http.Reque
 		writeAppError(response, err)
 		return
 	}
-	writeJSON(response, http.StatusOK, meFromPrincipal(principal, server.tenantID, globalCapabilities(capabilities)))
+	writeJSON(response, http.StatusOK, meFromPrincipal(principal, server.tenantID, globalCapabilities(capabilities), server.version))
 }
 
 // loggedPathIDs are the path IDs a tenant route puts on its context, so each

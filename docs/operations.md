@@ -42,6 +42,44 @@ openplan's public address; ask the api itself.
   image's `wget` prints no body for a `503`, only
   `server returned error: HTTP/1.1 503`, which means Postgres is down.
 
+## Which version is running?
+
+- **In the app,** beside openplan's name at the top of every page. It is the
+  version when the page loaded, so reload to see an upgrade.
+- **From a script,** `openplan_version` in `GET /v1/me`.
+- **In the logs,** `version` on the first line each process writes:
+  `openplan API starting` and `openplan executor starting`. It is there even
+  when the start then fails.
+
+| It says | What is running |
+| --- | --- |
+| `v0.6.0` | That release. |
+| `sha-6aea832e...` | A build of that commit, from `develop`, `main` or a pull request. The app shows the first 8 characters of the commit; the API and the logs have all 40. |
+| `dev` | A build made anywhere else: `docker compose up --build`, `go run`. Nothing records which commit it was. An image you publish yourself says what you pass as `--build-arg OPENPLAN_VERSION=...`. |
+
+The version is part of the image, so no setting changes it, and neither does
+the tag the image runs under.
+
+**The app and the API give the api's own version.** The api, the executor and
+the web server are three images of one version, and differ only in the middle
+of an upgrade, or when one of them can't start: Kubernetes then keeps the old
+one running, and the app still shows the new version. So after an upgrade, see
+that every pod is ready too. The executor's log has its own version, and the
+image tag is the only record of the web server's: anyone can fetch its files without signing
+in, so they don't say. For the same reason the api gives its version only to
+someone signed in.
+
+**To wait for a version to be live,** ask openplan's address (`$host`) with a
+signed-in session's cookie, here in curl's cookie jar `$jar`. The api is down
+for a moment while it is replaced, which the loop sits through. Give it a
+limit in a pipeline: a version that never arrives, or a session that ends,
+keeps it waiting.
+
+```bash
+want=v0.6.0   # or sha-<the full commit>
+until [ "$(curl -sf -b "$jar" "$host/v1/me" | jq -r .openplan_version)" = "$want" ]; do sleep 10; done
+```
+
 ## Logs
 
 The api and the executor write their log lines to stderr: `docker compose
@@ -322,7 +360,8 @@ CONTRIBUTING.md ("Keeping upgrades working"). What happens during one:
   order by created_at;
   ```
 
-Upgrade one release at a time.
+Upgrade one release at a time. Afterwards, check that the new one
+[is running](#which-version-is-running).
 
 ## Rotating secrets
 
