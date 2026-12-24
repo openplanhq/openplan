@@ -17,6 +17,7 @@ import (
 	"github.com/vishu42/openplan/internal/runseal"
 	"github.com/vishu42/openplan/internal/sandbox"
 	"github.com/vishu42/openplan/internal/temporal"
+	"github.com/vishu42/openplan/internal/version"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	temporalworker "go.temporal.io/sdk/worker"
@@ -74,7 +75,7 @@ func main() {
 	// After the sandbox's process, which is not the executor, and before
 	// anything else, so every line the executor writes is in the one format.
 	slog.SetDefault(newLogger(os.Stderr, os.Getenv))
-	if err := run(context.Background(), os.Getenv); err != nil {
+	if err := run(context.Background(), os.Getenv, version.Read(version.ImagePath)); err != nil {
 		slog.Error("openplan executor failed", "error", err)
 		os.Exit(1)
 	}
@@ -132,7 +133,10 @@ func registerActivities(worker temporalWorker, exec execution) error {
 	return nil
 }
 
-func run(ctx context.Context, getenv func(string) string) error {
+func run(ctx context.Context, getenv func(string) string, ownVersion string) error {
+	// Before anything that can fail, so a start that fails has said which
+	// version it was.
+	slog.InfoContext(ctx, "openplan executor starting", "version", ownVersion)
 	return runWithDependencies(ctx, getenv, defaultExecutorDependencies())
 }
 

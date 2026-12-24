@@ -35,6 +35,7 @@ import (
 	"github.com/vishu42/openplan/internal/queue"
 	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/temporal"
+	"github.com/vishu42/openplan/internal/version"
 	"github.com/vishu42/openplan/internal/workflows"
 	"github.com/vishu42/openplan/internal/workloadidentity"
 	"go.temporal.io/sdk/activity"
@@ -154,7 +155,7 @@ func main() {
 	// failure to start included.
 	slog.SetDefault(newLogger(os.Stderr, os.Getenv))
 	ctx, stop := shutdownContext()
-	err := run(ctx, os.Getenv)
+	err := run(ctx, os.Getenv, version.Read(version.ImagePath))
 	stop()
 	if err != nil {
 		slog.Error("openplan API failed", "error", err)
@@ -328,11 +329,14 @@ func registerControl(worker temporalWorker, store controlStore, gitHubTokens git
 	})
 }
 
-func run(ctx context.Context, getenv func(string) string) error {
-	return runWithDependencies(ctx, getenv, defaultAPIDependencies())
+func run(ctx context.Context, getenv func(string) string, ownVersion string) error {
+	// Before anything that can fail, so a start that fails has said which
+	// version it was.
+	slog.InfoContext(ctx, "openplan API starting", "version", ownVersion)
+	return runWithDependencies(ctx, getenv, ownVersion, defaultAPIDependencies())
 }
 
-func runWithDependencies(ctx context.Context, getenv func(string) string, deps apiDependencies) error {
+func runWithDependencies(ctx context.Context, getenv func(string) string, ownVersion string, deps apiDependencies) error {
 	cfg, err := config.LoadAPIConfig(getenv)
 	if err != nil {
 		return fmt.Errorf("load api config: %w", err)
@@ -501,6 +505,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 			SessionIdleTTL:      cfg.Security.SessionIdleTTL,
 		}),
 		api.WithWorkloadIdentity(workloadIssuer),
+		api.WithVersion(ownVersion),
 		api.WithReadiness(readinessTimeout,
 			// Every request reads its session from Postgres, and authorization
 			// answers from it too: without it the api can serve nothing.

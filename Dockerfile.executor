@@ -53,6 +53,10 @@ RUN apk add --no-cache ca-certificates tini findutils nftables \
 COPY --from=gvisor /out/ /usr/local/bin/
 COPY --from=guest / /opt/openplan/guest/
 COPY --from=build /out/openplan-executor /usr/local/bin/openplan-executor
+# Which build this is, for the executor to say when it runs (internal/version). The
+# last layer, so a new version alone rebuilds nothing above it.
+ARG OPENPLAN_VERSION
+RUN echo "$OPENPLAN_VERSION" > /etc/openplan-version
 
 # Root, with what runsc needs to start sandboxes inside this container:
 # SYS_ADMIN, SETUID, SETGID, SETFCAP and CHOWN, Docker's seccomp and AppArmor

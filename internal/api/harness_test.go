@@ -36,6 +36,9 @@ var fixedRequestID = api.WithRequestIDs(func() string { return requestID })
 // authenticated it.
 const anonymous = ""
 
+// runningVersion is the version of the api the harnesses serve.
+const runningVersion = "v9.8.7"
+
 type harness struct {
 	world  *apptest.World
 	server *api.Server
@@ -44,7 +47,7 @@ type harness struct {
 func newHarness(t *testing.T, options ...api.ServerOption) *harness {
 	t.Helper()
 	world := apptest.NewWorld(t)
-	return &harness{world: world, server: api.NewServer(world.Service, apptest.Tenant, append(options, fixedRequestID)...)}
+	return &harness{world: world, server: api.NewServer(world.Service, apptest.Tenant, append(options, fixedRequestID, api.WithVersion(runningVersion))...)}
 }
 
 // call sends method path as sub, who the session middleware would have
