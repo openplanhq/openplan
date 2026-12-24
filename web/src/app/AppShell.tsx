@@ -41,7 +41,10 @@ export default function AppShell() {
           rail sticks just under it. */}
       <header className="sticky top-0 z-5 flex h-top-bar items-center justify-between gap-6 border-b bg-background px-6">
         <div className="flex items-center gap-8">
-          <span className="text-wordmark">openplan</span>
+          <div className="flex items-baseline gap-2">
+            <span className="text-wordmark">openplan</span>
+            {me?.openplan_version && <RunningVersion version={me.openplan_version} />}
+          </div>
           <nav className="flex items-center gap-1" aria-label="Primary">
             {/* The section you are in is marked, with the muted fill its
                 hover shows; NavLink sets aria-current="page" on it. */}
@@ -82,6 +85,18 @@ export default function AppShell() {
       </main>
       {isDebug && <DebugPanel />}
     </div>
+  );
+}
+
+// Which openplan this is, for a bug report or to see that an upgrade landed. A
+// release shows whole (v0.6.0); any other build is named by its commit, cut to
+// 8 characters. It is the api's version, so its tooltip says so: the web files
+// can't hold one of their own, since anyone can fetch them without signing in.
+function RunningVersion({ version }: { version: string }) {
+  return (
+    <span className="font-mono text-caption text-muted-foreground" title={`The API is running ${version}`}>
+      {version.startsWith("sha-") ? version.slice(0, "sha-".length + 8) : version}
+    </span>
   );
 }
 
