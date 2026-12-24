@@ -205,7 +205,7 @@ ends it on the next request.
 | Approve a plan; start a run with auto-approve | `can_approve` |
 | List, add and delete Environment entries; connect or disconnect AWS | `can_manage_credentials` |
 | List, grant and revoke stack roles; delete the stack | `can_manage_access` |
-| Read your own identity and openplan's version (`/v1/me`), and the work you queued | A session |
+| Read your own identity (`/v1/me`), openplan's version (`/v1/version`) and the work you queued | A session |
 
 A caller who can't view a stack is told it isn't there, `404`, for a write as
 for a read, so a refusal never confirms that a hidden stack exists. Only a

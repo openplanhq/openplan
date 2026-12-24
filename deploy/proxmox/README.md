@@ -304,7 +304,7 @@ The password goes to curl on stdin, so it never shows in a process list.
 With Playwright, open the instance, choose Sign in, then "Log in with
 Email", and fill in the form.
 
-**Which commit is live.** `openplan_version` in that last answer is `sha-` and
+**Which commit is live.** `curl -sS -b "$jar" "$host/v1/version"` answers with
 the commit the instance runs, on prod and on a preview alike. The runbook has
 [a loop that waits for one](../../docs/operations.md#which-version-is-running).
 

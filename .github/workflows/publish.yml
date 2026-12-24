@@ -159,7 +159,7 @@ jobs:
             ref="refs/tags/v$version"
           fi
 
-          image_version="sha-$GITHUB_SHA"
+          image_version="$GITHUB_SHA"
           chart_version=""
           app_version=""
           chart_repo=""

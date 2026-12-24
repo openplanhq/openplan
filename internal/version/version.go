@@ -16,9 +16,9 @@ const ImagePath = "/etc/openplan-version"
 // build. Nothing records what such a build was made from.
 const dev = "dev"
 
-// Read is the version the file at path holds: v and a release's number, or
-// sha- and the commit any other published image was built from. It is dev when
-// the file isn't there or is empty.
+// Read is the version the file at path holds: v and a release's number, or the
+// commit any other published image was built from. It is dev when the file isn't
+// there or is empty.
 func Read(path string) string {
 	raw, err := os.ReadFile(path)
 	if err != nil {

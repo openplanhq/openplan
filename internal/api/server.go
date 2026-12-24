@@ -82,8 +82,8 @@ func WithWorkloadIdentity(issuer *workloadidentity.Issuer) ServerOption {
 	}
 }
 
-// WithVersion is the version of openplan GET /v1/me answers with. Put it in no
-// answer that needs no session: it tells a stranger which known holes to try.
+// WithVersion is the version GET /v1/version answers with. Put it in no answer
+// that needs no session: it tells a stranger which known holes to try.
 func WithVersion(version string) ServerOption {
 	return func(server *Server) { server.version = version }
 }
@@ -200,8 +200,12 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.mux.HandleFunc("GET "+workloadIdentityJWKSPath, server.handleWorkloadIdentityDocument((*workloadidentity.Issuer).JWKS))
 
 	// Identity route.
-	// Returns the authenticated principal's identity, global capabilities, configured tenant and openplan's version.
+	// Returns the authenticated principal's identity, global capabilities, and configured tenant.
 	server.mux.HandleFunc("GET /v1/me", server.handleMe)
+
+	// Version route.
+	// Says which build of openplan is running, to anyone signed in.
+	server.mux.HandleFunc("GET /v1/version", server.handleVersion)
 
 	// Template routes.
 	// Registers a GitHub Terraform source as a template and starts syncing it.
@@ -385,7 +389,7 @@ func NewAuthenticatedServer(service *app.Service, tenantID domain.TenantID, opti
 }
 
 // handleMe returns the authenticated principal's identity, global capabilities,
-// the configured tenant ID and the version of openplan that is running.
+// and the configured tenant ID.
 func (server *Server) handleMe(response http.ResponseWriter, request *http.Request) {
 	principal, ok := authentication.PrincipalFromContext(request.Context())
 	if !ok {
@@ -397,7 +401,22 @@ func (server *Server) handleMe(response http.ResponseWriter, request *http.Reque
 		writeAppError(response, err)
 		return
 	}
-	writeJSON(response, http.StatusOK, meFromPrincipal(principal, server.tenantID, globalCapabilities(capabilities), server.version))
+	writeJSON(response, http.StatusOK, meFromPrincipal(principal, server.tenantID, globalCapabilities(capabilities)))
+}
+
+// versionResponse is this api's own build (internal/version). The executor and
+// the web server can run another in the middle of an upgrade.
+type versionResponse struct {
+	Version string `json:"version"`
+}
+
+// handleVersion says which build of openplan this api is.
+func (server *Server) handleVersion(response http.ResponseWriter, request *http.Request) {
+	if _, ok := authentication.PrincipalFromContext(request.Context()); !ok {
+		writeAppError(response, app.ErrUnauthenticated)
+		return
+	}
+	writeJSON(response, http.StatusOK, versionResponse{Version: server.version})
 }
 
 // loggedPathIDs are the path IDs a tenant route puts on its context, so each

@@ -641,8 +641,8 @@ process at startup; see
 The API enforces permissions in the application layer. Frontend button
 visibility is never an authorization boundary.
 
-Every path below is under `/v1/tenants/{tenant_id}`. `GET /v1/me` needs only
-a session. A stack template, run or Environment entry is authorized through
+Every path below is under `/v1/tenants/{tenant_id}`. `GET /v1/me` and
+`GET /v1/version` need only a session. A stack template, run or Environment entry is authorized through
 the stack it belongs to.
 
 | Route | Required permission |

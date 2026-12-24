@@ -145,7 +145,7 @@ security:
 
 tags:
   - name: Health
-    description: Liveness and readiness, for probes and smoke checks.
+    description: Liveness and readiness, for probes and smoke checks, and which version is running.
   - name: Authentication
     description: Signing in and out. Reachable without a session.
   - name: Identity
@@ -251,6 +251,38 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Readiness" }
               example: { status: unavailable, dependencies: { postgres: down, temporal: up, valkey: up } }
+
+  /v1/version:
+    get:
+      tags: [Health]
+      summary: Read which version of openplan is running
+      description: |
+        For a person to tell what they are looking at, and for a script to
+        wait until a deploy is live. Anyone signed in may ask; without a
+        session no answer says it, since the exact version tells a stranger
+        which known holes to try.
+
+        It is the api's own version. The executor and the web server can run
+        another in the middle of an upgrade.
+      operationId: getVersion
+      responses:
+        "200":
+          description: The running version.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version:
+                    type: string
+                    description: |
+                      `v` and the number of a release, the full commit of any
+                      other published build, or `dev` for a build made
+                      anywhere else.
+                    examples: [v0.6.0, 6aea832e41d07bb29c5f3e8a1d6047f29b3ce581, dev]
+                required: [version]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /v1/auth/login:
     get:
@@ -2896,8 +2928,8 @@ components:
     Me:
       type: object
       description: |
-        Who the caller is, what they may do platform-wide, and the tenant and
-        the version of openplan this deployment serves.
+        Who the caller is, what they may do platform-wide, and the tenant this
+        deployment serves.
       properties:
         sub:
           type: string
@@ -2919,15 +2951,6 @@ components:
         tenant_id:
           type: string
           description: The tenant this deployment serves. Use it in every tenant-scoped path.
-        openplan_version:
-          type: string
-          example: v0.6.0
-          description: |
-            The version of openplan that answered: `v` and the number of a
-            release, `sha-` and the full commit of any other published build,
-            or `dev` for a build made anywhere else. It is the api's own. The
-            executor and the web server run another only in the middle of an
-            upgrade. No answer that needs no session says it.
         session_expires_at:
           type: string
           format: date-time
@@ -2937,7 +2960,7 @@ components:
             re-authenticate at a quiet moment instead of being interrupted by
             a `401`. It is not a control — the API rejects an expired session
             regardless of what the browser believes.
-      required: [sub, display_name, global_capabilities, tenant_id, openplan_version]
+      required: [sub, display_name, global_capabilities, tenant_id]
 
     UserProfile:
       type: object

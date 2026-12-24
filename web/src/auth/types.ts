@@ -20,10 +20,6 @@ export interface Me {
         and root hold it. */
     can_manage_platform_access: boolean;
   };
-  /** The api's own build: v and a release's number, sha- and the commit of any
-      other published build, or dev. Absent mid-upgrade, when the api this page
-      reached is from before it had one. */
-  openplan_version?: string;
   /** RFC 3339. When the session's ID token expires. */
   session_expires_at?: string;
 }
