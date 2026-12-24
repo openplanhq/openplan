@@ -206,7 +206,9 @@ At every start the api adds what is missing: the catalog's `parent` edge, and
 the tuple of any stack without one, such as those from before there was a
 catalog. While an upgrade rolls out, a stack made by a replica still on the
 old version waits for the next start of the api: until then, someone whose only
-role is on that stack can't read templates.
+role is on that stack can't read templates. A stack deleted by such a
+replica leaves its tuple behind. It lets nobody in, since the stack's roles are
+gone.
 
 `member` holds direct roles only. Naming `can_view` instead would follow every
 stack's `parent` edge, a full check for each stack.

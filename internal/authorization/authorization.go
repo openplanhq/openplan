@@ -262,8 +262,9 @@ func (auth *Authorization) Grant(ctx context.Context, grants ...Grant) error {
 	return nil
 }
 
-// ensureAttempts is how often Ensure tries one write.
-const ensureAttempts = 3
+// ensureAttempts is how often Ensure tries one write: enough for ten replicas
+// that start at the same moment to each lose to every other.
+const ensureAttempts = 10
 
 // Ensure adds the grants that aren't there yet, however many there are. It is
 // for what must hold at start, so it takes several writes and is not all or

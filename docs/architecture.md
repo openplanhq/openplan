@@ -1155,8 +1155,8 @@ be determined. Only a denial becomes `ErrForbidden`; a failure surfaces as a
 Tuple writes are transactional with domain writes. OpenFGA's datastore opens and
 commits its own transaction, so `internal/authorization/write.go` replaces its
 `Write` with a transcription that runs on the caller's `pgx.Tx`. Creating a
-stack writes the stack row, its audit event, and its owner and parent tuples in
-one commit, and role changes do the same, so there is no queue between a domain
+stack writes the stack row, its audit event, and its owner, parent and template
+catalog tuples in one commit, and role changes do the same, so there is no queue between a domain
 change and the grant it implies.
 
 That transcription mirrors upstream deliberately and will drift silently if

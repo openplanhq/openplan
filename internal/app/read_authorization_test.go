@@ -3,9 +3,9 @@ package app_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
-	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/stretchr/testify/require"
@@ -588,41 +588,38 @@ func TestTemplateRead_CreatingAStackLetsItsPeopleRead(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// rolesUnreadable is an engine whose stored roles can't be read, so it can
-// answer nothing about anyone.
-type rolesUnreadable struct{ storage.OpenFGADatastore }
+// catalogUnreadable is an engine that can't read what is stored on a template
+// catalog. It answers everything else, so a failure it causes is about
+// templates.
+type catalogUnreadable struct{ storage.OpenFGADatastore }
 
-var errRolesUnreadable = errors.New("connection reset")
-
-func (rolesUnreadable) Read(context.Context, string, storage.ReadFilter, storage.ReadOptions) (storage.TupleIterator, error) {
-	return nil, errRolesUnreadable
+func (store catalogUnreadable) Read(ctx context.Context, storeID string, filter storage.ReadFilter, options storage.ReadOptions) (storage.TupleIterator, error) {
+	if strings.HasPrefix(filter.Object, "catalog:") {
+		return nil, errors.New("connection reset")
+	}
+	return store.OpenFGADatastore.Read(ctx, storeID, filter, options)
 }
 
-func (rolesUnreadable) ReadUserTuple(context.Context, string, storage.ReadUserTupleFilter, storage.ReadUserTupleOptions) (*openfgav1.Tuple, error) {
-	return nil, errRolesUnreadable
+func (store catalogUnreadable) ReadUsersetTuples(ctx context.Context, storeID string, filter storage.ReadUsersetTuplesFilter, options storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
+	if strings.HasPrefix(filter.Object, "catalog:") {
+		return nil, errors.New("connection reset")
+	}
+	return store.OpenFGADatastore.ReadUsersetTuples(ctx, storeID, filter, options)
 }
 
-func (rolesUnreadable) ReadUsersetTuples(context.Context, string, storage.ReadUsersetTuplesFilter, storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
-	return nil, errRolesUnreadable
-}
-
-func (rolesUnreadable) ReadStartingWithUser(context.Context, string, storage.ReadStartingWithUserFilter, storage.ReadStartingWithUserOptions) (storage.TupleIterator, error) {
-	return nil, errRolesUnreadable
-}
-
-func givenRolesUnreadable(t *testing.T, w *apptest.World) {
+func givenCatalogUnreadable(t *testing.T, w *apptest.World) {
 	t.Helper()
-	auth, err := authorization.NewWithDatastore(t.Context(), rolesUnreadable{memory.New()}, "openplan")
+	auth, err := authorization.NewWithDatastore(t.Context(), catalogUnreadable{memory.New()}, "openplan")
 	require.NoError(t, err)
 	t.Cleanup(auth.Close)
 	w.Service.Authorization = auth
 }
 
 // An outage says nothing about who the caller is, so it is never a refusal.
-func TestTemplateRead_RolesThatCannotBeReadAreNotARefusal(t *testing.T) {
+func TestTemplateRead_ACatalogThatCannotBeReadIsNotARefusal(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenEveryReadTarget(w)
-	givenRolesUnreadable(t, w)
+	givenCatalogUnreadable(t, w)
 
 	err := listTemplates(apptest.Tenant)(apptest.As(tess), w.Service)
 
@@ -631,9 +628,9 @@ func TestTemplateRead_RolesThatCannotBeReadAreNotARefusal(t *testing.T) {
 }
 
 // Answering "no" instead would take the Templates link away during an outage.
-func TestResolvePlatformCapabilities_RolesThatCannotBeReadAreAnError(t *testing.T) {
+func TestResolvePlatformCapabilities_ACatalogThatCannotBeReadIsAnError(t *testing.T) {
 	w := apptest.NewWorld(t)
-	givenRolesUnreadable(t, w)
+	givenCatalogUnreadable(t, w)
 
 	_, err := w.Service.ResolvePlatformCapabilities(apptest.As(tess), apptest.Tenant)
 

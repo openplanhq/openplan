@@ -459,10 +459,11 @@ func TestEnsureWritesMoreGrantsThanOneWriteTakes(t *testing.T) {
 	assert.Len(t, catalogViewers(t, auth, datastore), 201)
 }
 
-func TestEnsureSucceedsWhenAnotherReplicaWritesFirst(t *testing.T) {
-	// Two replicas starting together both find the grant missing. The one that
-	// writes second is refused, though what it wanted is now there.
-	datastore := &beatenOnce{OpenFGADatastore: memory.New()}
+func TestEnsureOutlastsOtherReplicasWritingFirst(t *testing.T) {
+	// Replicas starting together all find the grants missing, and one that
+	// writes after another is refused, though what it wanted is now there. Ten
+	// replicas can do that to one of them nine times.
+	datastore := &beaten{OpenFGADatastore: memory.New(), times: 9}
 	auth := start(t, datastore, "openplan")
 
 	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, "one")...))
@@ -582,18 +583,18 @@ func (tuplesUnwritable) Write(context.Context, string, storage.Deletes, storage.
 	return errors.New("the tuples cannot be written")
 }
 
-// beatenOnce is a datastore where another replica's identical write lands just
-// before this one's first, which then conflicts with it.
-type beatenOnce struct {
+// beaten is a datastore where another replica's identical write lands just
+// before this one's, which then conflicts with it, as many times as it says.
+type beaten struct {
 	storage.OpenFGADatastore
-	beaten bool
+	times int
 }
 
-func (store *beatenOnce) Write(ctx context.Context, storeID string, deletes storage.Deletes, writes storage.Writes, opts ...storage.TupleWriteOption) error {
-	if err := store.OpenFGADatastore.Write(ctx, storeID, deletes, writes, opts...); err != nil || store.beaten {
+func (store *beaten) Write(ctx context.Context, storeID string, deletes storage.Deletes, writes storage.Writes, opts ...storage.TupleWriteOption) error {
+	if err := store.OpenFGADatastore.Write(ctx, storeID, deletes, writes, opts...); err != nil || store.times == 0 {
 		return err
 	}
-	store.beaten = true
+	store.times--
 	return storage.ErrWriteConflictOnInsert
 }
 

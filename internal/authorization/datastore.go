@@ -138,7 +138,8 @@ func (store *Datastore) ReadStartingWithUser(ctx context.Context, storeID string
 // four for good. A bigger pool only takes more checks to stop.
 //
 // The rows wait in memory instead. The model keeps them few: a check follows
-// one stack's parent, or one person's roles on the platform.
+// one stack's parent, or one person's roles on the platform. The longest is a
+// template catalog's, which has a row for each stack.
 type wholeRead struct {
 	storage.TupleIterator // upstream's
 
