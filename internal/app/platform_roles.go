@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/authorization"
@@ -59,11 +60,20 @@ func changePlatformRole(ctx context.Context, auth *authorization.Authorization, 
 }
 
 // setPlatformRole makes the change principal asked for as operation, unless it
-// would leave the platform without an admin. Everyone who holds the role counts, also an id
-// nobody has signed in with.
+// would leave the platform without an admin. Everyone who holds the role counts,
+// also an id nobody has signed in with.
+//
+// It asks again whether principal is an admin, now that it has its turn: they
+// may have lost the role since the request was allowed in, and must not put
+// themselves back.
 func (service *Service) setPlatformRole(ctx context.Context, principal authentication.Principal, operation domain.AuditOperation, change platformRoleChange) ([]authorization.Grant, error) {
 	change.Actor = principal.Subject
 	change.Guard = func(grants, held []authorization.Grant) error {
+		if !slices.ContainsFunc(grants, func(grant authorization.Grant) bool {
+			return grant.Relation() == authorization.RelationAdmin && grant.Subject().ID() == principal.Subject
+		}) {
+			return fmt.Errorf("%w: no longer an admin", ErrForbidden)
+		}
 		if change.Desired != authorization.RelationAdmin && soleHolder(grants, held, authorization.RelationAdmin) {
 			return fmt.Errorf("%w: make someone else an admin first", ErrLastAdmin)
 		}
@@ -81,5 +91,6 @@ func (service *Service) setPlatformRole(ctx context.Context, principal authentic
 		refused.Operation, refused.Reason, refused.TargetID = operation, domain.AuditReasonLastAdmin, refused.TargetUser
 		service.auditRejection(ctx, principal, refused)
 	}
+	service.auditRefusal(ctx, principal, writeAttempt{Operation: operation, TenantID: change.TenantID, TargetID: change.Subject.ID()}, "", err)
 	return before, err
 }
