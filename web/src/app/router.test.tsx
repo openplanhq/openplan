@@ -149,6 +149,16 @@ describe("router", () => {
     expect(await screen.findByRole("heading", { name: "You don't have access to any stacks" })).toBeInTheDocument();
   });
 
+  it("drops the page for no access once someone has a role, when they come back to the stacks", async () => {
+    await openApp("/stacks", buildMe(), { "/v1/me": inTurn(json(buildMe()), json(buildMe()), json(viewer)) });
+    await screen.findByRole("heading", { name: "You don't have access to any stacks" });
+    await act(() => router.navigate("/nowhere"));
+
+    await act(() => router.navigate("/stacks"));
+
+    expect(await screen.findByRole("heading", { name: "No stacks yet" })).toBeInTheDocument();
+  });
+
   it("shows the templates to someone who may read them", async () => {
     await openApp("/templates", viewer);
 

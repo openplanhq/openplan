@@ -1,6 +1,6 @@
 import { ArrowRight, Hourglass, Layers, Plus, TriangleAlert } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { classifyQueryError } from "../../api/problems";
@@ -83,17 +83,14 @@ export default function StacksListScreen() {
   // empty answer to no filter at all means there are no stacks for them.
   const noStacks = stacks?.length === 0 && query === "" && !stacksQuery.isPlaceholderData;
 
-  // A tab reads what someone may do once. If their last role has gone since,
-  // the empty state would promise them stacks they won't get, so an empty list
-  // asks again, once.
+  // A tab reads what someone may do once, and what an empty list means depends
+  // on it: their last role may have gone since, or they may have their first.
   const queryClient = useQueryClient();
-  const askedAgain = useRef(false);
   useEffect(() => {
-    if (noStacks && !hasNoRole && !askedAgain.current) {
-      askedAgain.current = true;
+    if (noStacks) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.me });
     }
-  }, [noStacks, hasNoRole, queryClient]);
+  }, [noStacks, queryClient]);
 
   // The header and the rail stand while the stacks load and when they fail, so
   // the page keeps its title, its one action and its frame, and only the list
