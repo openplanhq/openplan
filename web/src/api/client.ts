@@ -426,8 +426,7 @@ export function revokeStackRole(tenantID: string, stackID: string, userSub: stri
   });
 }
 
-// Who holds a platform role. Root isn't among them: the server sets it from
-// OPENPLAN_ROOT_SUBJECT and never lists it as a grant.
+// Who holds a platform role.
 export function listPlatformGrants(tenantID: string): Promise<GrantView[]> {
   return listItems(tenantPath(tenantID, "platform", "grants"));
 }
