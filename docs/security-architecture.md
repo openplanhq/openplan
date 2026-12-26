@@ -16,8 +16,10 @@ tokens runs use for AWS in [workload identity](workload-identity.md).
 2. The api knows a caller only by their session's subject, the `sub` the
    identity provider issued. Names and email addresses are for display.
 3. Nothing in a request names the actor: a route that reads a body refuses
-   an unknown field (`400`), and every actor openplan records is the
-   session's subject.
+   an unknown field (`400`), and the actor recorded for a request is always
+   the session's subject. What no request caused is recorded as
+   `system:make-admin`, a name no person's id can have: an id with a colon
+   can't hold a role.
 4. A path naming a tenant other than `default` is a `404` before its handler
    runs.
 5. Every write is authorized before it changes anything, and every read
@@ -59,7 +61,7 @@ api (control plane) -----------------------> Dex: keys, code exchange
 |---|---|---|
 | Browser | A cookie that names a session row | A token or any authority: what the UI hides is never an access control |
 | Dex | Signing people in | A role: authority is in OpenFGA |
-| api | Sessions, every authorization decision, the audit trail, template sync, every encryption key | A template's code running in it |
+| api | Sessions, every authorization decision, the audit trail, template sync, every encryption key. Whoever can run a program in its container, or has its `POSTGRES_URL`, can make themselves an admin | A template's code running in it |
 | OpenFGA | Stack and platform relations | A listener: it runs inside the api, on the api's Postgres |
 | Temporal | Running the workflows the api accepted | A secret: it holds subjects, public keys and ciphertext |
 | executor | Running each activity in its sandbox; each run's private key, in memory; the artifact store's key; a Valkey user that can only append | A database URL, an encryption key, the OIDC client secret |
@@ -327,6 +329,7 @@ records the operation attempted, a stable reason and the id it targeted.
 | Event | When | Written |
 |---|---|---|
 | `grant`, `revoke` | A stack is created and its creator becomes owner; a stack or platform role is granted, changed or revoked | In the change's transaction: the change doesn't commit without it |
+| `grant`, `revoke`, by `system:make-admin` | `openplan-api make-admin` gives someone the admin role, and with `--only` takes it from each of the others | In the change's transaction. It has no request id, and can't say who ran the command |
 | `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, the stack, the run (as the id it targeted), the tenant, the outcome and the request id | In the approval's transaction |
 | `run_discarded` | A plan waiting for approval, or approved and not yet applying, is discarded. It records whoever discarded it, and the rest as an approval does. A discard that comes too late records nothing | In the discard's transaction |
 | `stack_deleted` | A stack is deleted. It ends every role on the stack, so none of them gets a `revoke` of its own. A delete refused because of what is in the stack records nothing | In the delete's transaction |
@@ -440,7 +443,7 @@ What isn't mitigated yet is in [SECURITY.md](../SECURITY.md).
 | Session theft | A cookie that names a revocable row, never a token; `Secure` and HTTPS in production; idle and absolute bounds |
 | Sign-in forgery: a forged callback, a redirect elsewhere | Sealed `state` and `nonce`, PKCE S256, `return_to` reduced to a same-origin path outside `/v1` |
 | Cross-site requests | `SameSite=Lax`, and no change on a `GET` but sign-in's callback |
-| Actor spoofing: an `actor` or `approved_by` field | Unknown fields are refused; every actor is the session's subject |
+| Actor spoofing: an `actor` or `approved_by` field | Unknown fields are refused; the actor of a request is always the session's subject |
 | Tenant swapping | `404` before the handler; a stack is found in the request's tenant before it is authorized |
 | Privilege escalation | Only direct roles are grantable; no role comes from a token |
 | Stale access after a revocation | No decision cache. A run already accepted carries on; an open live-log stream checks its viewer's session and access again every 20 seconds |

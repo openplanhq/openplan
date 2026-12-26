@@ -30,6 +30,19 @@ func (change platformRoleChange) action() domain.AuditAction {
 	return domain.AuditActionGrant
 }
 
+// event is the change's entry in the audit trail, for someone who held oldRole.
+func (change platformRoleChange) event(oldRole string) domain.SecurityAuditEvent {
+	return domain.SecurityAuditEvent{
+		ActorSubject: change.Actor,
+		Action:       change.action(),
+		TargetUser:   change.Subject.ID(),
+		TenantID:     change.TenantID,
+		OldRole:      oldRole,
+		NewRole:      change.Desired.String(),
+		Outcome:      domain.AuditOutcomeSuccess,
+	}
+}
+
 // changePlatformRole makes one change with its audit event, inside the
 // caller's transaction, and returns the grants the person held before. Every
 // platform role change goes through it. It takes the turn before it reads who
@@ -42,15 +55,7 @@ func changePlatformRole(ctx context.Context, auth *authorization.Authorization, 
 	if err != nil {
 		return nil, err
 	}
-	return held, appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
-		ActorSubject: change.Actor,
-		Action:       change.action(),
-		TargetUser:   change.Subject.ID(),
-		TenantID:     change.TenantID,
-		OldRole:      highestRole(held, platformRoles),
-		NewRole:      change.Desired.String(),
-		Outcome:      domain.AuditOutcomeSuccess,
-	})
+	return held, appendAuditEvent(ctx, repository, change.event(highestRole(held, platformRoles)))
 }
 
 // setPlatformRole makes the change principal asked for as operation, unless it
@@ -72,16 +77,9 @@ func (service *Service) setPlatformRole(ctx context.Context, principal authentic
 		return err
 	})
 	if errors.Is(err, ErrLastAdmin) {
-		service.auditRejection(ctx, principal, domain.SecurityAuditEvent{
-			Action:     change.action(),
-			TargetUser: change.Subject.ID(),
-			TenantID:   change.TenantID,
-			OldRole:    authorization.RelationAdmin.String(),
-			NewRole:    change.Desired.String(),
-			Operation:  operation,
-			Reason:     domain.AuditReasonLastAdmin,
-			TargetID:   change.Subject.ID(),
-		})
+		refused := change.event(authorization.RelationAdmin.String())
+		refused.Operation, refused.Reason, refused.TargetID = operation, domain.AuditReasonLastAdmin, refused.TargetUser
+		service.auditRejection(ctx, principal, refused)
 	}
 	return before, err
 }

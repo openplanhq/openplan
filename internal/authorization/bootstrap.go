@@ -42,22 +42,58 @@ func (auth *Authorization) bootstrap(ctx context.Context, storeName string) erro
 		return err
 	}
 
-	storeID, err := auth.resolveStore(ctx, storeName)
+	storeID, err := auth.findStore(ctx, storeName)
 	if err != nil {
 		return err
 	}
+	if storeID == "" {
+		if storeID, err = auth.createStore(ctx, storeName); err != nil {
+			return err
+		}
+	}
 
-	modelID, err := auth.resolveModel(ctx, storeID, desired)
+	modelID, err := auth.findModel(ctx, storeID, desired)
 	if err != nil {
 		return err
+	}
+	if modelID == "" {
+		if modelID, err = auth.writeModel(ctx, storeID, desired); err != nil {
+			return err
+		}
 	}
 
 	auth.storeID, auth.modelID = storeID, modelID
 	return nil
 }
 
-// resolveStore finds the single store with this name, or creates it.
-func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (string, error) {
+// adopt resolves the store and model as bootstrap does, and refuses where
+// bootstrap would create one: see Open.
+func (auth *Authorization) adopt(ctx context.Context, storeName string) error {
+	desired, err := desiredModel()
+	if err != nil {
+		return err
+	}
+	storeID, err := auth.findStore(ctx, storeName)
+	if err != nil {
+		return err
+	}
+	if storeID == "" {
+		return fmt.Errorf("%w called %s: check OPENFGA_STORE_NAME", ErrNoStore, storeName)
+	}
+	modelID, err := auth.findModel(ctx, storeID, desired)
+	if err != nil {
+		return err
+	}
+	if modelID == "" {
+		return ErrOtherVersion
+	}
+	auth.storeID, auth.modelID = storeID, modelID
+	return nil
+}
+
+// findStore is the id of the single store with this name, or "" when there is
+// none.
+func (auth *Authorization) findStore(ctx context.Context, storeName string) (string, error) {
 	var matches []string
 	err := eachPage(errors.New("authorization: list stores repeated a continuation token"), func(token string) (string, error) {
 		response, err := auth.server.ListStores(ctx, &openfgav1.ListStoresRequest{
@@ -87,7 +123,10 @@ func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (
 	if len(matches) == 1 {
 		return matches[0], nil
 	}
+	return "", nil
+}
 
+func (auth *Authorization) createStore(ctx context.Context, storeName string) (string, error) {
 	created, err := auth.server.CreateStore(ctx, &openfgav1.CreateStoreRequest{Name: storeName})
 	if err != nil {
 		return "", fmt.Errorf("authorization: create store %q: %w", storeName, err)
@@ -98,9 +137,9 @@ func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (
 	return created.GetId(), nil
 }
 
-// resolveModel adopts the stored model matching the repository's, or writes a
-// new version when none does.
-func (auth *Authorization) resolveModel(ctx context.Context, storeID string, desired *openfgav1.AuthorizationModel) (string, error) {
+// findModel is the id of the stored model that matches the repository's, or ""
+// when none does.
+func (auth *Authorization) findModel(ctx context.Context, storeID string, desired *openfgav1.AuthorizationModel) (string, error) {
 	var matches []string
 	err := eachPage(errors.New("authorization: list models repeated a continuation token"), func(token string) (string, error) {
 		response, err := auth.server.ReadAuthorizationModels(ctx, &openfgav1.ReadAuthorizationModelsRequest{
@@ -131,7 +170,10 @@ func (auth *Authorization) resolveModel(ctx context.Context, storeID string, des
 	if len(matches) == 1 {
 		return matches[0], nil
 	}
+	return "", nil
+}
 
+func (auth *Authorization) writeModel(ctx context.Context, storeID string, desired *openfgav1.AuthorizationModel) (string, error) {
 	written, err := auth.server.WriteAuthorizationModel(ctx, writeModelRequest(storeID, desired))
 	if err != nil {
 		return "", fmt.Errorf("authorization: write model in store %q: %w", storeID, err)

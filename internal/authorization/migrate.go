@@ -95,7 +95,7 @@ func requireMigratedSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("authorization: check schema: %w", err)
 	}
 	if !migrated {
-		return fmt.Errorf("authorization: schema is not migrated; call Migrate first")
+		return fmt.Errorf("authorization: %w: call Migrate first", ErrNeverStarted)
 	}
 	return nil
 }
