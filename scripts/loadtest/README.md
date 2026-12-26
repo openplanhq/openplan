@@ -98,9 +98,9 @@ namespace.
 
 4. **Sign in.** Open `https://openplan.dev.home.arpa` in a browser and sign in.
    Make the account an admin with the Kubernetes line on the page, under "I run
-   the server openplan is on". Then copy the `openplan_session` cookie's value from the developer tools.
-   The machine needs to trust the environment's CA (the `dependencies`
-   template's `ca_certificate` output). If it doesn't, set
+   the server openplan is on". Then copy the `openplan_session` cookie's value
+   from the developer tools. The machine needs to trust the environment's CA
+   (the `dependencies` template's `ca_certificate` output). If it doesn't, set
    `K6_INSECURE_SKIP_TLS_VERIFY=true` for k6.
 
 ## A series

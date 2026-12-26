@@ -12,7 +12,7 @@ Start the dependencies:
 
 ```bash
 cp .env.example .env
-docker compose up -d --wait
+OPENPLAN_PULL_POLICY=build docker compose up -d --wait
 ```
 
 That stack includes Dex, the local OIDC provider, at
@@ -21,13 +21,9 @@ no provider reachable behind it is a boot failure: the API discovers the
 provider while it starts. For a host-run API, `dex.localhost` resolves to
 loopback, where Compose publishes Dex's port.
 
-Those services publish prebuilt images. The api and executor services do too,
-and a published image can shadow a local edit, so when you are changing
-openplan start the dependencies and force a source build together:
-
-```bash
-OPENPLAN_PULL_POLICY=build docker compose up -d --wait
-```
+The dependencies are published images. `OPENPLAN_PULL_POLICY=build` is for the
+api, executor and web services: without it Compose pulls the latest release,
+which can shadow a local edit, or be older than the compose file and not start.
 
 Nothing to copy afterwards. OpenFGA runs inside the API and resolves its store
 and authorization model from the model in this repository at startup.

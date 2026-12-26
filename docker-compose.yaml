@@ -1,6 +1,9 @@
 # The whole local stack, in one file:
 #
-#   docker compose up -d
+#   OPENPLAN_PULL_POLICY=build docker compose up -d
+#
+# That builds the api, executor and web services from this checkout, so they
+# are the ones this file is written for.
 #
 # It used to be two. docker-compose.app.yaml existed so infrastructure could be
 # brought up and provisioned first, because an operator had to read the OpenFGA
@@ -8,19 +11,14 @@
 # .env before the application would start. OpenFGA is embedded now and resolves
 # both in process, so there is no phase boundary and nothing to record.
 #
-# The api, executor and web services pull published images by default and build
-# from source only when the pull fails, so a first run is a pull of a few tens
-# of megabytes rather than a multi-minute build. Pin a version by setting
-# OPENPLAN_IMAGE_TAG in .env (see .env.example); unset means `latest`, which is
-# the latest release.
+# Without OPENPLAN_PULL_POLICY=build, those three pull published images and
+# build only when the pull fails: a few tens of megabytes rather than a build of
+# minutes. The image is OPENPLAN_IMAGE_TAG's (see .env.example), or `latest`,
+# the latest release. A release can be older than this file and want settings it
+# no longer has, so take the compose file of the version you pin.
 #
-# To work on openplan itself, build locally instead:
-#
-#   OPENPLAN_PULL_POLICY=build docker compose up -d --build
-#
-# `build` forces a source build and skips the registry entirely, so an edit to
-# the Go or the frontend is never shadowed by a published image. Leave it unset
-# when you are running the project rather than changing it.
+# `build` skips the registry entirely, so an edit to the Go or the frontend is
+# never shadowed by a published image.
 #
 # Local development only. Every credential and key defaulted here is a
 # throwaway matching .env.example, including CREDENTIAL_ENCRYPTION_KEY, which is
@@ -261,10 +259,10 @@ services:
       # The issuer runs' AWS workload identity tokens name; empty means
       # <OPENPLAN_PUBLIC_URL>/oidc.
       OPENPLAN_WORKLOAD_IDENTITY_ISSUER: ${OPENPLAN_WORKLOAD_IDENTITY_ISSUER:-}
-      # The Dex user root is granted to: the sub of admin@openplan.local in
-      # deploy/dex/config.yaml. Required by the API -- without it the process
-      # exits at startup and the service restart-loops.
-      OPENPLAN_ROOT_SUBJECT: ${OPENPLAN_ROOT_SUBJECT:-CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs}
+      # For automation: the ids of people made admins at a start where nobody is
+      # one. Empty here, since openplan never comes with an admin: sign in and
+      # run the line on the page you get.
+      OPENPLAN_FIRST_ADMIN_IDS: ${OPENPLAN_FIRST_ADMIN_IDS:-}
     restart: on-failure
     ports:
       - "8081:8081"

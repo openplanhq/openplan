@@ -109,34 +109,14 @@ assert.ok(
   "Dex must register the redirect URI the API derives from OPENPLAN_PUBLIC_URL",
 );
 
-// Root is a Dex user plus a tuple the API seeds for OPENPLAN_ROOT_SUBJECT. Dex
-// derives the sub from the static password's userID and the "local"
-// connector, so a changed userID would leave the tuple on a sub nobody can sign
-// in as and the install with no administrator. Derive it the way Dex does
-// (server/oauth2.go genSubject: base64url of protobuf {1: user_id, 2: conn_id})
-// and hold the configured value to it.
-function protobufString(field, value) {
-  const bytes = Buffer.from(value, "utf8");
-  assert.ok(bytes.length < 128, "a one-byte length prefix is all this encoder writes");
-  return Buffer.concat([Buffer.from([(field << 3) | 2, bytes.length]), bytes]);
-}
-// Dex also holds member, a user with no role for trying grants on someone else
-// (#426), so root is found by its username, not by being the only user.
-const staticUsers = dexConfig.split(/^staticPasswords:$/m)[1]?.split(/^\s+- /m).slice(1) ?? [];
-const rootUsers = staticUsers.filter((user) => /^\s*username: admin$/m.test(user));
-assert.equal(rootUsers.length, 1, "deploy/dex/config.yaml must hold exactly one static password user named admin");
-const rootUserID = rootUsers[0].match(/^\s*userID: (\S+)$/m)?.[1];
-assert.ok(rootUserID, "the admin static password user must have a userID");
-const rootSubject = Buffer.concat([protobufString(1, rootUserID), protobufString(2, "local")]).toString("base64url");
-assert.equal(envValue("OPENPLAN_ROOT_SUBJECT"), rootSubject, "OPENPLAN_ROOT_SUBJECT must be the Dex sub of the static root user");
-assert.equal(api.environment?.OPENPLAN_ROOT_SUBJECT, rootSubject, "the api's OPENPLAN_ROOT_SUBJECT default must match .env.example");
+// openplan never comes with an admin: nobody is one until someone runs
+// make-admin, or .env names them.
+assert.match(source, /OPENPLAN_FIRST_ADMIN_IDS: \$\{OPENPLAN_FIRST_ADMIN_IDS:-\}/, "the api must take OPENPLAN_FIRST_ADMIN_IDS from .env, empty by default");
+assert.match(envExample, /^OPENPLAN_FIRST_ADMIN_IDS=$/m, ".env.example must name no first admin");
 
-// openplan holds no passwords. The API refuses these at startup, so one left in
-// Compose or .env.example would restart-loop the stack.
-for (const retired of ["OPENPLAN_ROOT_PASSWORD", "OPENPLAN_ROOT_USERNAME"]) {
-  assert.ok(!source.includes(retired), `${retired} is retired; docker-compose.yaml must not set it`);
-  assert.ok(!envExample.includes(retired), `${retired} is retired; .env.example must not set it`);
-}
+// The API refuses this at startup, so one left in Compose would restart-loop
+// the stack.
+assert.ok(!source.includes("OPENPLAN_ROOT_SUBJECT"), "openplan has no root role; docker-compose.yaml must not set OPENPLAN_ROOT_SUBJECT");
 
 // OpenFGA is embedded in the API. A service, a provisioner, or a required
 // store or model identifier coming back would reintroduce the two-phase

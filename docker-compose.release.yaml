@@ -6,8 +6,9 @@
 #   curl -LO $url/dex.yaml
 #   curl -LO $url/init-databases.sh
 #   docker compose -f docker-compose.release.yaml up -d
-#   open http://localhost:5173 and sign in as
-#   admin@openplan.local / admin-local-only
+#   open http://localhost:5173, sign in as
+#   admin@openplan.local / admin-local-only, and make yourself an admin with
+#   the line under "I run the server openplan is on"
 #
 # This is the release-pinned form of the project's docker-compose.yaml: the same
 # stack and defaults, with every image tag written out. It bind-mounts the other
@@ -213,10 +214,10 @@ services:
       ARTIFACT_STORE_FILESYSTEM_ROOT: /var/lib/openplan/artifacts
       OPENPLAN_TERRAFORM_TIMEOUT: 45m
       OPENPLAN_TEMPLATE_POLL_INTERVAL: 5m
-      # The sub Dex issues for the static password user below. Required: without
-      # it the API exits at startup and restart-loops. Changing the userID in
-      # dex.yaml strands every grant.
-      OPENPLAN_ROOT_SUBJECT: CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
+      # For automation: the ids of people made admins at a start where nobody is
+      # one. Empty here, since openplan never comes with an admin: sign in and
+      # run the line on the page you get.
+      OPENPLAN_FIRST_ADMIN_IDS: ${OPENPLAN_FIRST_ADMIN_IDS:-}
     restart: on-failure
     # Healthy while the api can reach Postgres. Temporal or Valkey down is in
     # /readyz's body, not in this status; see docs/operations.md.
