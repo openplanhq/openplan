@@ -1,9 +1,7 @@
 $kind: http-request
 description: |-
-  Who holds a platform role. Root is not listed: it comes from
-  `OPENPLAN_ROOT_SUBJECT` at boot and is not a grant this API manages.
-  Needs `can_manage_platform_access`, which platform administrators
-  and root hold.
+  Who holds a platform role. Needs `can_manage_platform_access`, which
+  platform administrators hold.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/platform/grants'
 scripts:

@@ -241,6 +241,11 @@ executor pod, and every run on it fails.
 - **A rollout of the executor kills its in-flight runs.** A run's sandbox and
   its key live in the executor pod, so `helm upgrade`, a node drain or a
   crash fails the runs on that pod. Upgrade when nothing is running.
+- **Coming from v0.5.0 or earlier,** give yourself the admin role on Access
+  while the old version still runs, then delete `api.rootSubject` from your
+  values: the chart doesn't render until it is gone. The
+  [runbook](../../../docs/operations.md#from-v050-or-earlier-root-is-gone) has
+  every step.
 - **The api runs one replica** and is replaced, not rolled, on upgrade, so
   the UI is down for the seconds the new api takes to start and migrate.
 - Neither the run root nor the sandbox state survives a restart. Logs and

@@ -1,7 +1,7 @@
 $kind: http-request
 description: |-
   Deletes the stack for everyone, for a caller who manages its access:
-  its owners, platform administrators and root. It can't be undone.
+  its owners and platform administrators. It can't be undone.
 
   Refused until every template in the stack is destroyed, and while a
   run is unfinished. A template no apply ever started on isn't in the

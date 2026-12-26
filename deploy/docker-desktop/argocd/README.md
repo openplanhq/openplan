@@ -51,7 +51,9 @@ It makes the parts that can't live in git, then hands over to Argo CD:
 Then open https://openplan.localhost once every Application is Synced and
 Healthy (`kubectl -n argocd get applications -w`), and sign in as
 `admin@openplan.local` / `admin-local-only`. Nobody is an admin yet: run the
-line under "I run the server openplan is on".
+line under "I run the server openplan is on". An install from before openplan
+lost its root role follows `develop` by itself, so on that one make the account
+an admin on Access before that change merges, or run the line after.
 
 Argo CD's own UI is https://argocd.localhost, with the same certificate root,
 so no warning. Sign in as `admin` with the password from

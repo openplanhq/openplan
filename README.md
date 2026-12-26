@@ -177,7 +177,15 @@ OPENPLAN_PULL_POLICY=build docker compose --profile debug up -d   # Temporal UI 
 
 ### Upgrading
 
-Upgrade in place, on the same volumes. Stacks, runs, credentials, grants and
+> [!IMPORTANT]
+> **From v0.5.0 or earlier?** openplan has no root role any more, and nobody who
+> was root becomes an admin by upgrading. While the old version is still
+> running, sign in as root (`admin@openplan.local`, unless you changed it), open
+> Access and give your own sign-in the admin role. Then delete
+> `OPENPLAN_ROOT_SUBJECT` from `.env`, if it is there. The
+> [runbook](docs/operations.md#from-v050-or-earlier-root-is-gone) has every step.
+
+Upgrade in place, on the same volumes. Stacks, runs, credentials, roles and
 sessions carry over: the api migrates the database when it starts, and a run
 waiting for approval carries on under the new release. A plan or apply running
 on an executor that is replaced fails, so upgrade with nothing running; the

@@ -31,9 +31,9 @@ Compose runs [Dex](https://dexidp.io) v2.45.1 at `http://dex.localhost:5556/dex`
 configured by `deploy/dex/config.yaml` and stored in its own `dex` database on
 the shared Postgres server. It registers the `openplan-api` client with the
 same `OIDC_CLIENT_SECRET` the API reads, and two static password users:
-`admin@openplan.local` / `admin-local-only`, who is root (see "Root" below),
-and `member@openplan.local` / `member-local-only`, who has no role, for trying
-access grants on someone other than yourself.
+`admin@openplan.local` / `admin-local-only` and `member@openplan.local` /
+`member-local-only`. Neither has a role: see "The first admin" below. The
+second is for trying access grants on someone other than yourself.
 Local users are Dex's password DB; add more to `staticPasswords` in the config,
 or through Dex's gRPC API, which takes a bcrypt hash and never plaintext.
 
@@ -67,39 +67,35 @@ Global roles are relationships on the OpenFGA `platform` singleton, not IdP
 claims. Nothing in an ID token grants authority; see "OpenFGA Stack
 Authorization" below.
 
-### Root
+### The first admin
 
-A fresh install has no administrator, and granting admin requires already
-being one. The API breaks that loop at every boot: before it serves, it writes
-the `{user:<sub>, root, platform:openplan}` tuple for each `sub` in
-`OPENPLAN_ROOT_SUBJECT` that lacks it, and refuses to start if it cannot.
+openplan never comes with an admin, and giving someone the role takes already
+being one. Whoever runs the server starts it off:
 
-`OPENPLAN_ROOT_SUBJECT` names one or more subs, separated by spaces; a `sub`
-can't contain whitespace, so a single one reads as it always did. Several let
-an install start with, say, an SSO root and a break-glass password root.
+- **`openplan-api make-admin <id>`,** run in the api's container, makes someone
+  who has signed in an admin at once. This is the way for people. It is also
+  the way back in when no admin can help: see
+  [Make someone an admin](operations.md#make-someone-an-admin).
+- **`OPENPLAN_FIRST_ADMIN_IDS`** is for automation, such as previews. At a start
+  where nobody is an admin, everyone it names becomes one before the API
+  serves, all of them or none, with an audit event each. Where someone already
+  is, it changes nobody, so an admin removed on Access doesn't come back with a
+  restart. The log says what it did.
 
-Root is an identity-provider user plus that tuple, nothing more. openplan holds
-no credential for it; whoever the provider signs in with that `sub` is root.
-It is keyed on `sub`, never on email: an upstream connector can assert any
-address, whereas Dex's `sub` includes the connector, so a GitHub user who
-shares an address with the static entry cannot claim root. On the local stack
-the value is the sub of `admin@openplan.local`, and
-`scripts/verify-auth-compose.mjs` derives it from `deploy/dex/config.yaml` so
-the two cannot drift.
+An id is Dex's `sub`, never an email: an upstream connector can assert any
+address, whereas the `sub` includes the connector, so a GitHub user who shares
+an address with someone else can't claim their role. An id Dex can't have
+issued, such as an email or two ids with a comma between them, stops the start.
+One that is well formed and wrong becomes an admin nobody can sign in as, and
+uses the setting up: `make-admin` gets you in, and Access removes the other.
 
-Seeding is add-only. Changing `OPENPLAN_ROOT_SUBJECT` adds a root and leaves the
-previous one standing, and `root` is outside the grantable set, so the grant
-API cannot remove it either. Recovering a lost root password is a change to the
-provider's user, not to openplan's database.
+An admin is an identity-provider user plus a tuple, nothing more. openplan
+holds no password, so a lost one is reset at the provider.
 
-The API does not check with the provider that the subject exists. It does not
-talk to Dex's admin API, and a wrong subject shows up at once as a root who
-gets `403` everywhere.
-
-`OPENPLAN_ROOT_PASSWORD` and `OPENPLAN_ROOT_USERNAME` are retired along with the
-local accounts they seeded. Setting either is a startup error rather than being
-ignored: a root password left in an environment would be a secret that
-protects nothing while looking as if it does.
+Up to v0.5.0 there was a `root` role above admin, given to whoever
+`OPENPLAN_ROOT_SUBJECT` named. It is gone. The API refuses to start while that
+setting is there, and removes the role from everyone who still has it, at every
+start: see [Upgrading](operations.md#from-v050-or-earlier-root-is-gone).
 
 ## API Runtime Security Configuration
 
@@ -117,7 +113,7 @@ connects to Postgres or Temporal or starts its HTTP listener.
 | `OPENPLAN_WORKLOAD_IDENTITY_ISSUER` | No | Optional OIDC issuer named by the tokens template runs exchange for AWS credentials; defaults to `<OPENPLAN_PUBLIC_URL>/oidc`. Must be `https://` with no port, reachable by AWS, and chosen once: see [workload identity](workload-identity.md) |
 | `OPENPLAN_SESSION_ABSOLUTE_TTL` | No | Optional hard cap on a session from sign-in, never extended; defaults to `8h` |
 | `OPENPLAN_SESSION_IDLE_TTL` | No | Optional idle bound, sliding on activity; defaults to `1h`; must not exceed `OPENPLAN_SESSION_ABSOLUTE_TTL` |
-| `OPENPLAN_ROOT_SUBJECT` | No | Required OIDC `sub` of each bootstrap administrator, separated by spaces; see "Root" above |
+| `OPENPLAN_FIRST_ADMIN_IDS` | No | Optional, for automation: the `sub` of each person who becomes an admin at a start where nobody is one, separated by spaces; see "The first admin" above |
 | `OPENFGA_STORE_NAME` | No | Optional name of the store the API adopts; defaults to `openplan` |
 
 The tenant is the authoritative security boundary. openplan is single-tenant:
@@ -553,8 +549,9 @@ are grantable from then on.
 
 This is deliberate, and it has an ordering consequence worth knowing before you
 hit it: to give a colleague access, they must sign in first, and only then can
-you grant them a role. The same applies to bootstrapping the first
-administrator.
+you grant them a role. `openplan-api make-admin` holds to it too. Only
+`OPENPLAN_FIRST_ADMIN_IDS` doesn't: it can name someone who has never signed
+in, since a preview install has nobody to click for it.
 
 There is no pending-grant mechanism and no email-to-`sub` reconciliation, both
 of which would mean inventing an identity openplan has not been told about. SCIM
@@ -566,7 +563,7 @@ out of scope here and in the security architecture.
 The model defines `user`, `platform`, `stack` and `catalog` types. On a stack, only the
 four direct stack roles can be assigned to a user; the permission relations
 are derived and cannot be assigned directly. The platform roles (`viewer`,
-`editor`, `admin`, `root`) are under "Platform roles" in the
+`editor`, `admin`) are under "Platform roles" in the
 [security architecture](security-architecture.md#platform-roles).
 
 ### Role and Permission Matrix
@@ -581,14 +578,13 @@ are derived and cannot be assigned directly. The platform roles (`viewer`,
 The roles are a ladder, viewer < operator < approver < owner: each one holds
 every permission of the role below it. The derived relations are exactly:
 
-- `can_manage_access = owner or can_administer from parent`
+- `can_manage_access = owner or admin from parent`
 - `can_manage_credentials = can_manage_access` (Environment secrets and variables)
 - `can_approve = can_manage_access or approver`
 - `can_operate = can_approve or operator`
 - `can_view = can_operate or viewer or can_view from parent`
 
-`parent` is the platform, so a platform `admin` or `root` holds every stack
-permission, and a platform `viewer` or `editor` can view every stack.
+`parent` is the platform, so a platform `admin` holds every stack permission, and a platform `viewer` or `editor` can view every stack.
 
 Templates are in the tenant's `catalog`, whose `parent` is the platform too:
 
@@ -665,7 +661,7 @@ the stack it belongs to.
 | `GET /templates/{template_id}/revisions` | Catalog `can_view` |
 | `GET /template-revisions/{template_revision_id}/variables` | Catalog `can_view` |
 | `POST /stacks` | Platform `can_create_stack` |
-| `GET /stacks` | `can_view`, checked in `BatchCheck` batches until the page is full; a platform `can_administer` skips the per-stack check |
+| `GET /stacks` | `can_view`, checked in `BatchCheck` batches until the page is full; a platform `admin` skips the per-stack check |
 | `GET /attention` | `can_view`: only the stacks the caller can view are read |
 | `GET /stacks/{stack_id}` | `can_view` |
 | `DELETE /stacks/{stack_id}` | `can_manage_access` |
