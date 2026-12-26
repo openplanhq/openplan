@@ -445,7 +445,13 @@ func TestMakeAdmin_SaysWhyItDidNotFinishAndNeverThePassword(t *testing.T) {
 		},
 		"a url that isn't one": {
 			func(*testing.T) string { return secret },
-			"POSTGRES_URL isn't a valid Postgres URL",
+			"POSTGRES_URL isn't a valid Postgres URL, or names a file that isn't here",
+		},
+		"a certificate that isn't there": {
+			func(*testing.T) string {
+				return "postgres://openplan:" + secret + "@127.0.0.1:1/openplan?sslmode=verify-full&sslrootcert=/no/such/ca.crt"
+			},
+			"POSTGRES_URL isn't a valid Postgres URL, or names a file that isn't here",
 		},
 		"nothing listening": {
 			func(*testing.T) string { return "postgres://openplan:" + secret + "@127.0.0.1:1/openplan" },
@@ -505,16 +511,30 @@ func TestMakeAdmin_FailsWhenThePermissionStoreIsNotTheApis(t *testing.T) {
 	assert.Zero(t, stores)
 }
 
+func TestMakeAdmin_SaysWhenTheApiHasNotUpgradedTheDatabaseYet(t *testing.T) {
+	// The api asks Dex before it migrates, so an upgrade with Dex down leaves
+	// a new image on the old schema.
+	t.Parallel()
+	i := startedInstall(t)
+	_, err := i.pool.Exec(t.Context(), `drop table platform_role_turn`)
+	require.NoError(t, err)
+
+	got := i.run("make-admin", "pat")
+
+	assert.Equal(t, 1, got.code)
+	assert.Contains(t, got.stderr, "make-admin didn't finish: this openplan-api is another version than the one that started on this database\n")
+}
+
 func TestMakeAdmin_FailsWhenItCannotBeRecorded(t *testing.T) {
 	t.Parallel()
 	i := startedInstall(t)
-	_, err := i.pool.Exec(t.Context(), `alter table security_audit_log rename to security_audit_log_gone`)
+	_, err := i.pool.Exec(t.Context(), `alter table security_audit_log add constraint full_disk check (false) not valid`)
 	require.NoError(t, err)
 
 	got := i.run("make-admin", "pat")
 
 	assert.Equal(t, 1, got.code)
 	assert.Contains(t, got.stderr, "make-admin didn't finish: ")
-	assert.NotContains(t, got.stderr, "never started")
+	assert.Contains(t, got.stderr, "full_disk")
 	assert.Equal(t, []string{"ada=admin"}, i.roles())
 }

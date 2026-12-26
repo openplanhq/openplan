@@ -58,7 +58,7 @@ var shippedAccounts = map[string]bool{
 // Why make-admin stops, beyond what the database and the permission store say.
 var (
 	errNeverSignedIn = errors.New("nobody with that id has signed in")
-	errNotAURL       = errors.New("POSTGRES_URL isn't a valid Postgres URL")
+	errNotAURL       = errors.New("POSTGRES_URL isn't a valid Postgres URL, or names a file that isn't here")
 	errCannotHold    = errors.New("openplan can't give a role to that id")
 )
 
@@ -137,7 +137,7 @@ type madeAdmin struct {
 
 // makeAdminWithin is makeSignedInAdmin, given up when ctx ends: OpenFGA reads
 // roles without the caller's deadline, so a database that stops answering would
-// hold the command for good. A run that did finish counts, however late.
+// hold the command for good.
 func makeAdminWithin(ctx context.Context, getenv func(string) string, id string, only bool, open openAdmins) (madeAdmin, error) {
 	type outcome struct {
 		made madeAdmin
@@ -152,11 +152,6 @@ func makeAdminWithin(ctx context.Context, getenv func(string) string, id string,
 	case o := <-finished:
 		return o.made, o.err
 	case <-ctx.Done():
-	}
-	select {
-	case o := <-finished:
-		return o.made, o.err
-	default:
 		return madeAdmin{}, ctx.Err()
 	}
 }
@@ -294,6 +289,8 @@ func whyNotFinished(ctx context.Context, err error) string {
 		return "Postgres can't be reached at the address in POSTGRES_URL"
 	case errors.Is(err, authorization.ErrNeverStarted):
 		return authorization.ErrNeverStarted.Error()
+	case hasSQLState(err, "42P01"): // a table this version adds isn't there yet
+		return authorization.ErrOtherVersion.Error()
 	default:
 		return err.Error()
 	}
