@@ -26,11 +26,19 @@ const (
 // ErrInvalidInput reports input that could not name a subject, object or
 // relation at all -- a malformed identifier, not a refused request.
 //
-// It is the only sentinel this package exports. A denial is (false, nil) and a
-// provider failure is an ordinary wrapped error; callers branch on neither.
-// This one is different because callers genuinely act on it: a malformed stack
-// id must read as invalid input rather than as a server fault.
+// Beside Open's refusals it is the only sentinel this package exports. A denial
+// is (false, nil) and a provider failure is an ordinary wrapped error; callers
+// branch on neither. This one is different because callers genuinely act on it:
+// a malformed stack id must read as invalid input rather than as a server
+// fault.
 var ErrInvalidInput = errors.New("invalid authorization input")
+
+// Why Open refuses, in words for whoever ran the command that asked.
+var (
+	ErrNeverStarted = errors.New("openplan has never started on this database")
+	ErrNoStore      = errors.New("there is no permission store")
+	ErrOtherVersion = errors.New("this openplan-api is another version than the one that started on this database")
+)
 
 type identifier struct {
 	objectType ObjectType

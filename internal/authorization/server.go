@@ -55,6 +55,26 @@ type Authorization struct {
 //	a second call against the same database adopts the same store and model,
 //	whether it starts after the first or alongside it
 func New(ctx context.Context, pool *pgxpool.Pool, storeName string) (*Authorization, error) {
+	return overPool(ctx, pool, storeName, (*Authorization).bootstrap)
+}
+
+// Open is New for a command that runs beside the api: it uses the store and
+// model the api made, and makes neither. A mistyped store name would otherwise
+// get an empty store of its own, where a role is given that the api never
+// sees, and a newer image would change the model under a running api.
+//
+//	a database no openplan started on → ErrNeverStarted
+//	no store of that name             → ErrNoStore
+//	a store without this model        → ErrOtherVersion
+//
+// While an api is starting it waits, as a second api would.
+func Open(ctx context.Context, pool *pgxpool.Pool, storeName string) (*Authorization, error) {
+	return overPool(ctx, pool, storeName, (*Authorization).adopt)
+}
+
+// overPool starts the server over pool, with resolve finding the store and
+// model under the schema's migration lock.
+func overPool(ctx context.Context, pool *pgxpool.Pool, storeName string, resolve func(*Authorization, context.Context, string) error) (*Authorization, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("authorization: pool is required")
 	}
@@ -67,7 +87,7 @@ func New(ctx context.Context, pool *pgxpool.Pool, storeName string) (*Authorizat
 	}
 	var auth *Authorization
 	err = migrationlock.Hold(ctx, pool.Config().ConnConfig, func() error {
-		auth, err = NewWithDatastore(ctx, datastore, storeName)
+		auth, err = overDatastore(ctx, datastore, storeName, resolve)
 		return err
 	})
 	if err != nil {
@@ -92,6 +112,10 @@ func New(ctx context.Context, pool *pgxpool.Pool, storeName string) (*Authorizat
 // Production code calls New, which supplies the transaction-aware Postgres
 // datastore.
 func NewWithDatastore(ctx context.Context, datastore storage.OpenFGADatastore, storeName string) (*Authorization, error) {
+	return overDatastore(ctx, datastore, storeName, (*Authorization).bootstrap)
+}
+
+func overDatastore(ctx context.Context, datastore storage.OpenFGADatastore, storeName string, resolve func(*Authorization, context.Context, string) error) (*Authorization, error) {
 	if storeName == "" {
 		storeName = defaultStoreName
 	}
@@ -101,7 +125,7 @@ func NewWithDatastore(ctx context.Context, datastore storage.OpenFGADatastore, s
 		return nil, fmt.Errorf("authorization: start server: %w", err)
 	}
 	auth := &Authorization{server: engine, store: datastore}
-	if err := auth.bootstrap(ctx, storeName); err != nil {
+	if err := resolve(auth, ctx, storeName); err != nil {
 		auth.Close()
 		return nil, err
 	}

@@ -155,6 +155,11 @@ func main() {
 	// failure to start included.
 	slog.SetDefault(newLogger(os.Stderr, os.Getenv))
 	ctx, stop := shutdownContext()
+	if words := os.Args[1:]; len(words) > 0 {
+		code := runWords(ctx, words, os.Getenv, os.Stdout, os.Stderr, openAdminsOnPostgres)
+		stop()
+		os.Exit(code)
+	}
 	err := run(ctx, os.Getenv, version.Read(version.ImagePath))
 	stop()
 	if err != nil {
