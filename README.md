@@ -98,8 +98,8 @@ terminal, and reload the page. (v0.5.0, the latest release for now, has no such
 page: `admin@openplan.local` can do everything there from the start.)
 
 This account's password is public. Before anyone else can reach the install,
-[follow this order](docs/deployment.md#connecting-dex-to-your-identity-provider) to replace it with your own
-sign-in.
+replace it with your own sign-in,
+[in this order](docs/deployment.md#connecting-dex-to-your-identity-provider).
 
 ### From a checkout
 
@@ -112,7 +112,8 @@ cp .env.example .env
 OPENPLAN_PULL_POLICY=build docker compose up -d --wait
 ```
 
-It builds openplan from the checkout, which takes a few minutes the first time.
+It builds openplan from the checkout, which takes a few minutes the first time
+and needs Docker's buildx 0.17 or later (`docker buildx version`).
 
 **Then open http://localhost:5173** and sign in as
 `admin@openplan.local` / `admin-local-only`. Make that account an admin, and
@@ -132,8 +133,9 @@ docker compose -p openplan-compose exec api openplan-api make-admin CiQ3YzRiMmYw
 ### Pinning a version
 
 With `OPENPLAN_PULL_POLICY=build`, a checkout runs its own code, so an edit is
-never shadowed by a published image. Without it, `docker compose up` pulls
-`latest`, the latest release, or the version `.env` names:
+never shadowed by a published image. Without it, `docker compose up` runs the
+images that are here already, or pulls the latest release, or the version
+`.env` names:
 
 ```bash
 OPENPLAN_IMAGE_TAG=0.6.0

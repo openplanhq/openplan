@@ -95,8 +95,6 @@ for args in api.rootSubject=CiQ3YzRi api.rootSubject=; do
     exit 1
   fi
 done
-# null takes a value kept by --reuse-values away.
-api --set api.rootSubject=null >/dev/null
 
 # notes: what Helm prints after an install ends with the line that makes someone
 # an admin, for this namespace and deployment. helm template prints no notes.

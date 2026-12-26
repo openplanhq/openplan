@@ -165,6 +165,20 @@ func TestNewStopsWhenRootRecordsCannotBeRemoved(t *testing.T) {
 	assert.Equal(t, 1, countModels(t, datastore, storeID), "the model without root was stored first")
 }
 
+func TestNewNamesEachRootBeforeItRemovesThem(t *testing.T) {
+	// Nothing else says who they were, so a removal cut short must not come
+	// first.
+	name := newTestStoreName(t)
+	datastore := memory.New()
+	rootStore(t, datastore, name)
+	logged := warnings(t)
+
+	_, err := authorization.NewWithDatastore(t.Context(), tuplesUnwritable{datastore}, name)
+
+	require.Error(t, err)
+	assert.Len(t, logged(), 101) // rita and the 100
+}
+
 func TestOpenRemovesRootRecordsToo(t *testing.T) {
 	// So that make-admin works after the api of an older release has run.
 	name := newTestStoreName(t)

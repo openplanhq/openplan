@@ -639,7 +639,9 @@ process at startup; see
   refuses to disclose existence). Anything else — a database failure, a timeout,
   a malformed request this code built — is an error, never a decision, and
   reaches the caller as `500`. A failure can never be rendered as a refusal:
-  callers reach `ErrForbidden` only when the check returned `(false, nil)`.
+  callers reach `ErrForbidden` only when the check returned `(false, nil)`, or
+  when a platform role change, in its turn, reads that its author is no longer
+  an admin.
 
 ### Endpoint Permission Matrix
 

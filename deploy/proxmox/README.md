@@ -59,6 +59,7 @@ each preview's comes from [`argocd/apps/previews.yaml`](argocd/apps/previews.yam
 | `openplan.ingress.host` | `live.openplan.run` | `pr7.live.openplan.run` |
 | `openplan.oidc.issuerURL` | `https://live.openplan.run/dex` | `https://pr7.live.openplan.run/dex` |
 | `openplan.s3.bucket` | `openplan-prod` | `openplan-pr7` |
+| `openplan.api.firstAdminIDs` | empty: nobody | not passed: the two in `values.yaml` (see Sign in with GitHub) |
 
 The rest is in [`values.yaml`](instance/values.yaml) and is the same for
 every instance. The render fails, naming the value, if:

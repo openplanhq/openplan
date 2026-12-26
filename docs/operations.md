@@ -379,17 +379,19 @@ becomes an admin by upgrading,** so the first step comes before it.
    and should stay in charge. As Compose ships it, root is
    `admin@openplan.local`, whose password is public: give the role to your own
    sign-in instead. If you give it to the shipped account for now, take it away
-   again before anyone else can reach Dex.
+   again before anyone else can reach Dex. That account also owns every stack it
+   created: make your own sign-in an owner of each, and remove it there.
 2. **On the same page, look at who else is an admin** and remove whoever
    shouldn't be. Everyone who is one stays one.
 3. **Take the old setting out,** together with the new version:
    - Helm: delete `api.rootSubject` from your values. The chart doesn't render
-     until it is gone. `helm upgrade --reuse-values` carries it along, so add
-     `--set api.rootSubject=null` there.
+     until it is gone. `helm upgrade --reuse-values` can't drop it: use
+     `--reset-then-reuse-values --set api.rootSubject=null` once instead (Helm
+     3.14 or later).
    - The release's Compose files: download the new three, and make your changes
      to the compose file and `dex.yaml` again, as at every upgrade. The new
-     `dex.yaml` brings back the accounts with a published password; neither is
-     an admin, unless step 1 made one.
+     `dex.yaml` brings back the accounts with a published password; each has
+     only the roles you left it in steps 1 and 2.
    - A git checkout: delete `OPENPLAN_ROOT_SUBJECT` from `.env`. Compose no
      longer passes it on, but an api run on the host with `.env` loaded stops
      until it is gone.

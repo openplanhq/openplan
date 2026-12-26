@@ -29,10 +29,10 @@ docker compose -p openplan-compose exec api openplan-api make-admin CiQ3YzRiMmYw
 identity provider.
 
 > [!IMPORTANT]
-> Without `OPENPLAN_PULL_POLICY=build`, `docker compose up` pulls the latest
-> release and only builds from source when the pull fails. An edit to the Go or
-> the frontend is then silently shadowed, and a release older than the compose
-> file may not start at all.
+> Without `OPENPLAN_PULL_POLICY=build`, `docker compose up` runs the images that
+> are here already, or pulls the latest release. An edit to the Go or the
+> frontend is then silently left out, and a release older than the compose file
+> may not start at all.
 
 For a faster edit loop, run the dependencies in Docker and the API and the UI
 on the host. The executor stays in its container: it runs only in its Linux

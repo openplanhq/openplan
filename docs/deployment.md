@@ -96,11 +96,14 @@ shipped config has two `staticPasswords` users with published passwords,
 
 1. **Make your own sign-in an admin.** Sign in through the connector and run
    the line on the page you get
-   ([Make someone an admin](operations.md#make-someone-an-admin)).
-2. **Take the role from the shipped account,** if you made it an admin, on
-   openplan's Access page. Removing the account alone isn't enough: the role
-   stays, and the next release's `dex.yaml` brings the account back, with its
-   published password.
+   ([Make someone an admin](operations.md#make-someone-an-admin)). In v0.5.0 and
+   earlier, which have no such line, the shipped account gives you the role on
+   Access.
+2. **Take every role from the shipped account:** admin, if you made it one, on
+   openplan's Access page, and its role on each stack's Access page. It owns the
+   stacks it created, so make your own sign-in an owner of those first. Removing
+   the account alone isn't enough: its roles stay, and the next release's
+   `dex.yaml` brings the account back, with its published password.
 3. **Remove both accounts** from Dex's config, or give them hashes of passwords
    of your own, and restart Dex. With no password users left,
    `enablePasswordDB: false` turns Dex's password form off.

@@ -22,8 +22,9 @@ provider while it starts. For a host-run API, `dex.localhost` resolves to
 loopback, where Compose publishes Dex's port.
 
 The dependencies are published images. `OPENPLAN_PULL_POLICY=build` is for the
-api, executor and web services: without it Compose pulls the latest release,
-which can shadow a local edit, or be older than the compose file and not start.
+api, executor and web services: without it Compose runs the images that are here
+already, or pulls the latest release, which leaves a local edit out and can be
+too old for the compose file to start.
 
 Nothing to copy afterwards. OpenFGA runs inside the API and resolves its store
 and authorization model from the model in this repository at startup.
