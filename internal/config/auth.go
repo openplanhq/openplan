@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +35,9 @@ type SecurityConfig struct {
 	// optional: seeding is what makes an install administrable at all, since
 	// granting admin requires already being one.
 	Root RootConfig
+	// FirstAdminIDs are the subs made admins at a start where nobody is one
+	// yet. Usually none: people run openplan-api make-admin.
+	FirstAdminIDs []string
 
 	PublicURL *url.URL
 	// WorkloadIdentityIssuer is the OIDC issuer template runs' tokens name:
@@ -105,12 +110,13 @@ func (cfg OpenFGAConfig) GoString() string {
 
 func (cfg SecurityConfig) String() string {
 	return fmt.Sprintf(
-		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} Root:{Subjects:%q} PublicURL:%v WorkloadIdentityIssuer:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s OpenFGA:%s}",
+		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} Root:{Subjects:%q} FirstAdminIDs:%q PublicURL:%v WorkloadIdentityIssuer:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s OpenFGA:%s}",
 		cfg.TenantID,
 		cfg.OIDC.IssuerURL,
 		cfg.OIDC.ClientID,
 		cfg.OIDC.ClientSecret,
 		cfg.Root.Subjects,
+		cfg.FirstAdminIDs,
 		cfg.PublicURL,
 		cfg.WorkloadIdentityIssuer,
 		cfg.SessionEncryptionKey,
@@ -131,6 +137,11 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 	}
 
 	root, err := loadRootConfig(getenv)
+	if err != nil {
+		return SecurityConfig{}, err
+	}
+
+	firstAdminIDs, err := loadFirstAdminIDs(getenv)
 	if err != nil {
 		return SecurityConfig{}, err
 	}
@@ -208,6 +219,8 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 		OIDC:     oidc,
 		Root:     root,
 
+		FirstAdminIDs: firstAdminIDs,
+
 		PublicURL:              publicURL,
 		WorkloadIdentityIssuer: issuer,
 		SessionEncryptionKey:   sessionKey,
@@ -246,6 +259,30 @@ func loadRootConfig(getenv func(string) string) (RootConfig, error) {
 		}
 	}
 	return RootConfig{Subjects: subjects}, nil
+}
+
+// dexID matches the subs Dex issues: base64url, no longer than a role can name
+// ("user:" makes 507 OpenFGA's 512). An id Dex can't issue is one nobody can
+// sign in with, and naming it would use the setting up.
+var dexID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,507}$`)
+
+// loadFirstAdminIDs reads OPENPLAN_FIRST_ADMIN_IDS, subs separated by
+// whitespace, each once.
+//
+//	"CiQ3 Cgg0 CiQ3" → ["CiQ3", "Cgg0"]
+//	"CiQ3,Cgg0"      → refused
+func loadFirstAdminIDs(getenv func(string) string) ([]string, error) {
+	const name = "OPENPLAN_FIRST_ADMIN_IDS"
+	var ids []string
+	for id := range strings.FieldsSeq(getenv(name)) {
+		if !dexID.MatchString(id) {
+			return nil, configError("%s has %q, which can't be someone's id. Use the id openplan shows them, not an email, and put a space between ids.", name, id)
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 // loadOIDCConfig reads the identity provider. All three settings are required:

@@ -248,6 +248,7 @@ func TestStoredSpelling_AuditOperation(t *testing.T) {
 
 func TestStoredSpelling_AuditActor(t *testing.T) {
 	assert.Equal(t, "system:make-admin", domain.AuditActorMakeAdmin)
+	assert.Equal(t, "system:first-admins", domain.AuditActorFirstAdmins)
 }
 
 func TestStoredSpelling_AuditReason(t *testing.T) {

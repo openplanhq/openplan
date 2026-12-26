@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -161,4 +162,109 @@ func TestMakeOnlyAdminTakesItsTurnWithAChangeOnAccess(t *testing.T) {
 	require.NoError(t, adaGivesBea())
 	require.NoError(t, makeOnlyPat())
 	assert.Equal(t, []string{"pat"}, a.admins())
+}
+
+// noAdmins is a without its admin, ada: an install nobody administers yet.
+func (a access) noAdmins() access {
+	a.t.Helper()
+	require.NoError(a.t, a.auth.Revoke(a.t.Context(), a.grant("ada", authorization.Platform, authorization.RelationAdmin)))
+	return a
+}
+
+func madeFirstAdmin(sub, oldRole string) domain.SecurityAuditEvent {
+	event := madeAdmin(sub, oldRole)
+	event.ActorSubject = "system:first-admins"
+	return event
+}
+
+func TestMakeFirstMakesEveryoneNamedAnAdminWhereNobodyIs(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t).noAdmins()
+	require.NoError(t, a.auth.Grant(t.Context(), a.grant("vera", authorization.Platform, authorization.RelationViewer)))
+
+	first, err := a.platformAdmins(a.store).MakeFirst(t.Context(), []string{"vera", "never-signed-in"})
+
+	require.NoError(t, err)
+	assert.Equal(t, app.FirstAdmins{Admins: 2, Made: []string{"vera", "never-signed-in"}}, first)
+	assert.ElementsMatch(t, []string{"vera", "never-signed-in"}, a.admins())
+	assert.Equal(t, []domain.SecurityAuditEvent{madeFirstAdmin("vera", "viewer"), madeFirstAdmin("never-signed-in", "")}, a.recorded())
+}
+
+func TestMakeFirstChangesNobodyWhereSomeoneIsAnAdmin(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+
+	first, err := a.platformAdmins(a.store).MakeFirst(t.Context(), []string{"pat", "ada"})
+
+	require.NoError(t, err)
+	assert.Equal(t, app.FirstAdmins{Admins: 1, Ignored: []string{"pat"}}, first)
+	assert.Equal(t, []string{"ada"}, a.admins())
+	assert.Empty(t, a.recorded())
+}
+
+func TestMakeFirstDoesNotBringBackARemovedAdmin(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t).noAdmins()
+	named := []string{"ada", "pat"}
+	_, err := a.platformAdmins(a.store).MakeFirst(t.Context(), named)
+	require.NoError(t, err)
+	require.NoError(t, a.revokePlatformRole("ada", "pat")(t.Context(), a.store))
+
+	_, err = a.platformAdmins(a.store).MakeFirst(t.Context(), named)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ada"}, a.admins())
+}
+
+func TestMakeFirstWithNobodyNamedSaysNobodyIsAnAdmin(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t).noAdmins()
+
+	first, err := a.platformAdmins(a.store).MakeFirst(t.Context(), nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, app.FirstAdmins{}, first)
+}
+
+func TestMakeFirstThatCannotBeAuditedMakesNobodyAnAdmin(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t).noAdmins()
+	a.exec(`alter table security_audit_log rename to security_audit_log_gone`)
+
+	_, err := a.platformAdmins(a.store).MakeFirst(t.Context(), []string{"ada", "pat"})
+
+	require.Error(t, err)
+	assert.Empty(t, a.admins())
+}
+
+func TestTwoStartsAtOnceMakeEachFirstAdminOnce(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t).noAdmins()
+	letGo := a.holdPlatformRoleTurn()
+	start := func(ctx context.Context, store *postgres.Store) error {
+		_, err := a.platformAdmins(store).MakeFirst(ctx, []string{"ada", "pat"})
+		return err
+	}
+	one, other := a.racing(start), a.racing(start)
+
+	letGo()
+
+	require.NoError(t, one())
+	require.NoError(t, other())
+	assert.ElementsMatch(t, []string{"ada", "pat"}, a.admins())
+	assert.Equal(t, []domain.SecurityAuditEvent{madeFirstAdmin("ada", ""), madeFirstAdmin("pat", "")}, a.recorded())
+}
+
+func TestMakeFirstDoesNotWaitForItsTurnWhereSomeoneIsAnAdmin(t *testing.T) {
+	// A role change that lost its connection would otherwise hold up every
+	// start of the api until Postgres noticed.
+	t.Parallel()
+	a := withAccess(t)
+	defer a.holdPlatformRoleTurn()()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	_, err := a.platformAdmins(a.store).MakeFirst(ctx, []string{"pat"})
+
+	assert.NoError(t, err)
 }

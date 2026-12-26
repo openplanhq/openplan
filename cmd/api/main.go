@@ -483,6 +483,9 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, ownVer
 	if err := bootstrap.SeedRoot(ctx, auth, cfg.Security.Root.Subjects...); err != nil {
 		return fmt.Errorf("seed root: %w", err)
 	}
+	if err := firstAdmins(ctx, app.PlatformAdmins{Work: store, Authorization: auth, TenantID: cfg.Security.TenantID}, cfg.Security.FirstAdminIDs); err != nil {
+		return err
+	}
 	// Before serving too: until it has run, a stack from before the template
 	// catalog leaves its people unable to read templates.
 	stacks, err := store.ListStacks(ctx, cfg.Security.TenantID)

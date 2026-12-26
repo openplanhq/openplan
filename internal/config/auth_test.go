@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +165,49 @@ func TestLoadAPIConfigReadsEveryRootSubject(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"CiQ3YzRi", "Cgg0ODAx"}, cfg.Security.Root.Subjects)
+}
+
+func TestLoadAPIConfigReadsEveryFirstAdminOnce(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
+		with("OPENPLAN_FIRST_ADMIN_IDS", " CiQ3YzRi\tCgg0ODAx CiQ3YzRi \n").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CiQ3YzRi", "Cgg0ODAx"}, cfg.Security.FirstAdminIDs)
+}
+
+func TestLoadAPIConfigNeedsNoFirstAdmins(t *testing.T) {
+	for _, value := range []string{"", " \n"} {
+		cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_FIRST_ADMIN_IDS", value).getenv)
+
+		require.NoError(t, err)
+		assert.Empty(t, cfg.Security.FirstAdminIDs)
+	}
+}
+
+// Whoever this names becomes an admin, and then the setting is used up. An id
+// nobody can sign in with would use it up for good, so what Dex can't issue
+// stops the start: its ids are base64url.
+func TestLoadAPIConfigRefusesAFirstAdminDexCannotIssue(t *testing.T) {
+	tooLong := strings.Repeat("a", 508) // with "user:", one byte past OpenFGA's 512
+	cases := map[string]struct{ value, shown string }{
+		"an email":                    {"ada@example.com", `"ada@example.com"`},
+		"commas between ids":          {"CiQ3YzRi,Cgg0ODAx", `"CiQ3YzRi,Cgg0ODAx"`},
+		"a colon":                     {"user:CiQ3YzRi", `"user:CiQ3YzRi"`},
+		"a hash":                      {"CiQ3YzRi#member", `"CiQ3YzRi#member"`},
+		"everyone":                    {"*", `"*"`},
+		"quotes kept from a file":     {`"CiQ3YzRi"`, `"\"CiQ3YzRi\""`},
+		"a list printed as text":      {"[CiQ3YzRi", `"[CiQ3YzRi"`},
+		"a control character":         {"CiQ3\x1bYzRi", `"CiQ3\x1bYzRi"`},
+		"too long for a role":         {tooLong, `"` + tooLong + `"`},
+		"one wrong id beside a right": {"CiQ3YzRi ada@example.com", `"ada@example.com"`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_FIRST_ADMIN_IDS", tc.value).getenv)
+
+			assertRefused(t, err, "OPENPLAN_FIRST_ADMIN_IDS has "+tc.shown+", which can't be someone's id. Use the id openplan shows them, not an email, and put a space between ids.")
+		})
+	}
 }
 
 func TestLoadAPIConfigReadsTheSessionLifetimes(t *testing.T) {
