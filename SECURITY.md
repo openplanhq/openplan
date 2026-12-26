@@ -36,6 +36,11 @@ What a production install relies on. The
   holds no password, and no role comes from a token. Root is an identity at
   the provider plus a tuple the api writes for `OPENPLAN_ROOT_SUBJECT` when
   it's missing; recovering it goes through Dex.
+- **Whoever runs the server is above every role.** Anyone who can run a
+  program in the api's container, or who has its `POSTGRES_URL`, can
+  [make themselves an admin](docs/operations.md#make-someone-an-admin). The
+  audit trail records the new admin, not who ran the command. No route of the
+  api does it.
 - **One tenant.** Every install serves the built-in tenant `default`.
 - **What openplan stores encrypted:** Environment entries (cloud credentials
   and other secrets), saved plans and their keys, the workload identity

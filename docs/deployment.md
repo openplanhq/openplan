@@ -101,8 +101,8 @@ turns Dex's password form off.
 (`api.rootSubject` in the chart) names root by `sub`. To find someone's, have
 them sign in through the connector, then open `https://<host>/v1/me` in the
 same browser: `sub` is theirs. Set it and restart the api, which makes that
-`sub` root as it starts. The previous root stays root: see "Nobody can
-administer openplan" in the [runbook](operations.md#nobody-can-administer-openplan).
+`sub` root as it starts. The previous root stays root. Without a restart, run
+the line in [Make someone an admin](operations.md#make-someone-an-admin).
 To keep a password root beside an SSO one from a fresh install's first boot,
 list both subs, separated by a space.
 
