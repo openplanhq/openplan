@@ -1,9 +1,11 @@
 import { ArrowRight, Hourglass, Layers, Plus, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { classifyQueryError } from "../../api/problems";
 import { useAttentionQuery, useStackQuery, useStacksQuery } from "../../api/queries";
+import { queryKeys } from "../../api/queryKeys";
 import type { AttentionItem, StackListItem } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
@@ -15,6 +17,7 @@ import { attentionByStack, attentionByStackTemplate, attentionSummary } from "./
 import { stacksPath } from "./templateSelection";
 import type { StackAttention } from "./attention";
 import AttentionChips from "./AttentionChips";
+import NoAccess from "./NoAccess";
 import StackPreview from "./StackPreview";
 import { buttonClass } from "../../shared/buttonClass";
 import { listItemClass } from "../../shared/listItemClass";
@@ -60,7 +63,9 @@ export default function StacksListScreen() {
   // fails the stacks still show, without the summary line and chips.
   const attention = useAttentionQuery(tenantID).data ?? [];
   const boundary = useQueryErrorBoundary(error);
-  const canCreateStack = useAuth().me?.global_capabilities.can_create_stack === true;
+  const { me } = useAuth();
+  const canCreateStack = me?.global_capabilities.can_create_stack === true;
+  const hasNoRole = me?.global_capabilities.can_read_templates === false;
   const [searchParams] = useSearchParams();
   const linkedID = searchParams.get("stack") ?? "";
   const listed = stacks?.find((stack) => stack.id === linkedID);
@@ -73,6 +78,22 @@ export default function StacksListScreen() {
   // first answer says so; its retries would only answer the same.
   const linkedAnswer = classifyQueryError(linkedQuery.error ?? linkedQuery.failureReason);
   const showsLinked = readsLinked && linkedAnswer !== 403 && linkedAnswer !== 404;
+
+  // While a new filter loads, the last one's stacks stay on screen, so only an
+  // empty answer to no filter at all means there are no stacks for them.
+  const noStacks = stacks?.length === 0 && query === "" && !stacksQuery.isPlaceholderData;
+
+  // A tab reads what someone may do once. If their last role has gone since,
+  // the empty state would promise them stacks they won't get, so an empty list
+  // asks again, once.
+  const queryClient = useQueryClient();
+  const askedAgain = useRef(false);
+  useEffect(() => {
+    if (noStacks && !hasNoRole && !askedAgain.current) {
+      askedAgain.current = true;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+    }
+  }, [noStacks, hasNoRole, queryClient]);
 
   // The header and the rail stand while the stacks load and when they fail, so
   // the page keeps its title, its one action and its frame, and only the list
@@ -124,9 +145,17 @@ export default function StacksListScreen() {
   // With nothing left to show, there is no preview.
   const selected: StackListItem | undefined = showsLinked ? undefined : (listed ?? stacks[0]);
   const byStack = attentionByStack(attention);
-  // While a new filter loads, the last one's stacks stay on screen, so only an
-  // empty answer to no filter at all means the tenant has no stacks.
-  const noStacks = stacks.length === 0 && query === "" && !stacksQuery.isPlaceholderData;
+
+  // Both have to hold: an older api, in an upgrade, makes a stack readable
+  // before its people's templates are.
+  if (noStacks && hasNoRole) {
+    return (
+      <section>
+        {header()}
+        <NoAccess me={me} />
+      </section>
+    );
+  }
 
   // A new install has nothing to list, so its first screen is the page-level
   // empty state alone, with no rail.
@@ -136,8 +165,8 @@ export default function StacksListScreen() {
         {header()}
         {/* openplan UI's page-level EmptyState: a card, its one icon plain
             rather than on a tile. It says what a stack is for and offers the
-            action that makes one; someone who may not create one learns how
-            one reaches them. */}
+            action that makes one. Someone who may not create one is a
+            platform viewer, who sees every stack there is. */}
         <EmptyState
           variant="page"
           icon={Layers}
@@ -146,7 +175,7 @@ export default function StacksListScreen() {
           description={
             canCreateStack
               ? "Create a stack for each environment you deploy to, such as prod or staging."
-              : "Stacks appear here once someone gives you access to one."
+              : "Stacks appear here once someone creates one."
           }
           action={
             canCreateStack && (

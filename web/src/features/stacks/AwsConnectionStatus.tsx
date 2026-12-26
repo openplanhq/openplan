@@ -16,6 +16,7 @@ import { buttonClass } from "../../shared/buttonClass";
 import Code from "../../shared/Code";
 import DataTable, { metaCellClass } from "../../shared/DataTable";
 import { Detail, DetailList } from "../../shared/DetailList";
+import { DOCS } from "../../shared/docs";
 import ErrorLine from "../../shared/ErrorLine";
 import InlineConfirm from "../../shared/InlineConfirm";
 import Separator from "../../shared/Separator";
@@ -28,9 +29,8 @@ import { cn } from "@/lib/utils";
 // AWS, so "connected" is only ever what a person said; until then the page
 // says who is finishing it and since when, and what to do when AWS refuses.
 
-// Where setting AWS up by hand is written down, on the default branch, so
-// the link holds before and after a release.
-export const BY_HAND_DOCS = "https://github.com/openplanhq/openplan/blob/HEAD/docs/workload-identity.md#set-up-aws-by-hand";
+// Where setting AWS up by hand is written down.
+export const BY_HAND_DOCS = `${DOCS}/workload-identity.md#set-up-aws-by-hand`;
 
 const ACCESS_KEY = "AWS_ACCESS_KEY_ID";
 const PROVIDER_AUTH = "OPENPLAN_AWS_PROVIDER_AUTH";

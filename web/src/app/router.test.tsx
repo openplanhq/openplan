@@ -2,7 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
-import { buildMe, buildStackTemplate, buildStackView } from "../test/builders";
+import { buildMe, buildStackTemplate, buildStackView, viewer } from "../test/builders";
 import { inTurn, json, noContent, stubRoutes } from "../test/fetch";
 import { testQueryClient } from "../test/render";
 import { router } from "./router";
@@ -11,9 +11,6 @@ const emptyPage = () => json({ items: [], next_cursor: null });
 
 const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
 const TEMPLATES = "/v1/tenants/tenant-1/templates";
-
-/** Holds a role on some stack, which is all it takes to read templates. */
-const stackViewer = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 
 // The app at url, signed in as me, against a server with no stacks but what
 // more answers.
@@ -99,7 +96,7 @@ describe("router", () => {
   });
 
   it("lands on the stacks, saying which is gone, once a stack is deleted from its Settings", async () => {
-    await openApp("/stacks/stack-1/settings", buildMe(), {
+    await openApp("/stacks/stack-1/settings", viewer, {
       [STACK]: json(buildStackView({ can_manage_access: true })),
       [`DELETE ${STACK}`]: noContent()
     });
@@ -112,8 +109,8 @@ describe("router", () => {
   });
 
   it("drops the Templates link once someone deletes the only stack that gave it", async () => {
-    await openApp("/stacks/stack-1/settings", stackViewer, {
-      "/v1/me": inTurn(json(stackViewer), json(buildMe())),
+    await openApp("/stacks/stack-1/settings", viewer, {
+      "/v1/me": inTurn(json(viewer), json(buildMe())),
       [STACK]: json(buildStackView({ can_manage_access: true })),
       [`DELETE ${STACK}`]: noContent()
     });
@@ -126,8 +123,34 @@ describe("router", () => {
     await waitFor(() => expect(screen.queryByRole("link", { name: "Templates" })).not.toBeInTheDocument());
   });
 
+  it("says what is gone above the page for no access, once someone deletes the only stack they had a role on", async () => {
+    await openApp("/stacks/stack-1/settings", viewer, {
+      "/v1/me": inTurn(json(viewer), json(buildMe())),
+      [STACK]: json(buildStackView({ can_manage_access: true })),
+      [`DELETE ${STACK}`]: noContent()
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+    fireEvent.click(within(screen.getByRole("group", { name: "Confirm" })).getByRole("button", { name: "Delete stack" }));
+
+    expect(await screen.findByRole("heading", { name: "You don't have access to any stacks" })).toBeInTheDocument();
+    expect(screen.getByText("Deleted Payments.")).toBeInTheDocument();
+  });
+
+  // What someone may do is read once per tab, and these lose it after.
+  it.each([
+    ["a platform viewer", viewer],
+    ["a platform admin", buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: true, can_read_templates: true, can_manage_platform_access: true } })]
+  ])("tells %s whose role is gone that they have no access, without a reload", async (_, me) => {
+    await openApp("/templates", me, { "/v1/me": inTurn(json(me), json(buildMe())) });
+
+    fireEvent.click(await screen.findByRole("link", { name: "Stacks" }));
+
+    expect(await screen.findByRole("heading", { name: "You don't have access to any stacks" })).toBeInTheDocument();
+  });
+
   it("shows the templates to someone who may read them", async () => {
-    await openApp("/templates", stackViewer);
+    await openApp("/templates", viewer);
 
     expect(await screen.findByRole("heading", { name: "No templates yet" })).toBeInTheDocument();
   });
@@ -140,13 +163,13 @@ describe("router", () => {
   });
 
   it("refuses Register template to someone who may only read templates", async () => {
-    await openApp("/templates/new", stackViewer);
+    await openApp("/templates/new", viewer);
 
     expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
   });
 
   it("sends an old template link to its Variables tab", async () => {
-    await openApp("/templates/tpl-1", stackViewer);
+    await openApp("/templates/tpl-1", viewer);
 
     await screen.findByRole("link", { name: "Templates", current: "page" });
     expect(router.state.location.pathname).toBe("/templates/tpl-1/variables");
