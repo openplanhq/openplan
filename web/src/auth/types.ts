@@ -14,7 +14,8 @@ export interface Me {
         button posts, so it gates that button too. */
     can_manage_templates: boolean;
     /** Seeing the templates, their revisions and variables. Any role gives
-        it, on the platform or on any stack. */
+        it, on the platform or on any stack, so without it someone has no
+        role anywhere. */
     can_read_templates: boolean;
     /** Granting and revoking platform roles on /access. Platform admins
         and root hold it. */

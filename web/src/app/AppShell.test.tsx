@@ -5,13 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../api/queryKeys";
 import { AuthContext } from "../auth/AuthContext";
 import type { Me } from "../auth/types";
-import { buildMe } from "../test/builders";
+import { buildMe, viewer } from "../test/builders";
 import { json, problem, stubRoutes } from "../test/fetch";
 import { testQueryClient } from "../test/render";
 import AppShell from "./AppShell";
 
-// Holds a role on some stack and none on the platform: they read templates, and that's all.
-const stackViewer = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 const platformAdmin = buildMe({ display_name: "Ada Lovelace", global_capabilities: { can_create_stack: true, can_manage_templates: true, can_read_templates: true, can_manage_platform_access: true } });
 
 // The shell at url, with a page under it; /templates is on the canvas.
@@ -68,7 +66,7 @@ describe("AppShell", () => {
   });
 
   it("offers Templates to someone who may read them", () => {
-    renderShell("/stacks", stackViewer);
+    renderShell("/stacks", viewer);
 
     expect(navLinks()).toEqual(["Stacks", "Templates"]);
   });
@@ -80,7 +78,7 @@ describe("AppShell", () => {
   });
 
   it("marks the section the page is in", () => {
-    renderShell("/templates", stackViewer);
+    renderShell("/templates", viewer);
 
     expect(screen.getByRole("link", { name: "Templates" })).toHaveAttribute("aria-current", "page");
   });

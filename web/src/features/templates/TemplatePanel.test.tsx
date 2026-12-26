@@ -2,10 +2,10 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it } from "vitest";
 import { problemTypes } from "../../api/types";
 import type { Template } from "../../api/types";
-import { buildRevision, buildTemplate } from "../../test/builders";
+import { buildRevision, buildTemplate, viewer } from "../../test/builders";
 import { inTurn, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, templatePageLinks, TEMPLATES, variablesOf, viewer } from "./templatesPageTesting";
+import { never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, templatePageLinks, TEMPLATES, variablesOf } from "./templatesPageTesting";
 
 // A template's page (TemplatePanel): its header (the name, the source line,
 // Delete, Change ref and Sync), its tabs, and Delete and Change ref

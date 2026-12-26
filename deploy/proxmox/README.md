@@ -130,6 +130,10 @@ afterwards.
   (see Agents), or else the preview's own: `kubectl -n openplan-pr<N> get
   secret openplan-instance -o jsonpath='{.data.dex-admin-password}' |
   base64 -d`.
+- **To see what someone without a role sees,** sign in as
+  `member@openplan.local`, with the same password. Only previews have this
+  account. A role you give it stays until you take it away or the preview
+  goes.
 
 **Only label PRs from people you'd trust with the cluster** (owner,
 2026-12-20). A preview runs its PR's own chart, hooks included: its images
@@ -302,7 +306,8 @@ password, and it lands on Dex's login form. Posting the form ends on openplan
 with the `openplan_session` cookie in the jar, and every `/v1` call takes it.
 The password goes to curl on stdin, so it never shows in a process list.
 With Playwright, open the instance, choose Sign in, then "Log in with
-Email", and fill in the form.
+Email", and fill in the form. On a preview, `member@openplan.local` signs in
+the same way, with the same password and no role.
 
 **Which commit is live.** `curl -sS -b "$jar" "$host/v1/version"` answers with
 the commit the instance runs, on prod and on a preview alike. The runbook has

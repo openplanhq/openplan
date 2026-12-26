@@ -1,10 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Template, TemplateLatestSync } from "../../api/types";
-import { buildRevision, buildTemplate } from "../../test/builders";
+import { buildRevision, buildTemplate, viewer } from "../../test/builders";
 import { invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf, viewer } from "./templatesPageTesting";
+import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf } from "./templatesPageTesting";
 
 // /templates/new (RegisterTemplatePanel): the request it sends, the
 // registration it follows while the template's first sync runs, and every

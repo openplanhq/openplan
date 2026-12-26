@@ -132,6 +132,12 @@ if has "$dex" 'hash: $'; then fail "Dex's admin hash is an env reference Dex won
 # nindent leaves the blank line four spaces wide; YAML doesn't care.
 block "$(printf '%s\n' "$dex" | sed 's/ *$//')" "$(printf '        redirectURIs:\n          - https://ci.live.openplan.run/v1/auth/callback\n\n    enablePasswordDB: true')" || fail "Dex's redirects aren't exactly openplan's callback"
 
+# preview_member: a preview has a second account, with no role, to see what
+# someone without access sees (#1007). The same password opens it. Prod has
+# the one admin.
+block "$(preview --show-only templates/dex.yaml)" "$(printf '      - email: member@openplan.local\n        hashFromEnv: DEX_ADMIN_HASH\n        username: member\n        name: openplan member\n        userID: e4208148-b8ee-4dee-8afa-6d433724d5a9')" || fail "a preview has no account without a role"
+if has "$dex" 'member@openplan.local'; then fail "prod has the account previews are tested with"; fi
+
 # github_connector: with an OAuth app's client ID, Dex signs in with GitHub
 # too (#956), on the instance's own callback. The id is github everywhere: it's
 # part of every GitHub user's sub, so prod and each preview give one person

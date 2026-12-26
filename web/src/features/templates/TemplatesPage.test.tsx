@@ -1,9 +1,9 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Template, TemplateLatestSync } from "../../api/types";
-import { buildRevision, buildTemplate } from "../../test/builders";
+import { buildRevision, buildTemplate, viewer } from "../../test/builders";
 import { inTurn, problem, stubRoutes } from "../../test/fetch";
-import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templatePageLinks, variablesOf, viewer } from "./templatesPageTesting";
+import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templatePageLinks, variablesOf } from "./templatesPageTesting";
 
 // /templates: every registered template in one table, by name. A row says
 // which template it is (its name, a tag when another shares the name, and

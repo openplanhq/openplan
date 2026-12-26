@@ -1,10 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Template, TemplateLatestSync } from "../../api/types";
-import { buildRevision, buildTemplate } from "../../test/builders";
+import { buildRevision, buildTemplate, viewer } from "../../test/builders";
 import { inTurn, json, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, syncsOf, templateAt, variablesOf, viewer } from "./templatesPageTesting";
+import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, syncsOf, templateAt, variablesOf } from "./templatesPageTesting";
 
 // Sync, on a template's panel (TemplateSync): pressing it, following the sync
 // it queues, and every way that sync ends; and, before anyone presses it, the
