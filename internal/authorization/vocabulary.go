@@ -172,9 +172,10 @@ func mustSubject(objectType ObjectType, id string) Subject {
 //
 // Named for its original and still most common caller, a verified ID token's
 // "sub" claim, where the character rules matter most because that identifier
-// is the one openplan does not originate. Root seeding reaches it too, with the
-// configured OPENPLAN_ROOT_SUBJECT; the rules are the same either way, which is
-// why they are enforced here rather than at each caller.
+// is the one openplan does not originate. openplan-api make-admin and
+// OPENPLAN_FIRST_ADMIN_IDS reach it too, with ids a person typed; the rules are
+// the same either way, which is why they are enforced here rather than at each
+// caller.
 //
 //	SubjectFromOIDCSub("00u1b2c3")      → Subject{"user:00u1b2c3"}, nil
 //	SubjectFromOIDCSub("kc-sub-123")    → Subject{"user:kc-sub-123"}, nil
@@ -372,8 +373,7 @@ func (grant Grant) Valid() bool {
 
 // NewStructuralRelationship builds a stored edge the grant API neither writes
 // nor lists: {platform:openplan, parent, stack:X}, the edge that carries
-// administrator inheritance onto a stack, and {user:X, root,
-// platform:openplan}, which root seeding writes at boot.
+// administrator inheritance onto a stack.
 //
 // It is a separate door from NewGrant on purpose. Grant.Valid requires a
 // grantable relation, and that refusal is the only thing standing between a

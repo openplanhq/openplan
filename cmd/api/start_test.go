@@ -117,6 +117,19 @@ func TestRun_StopsWhenTheFirstAdminsCannotBeSaved(t *testing.T) {
 	assert.NotErrorIs(t, err, errFarEnough)
 }
 
+// The upgrade stops before anything changes, so the version from before can
+// still run with root in charge.
+func TestRun_StopsBeforeTheDatabaseWhereRootIsStillSet(t *testing.T) {
+	deps := startOver(nil, oldInstall{Store: apptest.NewStore()})
+	opened := false
+	deps.newPostgresPool = func(context.Context, string) (postgresPool, error) { opened = true; return noPostgres{}, nil }
+
+	err := runWithDependencies(t.Context(), developmentEnv.with("OPENPLAN_ROOT_SUBJECT", "CiQ3YzRi"), "v9.8.7", deps)
+
+	require.ErrorContains(t, err, "OPENPLAN_ROOT_SUBJECT is no longer used")
+	assert.False(t, opened)
+}
+
 // captureLog collects the log of the api, as "LEVEL message", until the test
 // ends.
 func captureLog(t *testing.T) (lines func() []string) {
@@ -173,7 +186,6 @@ var developmentEnv = env{
 	"OIDC_CLIENT_ID":         "openplan-api",
 	"OIDC_CLIENT_SECRET":     "local-only",
 	"OPENPLAN_PUBLIC_URL":    "http://localhost:5173",
-	"OPENPLAN_ROOT_SUBJECT":  "root-sub",
 	"SESSION_ENCRYPTION_KEY": strings.Repeat("ab", 32),
 }
 

@@ -64,7 +64,6 @@ func TestGrantRelationAdmitsEveryRoleAndPlatformTier(t *testing.T) {
 func TestGrantRelationRefusesEveryNonGrantableName(t *testing.T) {
 	cases := map[string]string{
 		"structural parent edge": "parent",
-		"structural root marker": "root",
 		"derived permission":     "can_view",
 		"derived capability":     "can_manage_platform_access",
 		"unknown name":           "nonsense",
@@ -79,19 +78,11 @@ func TestGrantRelationRefusesEveryNonGrantableName(t *testing.T) {
 	}
 }
 
-func TestStructuralRelationsAreStoredButNeverGrantable(t *testing.T) {
-	// "parent" and "root" are the edges a grants reader skips; if
-	// either became grantable, a grant endpoint could write it.
-	cases := map[string]authorization.Relation{
-		"parent": authorization.RelationParent,
-		"root":   authorization.RelationRoot,
-	}
-	for name, relation := range cases {
-		t.Run(name, func(t *testing.T) {
-			assert.True(t, relation.Structural())
-			assert.False(t, relation.Grantable())
-		})
-	}
+func TestTheParentEdgeIsStoredButNeverGrantable(t *testing.T) {
+	// It is the edge a grants reader skips; if it became grantable, a grant
+	// endpoint could write it.
+	assert.True(t, authorization.RelationParent.Structural())
+	assert.False(t, authorization.RelationParent.Grantable())
 }
 
 func TestRolesAreGrantableAndNotStructural(t *testing.T) {

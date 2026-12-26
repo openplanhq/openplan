@@ -338,7 +338,7 @@ func (auth *Authorization) RevokeAll(ctx context.Context, object Object) error {
 	var keys []*openfgav1.TupleKeyWithoutCondition
 	for _, filter := range filters {
 		if err := auth.eachTuple(ctx, filter, func(key *openfgav1.TupleKey) error {
-			keys = append(keys, &openfgav1.TupleKeyWithoutCondition{User: key.GetUser(), Relation: key.GetRelation(), Object: key.GetObject()})
+			keys = append(keys, withoutCondition(key))
 			return nil
 		}); err != nil {
 			return fmt.Errorf("read tuples on %s: %w", object, err)
@@ -415,9 +415,9 @@ func deleteKeys(grants []Grant) ([]*openfgav1.TupleKeyWithoutCondition, error) {
 // become a Grant, because callers must treat them differently.
 var (
 	// errNotAGrant reports a tuple that legitimately exists and that the grant
-	// API neither writes nor lists: a structural edge, the stack's parent or
-	// the platform's root. "Who holds a role here" still has a correct and
-	// complete answer with one present, so a lister skips it.
+	// API neither writes nor lists: a structural edge, the stack's parent.
+	// "Who holds a role here" still has a correct and complete answer with one
+	// present, so a lister skips it.
 	errNotAGrant = errors.New("tuple is not a grant")
 	// errMalformedTuple reports a tuple that could not be trusted at all: no
 	// key, an object other than the one asked about, a subject that does not
@@ -433,8 +433,6 @@ var (
 //
 //	{user:alice, owner, stack:abc}, stack:abc         → Grant{…}, nil
 //	{platform:openplan, parent, stack:abc}, stack:abc → errNotAGrant       (structural edge)
-//	{user:alice, root, platform:openplan}, platform   → errNotAGrant       (seeded at boot)
-//	{user:alice, root, stack:abc}, stack:abc          → errMalformedTuple  (no root on a stack)
 //	{platform:openplan, owner, stack:abc}, stack:abc  → errMalformedTuple  (owner takes users)
 //	{user:alice, can_view, stack:abc}, stack:abc      → errMalformedTuple  (derived; unstorable)
 //	{user:alice, nonsense, stack:abc}, stack:abc      → errMalformedTuple  (unknown; unstorable)
@@ -493,8 +491,7 @@ func grantFromTuple(key *openfgav1.TupleKey, requestedObject Object) (Grant, err
 //
 //	storable(user, owner, stack)       → true
 //	storable(platform, parent, stack)  → true
-//	storable(user, root, platform)     → true
-//	storable(user, root, stack)        → false  (stack declares no root)
+//	storable(user, admin, stack)       → false  (stack declares no admin)
 //	storable(platform, owner, stack)   → false  (owner takes users only)
 //	storable(user, can_view, stack)    → false  (derived: no direct types)
 func storable(subjectType ObjectType, relation Relation, objectType ObjectType) bool {

@@ -2128,16 +2128,13 @@ var stackRoles = []authorization.Relation{
 	authorization.RelationOwner,
 }
 
-// root is not among the platform's roles: it comes from OPENPLAN_ROOT_SUBJECT
-// at boot.
 var platformRoles = []authorization.Relation{
 	authorization.RelationViewer,
 	authorization.RelationEditor,
 	authorization.RelationAdmin,
 }
 
-// ListPlatformGrants lists who holds a platform role. Root is not among them:
-// it is seeded at boot, not granted, and ListGrants skips it.
+// ListPlatformGrants lists who holds a platform role.
 func (service *Service) ListPlatformGrants(ctx context.Context, command ListPlatformGrantsCommand) (ListPlatformGrantsResult, error) {
 	if err := authorizeObject(ctx, service.Authorization, authorization.Platform, authorization.RelationCanManagePlatformAccess); err != nil {
 		return ListPlatformGrantsResult{}, err

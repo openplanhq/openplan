@@ -108,7 +108,7 @@ func (service *Service) authorizeTemplateRead(ctx context.Context, tenantID doma
 // can_view alone when it is the relation keeps reads at one check.
 //
 // A platform administrator is not special-cased here. The model derives it:
-// can_manage_access includes "can_administer from parent", so the same Check
+// can_manage_access includes "admin from parent", so the same Check
 // that answers for an owner answers for an administrator.
 //
 //	stack owned by alice, principal alice, RelationCanOperate  → nil
@@ -188,7 +188,7 @@ func accessibleStacks(
 	// Unlike authorizeStack, the bypass is kept here rather than left to the
 	// model: one Check replaces a BatchCheck fan-out over every stack in the
 	// tenant, all of which the model would answer true anyway.
-	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationCanAdminister)
+	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -596,7 +596,7 @@ func ResolveStacksCapabilities(ctx context.Context, auth *authorization.Authoriz
 	if err != nil {
 		return nil, err
 	}
-	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationCanAdminister)
+	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationAdmin)
 	if err != nil {
 		return nil, err
 	}

@@ -12,17 +12,15 @@ import (
 	"github.com/vishu42/openplan/internal/config"
 )
 
-// A retired setting left in an environment is refused by name, so it is
-// removed rather than trusted: a root password would protect nothing while
-// looking as if it does.
+// A retired setting left in an environment is refused by name, so whoever
+// relied on it learns that it does nothing.
 func TestLoadAPIConfigRefusesARetiredSetting(t *testing.T) {
 	cases := []struct {
 		name    string
 		message string
 	}{
 		{"OIDC_AUDIENCE", "OIDC_AUDIENCE is retired"},
-		{"OPENPLAN_ROOT_PASSWORD", "OPENPLAN_ROOT_PASSWORD is retired"},
-		{"OPENPLAN_ROOT_USERNAME", "OPENPLAN_ROOT_USERNAME is retired"},
+		{"OPENPLAN_ROOT_SUBJECT", `OPENPLAN_ROOT_SUBJECT is no longer used: openplan has no root role any more. Delete it. If you ran this install as root and aren't an admin, start the previous version once more and give yourself the admin role on Access, or run "openplan-api make-admin <id>" inside the api container once this version is up.`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -130,7 +128,6 @@ func TestLoadAPIConfigRefusesAnIdentifierThatIsNotSafeOpaque(t *testing.T) {
 		name, value string
 	}{
 		{"OIDC_CLIENT_ID", "openplan api"},
-		{"OPENPLAN_ROOT_SUBJECT", "CiQ3YzRi CiQ3\x1bYzRi"},
 		{"OPENFGA_STORE_NAME", "openplan\x1bstore"},
 	}
 	for _, tc := range cases {
@@ -147,24 +144,11 @@ func TestLoadAPIConfigRefusesAnIdentifierThatIsNotSafeOpaque(t *testing.T) {
 func TestLoadAPIConfigTrimsWhitespaceAroundIdentifiers(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
 		with("OIDC_CLIENT_ID", " openplan-api\n").
-		with("OPENPLAN_ROOT_SUBJECT", "\tCiQ3YzRi ").
 		with("OPENFGA_STORE_NAME", "  acme ").getenv)
 
 	require.NoError(t, err)
 	assert.Equal(t, "openplan-api", cfg.Security.OIDC.ClientID)
-	assert.Equal(t, []string{"CiQ3YzRi"}, cfg.Security.Root.Subjects)
 	assert.Equal(t, "acme", cfg.Security.OpenFGA.StoreName)
-}
-
-// Root can be more than one person: an SSO root and a break-glass password
-// root from the first boot. A sub can't contain whitespace, so whitespace
-// separates them, and a single sub means what it always did.
-func TestLoadAPIConfigReadsEveryRootSubject(t *testing.T) {
-	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
-		with("OPENPLAN_ROOT_SUBJECT", " CiQ3YzRi\tCgg0ODAx \n").getenv)
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"CiQ3YzRi", "Cgg0ODAx"}, cfg.Security.Root.Subjects)
 }
 
 func TestLoadAPIConfigReadsEveryFirstAdminOnce(t *testing.T) {

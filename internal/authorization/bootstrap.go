@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"github.com/openfga/openfga/pkg/storage"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/vishu42/openplan/internal/strval"
@@ -51,6 +55,10 @@ func (auth *Authorization) bootstrap(ctx context.Context, storeName string) erro
 			return err
 		}
 	}
+	auth.storeID = storeID
+	if err := auth.dropRoot(ctx); err != nil {
+		return err
+	}
 
 	modelID, err := auth.findModel(ctx, storeID, desired)
 	if err != nil {
@@ -61,8 +69,7 @@ func (auth *Authorization) bootstrap(ctx context.Context, storeName string) erro
 			return err
 		}
 	}
-
-	auth.storeID, auth.modelID = storeID, modelID
+	auth.modelID = modelID
 	return nil
 }
 
@@ -88,7 +95,45 @@ func (auth *Authorization) adopt(ctx context.Context, storeName string) error {
 		return ErrOtherVersion
 	}
 	auth.storeID, auth.modelID = storeID, modelID
+	return auth.dropRoot(ctx)
+}
+
+// dropRoot removes the root role, which openplan had up to v0.5.0, from
+// everyone who still holds it, and logs who: nothing else records that. It
+// comes before the model without root is stored, because ListGrants refuses a
+// record of a relation it doesn't know, and with it Access, every platform
+// role change and make-admin would fail.
+//
+// It runs at every start, since going back to an older release writes the
+// records again. Installs upgrade one release at a time, so it can go a
+// release or two after the first without root.
+func (auth *Authorization) dropRoot(ctx context.Context) error {
+	var roots []*openfgav1.TupleKeyWithoutCondition
+	if err := auth.eachTuple(ctx, &openfgav1.ReadRequestTupleKey{Object: Platform.String(), Relation: "root"}, func(key *openfgav1.TupleKey) error {
+		roots = append(roots, withoutCondition(key))
+		return nil
+	}); err != nil {
+		return fmt.Errorf("authorization: read root records: %w", err)
+	}
+	// Before the delete: a name logged twice after a failed one is better than
+	// none.
+	for _, root := range roots {
+		slog.WarnContext(ctx, fmt.Sprintf(`%[1]s was root. openplan has no root role any more, so that role is removed. If they should be an admin and aren't, run "openplan-api make-admin %[1]s" inside the api container.`, strings.TrimPrefix(root.GetUser(), string(TypeUser)+":")))
+	}
+	for chunk := range slices.Chunk(roots, storage.DefaultMaxTuplesPerWrite) {
+		if _, err := auth.server.Write(ctx, &openfgav1.WriteRequest{
+			StoreId: auth.storeID,
+			// Another api starting beside this one may have been first.
+			Deletes: &openfgav1.WriteRequestDeletes{TupleKeys: chunk, OnMissing: "ignore"},
+		}); err != nil {
+			return fmt.Errorf("authorization: remove root records: %w", err)
+		}
+	}
 	return nil
+}
+
+func withoutCondition(key *openfgav1.TupleKey) *openfgav1.TupleKeyWithoutCondition {
+	return &openfgav1.TupleKeyWithoutCondition{User: key.GetUser(), Relation: key.GetRelation(), Object: key.GetObject()}
 }
 
 // findStore is the id of the single store with this name, or "" when there is

@@ -16,9 +16,6 @@ tuples:
   - user: platform:openplan
     relation: parent
     object: stack:example
-  - user: user:root
-    relation: root
-    object: platform:openplan
   - user: user:admin
     relation: admin
     object: platform:openplan
@@ -85,18 +82,9 @@ tests:
 
   - name: every platform role capability
     check:
-      - user: user:root
-        object: platform:openplan
-        assertions:
-          can_administer: true
-          can_edit: true
-          can_view: true
-          can_create_stack: true
-          can_manage_platform_access: true
       - user: user:admin
         object: platform:openplan
         assertions:
-          can_administer: true
           can_edit: true
           can_view: true
           can_create_stack: true
@@ -104,7 +92,6 @@ tests:
       - user: user:editor
         object: platform:openplan
         assertions:
-          can_administer: false
           can_edit: true
           can_view: true
           can_create_stack: true
@@ -112,7 +99,6 @@ tests:
       - user: user:platform-viewer
         object: platform:openplan
         assertions:
-          can_administer: false
           can_edit: false
           can_view: true
           can_create_stack: false
@@ -120,7 +106,6 @@ tests:
       - user: user:unrelated
         object: platform:openplan
         assertions:
-          can_administer: false
           can_edit: false
           can_view: false
           can_create_stack: false
@@ -130,14 +115,6 @@ tests:
   # editors and viewers get read-only, and neither may operate or approve.
   - name: platform roles reaching a stack through its parent
     check:
-      - user: user:root
-        object: stack:example
-        assertions:
-          can_view: true
-          can_operate: true
-          can_approve: true
-          can_manage_access: true
-          can_manage_credentials: true
       - user: user:admin
         object: stack:example
         assertions:
@@ -189,11 +166,6 @@ tests:
   # names them as a viewer.
   - name: who reads and who changes the template catalog
     check:
-      - user: user:root
-        object: catalog:default
-        assertions:
-          can_view: true
-          can_manage: true
       - user: user:admin
         object: catalog:default
         assertions:
