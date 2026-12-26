@@ -103,7 +103,16 @@ export default function AccessList({
   }, []);
 
   const places = useRef(new Map<string, { rank: number; name: string }>());
-  const server = useMemo(() => new Map((grants ?? []).map((g) => [g.user_sub, g])), [grants]);
+  // One row a person. Someone an old race left with two roles is listed with
+  // the higher, the one that counts when the server looks for the last holder.
+  const server = useMemo(() => {
+    const held = new Map<string, GrantView>();
+    for (const grant of grants ?? []) {
+      const other = held.get(grant.user_sub);
+      if (!other || roleRank(roles, grant.role) < roleRank(roles, other.role)) held.set(grant.user_sub, grant);
+    }
+    return held;
+  }, [grants, roles]);
 
   // A role change is drawn from what was sent until the list comes back with
   // it, and a removed row stays hidden until the list drops it, so a row never

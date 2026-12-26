@@ -2433,7 +2433,7 @@
                 "{{platform_grant_sub}}"
               ]
             },
-            "description": "Removes the person's platform role, if they hold one; revoking what\nisn't held succeeds. Their stack roles are untouched. The last\n`admin` can't be removed, themselves included (`409`, `last-admin`).\n\nRemoves every platform role platform_grant_sub holds: skipped unless you set it."
+            "description": "Removes the person's platform role, if they hold one; revoking what\nisn't held succeeds. Their stack roles are untouched. The last\n`admin` can't be removed, not even by themselves (`409`,\n`last-admin`).\n\nRemoves every platform role platform_grant_sub holds: skipped unless you set it."
           }
         }
       ]

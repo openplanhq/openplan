@@ -279,11 +279,12 @@ OpenFGA's own write path without its transaction; the differential test
 - A stack's last owner can't be demoted or removed: `409 last-owner`. The
   guard's read takes no lock, so two concurrent demotions of two different
   owners can both pass it and leave the stack with none (#244, #422).
-- The platform's last admin can't be demoted or removed, themselves included:
-  `409 last-admin`. Platform role changes take turns: each first updates the
-  one row of `platform_role_turn`, so a second one waits for the first to
-  commit and then reads what it left. Two admins removing each other at the
-  same moment leave one, and one person never gets two platform roles.
+- The platform's last admin can't be demoted or removed, not even by
+  themselves: `409 last-admin`. Platform role changes take turns: each first
+  updates the one row of `platform_role_turn`, so a second one waits for the
+  first to commit and then reads what it left. Two admins removing each other
+  at the same moment leave one, and one person never gets two of `viewer`,
+  `editor` and `admin`.
 - Listing grants fails when the store holds a tuple the model couldn't have
   stored, rather than return a shorter list that looks ordinary.
 - Someone who has never signed in can't be granted a role (`422`, issue

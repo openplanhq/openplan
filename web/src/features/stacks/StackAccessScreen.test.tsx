@@ -231,6 +231,15 @@ describe("StackAccessScreen", () => {
     expect(await within(graceRow).findByRole("alert")).toHaveTextContent("This is the stack's last owner. Make someone else owner first.");
   });
 
+  it("reads the list again after that refusal, so it no longer shows the other owner", async () => {
+    routesWith(inTurn(page([adaOwner, graceOwner]), page([graceOwner])), { [`${GRANTS}/user-2`]: lastOwner() });
+    renderAccess();
+
+    await chooseRole("Grace’s role: owner", "approver");
+
+    await waitFor(() => expect(screen.queryByText("Ada")).not.toBeInTheDocument());
+  });
+
   it("reads the stack again after you change your own role", async () => {
     const requests = routesWith(page([adaOwner, graceOwner]), { [`${GRANTS}/user-1`]: json({ ...adaOwner, role: "approver" }) });
     renderAccess();

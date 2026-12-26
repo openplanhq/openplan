@@ -550,13 +550,14 @@ export function useSearchUsersQuery(tenantID: string, stackID: string, query: st
   });
 }
 
+// The role mutations read the list again after a refusal too: the server refuses
+// to take the last owner's or admin's role, and the page offered it only
+// because its list was out of date.
 export function useAssignStackRoleMutation(tenantID: string, stackID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ userSub, role }: { userSub: string; role: string }) => client.assignStackRole(tenantID, stackID, userSub, { role }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.stackGrants(tenantID, stackID) });
-    }
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.stackGrants(tenantID, stackID) })
   });
 }
 
@@ -564,9 +565,7 @@ export function useRevokeStackRoleMutation(tenantID: string, stackID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (userSub: string) => client.revokeStackRole(tenantID, stackID, userSub),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.stackGrants(tenantID, stackID) });
-    }
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.stackGrants(tenantID, stackID) })
   });
 }
 
@@ -581,7 +580,7 @@ export function useAssignPlatformRoleMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ userSub, role }: { userSub: string; role: string }) => client.assignPlatformRole(tenantID, userSub, { role }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
   });
 }
 
@@ -589,6 +588,6 @@ export function useRevokePlatformRoleMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (userSub: string) => client.revokePlatformRole(tenantID, userSub),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
   });
 }

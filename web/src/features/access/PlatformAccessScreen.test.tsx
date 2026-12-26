@@ -730,6 +730,36 @@ describe("PlatformAccessScreen", () => {
 
       expect(await within(await rowOf("Ada")).findByRole("alert")).toHaveTextContent("This is the last admin. Make someone else an admin first.");
     });
+
+    it("reads the list again after that refusal, so it no longer shows the other admin", async () => {
+      routesWith(inTurn(page([adaAdmin, zoeAdmin]), page([adaAdmin])), { [`${GRANTS}/user-1`]: lastAdmin() });
+      renderAccess();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Remove your access" }));
+
+      await waitFor(() => expect(screen.queryByText("Zoe")).not.toBeInTheDocument());
+      expect(screen.getByRole("button", { name: "Remove your access" })).toBeDisabled();
+    });
+
+    // A race before role changes took turns can have left a person with two.
+    // The API lists each, by the role's name.
+    it("does not offer to remove the only admin when they also hold a lower role", async () => {
+      routesWith(page([adaAdmin, grant("user-1", "Ada", "viewer"), linusViewer]));
+      renderAccess();
+
+      await grantList();
+
+      expect(screen.getByRole("button", { name: "Remove your access" })).toBeDisabled();
+    });
+
+    it("counts an admin who also holds a lower role as another admin", async () => {
+      routesWith(page([adaAdmin, zoeAdmin, grant("user-5", "Zoe", "viewer")]));
+      renderAccess();
+
+      await grantList();
+
+      expect(screen.getByRole("button", { name: "Remove your access" })).toBeEnabled();
+    });
   });
 
   describe("your own access", () => {

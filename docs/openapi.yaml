@@ -1390,7 +1390,8 @@ paths:
       description: |
         Removes the person's platform role, if they hold one; revoking what
         isn't held succeeds. Their stack roles are untouched. The last
-        `admin` can't be removed, themselves included (`409`, `last-admin`).
+        `admin` can't be removed, not even by themselves (`409`,
+        `last-admin`).
       operationId: revokePlatformRole
       responses:
         "204":
@@ -4159,8 +4160,7 @@ components:
         `admin` also operates, approves and manages access on every stack,
         and manages platform access. Root is not a role this API grants.
 
-        The platform must keep at least one admin — the request that would
-        remove or demote the last one is refused.
+        The last admin can't be removed or demoted: the request is refused.
 
     PlatformGrant:
       type: object

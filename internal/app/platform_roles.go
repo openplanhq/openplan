@@ -54,8 +54,7 @@ func changePlatformRole(ctx context.Context, auth *authorization.Authorization, 
 }
 
 // setPlatformRole makes the change principal asked for as operation, unless it
-// would leave the platform without an admin: with nobody above admin, nobody
-// could give the role back. Everyone who holds the role counts, also an id
+// would leave the platform without an admin. Everyone who holds the role counts, also an id
 // nobody has signed in with.
 func (service *Service) setPlatformRole(ctx context.Context, principal authentication.Principal, operation domain.AuditOperation, change platformRoleChange) ([]authorization.Grant, error) {
 	change.Actor = principal.Subject
