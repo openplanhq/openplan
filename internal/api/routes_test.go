@@ -410,6 +410,26 @@ func TestRevokeStackRole_LastOwnerIsRefused(t *testing.T) {
 		`"detail":"This is the stack's last owner. Make someone else owner first.","request_id":"req-1"}`, response.Body.String())
 }
 
+func TestPlatformRoles_TakingTheLastAdminsRoleIsAConflict(t *testing.T) {
+	requests := map[string]struct{ method, body string }{
+		"demoting": {http.MethodPut, `{"role":"viewer"}`},
+		"removing": {http.MethodDelete, ""},
+	}
+	for name, request := range requests {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.world.SignedIn("ada", "Ada")
+			h.world.GrantPlatform("ada", authorization.RelationAdmin)
+
+			response := h.call("ada", request.method, tenantRoot+"/platform/grants/ada", request.body)
+
+			assert.Equal(t, http.StatusConflict, response.Code)
+			assert.JSONEq(t, `{"type":"https://openplan.run/problems/last-admin","title":"openplan needs an admin","status":409,`+
+				`"detail":"This is the last admin. Make someone else an admin first.","request_id":"req-1"}`, response.Body.String())
+		})
+	}
+}
+
 func TestMe_PlatformAdminHoldsEveryGlobalCapability(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ada", authorization.RelationAdmin)

@@ -51,6 +51,7 @@ var (
 	// workflow is gone cannot be known.
 	ErrWorkflowsUnavailable            = errors.New("workflows cannot be reached")
 	ErrLastOwner                       = errors.New("cannot remove the last stack owner")
+	ErrLastAdmin                       = errors.New("cannot remove the last platform admin")
 	ErrCredentialNameInvalid           = errors.New("credential name is invalid")
 	ErrDuplicateCredentialName         = errors.New("duplicate credential name")
 	ErrCredentialEncryptionUnavailable = errors.New("credential encryption is unavailable")
@@ -1918,20 +1919,20 @@ func highestRole(held []authorization.Grant, ladder []authorization.Relation) st
 	return ladder[highest].String()
 }
 
-// soleOwner reports whether held, one person's grants on a stack, include
-// owner while grants, everyone's on it, hold no other owner: taking owner
-// from that person would leave the stack with none. It looks at every role
+// soleHolder reports whether held, one person's grants on an object, include
+// top while grants, everyone's on it, hold no other: taking top from that
+// person would leave the object with nobody who has it. It looks at every role
 // the person holds, not one of them, since a race (#422) can leave a person
 // with two.
-func soleOwner(grants, held []authorization.Grant) bool {
-	isOwner := func(grant authorization.Grant) bool { return grant.Relation() == authorization.RelationOwner }
-	owners := 0
+func soleHolder(grants, held []authorization.Grant, top authorization.Relation) bool {
+	isTop := func(grant authorization.Grant) bool { return grant.Relation() == top }
+	holders := 0
 	for _, grant := range grants {
-		if isOwner(grant) {
-			owners++
+		if isTop(grant) {
+			holders++
 		}
 	}
-	return owners == 1 && slices.ContainsFunc(held, isOwner)
+	return holders == 1 && slices.ContainsFunc(held, isTop)
 }
 
 //nolint:gocognit // Authorization logic; split it only as a reviewed refactor.
@@ -1997,7 +1998,7 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 		}
 		var err error
 		before, err = convergeGrant(ctx, service.Authorization, object, subject, desired, func(grants, held []authorization.Grant) error {
-			if desired != authorization.RelationOwner && soleOwner(grants, held) {
+			if desired != authorization.RelationOwner && soleHolder(grants, held, authorization.RelationOwner) {
 				return fmt.Errorf("%w: assign another owner before changing this role", ErrLastOwner)
 			}
 			return nil
@@ -2067,29 +2068,23 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 		return fmt.Errorf("%w: invalid user sub", ErrInvalidCommand)
 	}
 
-	// The read, the last-owner guard and the revoke all run inside one
-	// transaction. Outside it, two concurrent revokes could each see two owners,
-	// each pass the guard, and leave the stack with none.
+	// The read, the last-owner guard and the revoke run in one transaction, as
+	// AssignStackRole's do, with the same gap: two revokes of different owners
+	// at once can both pass the guard (#244).
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
 		if err := repository.HoldStack(ctx, command.TenantID, command.StackID); err != nil {
 			return err
 		}
-		currentGrants, err := service.Authorization.ListGrants(ctx, object)
-		if err != nil {
-			return err
-		}
-
-		held := heldBy(currentGrants, subject)
-		if soleOwner(currentGrants, held) {
-			return fmt.Errorf("%w: cannot remove the last owner; assign another owner first", ErrLastOwner)
-		}
-
 		// Revoking what is not held is not an error: the caller asked for the
 		// subject to have no access, and they already have none.
-		if len(held) > 0 {
-			if err := service.Authorization.Revoke(ctx, held...); err != nil {
-				return err
+		held, err := convergeGrant(ctx, service.Authorization, object, subject, authorization.Relation{}, func(grants, held []authorization.Grant) error {
+			if soleHolder(grants, held, authorization.RelationOwner) {
+				return fmt.Errorf("%w: cannot remove the last owner; assign another owner first", ErrLastOwner)
 			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 
 		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
@@ -2162,8 +2157,7 @@ func (service *Service) ListPlatformGrants(ctx context.Context, command ListPlat
 }
 
 // AssignPlatformRole sets one person's platform role, as AssignStackRole does
-// for a stack, with no last-admin guard: root can't be revoked through the
-// API, so the platform stays administrable whoever gives up admin.
+// for a stack. The last admin can't be demoted: see setPlatformRole.
 func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPlatformRoleCommand) (AssignRoleResult, error) {
 	principal, err := service.guardObjectWrite(ctx, writeAttempt{Operation: domain.AuditOperationAssignPlatformRole, TenantID: command.TenantID, TargetID: command.UserSub}, authorization.Platform, authorization.RelationCanManagePlatformAccess)
 	if err != nil {
@@ -2202,14 +2196,10 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 			"that person hasn't signed in to openplan yet; they need to sign in once before a role can be granted", "user_sub")
 	}
 
-	var before []authorization.Grant
-	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
-		var err error
-		before, err = changePlatformRole(ctx, service.Authorization, repository, platformRoleChange{
-			Actor: principal.Subject, TenantID: command.TenantID, Subject: subject, Desired: desired,
-		})
-		return err
-	}); err != nil {
+	before, err := service.setPlatformRole(ctx, principal, domain.AuditOperationAssignPlatformRole, platformRoleChange{
+		TenantID: command.TenantID, Subject: subject, Desired: desired,
+	})
+	if err != nil {
 		return AssignRoleResult{}, fmt.Errorf("assign platform role: %w", err)
 	}
 
@@ -2226,7 +2216,8 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 
 // RevokePlatformRole removes every platform role the person holds. Revoking
 // what isn't held is not an error: they already have no platform role, which
-// is what the caller asked for.
+// is what the caller asked for. The last admin can't be removed: see
+// setPlatformRole.
 func (service *Service) RevokePlatformRole(ctx context.Context, command RevokePlatformRoleCommand) error {
 	principal, err := service.guardObjectWrite(ctx, writeAttempt{Operation: domain.AuditOperationRevokePlatformRole, TenantID: command.TenantID, TargetID: command.UserSub}, authorization.Platform, authorization.RelationCanManagePlatformAccess)
 	if err != nil {
@@ -2240,11 +2231,8 @@ func (service *Service) RevokePlatformRole(ctx context.Context, command RevokePl
 		return fmt.Errorf("%w: invalid user sub", ErrInvalidCommand)
 	}
 
-	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
-		_, err := changePlatformRole(ctx, service.Authorization, repository, platformRoleChange{
-			Actor: principal.Subject, TenantID: command.TenantID, Subject: subject,
-		})
-		return err
+	if _, err := service.setPlatformRole(ctx, principal, domain.AuditOperationRevokePlatformRole, platformRoleChange{
+		TenantID: command.TenantID, Subject: subject,
 	}); err != nil {
 		return fmt.Errorf("revoke platform role: %w", err)
 	}

@@ -166,6 +166,7 @@ func Sentinels() []error {
 		ErrRunWorkflowRunning,
 		ErrWorkflowsUnavailable,
 		ErrLastOwner,
+		ErrLastAdmin,
 		ErrCredentialNameInvalid,
 		ErrDuplicateCredentialName,
 		ErrCredentialEncryptionUnavailable,

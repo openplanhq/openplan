@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -71,6 +72,27 @@ func (a access) assignPlatformRole(actor, sub, role string) func(context.Context
 	}
 }
 
+// revokePlatformRole is actor taking sub's platform role, for racing.
+func (a access) revokePlatformRole(actor, sub string) func(context.Context, *postgres.Store) error {
+	return func(ctx context.Context, store *postgres.Store) error {
+		return a.serviceOver(store).RevokePlatformRole(as(ctx, actor), app.RevokePlatformRoleCommand{TenantID: tenantA, UserSub: sub})
+	}
+}
+
+// admins are who holds the platform's admin role.
+func (a access) admins() []string {
+	a.t.Helper()
+	grants, err := a.auth.ListGrants(a.t.Context(), authorization.Platform)
+	require.NoError(a.t, err)
+	held := []string{}
+	for _, grant := range grants {
+		if grant.Relation() == authorization.RelationAdmin {
+			held = append(held, grant.Subject().ID())
+		}
+	}
+	return held
+}
+
 // onIsolation is a on connections whose transactions have this isolation
 // level unless they ask for another, as a database's own setting can make it.
 func (a access) onIsolation(level string) access {
@@ -99,6 +121,35 @@ func TestTwoRolesForOnePersonAtOnceLeaveOne(t *testing.T) {
 			require.NoError(t, editor())
 			assert.Equal(t, []string{"editor"}, a.platformRolesOf("pat"))
 			assert.Equal(t, []roleChange{{"", "viewer"}, {"viewer", "editor"}}, a.auditOf("pat"))
+		})
+	}
+}
+
+// Whoever goes first wins, so the test holds for either order: one change is
+// saved, the other is refused, and an admin is left.
+func TestTwoAdminsTakingEachOthersRoleAtOnceLeaveOne(t *testing.T) {
+	t.Parallel()
+	changes := map[string]func(a access, actor, sub string) func(context.Context, *postgres.Store) error{
+		"by removing it": access.revokePlatformRole,
+		"by demoting them": func(a access, actor, sub string) func(context.Context, *postgres.Store) error {
+			return a.assignPlatformRole(actor, sub, "viewer")
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := withAccess(t)
+			a.makeAdmin("bea")
+			letGo := a.holdPlatformRoleTurn()
+			adaTakesBeas := a.racing(change(a, "ada", "bea"))
+			beaTakesAdas := a.racing(change(a, "bea", "ada"))
+
+			letGo()
+
+			outcomes := []error{adaTakesBeas(), beaTakesAdas()}
+			assert.Len(t, a.admins(), 1)
+			assert.Contains(t, outcomes, error(nil), "neither change was saved")
+			assert.ErrorIs(t, errors.Join(outcomes...), app.ErrLastAdmin)
 		})
 	}
 }

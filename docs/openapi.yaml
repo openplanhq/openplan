@@ -1340,10 +1340,11 @@ paths:
         stack grant (`422`, `#/user_sub`, `not_signed_in`). Their stack roles
         are untouched.
 
-        There is no last-admin guard: root can't be granted or revoked here,
-        so the platform stays administrable whoever gives up `admin`. The
-        role is written in the request's own transaction, so it is in effect
-        when the response arrives.
+        The last `admin` can't be demoted (`409`, `last-admin`): make someone
+        else an admin first. Platform role changes take turns, so two at the
+        same moment can't leave the platform without one. The role is written
+        in the request's own transaction, so it is in effect when the response
+        arrives.
       operationId: assignPlatformRole
       requestBody:
         required: true
@@ -1367,6 +1368,11 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The change would demote the last admin (`last-admin`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "413": { $ref: "#/components/responses/RequestTooLarge" }
         "422":
           description: |
@@ -1383,8 +1389,8 @@ paths:
       summary: Revoke a person's platform role
       description: |
         Removes the person's platform role, if they hold one; revoking what
-        isn't held succeeds. Their stack roles are untouched. Revoking the
-        last `admin` is allowed: root remains.
+        isn't held succeeds. Their stack roles are untouched. The last
+        `admin` can't be removed, themselves included (`409`, `last-admin`).
       operationId: revokePlatformRole
       responses:
         "204":
@@ -1392,6 +1398,11 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: This is the last admin (`last-admin`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "500": { $ref: "#/components/responses/InternalError" }
 
   /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/config:
@@ -2827,6 +2838,7 @@ components:
             - https://openplan.run/problems/duplicate-stack-template-key
             - https://openplan.run/problems/duplicate-credential-name
             - https://openplan.run/problems/last-owner
+            - https://openplan.run/problems/last-admin
             - https://openplan.run/problems/aws-connection-exists
             - https://openplan.run/problems/log-live
             - https://openplan.run/problems/log-lost
@@ -4146,6 +4158,9 @@ components:
         catalog; `editor` also creates stacks and manages templates;
         `admin` also operates, approves and manages access on every stack,
         and manages platform access. Root is not a role this API grants.
+
+        The platform must keep at least one admin — the request that would
+        remove or demote the last one is refused.
 
     PlatformGrant:
       type: object

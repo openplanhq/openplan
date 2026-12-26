@@ -1,8 +1,8 @@
 $kind: http-request
 description: |-
   Removes the person's platform role, if they hold one; revoking what
-  isn't held succeeds. Their stack roles are untouched. Revoking the
-  last `admin` is allowed: root remains.
+  isn't held succeeds. Their stack roles are untouched. The last
+  `admin` can't be removed, themselves included (`409`, `last-admin`).
 
   Removes every platform role platform_grant_sub holds: skipped unless you set it.
 method: DELETE
