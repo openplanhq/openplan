@@ -57,8 +57,6 @@ export default function PlatformAccessScreen() {
         error={grants.error}
         onRetry={() => void grants.refetch()}
         meSub={me?.sub}
-        // Revoking the last admin is allowed: root always remains.
-        lockLastTop={false}
         useSearch={useSearch}
         assign={(userSub, role) => assign.mutateAsync({ userSub, role })}
         revoke={(userSub) => revoke.mutateAsync(userSub)}

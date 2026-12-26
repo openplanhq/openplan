@@ -627,10 +627,12 @@ process at startup; see
   so from that commit it is `404` for everyone, platform administrators
   included.
 - Role changes are the same shape. The current grants are read, the last-owner
-  guard is applied, and the converging writes are made — all inside the
-  transaction that records the audit event. Reading inside it is what closes
-  the window in which two concurrent demotions could each see two owners, each
-  pass the guard, and leave the stack with none.
+  or last-admin guard is applied, and the converging writes are made — all
+  inside the transaction that records the audit event. Platform role changes
+  also take turns, so the second of two at the same moment sees what the first
+  did. Stack role changes don't yet: two concurrent demotions of different
+  owners can each see two, pass the guard, and leave the stack with none
+  (#244).
 - The authorization queue kinds are retired. `grant_stack_owner`,
   `mark_stack_ready` and `reconcile_stack_grant` existed only because a tuple
   write could not commit with the domain write that caused it.

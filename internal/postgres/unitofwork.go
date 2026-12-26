@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -38,6 +39,20 @@ func (repo *txRepo) ChangeTemplateRef(ctx context.Context, tenantID domain.Tenan
 
 func (repo *txRepo) AppendAuditEvent(ctx context.Context, event domain.SecurityAuditEvent) error {
 	return appendAuditEvent(ctx, repo.tx, event)
+}
+
+// TakePlatformRoleTurn updates the one row 0065 made, so a second transaction
+// waits at its own update until this one ends. A table without that row would
+// let every change through at once, so finding none is an error.
+func (repo *txRepo) TakePlatformRoleTurn(ctx context.Context) error {
+	taken, err := repo.tx.Exec(ctx, `update platform_role_turn set changes = changes + 1`)
+	if err != nil {
+		return fmt.Errorf("take the platform role turn: %w", err)
+	}
+	if taken.RowsAffected() != 1 {
+		return errors.New("take the platform role turn: platform_role_turn has lost its row")
+	}
+	return nil
 }
 
 func (repo *txRepo) CreateTemplateRun(ctx context.Context, run domain.TemplateRun) (int, error) {
@@ -94,8 +109,12 @@ func (store *Store) InTx(ctx context.Context, fn func(context.Context, app.TxRep
 // withTx runs fn in one transaction, committing it when fn returns nil and
 // rolling it back otherwise; label names the write in begin and commit errors.
 // A path that returns nil having written nothing commits nothing.
+//
+// Read committed is asked for, not left to the database's own default: a
+// transaction that waited for a row another one held has to see what that one
+// saved, where under repeatable read it would fail instead.
 func (store *Store) withTx(ctx context.Context, label string, fn func(pgx.Tx) error) error {
-	tx, err := store.pool.Begin(ctx)
+	tx, err := store.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin %s: %w", label, err)
 	}

@@ -2391,7 +2391,7 @@
                 "{{platform_grant_sub}}"
               ]
             },
-            "description": "Creates the person's platform grant, or replaces whatever platform\nrole they already held: one person has at most one. Answers `201`\nwhen the person held no platform role before, and `200` when the call\nchanged or kept the role they had. The person is named by the path\nonly; a body that also sends `user_sub` is refused as an unknown\nfield (`400 malformed-body`).\n\nThe person must have signed in to openplan at least once, as for a\nstack grant (`422`, `#/user_sub`, `not_signed_in`). Their stack roles\nare untouched.\n\nThere is no last-admin guard: root can't be granted or revoked here,\nso the platform stays administrable whoever gives up `admin`. The\nrole is written in the request's own transaction, so it is in effect\nwhen the response arrives.\n\nChanges a real person's platform role: skipped unless you set platform_grant_sub to the sub of someone it is safe to make a platform viewer."
+            "description": "Creates the person's platform grant, or replaces whatever platform\nrole they already held: one person has at most one. Answers `201`\nwhen the person held no platform role before, and `200` when the call\nchanged or kept the role they had. The person is named by the path\nonly; a body that also sends `user_sub` is refused as an unknown\nfield (`400 malformed-body`).\n\nThe person must have signed in to openplan at least once, as for a\nstack grant (`422`, `#/user_sub`, `not_signed_in`). Their stack roles\nare untouched.\n\nThe last `admin` can't be demoted (`409`, `last-admin`): make someone\nelse an admin first. Platform role changes take turns, so two at the\nsame moment can't leave the platform without one. The role is written\nin the request's own transaction, so it is in effect when the response\narrives.\n\nChanges a real person's platform role: skipped unless you set platform_grant_sub to the sub of someone it is safe to make a platform viewer."
           }
         },
         {
@@ -2433,7 +2433,7 @@
                 "{{platform_grant_sub}}"
               ]
             },
-            "description": "Removes the person's platform role, if they hold one; revoking what\nisn't held succeeds. Their stack roles are untouched. Revoking the\nlast `admin` is allowed: root remains.\n\nRemoves every platform role platform_grant_sub holds: skipped unless you set it."
+            "description": "Removes the person's platform role, if they hold one; revoking what\nisn't held succeeds. Their stack roles are untouched. The last\n`admin` can't be removed, not even by themselves (`409`,\n`last-admin`).\n\nRemoves every platform role platform_grant_sub holds: skipped unless you set it."
           }
         }
       ]

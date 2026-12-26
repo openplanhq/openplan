@@ -78,8 +78,9 @@ What a production install relies on. The
   outside any sandbox, with no size cap on the clone; it parses the files and
   runs none of them. Whoever can push to a template's ref decides what its
   next sync records.
-- **Concurrent role changes** can leave a stack with no owner, or a person
-  with two roles (#244, #422).
+- **Concurrent changes to a stack's roles** can leave the stack with no
+  owner, or a person with two roles on it (#244, #422). Platform role changes
+  take turns.
 - **Revocation.** An open live-log stream goes on for up to 20 seconds after
   access is revoked or the session ends. Nothing at Dex reaches openplan
   after sign-in: a person disabled there keeps their session until its

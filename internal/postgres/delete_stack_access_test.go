@@ -52,7 +52,8 @@ func withAccess(t *testing.T) access {
 		domain.RunPhasePlan: {domain.TemplateRunStepPlanning},
 	})
 	a.templateCredential("cred-web", webTemplate, "TF_VAR_password", 0)
-	a.exec(`insert into users (sub, display_name, email, first_seen_at, last_seen_at) values ('pat', 'Pat', 'pat@example.com', now(), now())`)
+	a.exec(`insert into users (sub, display_name, email, first_seen_at, last_seen_at) values
+		('pat', 'Pat', 'pat@example.com', now(), now()), ('ada', 'Ada', 'ada@example.com', now(), now())`)
 
 	parent, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, a.stackObject(), authorization.RelationParent)
 	require.NoError(t, err)

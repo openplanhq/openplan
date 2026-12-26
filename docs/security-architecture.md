@@ -155,8 +155,9 @@ with its owner's grant when the stack is created.
 Root is checked at every boot and written for each `sub` in
 `OPENPLAN_ROOT_SUBJECT` when it's missing, with no audit event. Nothing
 removes it: the grant API can't grant, revoke or list it, and changing the
-setting leaves the previous root as root (#922). Because root can't be
-revoked through the API, the platform has no last-admin guard.
+setting leaves the previous root as root (#922). Root doesn't count as an
+admin: the last `admin` can't be removed or demoted, whether there is a root
+or not.
 
 ### Stack roles
 
@@ -262,8 +263,9 @@ OpenFGA's own write path without its transaction; the differential test
 - Creating a stack writes the stack row, its creator's `owner` grant, its
   `parent` edge and the audit event in one transaction. A stack that exists
   is one its creator can reach.
-- A role change reads the current grants, applies the last-owner guard,
-  writes the new grants and the audit event, all in one transaction.
+- A role change reads the current grants, applies the last-owner or
+  last-admin guard, writes the new grants and the audit event, all in one
+  transaction.
   Repeating it changes no tuple but records another event, and so does
   revoking a role nobody holds.
 - Deleting a stack removes every tuple on it, the `parent` edge with the
@@ -277,6 +279,12 @@ OpenFGA's own write path without its transaction; the differential test
 - A stack's last owner can't be demoted or removed: `409 last-owner`. The
   guard's read takes no lock, so two concurrent demotions of two different
   owners can both pass it and leave the stack with none (#244, #422).
+- The platform's last admin can't be demoted or removed, not even by
+  themselves: `409 last-admin`. Platform role changes take turns: each first
+  updates the one row of `platform_role_turn`, so a second one waits for the
+  first to commit and then reads what it left. Two admins removing each other
+  at the same moment leave one, and one person never gets two of `viewer`,
+  `editor` and `admin`.
 - Listing grants fails when the store holds a tuple the model couldn't have
   stored, rather than return a shorter list that looks ordinary.
 - Someone who has never signed in can't be granted a role (`422`, issue
@@ -297,6 +305,7 @@ text. These are the answers a security rule decides:
 | A stack the caller can view, and an action they may not take; a platform action they may not take | `403` | Nothing about the policy |
 | An authorization failure: a database error, a timeout, a tuple that can't be trusted | `500` | Never a refusal, never allowed |
 | The stack's last owner | `409 last-owner` | Only to a caller who may manage the stack's access |
+| The last admin | `409 last-admin` | Only to a caller who may manage platform access |
 
 Without a session, an unknown path is a `401` too, so a caller who isn't
 signed in can't learn which paths exist. Nor does any answer tell them which
@@ -322,7 +331,7 @@ records the operation attempted, a stable reason and the id it targeted.
 | `run_discarded` | A plan waiting for approval, or approved and not yet applying, is discarded. It records whoever discarded it, and the rest as an approval does. A discard that comes too late records nothing | In the discard's transaction |
 | `stack_deleted` | A stack is deleted. It ends every role on the stack, so none of them gets a `revoke` of its own. A delete refused because of what is in the stack records nothing | In the delete's transaction |
 | `failed_access_attempt` | A permission check refuses a write (reason `forbidden` or `not_found`) | After the refusal, outside any transaction |
-| `grant` or `revoke`, failed | The last-owner guard refuses a change (`last_owner`) | The same |
+| `grant` or `revoke`, failed | The last-owner guard refuses a change (`last_owner`), or the last-admin guard does (`last_admin`) | The same |
 | `approval_rejected` | An approval of a run that isn't waiting (`run_not_approvable`), or whose plan is stale (`plan_stale`) | The same |
 
 - A refusal is recorded on a context of its own, so a caller can't erase it
@@ -460,6 +469,9 @@ The guard tests cover what would otherwise fail silently, in production:
   `go test` runs.
 - The transaction-aware tuple write: `make differential-test`, against a real
   Postgres.
+- Platform role changes taking turns: two at the same moment, each on a
+  connection of its own, against a real Postgres
+  (`internal/postgres/platform_roles_test.go`).
 - The sandbox: `make sandbox-test`, against runsc in the executor image.
 - The web server's headers: `deploy/web/nginx_test.go` checks that the chart's
   copy sends the image's, and HSTS.

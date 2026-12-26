@@ -66,6 +66,7 @@ const (
 	AuditReasonForbidden        AuditReason = "forbidden"
 	AuditReasonNotFound         AuditReason = "not_found"
 	AuditReasonLastOwner        AuditReason = "last_owner"
+	AuditReasonLastAdmin        AuditReason = "last_admin"
 	AuditReasonRunNotApprovable AuditReason = "run_not_approvable"
 	AuditReasonPlanStale        AuditReason = "plan_stale"
 )

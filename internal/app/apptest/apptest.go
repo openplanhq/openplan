@@ -176,6 +176,10 @@ func (s *Store) AppendAuditEvent(_ context.Context, event domain.SecurityAuditEv
 	return nil
 }
 
+// TakePlatformRoleTurn has nothing to wait for: the fake runs one transaction
+// at a time. That the turn holds is shown on Postgres.
+func (s *Store) TakePlatformRoleTurn(context.Context) error { return nil }
+
 // Stacks.
 
 func (s *Store) CreateStack(_ context.Context, stack domain.Stack) error {

@@ -251,6 +251,7 @@ func TestStoredSpelling_AuditReason(t *testing.T) {
 		domain.AuditReasonForbidden:        "forbidden",
 		domain.AuditReasonNotFound:         "not_found",
 		domain.AuditReasonLastOwner:        "last_owner",
+		domain.AuditReasonLastAdmin:        "last_admin",
 		domain.AuditReasonRunNotApprovable: "run_not_approvable",
 		domain.AuditReasonPlanStale:        "plan_stale",
 	}
