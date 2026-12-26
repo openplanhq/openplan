@@ -6,6 +6,11 @@ import (
 	"time"
 )
 
+// AuditActorMakeAdmin is who the trail says made someone an admin from the
+// server, where openplan can't tell who ran the command. No person's id can
+// look like it: an id with a colon can't hold a role.
+const AuditActorMakeAdmin = "system:make-admin"
+
 // AuditAction identifies a security-relevant authorization event.
 type AuditAction string
 
