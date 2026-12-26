@@ -206,8 +206,8 @@ Secret and its data.
 
 ## Signing in
 
-Sign in as `admin@openplan.local`, openplan's first administrator. Its
-password is the shared admin password, when the `provisioning` template has
+Sign in as `admin@openplan.local`: an admin on every preview, a viewer on
+prod. Its password is the shared admin password, when the `provisioning` template has
 one (see Agents). Otherwise each instance has its own, which this reads:
 
 ```bash
@@ -242,12 +242,16 @@ app serves prod and every preview.
 **Who can sign in.** Any GitHub account that reaches the tailnet. Without a
 grant it can't read or do anything.
 
-**Who is root.** `openplan.api.rootSubject` in `values.yaml` lists two subs,
-separated by a space: `admin@openplan.local`'s, for agents, and the owner's
-GitHub account's. Both are root on prod, and on each preview from its first
-boot. To make someone else root, have them sign in, copy `sub` from
-`https://<host>/v1/me`, and add it to the list. Root can't be taken away
-through the API (#922).
+**Who is an admin.** On a preview, two accounts from its first start:
+`admin@openplan.local`, for agents, and the owner's GitHub account.
+`openplan.api.firstAdminIDs` in `values.yaml` names them. It counts only while
+nobody is an admin, so whoever is removed on Access stays removed. Prod names
+nobody (`argocd/apps/prod.yaml`): its admins are the ones on its Access page.
+The way back in, for whoever may run commands in the cluster:
+
+```bash
+kubectl -n openplan-prod exec deployment/openplan-prod-api -- openplan-api make-admin <id>
+```
 
 **Rotating the secret:** each instance takes a new secret only on its next
 sync, so keep the old one working until they all have. GitHub lets an OAuth

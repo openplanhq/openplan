@@ -85,6 +85,8 @@ jobs:
             helm:
               - "deploy/helm/**"
               - "deploy/proxmox/**"
+              - "deploy/docker-desktop/values.yaml"
+              - "scripts/loadtest/values.yaml"
               - "scripts/helm-check.sh"
               - ".github/workflows/ci.yml"
             api-docs:

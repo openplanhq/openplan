@@ -1,7 +1,8 @@
 # Values for installing the chart against setup.sh's
 # dependencies on Docker Desktop:
 #
-#   helm install openplan deploy/helm/openplan -n openplan -f deploy/docker-desktop/values.yaml
+#   helm install openplan deploy/helm/openplan -n openplan -f deploy/docker-desktop/values.yaml \
+#     --set image.tag=sha-$(git rev-parse HEAD)
 #
 # Every host and Secret here is something setup.sh or dependencies.yaml
 # creates. A credential the dependencies read too comes from
@@ -10,7 +11,7 @@
 # a chart default or adds a key to the chart.
 
 # A checkout's chart carries the placeholder version 0.0.0-dev, which has no
-# images, so these values run main's. main moves, and Docker Desktop keeps
+# images, so without image.tag these values run main's. main moves, and Docker Desktop keeps
 # every image it pulled: without Always, a reinstall runs whichever main it
 # pulled first, which can be older than the chart in the checkout.
 image:
@@ -44,9 +45,6 @@ oidc:
   clientSecretSecret: {name: openplan-dependencies, key: oidc-client-secret}
 
 api:
-  # The sub Dex issues for admin@openplan.local, from the userID in
-  # dependencies.yaml and the "local" connector; the compose value.
-  rootSubject: CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
   sessionEncryptionKeySecret: {name: openplan-credentials, key: session-encryption-key}
   credentialEncryptionKeySecret: {name: openplan-credentials, key: credential-encryption-key}
   # Dex is served with a certificate from mkcert's local CA.

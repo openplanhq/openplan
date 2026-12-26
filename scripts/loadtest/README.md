@@ -82,23 +82,23 @@ namespace.
      curl -s -X PUT http://floci:4566/openplan-loadtest
    ```
 
-3. **Install openplan with the post-renderer.** `api.rootSubject` is the
-   `dependencies` template's `root_subject` output. The chart is any published
+3. **Install openplan with the post-renderer.** The chart is any published
    `develop` chart:
 
    ```sh
    helm plugin install scripts/loadtest/helm-plugin
    helm upgrade --install openplan oci://ghcr.io/openplanhq/charts-develop/openplan \
      --version <0.0.0-develop.N> -n openplan \
-     -f scripts/loadtest/values.yaml --set api.rootSubject=<root_subject> \
+     -f scripts/loadtest/values.yaml \
      --post-renderer openplan-loadtest
    ```
 
    Check that the executor landed on the bench node:
    `kubectl -n openplan get pod -l app.kubernetes.io/component=executor -o wide`.
 
-4. **Sign in.** Open `https://openplan.dev.home.arpa` in a browser, sign in,
-   and copy the `openplan_session` cookie's value from the developer tools.
+4. **Sign in.** Open `https://openplan.dev.home.arpa` in a browser and sign in.
+   Make the account an admin with the Kubernetes line on the page, under "I run
+   the server openplan is on". Then copy the `openplan_session` cookie's value from the developer tools.
    The machine needs to trust the environment's CA (the `dependencies`
    template's `ca_certificate` output). If it doesn't, set
    `K6_INSECURE_SKIP_TLS_VERIFY=true` for k6.
@@ -112,7 +112,7 @@ A series is one executor size, run at increasing N.
 
    ```sh
    helm upgrade openplan oci://ghcr.io/openplanhq/charts-develop/openplan --version <same> -n openplan \
-     -f scripts/loadtest/values.yaml --set api.rootSubject=<root_subject> --post-renderer openplan-loadtest \
+     -f scripts/loadtest/values.yaml --post-renderer openplan-loadtest \
      --set executor.resources.requests.cpu=3500m --set executor.resources.limits.cpu=3500m \
      --set executor.resources.requests.memory=4608Mi --set executor.resources.limits.memory=4608Mi
    ```

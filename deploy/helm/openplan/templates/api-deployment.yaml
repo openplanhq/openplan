@@ -1,3 +1,7 @@
+{{- /* Also when it is empty: whoever upgrades has to read what to do first. */ -}}
+{{- if hasKey .Values.api "rootSubject" -}}
+{{- fail "api.rootSubject is no longer used: openplan has no root role any more. If you run this install as root, first open Access in the version that is running now and give yourself the admin role. Then delete api.rootSubject from your values. A new install can name its first admins in api.firstAdminIDs." -}}
+{{- end -}}
 {{- $component := dict "context" $ "component" "api" -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -48,10 +52,12 @@ spec:
             - name: OIDC_CLIENT_ID
               value: {{ required "oidc.clientID is required: openplan's OAuth client ID" .Values.oidc.clientID | quote }}
             {{- include "openplan.secretEnv" (dict "name" "OIDC_CLIENT_SECRET" "ref" .Values.oidc.clientSecretSecret "path" "oidc.clientSecretSecret") | nindent 12 }}
-            # Several roots may come as a list; the api reads them separated by
+            {{- with .Values.api.firstAdminIDs }}
+            # Several ids may come as a list; the api reads them separated by
             # spaces. join leaves a single value as it is.
-            - name: OPENPLAN_ROOT_SUBJECT
-              value: {{ required "api.rootSubject is required: the OIDC sub of each first administrator" (join " " .Values.api.rootSubject) | quote }}
+            - name: OPENPLAN_FIRST_ADMIN_IDS
+              value: {{ join " " . | quote }}
+            {{- end }}
             {{- include "openplan.secretEnv" (dict "name" "SESSION_ENCRYPTION_KEY" "ref" .Values.api.sessionEncryptionKeySecret "path" "api.sessionEncryptionKeySecret") | nindent 12 }}
             {{- include "openplan.secretEnv" (dict "name" "CREDENTIAL_ENCRYPTION_KEY" "ref" .Values.api.credentialEncryptionKeySecret "path" "api.credentialEncryptionKeySecret") | nindent 12 }}
             {{- with .Values.api.terraformTimeout }}
