@@ -86,7 +86,7 @@ resource "kubernetes_secret_v1" "minio_root" {
 # One admin password for every instance (owner, 2026-12-20), so agents can
 # sign in to prod or any preview without reading the cluster. Each setup Job
 # uses it when this Secret exists; without it, each instance keeps a random
-# one.
+# one. On a preview it also opens member@openplan.local, which has no role.
 resource "kubernetes_secret_v1" "admin_login" {
   count = var.admin_password == null ? 0 : 1
 

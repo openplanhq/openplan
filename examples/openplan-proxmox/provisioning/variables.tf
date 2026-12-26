@@ -16,7 +16,7 @@ variable "github_client_secret" {
 }
 
 variable "admin_password" {
-  description = "Optional: the password for admin@openplan.local on every openplan instance, prod and each preview, which agents can be given. Without it, each instance has its own random one."
+  description = "Optional: the password for admin@openplan.local on every openplan instance, prod and each preview, which agents can be given. On a preview it also opens member@openplan.local, which has no role. Without it, each instance has its own random one."
   type        = string
   default     = null
   sensitive   = true

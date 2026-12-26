@@ -96,6 +96,15 @@ staticPasswords:
     username: admin
     name: openplan admin
     userID: 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47
+{{- if .Values.preview }}
+  # Only in a preview, with the same password: someone nobody gave a role, to
+  # see what they see (#1007).
+  - email: member@openplan.local
+    hashFromEnv: DEX_ADMIN_HASH
+    username: member
+    name: openplan member
+    userID: e4208148-b8ee-4dee-8afa-6d433724d5a9
+{{- end }}
 {{- with .Values.github.clientID }}
 
 # Sign in with GitHub (#956), next to the password: Dex then asks which.
