@@ -85,8 +85,8 @@ staticClients:
 
 enablePasswordDB: true
 
-# One admin. The userID is compose's, so its OIDC sub is the same
-# constant api.rootSubject in every instance. Dex doesn't expand env in
+# One account. The userID is compose's, so its id is the same in every
+# instance: the one api.firstAdminIDs names. Dex doesn't expand env in
 # hash, so the bcrypt hash comes through hashFromEnv; the setup Job made
 # it from the instance's password in openplan-instance: the shared admin
 # password when there is one, else a random one.
@@ -96,11 +96,20 @@ staticPasswords:
     username: admin
     name: openplan admin
     userID: 7c4b2f0e-3d1a-4e8b-9f6c-2a5d8e1b0c47
+{{- if .Values.preview }}
+  # Only in a preview, with the same password: someone nobody gave a role, to
+  # see what they see (#1007).
+  - email: member@openplan.local
+    hashFromEnv: DEX_ADMIN_HASH
+    username: member
+    name: openplan member
+    userID: e4208148-b8ee-4dee-8afa-6d433724d5a9
+{{- end }}
 {{- with .Values.github.clientID }}
 
 # Sign in with GitHub (#956), next to the password: Dex then asks which.
 # The id is part of every GitHub user's sub, so it never changes: renaming it
-# strips their grants and root. No orgs: an account without a grant sees
+# strips their grants. No orgs: an account without a grant sees
 # nothing, and the tailnet decides who reaches Dex. The sub keeps GitHub's
 # numeric user ID (useLoginAsID unset), which survives a login rename. One
 # OAuth app serves prod and every preview: its callback, on live.openplan.run,

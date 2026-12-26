@@ -141,8 +141,10 @@ cat <<EOF
 
 Ready. Next:
 
-  helm install openplan deploy/helm/openplan -n $NAMESPACE -f deploy/docker-desktop/values.yaml
+  helm install openplan deploy/helm/openplan -n $NAMESPACE -f deploy/docker-desktop/values.yaml \\
+    --set image.tag=sha-\$(git rev-parse HEAD)
 
-Then open https://openplan.localhost and sign in as admin@openplan.local /
-admin-local-only.
+Then open https://openplan.localhost, sign in as admin@openplan.local /
+admin-local-only, and make it an admin with the line under "I run the server
+openplan is on".
 EOF

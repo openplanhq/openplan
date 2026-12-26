@@ -326,23 +326,6 @@ func TestListGrantsFailsWhenTheStoreHoldsATupleTheModelCannotStore(t *testing.T)
 	assert.Nil(t, grants)
 }
 
-func TestListGrantsLeavesRootOffThePlatformsGrants(t *testing.T) {
-	// Root is seeded at boot, not granted, so the platform's access list
-	// shows the roles the grant API manages and nothing else.
-	ctx := context.Background()
-	auth, _ := newAuthorization(t)
-	root, err := authorization.NewStructuralRelationship(subject(t, "rooty"), authorization.Platform, authorization.RelationRoot)
-	require.NoError(t, err)
-	admin, err := authorization.NewGrant(subject(t, "ada"), authorization.Platform, authorization.RelationAdmin)
-	require.NoError(t, err)
-	require.NoError(t, auth.Grant(ctx, root, admin))
-
-	grants, err := auth.ListGrants(ctx, authorization.Platform)
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"user:ada admin platform:openplan"}, render(grants))
-}
-
 func TestListGrantsRefusesAZeroObjectAsInvalidInput(t *testing.T) {
 	auth, _ := newAuthorization(t)
 
@@ -579,8 +562,10 @@ type tuplesUnwritable struct {
 	storage.OpenFGADatastore
 }
 
+var errTuplesUnwritable = errors.New("the tuples cannot be written")
+
 func (tuplesUnwritable) Write(context.Context, string, storage.Deletes, storage.Writes, ...storage.TupleWriteOption) error {
-	return errors.New("the tuples cannot be written")
+	return errTuplesUnwritable
 }
 
 // beaten is a datastore where another replica's identical write lands just

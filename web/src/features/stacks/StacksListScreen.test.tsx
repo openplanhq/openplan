@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { AttentionItem, StackListItem, StackTemplate } from "../../api/types";
 import type { Me, StackCapabilities } from "../../auth/types";
-import { buildAttention, buildMe, buildRun, buildStackTemplate, buildStackView } from "../../test/builders";
+import { buildAttention, buildMe, buildRun, buildStackTemplate, buildStackView, viewer } from "../../test/builders";
 import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
 import { renderPage } from "../../test/render";
 import StacksListScreen from "./StacksListScreen";
@@ -258,17 +258,35 @@ describe("StacksListScreen", () => {
     expect(await screen.findByText("Create a stack for each environment you deploy to, such as prod or staging.")).toBeInTheDocument();
   });
 
-  it("tells someone who may not create a stack how one reaches them", async () => {
+  it("tells a platform viewer, who sees every stack, when there will be one", async () => {
     routesWith({ [STACKS]: page([]) });
 
-    renderStacks();
+    renderStacks("/stacks", viewer);
 
-    expect(await screen.findByText("Stacks appear here once someone gives you access to one.")).toBeInTheDocument();
+    expect(await screen.findByText("Stacks appear here once someone creates one.")).toBeInTheDocument();
+  });
+
+  it("tells someone with no role anywhere that they have no access, in place of the empty state", async () => {
+    routesWith({ [STACKS]: page([]) });
+
+    renderStacks("/stacks", buildMe());
+
+    expect(await screen.findByRole("heading", { name: "You don't have access to any stacks" })).toBeInTheDocument();
+    expect(screen.queryByText("No stacks yet")).not.toBeInTheDocument();
+  });
+
+  it("lists the stacks someone can see even where their capabilities say they have no role", async () => {
+    // An older api, in an upgrade, makes a stack readable before its templates.
+    routesWith();
+
+    renderStacks("/stacks", buildMe());
+
+    expect(await screen.findByRole("list", { name: "Stacks" })).toBeInTheDocument();
   });
 
   it("offers no Create stack in the empty state to someone who may not create one", async () => {
     routesWith({ [STACKS]: page([]) });
-    renderStacks();
+    renderStacks("/stacks", viewer);
 
     await screen.findByRole("heading", { name: "No stacks yet" });
 

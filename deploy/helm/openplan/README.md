@@ -115,7 +115,6 @@ oidc:
   clientID: openplan
   clientSecretSecret: {name: openplan-credentials, key: oidc-client-secret}
 api:
-  rootSubject: <the OIDC sub of each first administrator, separated by spaces>
   sessionEncryptionKeySecret: {name: openplan-credentials, key: session-encryption-key}
   credentialEncryptionKeySecret: {name: openplan-credentials, key: credential-encryption-key}
   trustedCASecret: openplan-trusted-ca   # only for an internal CA
@@ -140,8 +139,17 @@ kubectl -n openplan rollout status deployment/openplan-executor
 it can't be scheduled or refuses to start, the UI still works, but every plan
 and apply waits ten minutes for an executor and then fails.
 
-**6. Sign in** at `https://<host>` as a user whose `sub` you set in
-`api.rootSubject`.
+**6. Sign in** at `https://<host>` and make yourself an admin. (Chart 0.5.0 and
+earlier still want `api.rootSubject` instead: follow the README of the version
+you install.) Nobody is one yet. The page you get has the line to run under "I run the server openplan is
+on", with your id in it. It is the one `helm install` printed:
+
+```sh
+kubectl -n openplan exec deployment/openplan-api -- openplan-api make-admin <id>
+```
+
+Then reload the page. [Make someone an admin](../../../docs/operations.md#make-someone-an-admin)
+has the same for where nobody may run commands in pods.
 
 ## Values
 
@@ -166,7 +174,7 @@ the key in it.
 | `oidc.issuerURL` | required | Dex's issuer, `https://...`. |
 | `oidc.clientID` | required | openplan's client ID in Dex. |
 | `oidc.clientSecretSecret` | required | openplan's client secret in Dex. |
-| `api.rootSubject` | required | The OIDC `sub` of each first administrator: one, several separated by spaces, or a list. |
+| `api.firstAdminIDs` | none | For automation: the ids of people who become admins at a start where nobody is one, as a list or a string with spaces between them. Quote each id: YAML can read a long number as a float. One that can't be an id, such as an email, stops the api, after the old one is gone; a mistyped one becomes an admin nobody can sign in as, and uses the setting up. Take the setting out once someone is an admin. |
 | `api.sessionEncryptionKeySecret` | required | 32 random bytes as hex (`openssl rand -hex 32`) that seal sign-in sessions. |
 | `api.credentialEncryptionKeySecret` | required | 32 random bytes as hex, different from the session key, that encrypt stored credentials. |
 | `api.terraformTimeout` | openplan's default | The longest one Terraform command may run, as a duration such as `90m`. |
@@ -234,6 +242,11 @@ executor pod, and every run on it fails.
 - **A rollout of the executor kills its in-flight runs.** A run's sandbox and
   its key live in the executor pod, so `helm upgrade`, a node drain or a
   crash fails the runs on that pod. Upgrade when nothing is running.
+- **Coming from v0.5.0 or earlier,** give yourself the admin role on Access
+  while the old version still runs, then delete `api.rootSubject` from your
+  values: the chart doesn't render until it is gone. The
+  [runbook](../../../docs/operations.md#from-v050-or-earlier-root-is-gone) has
+  every step.
 - **The api runs one replica** and is replaced, not rolled, on upgrade, so
   the UI is down for the seconds the new api takes to start and migrate.
 - Neither the run root nor the sandbox state survives a restart. Logs and
@@ -302,16 +315,21 @@ installed (`brew install mkcert` on macOS):
 
 ```sh
 ./deploy/docker-desktop/setup.sh
-helm install openplan deploy/helm/openplan -n openplan -f deploy/docker-desktop/values.yaml
+helm install openplan deploy/helm/openplan -n openplan -f deploy/docker-desktop/values.yaml \
+  --set image.tag=sha-$(git rev-parse HEAD)
 ```
 
 A chart from a checkout carries a placeholder version (`0.0.0-dev`) with no
-images behind it, so `values.yaml` there runs `main`'s latest build. For the
-release you checked out, add `--set image.tag=` and its version without the
-`v`, such as `1.0.0`.
+images behind it. `sha-<commit>` are the images `publish.yml` builds for
+`develop`, a few minutes after a push. It skips a commit when a newer one
+lands meanwhile, so if the pull fails, check out a newer one. Without the
+`--set`, `values.yaml` there runs
+`main`'s latest build, which can be older than the chart. For the release you
+checked out, set `image.tag` to its version without the `v`, such as `1.0.0`.
 
-Then open `https://openplan.localhost` and sign in as
-`admin@openplan.local` / `admin-local-only`. `setup.sh` runs `mkcert -install`,
+Then open `https://openplan.localhost`, sign in as
+`admin@openplan.local` / `admin-local-only`, and make it an admin with the
+line on the page, as in step 6 above. `setup.sh` runs `mkcert -install`,
 which adds mkcert's CA to the system trust store (asking for your password the
 first time), so the browser trusts the site without a warning. This setup
 runs the chart's defaults, which fit in Docker Desktop's VM of about 8 GiB: one

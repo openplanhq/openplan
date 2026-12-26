@@ -14,7 +14,7 @@ import PlatformAccessScreen from "./PlatformAccessScreen";
 
 // The platform's Access screen, with the list it shares with a stack's Access
 // page (AccessList) and its parts: a GrantRow per person, the PersonPicker
-// and RoleSelect that add someone, and the RootRow above them.
+// and RoleSelect that add someone.
 
 const ME = "/v1/me";
 const GRANTS = "/v1/tenants/tenant-1/platform/grants";
@@ -45,6 +45,17 @@ const linus = person("user-3", "Linus", "linus@example.com");
 const page = <T,>(items: T[]) => json({ items, next_cursor: null });
 const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500);
 const refusal = (detail: string) => problem({ type: "about:blank", title: "Conflict", status: 409, detail }, 409);
+// The server's refusal to leave openplan without an admin.
+const lastAdmin = () =>
+  problem(
+    {
+      type: "https://openplan.run/problems/last-admin",
+      title: "openplan needs an admin",
+      status: 409,
+      detail: "This is the last admin. Make someone else an admin first."
+    },
+    409
+  );
 const never = () => new Promise<Response>(() => {});
 
 /** first to the first request, then later to every one after it: a list the
@@ -156,13 +167,12 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
     });
 
-    it("lists root above everyone, then people by role, highest first, then by name", async () => {
+    it("lists exactly the people the server names, by role, highest first, then by name", async () => {
       routesWith(page([linusViewer, zoeAdmin, graceEditor, adaAdmin]));
 
       renderAccess();
 
       expect(await rowTexts()).toEqual([
-        expect.stringMatching(/^Root/),
         expect.stringMatching(/^Ada \(you\)/),
         expect.stringMatching(/^Zoe/),
         expect.stringMatching(/^Grace/),
@@ -193,7 +203,7 @@ describe("PlatformAccessScreen", () => {
 
       renderAccess();
 
-      expect((await rowTexts()).slice(2)).toEqual([expect.stringMatching(/^Linus/), expect.stringMatching(/^Unknown person/)]);
+      expect((await rowTexts()).slice(1)).toEqual([expect.stringMatching(/^Linus/), expect.stringMatching(/^Unknown person/)]);
     });
 
     it("shows each person's role on their row", async () => {
@@ -212,51 +222,6 @@ describe("PlatformAccessScreen", () => {
       await grantList();
 
       expect(screen.getByRole("combobox", { name: "Your role: admin" })).toBeInTheDocument();
-    });
-  });
-
-  describe("the root row", () => {
-    it("lists only root, who is you, when no one holds a platform role", async () => {
-      // You manage platform access without a grant: only root does.
-      routesWith(page([]));
-
-      renderAccess();
-
-      expect(await rowTexts()).toEqual(["Ada (you)root"]);
-    });
-
-    it("never says no one has a platform role, since root always does", async () => {
-      routesWith(page([]));
-      renderAccess();
-
-      await grantList();
-
-      expect(screen.queryByText("No one has a platform role yet")).not.toBeInTheDocument();
-    });
-
-    it("offers no role menu on root", async () => {
-      routesWith(page([adaAdmin]));
-
-      renderAccess();
-
-      expect(within(await rowOf("Root")).queryByRole("combobox")).not.toBeInTheDocument();
-    });
-
-    it("offers no Remove on root", async () => {
-      routesWith(page([adaAdmin]));
-
-      renderAccess();
-
-      expect(within(await rowOf("Root")).queryByRole("button")).not.toBeInTheDocument();
-    });
-
-    it("names you as root, with your email, when the list does not name you", async () => {
-      // Root holds no grant, so someone who manages access and isn't listed is root.
-      routesWith(page([graceEditor]));
-
-      renderAccess(admin({ email: "ada@example.com" }));
-
-      expect((await rowTexts())[0]).toBe("Ada (you)ada@example.comroot");
     });
   });
 
@@ -280,7 +245,7 @@ describe("PlatformAccessScreen", () => {
       expect(screen.queryByRole("searchbox", { name: "Filter people" })).not.toBeInTheDocument();
     });
 
-    it("narrows the list to the people whose name matches, ignoring case, without root", async () => {
+    it("narrows the list to the people whose name matches, ignoring case", async () => {
       routesWith(page([adaAdmin, ...viewers(10)]));
       renderAccess();
 
@@ -538,7 +503,7 @@ describe("PlatformAccessScreen", () => {
 
       await screen.findByRole("combobox", { name: "Linus’s role: admin" });
 
-      expect((await rowTexts()).slice(2)).toEqual([expect.stringMatching(/^Zoe/), expect.stringMatching(/^Linus/)]);
+      expect((await rowTexts()).slice(1)).toEqual([expect.stringMatching(/^Zoe/), expect.stringMatching(/^Linus/)]);
     });
 
     it("announces the new role", async () => {
@@ -641,15 +606,6 @@ describe("PlatformAccessScreen", () => {
       await waitFor(() => expect(requests.filter((request) => request.method === "DELETE").map((request) => request.url)).toEqual([`${GRANTS}/user-3`, `${GRANTS}/user-2`]));
     });
 
-    it("offers to remove the only admin, since root always remains", async () => {
-      routesWith(page([adaAdmin, linusViewer]));
-      renderAccess();
-
-      await grantList();
-
-      expect(screen.getByRole("button", { name: "Remove your access" })).toBeEnabled();
-    });
-
     it("says on the person's row why the server refused the removal", async () => {
       routesWith(page([adaAdmin, graceEditor, linusViewer]), { [`${GRANTS}/user-3`]: refusal("Linus cannot be removed now.") });
       renderAccess();
@@ -667,6 +623,96 @@ describe("PlatformAccessScreen", () => {
 
       await screen.findByRole("alert");
       expect(screen.getByRole("button", { name: "Remove Linus’s access" })).toBeEnabled();
+    });
+  });
+
+  // openplan always keeps an admin: the server refuses to take the last one's
+  // role, so the page doesn't offer to.
+  describe("the last admin", () => {
+    it("does not offer to remove the only admin", async () => {
+      routesWith(page([adaAdmin, linusViewer]));
+      renderAccess();
+
+      await grantList();
+
+      expect(screen.getByRole("button", { name: "Remove your access" })).toBeDisabled();
+    });
+
+    it("does not offer to change the only admin's role", async () => {
+      routesWith(page([adaAdmin, linusViewer]));
+      renderAccess();
+
+      await grantList();
+
+      expect(screen.getByRole("combobox", { name: "Your role: admin" })).toBeDisabled();
+    });
+
+    it("does not offer to remove the only admin when nobody has signed in as them", async () => {
+      routesWith(page([grant("ghost", "ghost", "admin"), linusViewer]));
+      renderAccess();
+
+      await grantList();
+
+      expect(screen.getByRole("button", { name: "Remove Unknown person’s access" })).toBeDisabled();
+    });
+
+    it("offers to remove an admin when there is another", async () => {
+      routesWith(page([adaAdmin, zoeAdmin]));
+      renderAccess();
+
+      await grantList();
+
+      expect(screen.getByRole("button", { name: "Remove your access" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Remove Zoe’s access" })).toBeEnabled();
+    });
+
+    it("stops offering to remove the remaining admin once the other is removed", async () => {
+      routesWith(inTurn(page([adaAdmin, zoeAdmin]), page([adaAdmin])), { [`${GRANTS}/user-5`]: noContent() });
+      renderAccess();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Remove Zoe’s access" }));
+
+      await waitFor(() => expect(screen.getByRole("button", { name: "Remove your access" })).toBeDisabled());
+    });
+
+    it("says on the admin's row why the server would not remove the last one", async () => {
+      // Two admins on screen, but the server knows of only one: someone removed the other meanwhile.
+      routesWith(page([adaAdmin, zoeAdmin]), { [`${GRANTS}/user-1`]: lastAdmin() });
+      renderAccess();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Remove your access" }));
+
+      expect(await within(await rowOf("Ada")).findByRole("alert")).toHaveTextContent("This is the last admin. Make someone else an admin first.");
+    });
+
+    it("reads the list again after that refusal, so it no longer shows the other admin", async () => {
+      routesWith(inTurn(page([adaAdmin, zoeAdmin]), page([adaAdmin])), { [`${GRANTS}/user-1`]: lastAdmin() });
+      renderAccess();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Remove your access" }));
+
+      await waitFor(() => expect(screen.queryByText("Zoe")).not.toBeInTheDocument());
+      expect(screen.getByRole("button", { name: "Remove your access" })).toBeDisabled();
+    });
+
+    // A race before role changes took turns can have left a person with two.
+    // The API lists each, by the role's name.
+    it("does not offer to remove the only admin when they also hold a lower role", async () => {
+      routesWith(page([adaAdmin, grant("user-1", "Ada", "viewer"), linusViewer]));
+      renderAccess();
+
+      await grantList();
+
+      expect(screen.getByRole("button", { name: "Remove your access" })).toBeDisabled();
+    });
+
+    it("counts an admin who also holds a lower role as another admin", async () => {
+      routesWith(page([adaAdmin, zoeAdmin, grant("user-5", "Zoe", "viewer")]));
+      renderAccess();
+
+      await grantList();
+
+      expect(screen.getByRole("button", { name: "Remove your access" })).toBeEnabled();
     });
   });
 

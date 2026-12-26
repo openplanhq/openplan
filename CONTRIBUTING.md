@@ -12,26 +12,27 @@ changing it.
 git clone https://github.com/openplanhq/openplan.git
 cd openplan
 cp .env.example .env
-docker compose up -d --wait
+OPENPLAN_PULL_POLICY=build docker compose up -d --wait
 ```
 
-That pulls prebuilt images and starts the application database, runs OpenFGA
-inside the API, starts Temporal, and brings up the UI on http://localhost:5173.
-Sign in through Dex as `admin@openplan.local` / `admin-local-only`.
+That builds the images from your checkout and starts the application database,
+runs OpenFGA inside the API, starts Temporal, and brings up the UI on
+http://localhost:5173. Sign in through Dex as `admin@openplan.local` /
+`admin-local-only`, then make that account an admin:
+
+```bash
+docker compose -p openplan-compose exec api openplan-api make-admin CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
+```
 
 **Use `localhost`, not `127.0.0.1`.** The redirect URI is derived from a single
 `OPENPLAN_PUBLIC_URL`, and only that exact origin is registered with the
 identity provider.
 
 > [!IMPORTANT]
-> `docker compose up` pulls the published image when it can, and only builds
-> from source when the pull fails. That means an edit to the Go or the frontend
-> can be silently shadowed by a published image. When you are changing
-> openplan, build from source explicitly:
->
-> ```bash
-> OPENPLAN_PULL_POLICY=build docker compose up -d --build
-> ```
+> Without `OPENPLAN_PULL_POLICY=build`, `docker compose up` runs the images that
+> are here already, or pulls the latest release. An edit to the Go or the
+> frontend is then silently left out, and a release older than the compose file
+> may not start at all.
 
 For a faster edit loop, run the dependencies in Docker and the API and the UI
 on the host. The executor stays in its container: it runs only in its Linux
@@ -111,11 +112,13 @@ outright.
 - **The OpenFGA model.** The api writes `internal/authorization/authorization-model.fga`
   at boot, and every stored tuple names a type and relation from it. Renaming
   or removing one orphans those tuples. Add the new name, move the tuples, and
-  remove the old name in a later release.
+  remove the old name in a later release. The root role is the one exception,
+  on purpose (owner, 2026-12-26): it went without moving anyone, and the api
+  deletes its tuples at start.
 - **Temporal workflows.** See below.
 - **Configuration.** A renamed or removed environment variable keeps working
   for one release, or the api refuses to start with an error naming its
-  replacement, the way it already does for `OPENPLAN_ROOT_PASSWORD`
+  replacement, the way it does for `OPENPLAN_ROOT_SUBJECT`
   (`internal/config/auth.go`).
 
 The upgrade test in CI ([#313](https://github.com/openplanhq/openplan/issues/313))

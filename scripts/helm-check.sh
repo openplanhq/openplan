@@ -20,7 +20,7 @@ helm template openplan "$chart" -f "$values" >/dev/null
 
 # Each Secret reference is required twice over: its name and its key.
 refs="postgres.urlSecret valkey.api.urlSecret valkey.executor.urlSecret s3.accessKeyIDSecret s3.secretAccessKeySecret oidc.clientSecretSecret api.sessionEncryptionKeySecret api.credentialEncryptionKeySecret"
-keys="temporal.address s3.bucket s3.region oidc.issuerURL oidc.clientID api.rootSubject ingress.host"
+keys="temporal.address s3.bucket s3.region oidc.issuerURL oidc.clientID ingress.host"
 for ref in $refs; do keys="$keys $ref.name $ref.key"; done
 for key in $keys; do
   if out=$(helm template openplan "$chart" -f "$values" --set "$key=" 2>&1); then
@@ -56,28 +56,71 @@ if ! printf '%s\n' "$out" | grep -q '^        - "openplan.example.com"$'; then
   exit 1
 fi
 
-# root_subjects_list: several roots given as a YAML list reach the api as one
-# value separated by spaces. Quoted as is, a list renders "[a b]", which the
-# api would read as the subs "[a" and "b]": an install nobody administers.
-out=$(helm template openplan "$chart" -f "$values" --set-json 'api.rootSubject=["CiQ3YzRi","Cgg0ODAx"]' \
-  --show-only templates/api-deployment.yaml)
-if ! printf '%s\n' "$out" | grep -qF 'value: "CiQ3YzRi Cgg0ODAx"'; then
-  echo "api.rootSubject as a list doesn't reach the api separated by spaces:"
-  printf '%s\n' "$out" | grep -A1 OPENPLAN_ROOT_SUBJECT
-  exit 1
-fi
-# An empty list is as missing as an empty string: the render stops and names
-# the key, rather than an api that crash-loops on a blank value.
-if out=$(helm template openplan "$chart" -f "$values" --set-json 'api.rootSubject=[]' 2>&1); then
-  echo "helm template succeeded with api.rootSubject an empty list"
-  exit 1
-fi
-printf '%s\n' "$out" | grep -qF "api.rootSubject is required" || { echo "an empty api.rootSubject list failed without naming it:"; printf '%s\n' "$out"; exit 1; }
+# first_admin_ids: several ids reach the api as one value separated by spaces,
+# given as a list or as a string. Quoted as is, a list renders "[a b]", which
+# stops the api. Without ids the api gets no such setting.
+api() { helm template openplan "$chart" -f "$values" "$@" --show-only templates/api-deployment.yaml; }
+both_ids() {
+  out=$(api "$@")
+  if ! printf '%s\n' "$out" | grep -A1 'name: OPENPLAN_FIRST_ADMIN_IDS$' | grep -qF 'value: "CiQ3YzRi Cgg0ODAx"'; then
+    echo "two ids given as $* don't reach the api separated by a space"
+    exit 1
+  fi
+}
+both_ids --set-json 'api.firstAdminIDs=["CiQ3YzRi","Cgg0ODAx"]'
+both_ids --set 'api.firstAdminIDs=CiQ3YzRi Cgg0ODAx'
+no_ids() {
+  out=$(api "$@")
+  if printf '%s\n' "$out" | grep -q OPENPLAN_FIRST_ADMIN_IDS; then
+    echo "without first admins ($*), the api still gets OPENPLAN_FIRST_ADMIN_IDS"
+    exit 1
+  fi
+}
+no_ids
+no_ids --set api.firstAdminIDs=
+no_ids --set-json 'api.firstAdminIDs=[]'
+
+# root_subject_refused: the setting from when openplan had a root role stops the
+# render, also when it is empty, so the running version stays up with root in
+# charge until whoever upgrades has read what to do.
+for args in api.rootSubject=CiQ3YzRi api.rootSubject=; do
+  if out=$(api --set "$args" 2>&1); then
+    echo "helm template succeeded with $args"
+    exit 1
+  fi
+  want='api.rootSubject is no longer used: openplan has no root role any more. If you run this install as root, first open Access in the version that is running now and give yourself the admin role. Then delete api.rootSubject from your values. A new install can name its first admins in api.firstAdminIDs.'
+  if ! printf '%s\n' "$out" | grep -qF "$want"; then
+    echo "helm template failed with $args but didn't say what to do:"
+    printf '%s\n' "$out"
+    exit 1
+  fi
+done
+
+# notes: what Helm prints after an install ends with the line that makes someone
+# an admin, for this namespace and deployment. helm template prints no notes.
+notes() { helm install "$1" "$chart" --namespace "$2" -f "$values" --dry-run=client; }
+for install in "openplan openplan openplan-api" "acme platform acme-openplan-api"; do
+  # shellcheck disable=SC2086 # three words on purpose
+  set -- $install
+  want="  kubectl --namespace $2 exec deployment/$3 -- openplan-api make-admin <id>"
+  out=$(notes "$1" "$2")
+  if [ "$(printf '%s\n' "$out" | tail -n 1)" != "$want" ]; then
+    echo "the notes of release $1 in namespace $2 don't end with: $want"
+    printf '%s\n' "$out" | tail -n 5
+    exit 1
+  fi
+done
+
+# other_values: the values files in the repository that install this chart and
+# that nothing else renders.
+for file in deploy/docker-desktop/values.yaml scripts/loadtest/values.yaml; do
+  helm template openplan "$chart" -f "$file" >/dev/null || { echo "the chart doesn't render with $file"; exit 1; }
+done
 
 # api.templatePollInterval: 0 is the off switch, and `--set ...=0` or an
 # unquoted 0 in a values file is a number Helm reads as empty. It must still
 # reach the api, or polling stays on at the default while the values say off.
-poll() { helm template openplan "$chart" -f "$values" "$@" --show-only templates/api-deployment.yaml | grep -A1 OPENPLAN_TEMPLATE_POLL_INTERVAL || true; }
+poll() { api "$@" | grep -A1 OPENPLAN_TEMPLATE_POLL_INTERVAL || true; }
 for args in "--set api.templatePollInterval=0" "--set-string api.templatePollInterval=0"; do
   # shellcheck disable=SC2086 # args is two words on purpose
   if ! poll $args | grep -qF 'value: "0"'; then

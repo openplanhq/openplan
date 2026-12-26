@@ -12,8 +12,9 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 )
 
-// Role changes keep a stack reachable: its last owner can't be demoted or
-// removed, and only someone who has signed in can be granted a role.
+// Role changes keep a stack reachable and openplan administrable: a stack's
+// last owner and the platform's last admin can't be demoted or removed, and
+// only someone who has signed in can be granted a role.
 
 // soleOwnerWorld is the fixture's stack with olive as its only owner and pat,
 // who has signed in, as a viewer.
@@ -148,6 +149,105 @@ func TestRevokePlatformRole_PersonHoldingTwoRolesIsAuditedWithTheHigher(t *testi
 	require.NoError(t, err)
 	require.Len(t, w.Store.Audit, 1)
 	assert.Equal(t, "editor", w.Store.Audit[0].OldRole)
+}
+
+// soleAdminWorld has ada as the platform's only admin, and pat, who has signed
+// in too, with no role.
+func soleAdminWorld(t *testing.T) *apptest.World {
+	t.Helper()
+	w := apptest.NewWorld(t)
+	w.SignedIn("ada", "Ada")
+	w.SignedIn("pat", "Pat")
+	w.GrantPlatform("ada", authorization.RelationAdmin)
+	return w
+}
+
+// lastAdminRefusals are the ways ada can try to give up the only admin role
+// there is, with the event each refusal records.
+var lastAdminRefusals = map[string]struct {
+	change func(*app.Service) error
+	event  domain.SecurityAuditEvent
+}{
+	"demoting": {
+		change: func(s *app.Service) error {
+			_, err := s.AssignPlatformRole(apptest.As("ada"), app.AssignPlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "ada", Role: "viewer"})
+			return err
+		},
+		event: domain.SecurityAuditEvent{
+			ActorSubject: "ada", Action: domain.AuditActionGrant, TargetUser: "ada", TenantID: apptest.Tenant,
+			OldRole: "admin", NewRole: "viewer", Outcome: domain.AuditOutcomeFailure,
+			Operation: domain.AuditOperationAssignPlatformRole, Reason: domain.AuditReasonLastAdmin, TargetID: "ada",
+		},
+	},
+	"removing": {
+		change: func(s *app.Service) error {
+			return s.RevokePlatformRole(apptest.As("ada"), app.RevokePlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "ada"})
+		},
+		event: domain.SecurityAuditEvent{
+			ActorSubject: "ada", Action: domain.AuditActionRevoke, TargetUser: "ada", TenantID: apptest.Tenant,
+			OldRole: "admin", Outcome: domain.AuditOutcomeFailure,
+			Operation: domain.AuditOperationRevokePlatformRole, Reason: domain.AuditReasonLastAdmin, TargetID: "ada",
+		},
+	},
+}
+
+func TestPlatformRoles_TakingTheLastAdminsRoleIsRefused(t *testing.T) {
+	for name, tc := range lastAdminRefusals {
+		t.Run(name, func(t *testing.T) {
+			w := soleAdminWorld(t)
+
+			err := tc.change(w.Service)
+
+			require.ErrorIs(t, err, app.ErrLastAdmin)
+			assert.Equal(t, []string{"ada=admin"}, w.PlatformGrants())
+		})
+	}
+}
+
+func TestPlatformRoles_TakingTheLastAdminsRoleIsAuditedAsLastAdmin(t *testing.T) {
+	for name, tc := range lastAdminRefusals {
+		t.Run(name, func(t *testing.T) {
+			w := soleAdminWorld(t)
+
+			require.Error(t, tc.change(w.Service))
+
+			assert.Equal(t, []domain.SecurityAuditEvent{tc.event}, w.Store.Audit)
+		})
+	}
+}
+
+func TestPlatformRoles_TheLastAdminWhoAlsoHoldsALowerRoleKeepsBoth(t *testing.T) {
+	// A race before role changes took turns can have left a person with two.
+	for name, tc := range lastAdminRefusals {
+		t.Run(name, func(t *testing.T) {
+			w := soleAdminWorld(t)
+			w.GrantPlatform("ada", authorization.RelationViewer)
+
+			err := tc.change(w.Service)
+
+			require.ErrorIs(t, err, app.ErrLastAdmin)
+			assert.Equal(t, []string{"ada=admin", "ada=viewer"}, w.PlatformGrants())
+		})
+	}
+}
+
+func TestRevokePlatformRole_AnAdminNobodyHasSignedInAsCountsAsAnother(t *testing.T) {
+	w := soleAdminWorld(t)
+	w.GrantPlatform("ghost", authorization.RelationAdmin)
+
+	err := w.Service.RevokePlatformRole(apptest.As("ada"), app.RevokePlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "ada"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ghost=admin"}, w.PlatformGrants())
+}
+
+func TestAssignPlatformRole_TheLastAdminCanBeGivenAdminAgain(t *testing.T) {
+	w := soleAdminWorld(t)
+
+	_, err := w.Service.AssignPlatformRole(apptest.As("ada"), app.AssignPlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "ada", Role: "admin"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ada=admin"}, w.PlatformGrants())
 }
 
 func TestRevokeStackRole_OwnerWithAnotherOwnerBesideThemCanBeRemoved(t *testing.T) {

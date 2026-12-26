@@ -26,11 +26,19 @@ const (
 // ErrInvalidInput reports input that could not name a subject, object or
 // relation at all -- a malformed identifier, not a refused request.
 //
-// It is the only sentinel this package exports. A denial is (false, nil) and a
-// provider failure is an ordinary wrapped error; callers branch on neither.
-// This one is different because callers genuinely act on it: a malformed stack
-// id must read as invalid input rather than as a server fault.
+// Beside Open's refusals it is the only sentinel this package exports. A denial
+// is (false, nil) and a provider failure is an ordinary wrapped error; callers
+// branch on neither. This one is different because callers genuinely act on it:
+// a malformed stack id must read as invalid input rather than as a server
+// fault.
 var ErrInvalidInput = errors.New("invalid authorization input")
+
+// Why Open refuses, in words for whoever ran the command that asked.
+var (
+	ErrNeverStarted = errors.New("openplan has never started on this database")
+	ErrNoStore      = errors.New("there is no permission store")
+	ErrOtherVersion = errors.New("this openplan-api is another version than the one that started on this database")
+)
 
 type identifier struct {
 	objectType ObjectType
@@ -164,9 +172,10 @@ func mustSubject(objectType ObjectType, id string) Subject {
 //
 // Named for its original and still most common caller, a verified ID token's
 // "sub" claim, where the character rules matter most because that identifier
-// is the one openplan does not originate. Root seeding reaches it too, with the
-// configured OPENPLAN_ROOT_SUBJECT; the rules are the same either way, which is
-// why they are enforced here rather than at each caller.
+// is the one openplan does not originate. openplan-api make-admin and
+// OPENPLAN_FIRST_ADMIN_IDS reach it too, with ids a person typed; the rules are
+// the same either way, which is why they are enforced here rather than at each
+// caller.
 //
 //	SubjectFromOIDCSub("00u1b2c3")      → Subject{"user:00u1b2c3"}, nil
 //	SubjectFromOIDCSub("kc-sub-123")    → Subject{"user:kc-sub-123"}, nil
@@ -364,8 +373,7 @@ func (grant Grant) Valid() bool {
 
 // NewStructuralRelationship builds a stored edge the grant API neither writes
 // nor lists: {platform:openplan, parent, stack:X}, the edge that carries
-// administrator inheritance onto a stack, and {user:X, root,
-// platform:openplan}, which root seeding writes at boot.
+// administrator inheritance onto a stack.
 //
 // It is a separate door from NewGrant on purpose. Grant.Valid requires a
 // grantable relation, and that refusal is the only thing standing between a

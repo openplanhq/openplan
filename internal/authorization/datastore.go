@@ -60,8 +60,8 @@ func newDatastore(pool *pgxpool.Pool) (*Datastore, error) {
 // and on its own when there is not.
 //
 // Both paths are load-bearing. The transactional path is what makes stack
-// creation a single commit; the fall-through is what lets bootstrap.SeedRoot
-// write root's tuple at startup, where no domain transaction exists.
+// creation a single commit; the fall-through is what lets
+// bootstrap.SeedCatalog write at startup, where no domain transaction exists.
 //
 //	WithTx(ctx, tx), writes → rows on tx, visible only after the caller commits
 //	bare ctx, writes        → upstream's own transaction, committed immediately
@@ -132,10 +132,10 @@ func (store *Datastore) ReadStartingWithUser(ctx context.Context, storeID string
 //
 // Upstream's keeps its connection from its first row until it is asked past its
 // last or stopped, and a check that merges several relations keeps each one's
-// first row while it asks for the next one's. can_administer is "admin or
-// root", so an admin's check kept the connection its admin row came on and
-// waited for another to look for root; four of those at once stopped a pool of
-// four for good. A bigger pool only takes more checks to stop.
+// first row while it asks for the next one's. can_edit is "admin or editor",
+// so an admin's check kept the connection its admin row came on and waited for
+// another to look for editor; four of those at once stopped a pool of four for
+// good. A bigger pool only takes more checks to stop.
 //
 // The rows wait in memory instead. The model keeps them few: a check follows
 // one stack's parent, or one person's roles on the platform. The longest is a

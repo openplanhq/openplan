@@ -3,8 +3,7 @@
 # `dependencies` templates made. The names below are the Secrets and Services
 # that `dependencies` creates, as in examples/openplan-proxmox/openplan.
 #
-# Set per install with --set: api.rootSubject (the `dependencies` template's
-# root_subject output) and, per series, the executor pod's size:
+# Set per series with --set, the executor pod's size:
 #   --set executor.resources.requests.cpu=3500m --set executor.resources.limits.cpu=3500m
 #   --set executor.resources.requests.memory=4608Mi --set executor.resources.limits.memory=4608Mi
 # Requests and limits always together, so the pod stays Guaranteed.
@@ -32,7 +31,6 @@ oidc:
   clientID: openplan-api
   clientSecretSecret: {name: openplan-dependencies, key: oidc-client-secret}
 api:
-  rootSubject: ""
   # Half the chart's default: the API serves only k6's few requests, and the
   # other node has to hold it beside Floci and every dependency that isn't on
   # the bench node.

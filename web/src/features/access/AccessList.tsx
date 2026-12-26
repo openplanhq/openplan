@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
 import { Plus } from "lucide-react";
 import type { GrantView, UserProfile } from "../../api/types";
 import { apiErrorMessage } from "../../api/problems";
@@ -39,8 +38,9 @@ interface AccessCopy {
  * platform's Access screen passes its own roles, words and calls.
  *
  * Every change acts at once (owner, 2026-10-19): no confirm, no Undo, your
- * own access included. What the server will refuse (removing or demoting
- * the only owner, with lockLastTop) is never offered.
+ * own access included. What the server will refuse (removing or demoting the
+ * only one who holds the top role, a stack's owner or the platform's admin) is
+ * never offered.
  */
 export default function AccessList({
   roles,
@@ -50,12 +50,10 @@ export default function AccessList({
   error,
   onRetry,
   meSub,
-  lockLastTop,
   useSearch,
   assign,
   revoke,
   onOwnAccessChanged,
-  lead,
   className
 }: {
   /** The ladder, highest first. */
@@ -66,16 +64,11 @@ export default function AccessList({
   error: unknown;
   onRetry: () => void;
   meSub?: string;
-  /** The server refuses to remove or demote the last holder of the top role. */
-  lockLastTop: boolean;
   useSearch: (query: string) => { data?: UserProfile[] };
   assign: (sub: string, role: string) => Promise<unknown>;
   revoke: (sub: string) => Promise<unknown>;
   /** Your own grant changed: re-read what you may still do here. */
   onOwnAccessChanged?: () => void;
-  /** A row above the grants that isn't one, such as the platform's root.
-      With it the list is never empty, so the empty state never shows. */
-  lead?: ReactNode;
   /** The frame's own classes: a page's card by default, an inset frame in a panel. */
   className?: string;
 }) {
@@ -105,7 +98,16 @@ export default function AccessList({
   }, []);
 
   const places = useRef(new Map<string, { rank: number; name: string }>());
-  const server = useMemo(() => new Map((grants ?? []).map((g) => [g.user_sub, g])), [grants]);
+  // One row a person. Someone an old race left with two roles is listed with
+  // the higher, the one that counts when the server looks for the last holder.
+  const server = useMemo(() => {
+    const held = new Map<string, GrantView>();
+    for (const grant of grants ?? []) {
+      const other = held.get(grant.user_sub);
+      if (!other || roleRank(roles, grant.role) < roleRank(roles, other.role)) held.set(grant.user_sub, grant);
+    }
+    return held;
+  }, [grants, roles]);
 
   // A role change is drawn from what was sent until the list comes back with
   // it, and a removed row stays hidden until the list drops it, so a row never
@@ -300,17 +302,15 @@ export default function AccessList({
         </LoadError>
       )}
 
-      {ready && rows.length === 0 && !lead && (
+      {ready && rows.length === 0 && (
         <div className="p-5">
           <EmptyState title={copy.emptyTitle} />
         </div>
       )}
 
-      {ready && (rows.length > 0 || lead) && (
+      {ready && rows.length > 0 && (
         <>
           <ul aria-label={copy.listLabel} ref={listRef}>
-            {/* A filter narrows to the people it names; the lead row isn't one. */}
-            {!needle && lead}
             {shown.map((grant) => {
               const sub = grant.user_sub;
               return (
@@ -321,7 +321,7 @@ export default function AccessList({
                   isMe={sub === meSub}
                   // Locked without a line saying why: the owner's call for
                   // this screen (2026-10-19), over the design system's rule.
-                  locked={lockLastTop && grant.role === top && topHolders === 1}
+                  locked={grant.role === top && topHolders === 1}
                   rolePending={drafts[sub] !== undefined}
                   busy={busy === sub}
                   error={rowErrors[sub]}

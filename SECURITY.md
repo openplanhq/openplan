@@ -33,9 +33,13 @@ What a production install relies on. The
 - **Dex signs people in, and OpenFGA decides what they may do.** The api
   speaks OIDC to the issuer it's configured with; every deployment openplan
   ships uses Dex, and other providers plug in as Dex connectors. openplan
-  holds no password, and no role comes from a token. Root is an identity at
-  the provider plus a tuple the api writes for `OPENPLAN_ROOT_SUBJECT` when
-  it's missing; recovering it goes through Dex.
+  holds no password, and no role comes from a token. openplan never comes with
+  an admin: whoever runs the server makes the first one.
+- **Whoever runs the server is above every role.** Anyone who can run a
+  program in the api's container, or who has its `POSTGRES_URL`, can
+  [make themselves an admin](docs/operations.md#make-someone-an-admin). The
+  audit trail records the new admin, not who ran the command. No route of the
+  api does it.
 - **One tenant.** Every install serves the built-in tenant `default`.
 - **What openplan stores encrypted:** Environment entries (cloud credentials
   and other secrets), saved plans and their keys, the workload identity
@@ -78,15 +82,13 @@ What a production install relies on. The
   outside any sandbox, with no size cap on the clone; it parses the files and
   runs none of them. Whoever can push to a template's ref decides what its
   next sync records.
-- **Concurrent role changes** can leave a stack with no owner, or a person
-  with two roles (#244, #422).
+- **Concurrent changes to a stack's roles** can leave the stack with no
+  owner, or a person with two roles on it (#244, #422). Platform role changes
+  take turns.
 - **Revocation.** An open live-log stream goes on for up to 20 seconds after
   access is revoked or the session ends. Nothing at Dex reaches openplan
   after sign-in: a person disabled there keeps their session until its
   bound, and their grants until someone revokes them.
-- **Root.** Changing `OPENPLAN_ROOT_SUBJECT` leaves the previous root as
-  root, and the grant API can't see or revoke it (#922). Writing root records
-  no audit event.
 - **Rate limiting.** No openplan endpoint has any (#39).
 - **Self-approval.** Anyone who may approve a plan may approve their own.
 - **Keys.** The credential encryption key can't be rotated (#324), and an

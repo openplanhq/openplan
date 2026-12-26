@@ -59,6 +59,7 @@ each preview's comes from [`argocd/apps/previews.yaml`](argocd/apps/previews.yam
 | `openplan.ingress.host` | `live.openplan.run` | `pr7.live.openplan.run` |
 | `openplan.oidc.issuerURL` | `https://live.openplan.run/dex` | `https://pr7.live.openplan.run/dex` |
 | `openplan.s3.bucket` | `openplan-prod` | `openplan-pr7` |
+| `openplan.api.firstAdminIDs` | empty: nobody | not passed: the two in `values.yaml` (see Sign in with GitHub) |
 
 The rest is in [`values.yaml`](instance/values.yaml) and is the same for
 every instance. The render fails, naming the value, if:
@@ -130,6 +131,10 @@ afterwards.
   (see Agents), or else the preview's own: `kubectl -n openplan-pr<N> get
   secret openplan-instance -o jsonpath='{.data.dex-admin-password}' |
   base64 -d`.
+- **To see what someone without a role sees,** sign in as
+  `member@openplan.local`, with the same password. Only previews have this
+  account. A role you give it stays until you take it away or the preview
+  goes.
 
 **Only label PRs from people you'd trust with the cluster** (owner,
 2026-12-20). A preview runs its PR's own chart, hooks included: its images
@@ -202,8 +207,8 @@ Secret and its data.
 
 ## Signing in
 
-Sign in as `admin@openplan.local`, openplan's first administrator. Its
-password is the shared admin password, when the `provisioning` template has
+Sign in as `admin@openplan.local`: an admin on every preview, a viewer on
+prod. Its password is the shared admin password, when the `provisioning` template has
 one (see Agents). Otherwise each instance has its own, which this reads:
 
 ```bash
@@ -238,12 +243,16 @@ app serves prod and every preview.
 **Who can sign in.** Any GitHub account that reaches the tailnet. Without a
 grant it can't read or do anything.
 
-**Who is root.** `openplan.api.rootSubject` in `values.yaml` lists two subs,
-separated by a space: `admin@openplan.local`'s, for agents, and the owner's
-GitHub account's. Both are root on prod, and on each preview from its first
-boot. To make someone else root, have them sign in, copy `sub` from
-`https://<host>/v1/me`, and add it to the list. Root can't be taken away
-through the API (#922).
+**Who is an admin.** On a preview, two accounts from its first start:
+`admin@openplan.local`, for agents, and the owner's GitHub account.
+`openplan.api.firstAdminIDs` in `values.yaml` names them. It counts only while
+nobody is an admin, so whoever is removed on Access stays removed. Prod names
+nobody (`argocd/apps/prod.yaml`): its admins are the ones on its Access page.
+The way back in, for whoever may run commands in the cluster:
+
+```bash
+kubectl -n openplan-prod exec deployment/openplan-prod-api -- openplan-api make-admin <id>
+```
 
 **Rotating the secret:** each instance takes a new secret only on its next
 sync, so keep the old one working until they all have. GitHub lets an OAuth
@@ -302,7 +311,8 @@ password, and it lands on Dex's login form. Posting the form ends on openplan
 with the `openplan_session` cookie in the jar, and every `/v1` call takes it.
 The password goes to curl on stdin, so it never shows in a process list.
 With Playwright, open the instance, choose Sign in, then "Log in with
-Email", and fill in the form.
+Email", and fill in the form. On a preview, `member@openplan.local` signs in
+the same way, with the same password and no role.
 
 **Which commit is live.** `curl -sS -b "$jar" "$host/v1/version"` answers with
 the commit the instance runs, on prod and on a preview alike. The runbook has

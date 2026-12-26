@@ -87,8 +87,12 @@ export default function SessionProvider() {
       login();
       return;
     }
-    setStatus("error");
-  }, [meError, login]);
+    // A re-read that fails leaves the page as it is: the person it already has
+    // is the best answer there is.
+    if (!me) {
+      setStatus("error");
+    }
+  }, [meError, me, login]);
 
   // Re-authenticate proactively, at a moment of our choosing. This is a
   // convenience, not a control: the API rejects an expired token whatever the
@@ -204,7 +208,7 @@ export default function SessionProvider() {
     );
   }
 
-  if (meError || !me) return null;
+  if (!me) return null;
 
   return (
     <AuthContext.Provider value={{ me, status: "authenticated", login, logout }}>

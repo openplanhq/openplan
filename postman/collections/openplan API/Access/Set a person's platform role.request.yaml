@@ -11,8 +11,10 @@ description: |-
   stack grant (`422`, `#/user_sub`, `not_signed_in`). Their stack roles
   are untouched.
 
-  There is no last-admin guard: root can't be granted or revoked here,
-  so the platform stays administrable whoever gives up `admin`. The
+  The last `admin` can't be demoted (`409`, `last-admin`): make someone
+  else an admin first. Platform role changes take turns, so two at the
+  same moment can't leave the platform without one, and a caller whose
+  own admin role was taken while they waited is refused (`403`). The
   role is written in the request's own transaction, so it is in effect
   when the response arrives.
 

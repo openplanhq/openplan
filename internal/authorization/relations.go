@@ -21,8 +21,8 @@ import (
 //
 // "admin" and "editor" are the platform tiers. "viewer" is shared: it is a
 // stack role and a platform tier, and OpenFGA validates the relation against
-// the object's type, so one entry covers both. "parent" and "root" must NEVER
-// join this list.
+// the object's type, so one entry covers both. "parent" must NEVER join this
+// list.
 var grantableRelations = map[string]bool{
 	"owner":    true,
 	"operator": true,
@@ -35,10 +35,7 @@ var grantableRelations = map[string]bool{
 // structuralRelations are the relations OpenFGA will actually store that the
 // grant API neither writes nor lists, so a reader listing grants skips them.
 // `parent` is not access at all: it links a stack to the platform singleton so
-// platform admins inherit stack permissions. `root` is access -- the model
-// folds it into can_administer -- but it is not granted: it comes from
-// OPENPLAN_ROOT_SUBJECT at boot (#215), so it is not granted, revoked or
-// listed through this API.
+// platform admins inherit stack permissions.
 //
 // The distinction that matters here is storability, not grantability. A
 // derived relation such as can_view is also not grantable, but OpenFGA refuses
@@ -47,10 +44,9 @@ var grantableRelations = map[string]bool{
 // and a reader that is handed one is looking at a corrupt store or a response
 // from somewhere else -- it must fail rather than quietly skip.
 //
-// Neither may ever join grantableRelations.
+// It may never join grantableRelations.
 var structuralRelations = map[string]bool{
 	"parent": true,
-	"root":   true,
 }
 
 // Relation is a validated relation name. Its value is intentionally opaque so
@@ -138,7 +134,6 @@ func (relation Relation) Grantable() bool {
 // be stored.
 //
 //	NewRelation("parent") then .Structural()   → true   (stored, not access)
-//	NewRelation("root") then .Structural()     → true   (access, seeded at boot)
 //	RelationOwner.Structural()                 → false  (stored, and granted)
 //	RelationCanView.Structural()               → false  (never stored at all)
 //	Relation{}.Structural()                    → false
@@ -160,7 +155,6 @@ var (
 
 	// Structural: stored, but never granted or listed by the grant API.
 	RelationParent = mustRelation("parent")
-	RelationRoot   = mustRelation("root")
 
 	RelationCanView              = mustRelation("can_view")
 	RelationCanOperate           = mustRelation("can_operate")
@@ -173,7 +167,6 @@ var (
 
 	// Platform capabilities. Each gates a route; the tiers they derive from
 	// live in the model, not here, so re-tiering one never touches Go.
-	RelationCanAdminister           = mustRelation("can_administer")
 	RelationCanCreateStack          = mustRelation("can_create_stack")
 	RelationCanManagePlatformAccess = mustRelation("can_manage_platform_access")
 )

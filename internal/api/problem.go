@@ -199,6 +199,11 @@ var problemTypes = []problemType{
 		detail: "This is the stack's last owner. Make someone else owner first.",
 	},
 	{
+		sentinel: app.ErrLastAdmin, status: http.StatusConflict, slug: "last-admin",
+		title:  "openplan needs an admin",
+		detail: "This is the last admin. Make someone else an admin first.",
+	},
+	{
 		sentinel: app.ErrTemplateRunLogLive, status: http.StatusConflict, slug: "log-live",
 		title:  "The log is still being written",
 		detail: "This command is still running. Follow it live, or try again when it finishes.",

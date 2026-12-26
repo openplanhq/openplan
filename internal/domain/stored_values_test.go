@@ -246,11 +246,17 @@ func TestStoredSpelling_AuditOperation(t *testing.T) {
 	}
 }
 
+func TestStoredSpelling_AuditActor(t *testing.T) {
+	assert.Equal(t, "system:make-admin", domain.AuditActorMakeAdmin)
+	assert.Equal(t, "system:first-admins", domain.AuditActorFirstAdmins)
+}
+
 func TestStoredSpelling_AuditReason(t *testing.T) {
 	cases := map[domain.AuditReason]string{
 		domain.AuditReasonForbidden:        "forbidden",
 		domain.AuditReasonNotFound:         "not_found",
 		domain.AuditReasonLastOwner:        "last_owner",
+		domain.AuditReasonLastAdmin:        "last_admin",
 		domain.AuditReasonRunNotApprovable: "run_not_approvable",
 		domain.AuditReasonPlanStale:        "plan_stale",
 	}

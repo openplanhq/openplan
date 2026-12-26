@@ -92,6 +92,15 @@ Every release carries its own copy of these three files, pinned to that release.
 **Then open http://localhost:5173** and sign in as
 `admin@openplan.local` / `admin-local-only`.
 
+**Make yourself an admin.** openplan never comes with one. On the page you get,
+open "I run the server openplan is on", paste the Docker Compose line into a
+terminal, and reload the page. (v0.5.0, the latest release for now, has no such
+page: `admin@openplan.local` can do everything there from the start.)
+
+This account's password is public. Before anyone else can reach the install,
+replace it with your own sign-in,
+[in this order](docs/deployment.md#connecting-dex-to-your-identity-provider).
+
 ### From a checkout
 
 To run the latest development version, or to work on openplan itself:
@@ -100,32 +109,41 @@ To run the latest development version, or to work on openplan itself:
 git clone https://github.com/openplanhq/openplan.git
 cd openplan
 cp .env.example .env
-docker compose up -d --wait
+OPENPLAN_PULL_POLICY=build docker compose up -d --wait
 ```
 
+It builds openplan from the checkout, which takes a few minutes the first time
+and needs Docker's buildx 0.17 or later (`docker buildx version`).
+
 **Then open http://localhost:5173** and sign in as
-`admin@openplan.local` / `admin-local-only`.
+`admin@openplan.local` / `admin-local-only`. Make that account an admin, and
+reload the page:
+
+```bash
+docker compose -p openplan-compose exec api openplan-api make-admin CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
+```
+
+(The line on the page you get is for an install without a checkout.)
 
 > [!IMPORTANT]
 > Use `localhost`, not `127.0.0.1` when you open the UI or sign in. Only
 > `localhost` is registered as a valid sign-in origin, so `127.0.0.1` fails with
 > an invalid `redirect_uri`.
 
-### Pinning a version, and building from source
+### Pinning a version
 
-`docker compose up` runs `latest`, which is the latest release. To pin a
-specific version, set it in `.env`:
-
-```bash
-OPENPLAN_IMAGE_TAG=0.2.0
-```
-
-If you are changing openplan itself rather than running it, build from source so
-a published image cannot shadow your edit:
+With `OPENPLAN_PULL_POLICY=build`, a checkout runs its own code, so an edit is
+never shadowed by a published image. Without it, `docker compose up` runs the
+images that are here already, or pulls the latest release, or the version
+`.env` names:
 
 ```bash
-OPENPLAN_PULL_POLICY=build docker compose up -d --build
+OPENPLAN_IMAGE_TAG=0.6.0
 ```
+
+The compose file and the images have to be of one version: check out the
+version you pin (`git checkout v0.6.0`). An older api can want a setting the
+newer file no longer has, as v0.5.0 and earlier do.
 
 ### Try it with the demo templates
 
@@ -147,19 +165,29 @@ To wipe everything and begin from a clean slate:
 
 ```bash
 docker compose down -v
-docker compose up -d --wait
+OPENPLAN_PULL_POLICY=build docker compose up -d --wait
 ```
+
+Nobody is an admin after that: run the line above again once you have signed in.
 
 ### Optional extras
 
 ```bash
-docker compose --profile s3 up -d      # MinIO, for S3-backed artifacts
-docker compose --profile debug up -d   # Temporal UI on http://localhost:8080
+OPENPLAN_PULL_POLICY=build docker compose --profile s3 up -d      # MinIO, for S3-backed artifacts
+OPENPLAN_PULL_POLICY=build docker compose --profile debug up -d   # Temporal UI on http://localhost:8080
 ```
 
 ### Upgrading
 
-Upgrade in place, on the same volumes. Stacks, runs, credentials, grants and
+> [!IMPORTANT]
+> **From v0.5.0 or earlier?** openplan has no root role any more, and nobody who
+> was root becomes an admin by upgrading. While the old version is still
+> running, sign in as root (`admin@openplan.local`, unless you changed it), open
+> Access and give your own sign-in the admin role. Then delete
+> `OPENPLAN_ROOT_SUBJECT` from `.env`, if it is there. The
+> [runbook](docs/operations.md#from-v050-or-earlier-root-is-gone) has every step.
+
+Upgrade in place, on the same volumes. Stacks, runs, credentials, roles and
 sessions carry over: the api migrates the database when it starts, and a run
 waiting for approval carries on under the new release. A plan or apply running
 on an executor that is replaced fails, so upgrade with nothing running; the
@@ -174,13 +202,11 @@ move it to `.env` first, or the new file puts the published one back:
 docker compose -f docker-compose.release.yaml up -d
 ```
 
-From a checkout, pull and restart. If you pinned `OPENPLAN_IMAGE_TAG`, raise it
-first:
+From a checkout, pull and build again:
 
 ```bash
 git pull
-docker compose pull
-docker compose up -d --wait
+OPENPLAN_PULL_POLICY=build docker compose up -d --wait
 ```
 
 Upgrade one release at a time: each release is written to read the state the

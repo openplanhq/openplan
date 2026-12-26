@@ -23,7 +23,7 @@ import (
 // database.
 //
 // stack-1 has st-web, planned once and never applied, and a secret. Olive owns
-// it, vera views it, ada is a platform admin and rita is root.
+// it, vera views it and ada is a platform admin.
 
 type access struct {
 	fixture
@@ -52,14 +52,12 @@ func withAccess(t *testing.T) access {
 		domain.RunPhasePlan: {domain.TemplateRunStepPlanning},
 	})
 	a.templateCredential("cred-web", webTemplate, "TF_VAR_password", 0)
-	a.exec(`insert into users (sub, display_name, email, first_seen_at, last_seen_at) values ('pat', 'Pat', 'pat@example.com', now(), now())`)
+	a.exec(`insert into users (sub, display_name, email, first_seen_at, last_seen_at) values
+		('pat', 'Pat', 'pat@example.com', now(), now()), ('ada', 'Ada', 'ada@example.com', now(), now())`)
 
 	parent, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, a.stackObject(), authorization.RelationParent)
 	require.NoError(t, err)
-	root, err := authorization.NewStructuralRelationship(a.subject("rita"), authorization.Platform, authorization.RelationRoot)
-	require.NoError(t, err)
 	require.NoError(t, auth.Grant(t.Context(), parent))
-	require.NoError(t, auth.Grant(t.Context(), root))
 	require.NoError(t, bootstrap.SeedCatalog(t.Context(), auth, tenantA, []domain.Stack{{ID: "stack-1"}}))
 	require.NoError(t, auth.Grant(t.Context(),
 		a.grant("olive", a.stackObject(), authorization.RelationOwner),
@@ -147,7 +145,7 @@ func TestADeletedStackIsNotThereForAnyone(t *testing.T) {
 	service := a.serviceOver(a.store)
 	require.NoError(t, deleteAsOlive(t.Context(), service))
 
-	for _, sub := range []string{"olive", "vera", "ada", "rita"} {
+	for _, sub := range []string{"olive", "vera", "ada"} {
 		for name, read := range reads {
 			t.Run(sub+" reads "+name, func(t *testing.T) {
 				assert.ErrorIs(t, read(as(t.Context(), sub), service), app.ErrNotFound)

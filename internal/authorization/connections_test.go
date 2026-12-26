@@ -43,9 +43,8 @@ func TestEveryRoleOpensAStackOverOneConnection(t *testing.T) {
 		held map[authorization.Object][]authorization.Relation
 		want []bool
 	}{
-		{"root", held(authorization.Platform, authorization.RelationRoot), []bool{true, true, true, true}},
 		{"platform admin", held(authorization.Platform, authorization.RelationAdmin), []bool{true, true, true, true}},
-		{"platform admin who is root too", held(authorization.Platform, authorization.RelationAdmin, authorization.RelationRoot), []bool{true, true, true, true}},
+		{"platform admin who is an editor too", held(authorization.Platform, authorization.RelationAdmin, authorization.RelationEditor), []bool{true, true, true, true}},
 		{"platform editor", held(authorization.Platform, authorization.RelationEditor), []bool{true, false, false, false}},
 		{"platform viewer", held(authorization.Platform, authorization.RelationViewer), []bool{true, false, false, false}},
 		{"stack owner", held(stack, authorization.RelationOwner), []bool{true, true, true, true}},
@@ -310,7 +309,7 @@ func TestAWriteInsideATransactionDoesNotWaitForACheckWaitingForItsConnection(t *
 	<-asked // by New and by the transaction
 	checked := make(chan error, 1)
 	go func() {
-		_, err := auth.Can(ctx, "vera", authorization.RelationCanAdminister, authorization.Platform)
+		_, err := auth.Can(ctx, "vera", authorization.RelationCanManagePlatformAccess, authorization.Platform)
 		checked <- err
 	}()
 	<-asked // the check now waits for the transaction's connection
@@ -479,16 +478,12 @@ func held(object authorization.Object, relations ...authorization.Relation) map[
 	return map[authorization.Object][]authorization.Relation{object: relations}
 }
 
-// hold gives sub relation on object, root included, which the grant API can't.
+// hold gives sub relation on object.
 func hold(t *testing.T, auth *authorization.Authorization, sub string, object authorization.Object, relation authorization.Relation) {
 	t.Helper()
 	subject, err := authorization.SubjectFromOIDCSub(sub)
 	require.NoError(t, err)
-	assign := authorization.NewGrant
-	if relation.Structural() {
-		assign = authorization.NewStructuralRelationship
-	}
-	role, err := assign(subject, object, relation)
+	role, err := authorization.NewGrant(subject, object, relation)
 	require.NoError(t, err)
 	require.NoError(t, auth.Grant(patient(t), role))
 }

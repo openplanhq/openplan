@@ -4,7 +4,7 @@ import { RouterProvider, createMemoryRouter } from "react-router";
 import { AuthContext } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
 import type { Me } from "../../auth/types";
-import { buildMe } from "../../test/builders";
+import { buildMe, viewer } from "../../test/builders";
 import { json, problem } from "../../test/fetch";
 import { testQueryClient } from "../../test/render";
 import RevisionsTab from "./RevisionsTab";
@@ -29,8 +29,6 @@ export const serverError = () => problem({ type: "about:blank", title: "Internal
 
 /** Someone who can register, sync, change and delete templates. */
 export const publisher = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: true, can_read_templates: true, can_manage_platform_access: false } });
-/** Someone who can only look. */
-export const viewer = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 
 /** The list's links to template pages, leaving out its rows' links out to GitHub. */
 export function templatePageLinks() {

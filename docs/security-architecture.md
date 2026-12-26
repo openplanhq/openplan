@@ -16,8 +16,10 @@ tokens runs use for AWS in [workload identity](workload-identity.md).
 2. The api knows a caller only by their session's subject, the `sub` the
    identity provider issued. Names and email addresses are for display.
 3. Nothing in a request names the actor: a route that reads a body refuses
-   an unknown field (`400`), and every actor openplan records is the
-   session's subject.
+   an unknown field (`400`), and the actor recorded for a request is always
+   the session's subject. What no request caused is recorded as
+   `system:make-admin` or `system:first-admins`, names no person's id can have:
+   an id with a colon can't hold a role.
 4. A path naming a tenant other than `default` is a `404` before its handler
    runs.
 5. Every write is authorized before it changes anything, and every read
@@ -59,7 +61,7 @@ api (control plane) -----------------------> Dex: keys, code exchange
 |---|---|---|
 | Browser | A cookie that names a session row | A token or any authority: what the UI hides is never an access control |
 | Dex | Signing people in | A role: authority is in OpenFGA |
-| api | Sessions, every authorization decision, the audit trail, template sync, every encryption key | A template's code running in it |
+| api | Sessions, every authorization decision, the audit trail, template sync, every encryption key. Whoever can run a program in its container, or has its `POSTGRES_URL`, can make themselves an admin | A template's code running in it |
 | OpenFGA | Stack and platform relations | A listener: it runs inside the api, on the api's Postgres |
 | Temporal | Running the workflows the api accepted | A secret: it holds subjects, public keys and ciphertext |
 | executor | Running each activity in its sandbox; each run's private key, in memory; the artifact store's key; a Valkey user that can only append | A database URL, an encryption key, the OIDC client secret |
@@ -89,7 +91,9 @@ How each link is protected:
 
 Authorization is decided when a command is accepted. A run keeps going if the
 person who started it loses access; approving, discarding and ending it are
-new commands, authorized afresh.
+new commands, authorized afresh. A platform role change is decided twice: once
+it has its turn, the api asks again whether its author is an admin, so someone
+whose role was just taken can't finish one and put themselves back (`403`).
 
 ## Authentication
 
@@ -147,16 +151,17 @@ Platform roles are relations on the one `platform` object:
 | `viewer` | Reading templates; viewing every stack |
 | `editor` | A viewer's, and registering and managing templates, and creating stacks |
 | `admin` | An editor's, and granting platform roles, and everything on every stack |
-| `root` | An admin's. See below |
 
 A platform role reaches a stack through the stack's `parent` edge, written
 with its owner's grant when the stack is created.
 
-Root is checked at every boot and written for each `sub` in
-`OPENPLAN_ROOT_SUBJECT` when it's missing, with no audit event. Nothing
-removes it: the grant API can't grant, revoke or list it, and changing the
-setting leaves the previous root as root (#922). Because root can't be
-revoked through the API, the platform has no last-admin guard.
+openplan never comes with an admin: whoever runs the server makes the first one
+([authentication](authentication.md#the-first-admin)). The last admin can't be
+removed or demoted through the api.
+
+Up to v0.5.0 a `root` role stood above admin. At every start the api deletes
+what is left of it, and logs who lost it. That log line is the only record:
+there is no audit event.
 
 ### Stack roles
 
@@ -170,10 +175,10 @@ each holding every permission of the one below:
 | `approver` | yes | yes | yes | no |
 | `owner` | yes | yes | yes | yes |
 | Platform `viewer`, `editor` | yes | no | no | no |
-| Platform `admin`, `root` | yes | yes | yes | yes |
+| Platform `admin` | yes | yes | yes | yes |
 
 Only direct roles can be granted. A derived permission can't be written, and
-neither can `parent` or `root`. A person holds one role on a stack: granting
+neither can `parent`. A person holds one role on a stack: granting
 another replaces it, though two concurrent changes can leave them two (#422).
 
 ### Reading templates
@@ -191,7 +196,7 @@ beside the stacks. Both questions are asked of it:
 |---|---|---|
 | Holds a role on any of the tenant's stacks | yes | no |
 | Platform `viewer` | yes | no |
-| Platform `editor`, `admin`, `root` | yes | yes |
+| Platform `editor`, `admin` | yes | yes |
 | Signed in, no role | no | no |
 
 A platform role reaches the catalog through its `parent` edge, as it reaches a
@@ -220,7 +225,7 @@ stack's `parent` edge, a full check for each stack.
 | Read templates, their revisions and variables | Catalog `can_view`: any role |
 | Register a template, re-point it, sync it or delete it | Catalog `can_manage`: platform editor and up |
 | Create a stack | Platform `can_create_stack`: editor and up |
-| List, grant and revoke platform roles; search everyone who has signed in | Platform `can_manage_platform_access`: admin and root |
+| List, grant and revoke platform roles; search everyone who has signed in | Platform `can_manage_platform_access`: admin |
 | Read a stack and what's in it: installed templates, runs, logs, plan changes, AWS connections; see what needs attention | `can_view` |
 | Install a template, edit its configuration, change its revision; start a run; discard a plan; end a run whose workflow is gone; search people to grant | `can_operate` |
 | Approve a plan; start a run with auto-approve | `can_approve` |
@@ -262,8 +267,9 @@ OpenFGA's own write path without its transaction; the differential test
 - Creating a stack writes the stack row, its creator's `owner` grant, its
   `parent` edge and the audit event in one transaction. A stack that exists
   is one its creator can reach.
-- A role change reads the current grants, applies the last-owner guard,
-  writes the new grants and the audit event, all in one transaction.
+- A role change reads the current grants, applies the last-owner or
+  last-admin guard, writes the new grants and the audit event, all in one
+  transaction.
   Repeating it changes no tuple but records another event, and so does
   revoking a role nobody holds.
 - Deleting a stack removes every tuple on it, the `parent` edge with the
@@ -277,10 +283,18 @@ OpenFGA's own write path without its transaction; the differential test
 - A stack's last owner can't be demoted or removed: `409 last-owner`. The
   guard's read takes no lock, so two concurrent demotions of two different
   owners can both pass it and leave the stack with none (#244, #422).
+- The platform's last admin can't be demoted or removed, not even by
+  themselves: `409 last-admin`. Platform role changes take turns: each first
+  updates the one row of `platform_role_turn`, so a second one waits for the
+  first to commit and then reads what it left. Two admins removing each other
+  at the same moment leave one, and one person never gets two of `viewer`,
+  `editor` and `admin`.
 - Listing grants fails when the store holds a tuple the model couldn't have
   stored, rather than return a shorter list that looks ordinary.
 - Someone who has never signed in can't be granted a role (`422`, issue
   `not_signed_in`): openplan knows a person only once Dex has signed them in.
+  `OPENPLAN_FIRST_ADMIN_IDS` is the exception: it names people by id before
+  they have.
 
 ## Failures
 
@@ -297,6 +311,7 @@ text. These are the answers a security rule decides:
 | A stack the caller can view, and an action they may not take; a platform action they may not take | `403` | Nothing about the policy |
 | An authorization failure: a database error, a timeout, a tuple that can't be trusted | `500` | Never a refusal, never allowed |
 | The stack's last owner | `409 last-owner` | Only to a caller who may manage the stack's access |
+| The last admin | `409 last-admin` | Only to a caller who may manage platform access |
 
 Without a session, an unknown path is a `401` too, so a caller who isn't
 signed in can't learn which paths exist. Nor does any answer tell them which
@@ -318,11 +333,13 @@ records the operation attempted, a stable reason and the id it targeted.
 | Event | When | Written |
 |---|---|---|
 | `grant`, `revoke` | A stack is created and its creator becomes owner; a stack or platform role is granted, changed or revoked | In the change's transaction: the change doesn't commit without it |
+| `grant`, `revoke`, by `system:make-admin` | `openplan-api make-admin` gives someone the admin role, and with `--only` takes it from each of the others | In the change's transaction. It has no request id, and can't say who ran the command |
+| `grant`, by `system:first-admins` | At a start where nobody is an admin, `OPENPLAN_FIRST_ADMIN_IDS` makes someone one | In the change's transaction, with no request id |
 | `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, the stack, the run (as the id it targeted), the tenant, the outcome and the request id | In the approval's transaction |
 | `run_discarded` | A plan waiting for approval, or approved and not yet applying, is discarded. It records whoever discarded it, and the rest as an approval does. A discard that comes too late records nothing | In the discard's transaction |
 | `stack_deleted` | A stack is deleted. It ends every role on the stack, so none of them gets a `revoke` of its own. A delete refused because of what is in the stack records nothing | In the delete's transaction |
 | `failed_access_attempt` | A permission check refuses a write (reason `forbidden` or `not_found`) | After the refusal, outside any transaction |
-| `grant` or `revoke`, failed | The last-owner guard refuses a change (`last_owner`) | The same |
+| `grant` or `revoke`, failed | The last-owner guard refuses a change (`last_owner`), or the last-admin guard does (`last_admin`) | The same |
 | `approval_rejected` | An approval of a run that isn't waiting (`run_not_approvable`), or whose plan is stale (`plan_stale`) | The same |
 
 - A refusal is recorded on a context of its own, so a caller can't erase it
@@ -431,7 +448,7 @@ What isn't mitigated yet is in [SECURITY.md](../SECURITY.md).
 | Session theft | A cookie that names a revocable row, never a token; `Secure` and HTTPS in production; idle and absolute bounds |
 | Sign-in forgery: a forged callback, a redirect elsewhere | Sealed `state` and `nonce`, PKCE S256, `return_to` reduced to a same-origin path outside `/v1` |
 | Cross-site requests | `SameSite=Lax`, and no change on a `GET` but sign-in's callback |
-| Actor spoofing: an `actor` or `approved_by` field | Unknown fields are refused; every actor is the session's subject |
+| Actor spoofing: an `actor` or `approved_by` field | Unknown fields are refused; the actor of a request is always the session's subject |
 | Tenant swapping | `404` before the handler; a stack is found in the request's tenant before it is authorized |
 | Privilege escalation | Only direct roles are grantable; no role comes from a token |
 | Stale access after a revocation | No decision cache. A run already accepted carries on; an open live-log stream checks its viewer's session and access again every 20 seconds |
@@ -460,6 +477,10 @@ The guard tests cover what would otherwise fail silently, in production:
   `go test` runs.
 - The transaction-aware tuple write: `make differential-test`, against a real
   Postgres.
+- Platform role changes taking turns: two at the same moment, each on a
+  connection of its own, against a real Postgres
+  (`internal/postgres/platform_roles_test.go`), and a change whose author has
+  just lost the admin role.
 - The sandbox: `make sandbox-test`, against runsc in the executor image.
 - The web server's headers: `deploy/web/nginx_test.go` checks that the chart's
   copy sends the image's, and HSTS.
