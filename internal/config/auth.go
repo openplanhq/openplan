@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,10 +31,9 @@ type SecurityConfig struct {
 	// OIDC is the identity provider, and the only way in: openplan holds no
 	// credentials of its own.
 	OIDC OIDCConfig
-	// Root is the identity a fresh install is administered from. It is not
-	// optional: seeding is what makes an install administrable at all, since
-	// granting admin requires already being one.
-	Root RootConfig
+	// FirstAdminIDs are the subs made admins at a start where nobody is one
+	// yet. Usually none: people run openplan-api make-admin.
+	FirstAdminIDs []string
 
 	PublicURL *url.URL
 	// WorkloadIdentityIssuer is the OIDC issuer template runs' tokens name:
@@ -45,15 +46,6 @@ type SecurityConfig struct {
 	SessionIdleTTL         time.Duration
 
 	OpenFGA OpenFGAConfig
-}
-
-// RootConfig is the seeded bootstrap administrators.
-type RootConfig struct {
-	// Subjects are the OIDC subs the identity provider issues for root, at
-	// least one. More than one lets an install start with, say, an SSO root and
-	// a break-glass password root. openplan seeds only their root tuples; the
-	// identities themselves live in the provider.
-	Subjects []string
 }
 
 type OIDCConfig struct {
@@ -105,12 +97,12 @@ func (cfg OpenFGAConfig) GoString() string {
 
 func (cfg SecurityConfig) String() string {
 	return fmt.Sprintf(
-		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} Root:{Subjects:%q} PublicURL:%v WorkloadIdentityIssuer:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s OpenFGA:%s}",
+		"SecurityConfig{TenantID:%q OIDC:{IssuerURL:%v ClientID:%q ClientSecret:%s} FirstAdminIDs:%q PublicURL:%v WorkloadIdentityIssuer:%v SessionEncryptionKey:%s SessionAbsoluteTTL:%s SessionIdleTTL:%s OpenFGA:%s}",
 		cfg.TenantID,
 		cfg.OIDC.IssuerURL,
 		cfg.OIDC.ClientID,
 		cfg.OIDC.ClientSecret,
-		cfg.Root.Subjects,
+		cfg.FirstAdminIDs,
 		cfg.PublicURL,
 		cfg.WorkloadIdentityIssuer,
 		cfg.SessionEncryptionKey,
@@ -125,12 +117,16 @@ func (cfg SecurityConfig) GoString() string {
 }
 
 func loadSecurityConfig(getenv func(string) string, environment Environment) (SecurityConfig, error) {
+	if strings.TrimSpace(getenv("OPENPLAN_ROOT_SUBJECT")) != "" {
+		return SecurityConfig{}, configError(`OPENPLAN_ROOT_SUBJECT is no longer used: openplan has no root role any more. Delete it. If you ran this install as root and aren't an admin, start the previous version once more and give yourself the admin role on Access, or run "openplan-api make-admin <id>" inside the api container once this version is up.`)
+	}
+
 	oidc, err := loadOIDCConfig(getenv)
 	if err != nil {
 		return SecurityConfig{}, err
 	}
 
-	root, err := loadRootConfig(getenv)
+	firstAdminIDs, err := loadFirstAdminIDs(getenv)
 	if err != nil {
 		return SecurityConfig{}, err
 	}
@@ -206,7 +202,8 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 	return SecurityConfig{
 		TenantID: defaultTenant,
 		OIDC:     oidc,
-		Root:     root,
+
+		FirstAdminIDs: firstAdminIDs,
 
 		PublicURL:              publicURL,
 		WorkloadIdentityIssuer: issuer,
@@ -218,34 +215,28 @@ func loadSecurityConfig(getenv func(string) string, environment Environment) (Se
 	}, nil
 }
 
-// loadRootConfig reads the seeded bootstrap administrators: one or more subs,
-// separated by whitespace, which no sub can contain, so a single sub reads as
-// it always did.
-//
-// A sub, never an email or a username. An upstream connector can assert any
-// email address, while the sub Dex issues is derived from the connector as
-// well as the user, so no other connector can produce it.
-//
-// The retired local-account settings are refused by name. openplan holds no
-// passwords now, and a root password left in an environment would be a secret
-// that protects nothing while looking as if it does.
-func loadRootConfig(getenv func(string) string) (RootConfig, error) {
-	for _, retired := range []string{"OPENPLAN_ROOT_PASSWORD", "OPENPLAN_ROOT_USERNAME"} {
-		if getenv(retired) != "" {
-			return RootConfig{}, configError("%s is retired: root is an identity-provider user, named by OPENPLAN_ROOT_SUBJECT", retired)
-		}
-	}
+// dexID matches the subs Dex issues: base64url, no longer than a role can name
+// ("user:" makes 507 OpenFGA's 512). An id Dex can't issue is one nobody can
+// sign in with, and naming it would use the setting up.
+var dexID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,507}$`)
 
-	subjects := strings.Fields(getenv("OPENPLAN_ROOT_SUBJECT"))
-	if len(subjects) == 0 {
-		return RootConfig{}, configError("OPENPLAN_ROOT_SUBJECT is required: it names the identity-provider user a fresh install is administered from")
-	}
-	for _, subject := range subjects {
-		if err := safeOpaque("OPENPLAN_ROOT_SUBJECT", subject); err != nil {
-			return RootConfig{}, err
+// loadFirstAdminIDs reads OPENPLAN_FIRST_ADMIN_IDS, subs separated by
+// whitespace, each once.
+//
+//	"CiQ3 Cgg0 CiQ3" → ["CiQ3", "Cgg0"]
+//	"CiQ3,Cgg0"      → refused
+func loadFirstAdminIDs(getenv func(string) string) ([]string, error) {
+	const name = "OPENPLAN_FIRST_ADMIN_IDS"
+	var ids []string
+	for id := range strings.FieldsSeq(getenv(name)) {
+		if !dexID.MatchString(id) {
+			return nil, configError("%s has %q, which can't be someone's id. Use the id openplan shows them, not an email, and put a space between ids.", name, id)
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
 		}
 	}
-	return RootConfig{Subjects: subjects}, nil
+	return ids, nil
 }
 
 // loadOIDCConfig reads the identity provider. All three settings are required:

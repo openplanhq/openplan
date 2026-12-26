@@ -266,7 +266,7 @@ run "no_github_client_secret_no_secret" {
 }
 
 run "short_admin_password_refused" {
-  # It opens prod and every preview as the admin.
+  # It opens prod and every preview as admin@openplan.local.
   command = plan
 
   variables {

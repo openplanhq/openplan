@@ -99,7 +99,10 @@ unless `OPENPLAN_DEBUG=true`.
 
 Every line has `time`, `level` (`DEBUG`, `INFO`, `WARN` or `ERROR`) and
 `msg`, which names what happened and never changes with the values, so it
-is what to search for. `error` holds the error, when there is one. A line
+is what to search for. `error` holds the error, when there is one. Three lines
+do carry a person's id in `msg`, since a person has to act on them:
+`Made <id> an admin: ...`, `OPENPLAN_FIRST_ADMIN_IDS names <id>, ...` and
+`<id> was root. ...`, which is the only record of who lost that role. A line
 also carries the fields of the place that logged it:
 
 | Field | On | What it is |
@@ -329,8 +332,8 @@ CONTRIBUTING.md ("Keeping upgrades working"). What happens during one:
 
 - **The api migrates before it serves.** It applies the application's new
   migrations (`internal/postgres/migrations`, each in a transaction of its
-  own), then OpenFGA's, then resolves OpenFGA's store and model, and seeds
-  root. The migrations and the store and model each wait for a Postgres
+  own), then OpenFGA's, then resolves OpenFGA's store and model. The
+  migrations and the store and model each wait for a Postgres
   advisory lock for the schema (`internal/migrationlock`), so api replicas
   that start together take turns and the later ones find the work done
   (#906). The chart still runs one api and replaces it rather than rolling
@@ -365,6 +368,54 @@ CONTRIBUTING.md ("Keeping upgrades working"). What happens during one:
 
 Upgrade one release at a time. Afterwards, check that the new one
 [is running](#which-version-is-running).
+
+### From v0.5.0 or earlier: root is gone
+
+openplan has no root role any more: admin is the top one. **Nobody who was root
+becomes an admin by upgrading,** so the first step comes before it.
+
+1. **While the old version is still running, sign in as root, open Access and
+   give yourself the admin role.** Do the same for everyone else who was root
+   and should stay in charge. As Compose ships it, root is
+   `admin@openplan.local`, whose password is public: give the role to your own
+   sign-in instead. If you give it to the shipped account for now, take it away
+   again before anyone else can reach Dex. That account also owns every stack it
+   created: make your own sign-in an owner of each, and remove it there.
+2. **On the same page, look at who else is an admin** and remove whoever
+   shouldn't be. Everyone who is one stays one.
+3. **Take the old setting out,** together with the new version:
+   - Helm: delete `api.rootSubject` from your values. The chart doesn't render
+     until it is gone. `helm upgrade --reuse-values` can't drop it: use
+     `--reset-then-reuse-values --set api.rootSubject=null` once instead (Helm
+     3.14 or later).
+   - The release's Compose files: download the new three, and make your changes
+     to the compose file and `dex.yaml` again, as at every upgrade. The new
+     `dex.yaml` brings back the accounts with a published password; each has
+     only the roles you left it in steps 1 and 2.
+   - A git checkout: delete `OPENPLAN_ROOT_SUBJECT` from `.env`. Compose no
+     longer passes it on, but an api run on the host with `.env` loaded stops
+     until it is gone.
+   - Your own manifests, or a compose file you edited: delete
+     `OPENPLAN_ROOT_SUBJECT`. The api doesn't start until it is gone. A manifest
+     that passes words of its own to `openplan-api` now gets a usage text
+     instead of an api.
+   - An install that follows `develop` by itself, such as Docker Desktop's with
+     Argo CD: there is no moment between, so take step 1 before this change
+     reaches `develop`.
+4. **Stop every old api before the new one starts.** The chart and Compose do.
+   An old one that starts beside a new one writes root's records again, and
+   Access fails until the new one restarts.
+5. **Start the new version and read the api's log.** One line names each person
+   who was root, with the command that makes them an admin.
+6. **Open Access and check who is an admin.** If you have no access, open "I run
+   the server openplan is on" on the page you get and run the line. Someone who
+   was root and has a role on a stack sees their stacks instead of that page:
+   their id is `sub` in `/v1/me`, and the rest is under
+   [Make someone an admin](#make-someone-an-admin).
+
+Going back to the older release takes `OPENPLAN_ROOT_SUBJECT` again, and it
+writes root's records again. People made admins meanwhile stay admins, and the
+next upgrade removes root once more.
 
 ## Rotating secrets
 

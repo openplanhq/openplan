@@ -17,9 +17,13 @@
  *     --user-data-dir=/tmp/openplan-chrome --window-size=1512,950 about:blank &
  *
  * Credentials come from the environment; nothing is hardcoded. On the local
- * stack, root is Dex's static user from deploy/dex/config.yaml:
+ * stack, sign in as a static user from deploy/dex/config.yaml:
  *   export OPENPLAN_USER=admin@openplan.local
  *   export OPENPLAN_PASS=<its password, in docs/authentication.md>
+ * It has no role on a new stack. Sign in once, then make it an admin, and it
+ * stays one until the volumes go:
+ *   docker compose -p openplan-compose exec api openplan-api make-admin \
+ *     CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs
  *
  * Usage:
  *   node scripts/drive-web.mjs --shot out.png --click "dev" --click "Access"

@@ -1,4 +1,4 @@
-import { CircleHelp, Eye, KeyRound, Pencil, Shield, Stamp, Wrench } from "lucide-react";
+import { CircleHelp, Eye, Pencil, Shield, Stamp, Wrench } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 /** One role a grant can hold: its word, what it adds to the role below it,
@@ -20,17 +20,12 @@ export const STACK_ROLES = [
   { value: "viewer", description: "Sees the stack, its runs and their logs, and every template.", icon: Eye }
 ] as const satisfies readonly RoleDefinition[];
 
-// The platform's grantable roles (#424). Root sits above admin but is set by
-// OPENPLAN_ROOT_SUBJECT on the server, never granted, so it isn't here.
+// The platform's roles (#424).
 export const PLATFORM_ROLES = [
   { value: "admin", description: "Manages platform access and every stack’s access, and does what an editor does.", icon: Shield },
   { value: "editor", description: "Creates stacks and publishes templates, and sees what a viewer sees.", icon: Pencil },
   { value: "viewer", description: "Sees every stack and template.", icon: Eye }
 ] as const satisfies readonly RoleDefinition[];
-
-// Root, drawn above the platform's ladder on /access but never offered in it:
-// a key the server holds, not a role anyone grants.
-export const ROOT_ROLE = [{ value: "root", description: "", icon: KeyRound }] as const satisfies readonly RoleDefinition[];
 
 /** The definition of value in roles. The API types a role as a string, so one
     the UI doesn't know yet still has a definition: its raw word, and an icon

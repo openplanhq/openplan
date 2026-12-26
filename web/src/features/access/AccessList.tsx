@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
 import { Plus } from "lucide-react";
 import type { GrantView, UserProfile } from "../../api/types";
 import { apiErrorMessage } from "../../api/problems";
@@ -55,7 +54,6 @@ export default function AccessList({
   assign,
   revoke,
   onOwnAccessChanged,
-  lead,
   className
 }: {
   /** The ladder, highest first. */
@@ -71,9 +69,6 @@ export default function AccessList({
   revoke: (sub: string) => Promise<unknown>;
   /** Your own grant changed: re-read what you may still do here. */
   onOwnAccessChanged?: () => void;
-  /** A row above the grants that isn't one, such as the platform's root.
-      With it the list is never empty, so the empty state never shows. */
-  lead?: ReactNode;
   /** The frame's own classes: a page's card by default, an inset frame in a panel. */
   className?: string;
 }) {
@@ -307,17 +302,15 @@ export default function AccessList({
         </LoadError>
       )}
 
-      {ready && rows.length === 0 && !lead && (
+      {ready && rows.length === 0 && (
         <div className="p-5">
           <EmptyState title={copy.emptyTitle} />
         </div>
       )}
 
-      {ready && (rows.length > 0 || lead) && (
+      {ready && rows.length > 0 && (
         <>
           <ul aria-label={copy.listLabel} ref={listRef}>
-            {/* A filter narrows to the people it names; the lead row isn't one. */}
-            {!needle && lead}
             {shown.map((grant) => {
               const sub = grant.user_sub;
               return (

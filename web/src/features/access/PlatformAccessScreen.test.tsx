@@ -14,7 +14,7 @@ import PlatformAccessScreen from "./PlatformAccessScreen";
 
 // The platform's Access screen, with the list it shares with a stack's Access
 // page (AccessList) and its parts: a GrantRow per person, the PersonPicker
-// and RoleSelect that add someone, and the RootRow above them.
+// and RoleSelect that add someone.
 
 const ME = "/v1/me";
 const GRANTS = "/v1/tenants/tenant-1/platform/grants";
@@ -167,13 +167,12 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
     });
 
-    it("lists root above everyone, then people by role, highest first, then by name", async () => {
+    it("lists exactly the people the server names, by role, highest first, then by name", async () => {
       routesWith(page([linusViewer, zoeAdmin, graceEditor, adaAdmin]));
 
       renderAccess();
 
       expect(await rowTexts()).toEqual([
-        expect.stringMatching(/^Root/),
         expect.stringMatching(/^Ada \(you\)/),
         expect.stringMatching(/^Zoe/),
         expect.stringMatching(/^Grace/),
@@ -204,7 +203,7 @@ describe("PlatformAccessScreen", () => {
 
       renderAccess();
 
-      expect((await rowTexts()).slice(2)).toEqual([expect.stringMatching(/^Linus/), expect.stringMatching(/^Unknown person/)]);
+      expect((await rowTexts()).slice(1)).toEqual([expect.stringMatching(/^Linus/), expect.stringMatching(/^Unknown person/)]);
     });
 
     it("shows each person's role on their row", async () => {
@@ -223,51 +222,6 @@ describe("PlatformAccessScreen", () => {
       await grantList();
 
       expect(screen.getByRole("combobox", { name: "Your role: admin" })).toBeInTheDocument();
-    });
-  });
-
-  describe("the root row", () => {
-    it("lists only root, who is you, when no one holds a platform role", async () => {
-      // You manage platform access without a grant: only root does.
-      routesWith(page([]));
-
-      renderAccess();
-
-      expect(await rowTexts()).toEqual(["Ada (you)root"]);
-    });
-
-    it("never says no one has a platform role, since root always does", async () => {
-      routesWith(page([]));
-      renderAccess();
-
-      await grantList();
-
-      expect(screen.queryByText("No one has a platform role yet")).not.toBeInTheDocument();
-    });
-
-    it("offers no role menu on root", async () => {
-      routesWith(page([adaAdmin]));
-
-      renderAccess();
-
-      expect(within(await rowOf("Root")).queryByRole("combobox")).not.toBeInTheDocument();
-    });
-
-    it("offers no Remove on root", async () => {
-      routesWith(page([adaAdmin]));
-
-      renderAccess();
-
-      expect(within(await rowOf("Root")).queryByRole("button")).not.toBeInTheDocument();
-    });
-
-    it("names you as root, with your email, when the list does not name you", async () => {
-      // Root holds no grant, so someone who manages access and isn't listed is root.
-      routesWith(page([graceEditor]));
-
-      renderAccess(admin({ email: "ada@example.com" }));
-
-      expect((await rowTexts())[0]).toBe("Ada (you)ada@example.comroot");
     });
   });
 
@@ -291,7 +245,7 @@ describe("PlatformAccessScreen", () => {
       expect(screen.queryByRole("searchbox", { name: "Filter people" })).not.toBeInTheDocument();
     });
 
-    it("narrows the list to the people whose name matches, ignoring case, without root", async () => {
+    it("narrows the list to the people whose name matches, ignoring case", async () => {
       routesWith(page([adaAdmin, ...viewers(10)]));
       renderAccess();
 
@@ -549,7 +503,7 @@ describe("PlatformAccessScreen", () => {
 
       await screen.findByRole("combobox", { name: "Linus’s role: admin" });
 
-      expect((await rowTexts()).slice(2)).toEqual([expect.stringMatching(/^Zoe/), expect.stringMatching(/^Linus/)]);
+      expect((await rowTexts()).slice(1)).toEqual([expect.stringMatching(/^Zoe/), expect.stringMatching(/^Linus/)]);
     });
 
     it("announces the new role", async () => {

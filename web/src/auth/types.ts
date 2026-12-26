@@ -18,7 +18,7 @@ export interface Me {
         role anywhere. */
     can_read_templates: boolean;
     /** Granting and revoking platform roles on /access. Platform admins
-        and root hold it. */
+        hold it. */
     can_manage_platform_access: boolean;
   };
   /** RFC 3339. When the session's ID token expires. */

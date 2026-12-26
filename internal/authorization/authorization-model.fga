@@ -5,15 +5,13 @@ type user
 
 type platform
   relations
-    define root: [user]
     define admin: [user]
     define editor: [user]
     define viewer: [user]
 
     # Tiers. Internal plumbing: the one place the ordering is expressed, so no
     # capability below has to repeat it. Routes do not check these.
-    define can_administer: admin or root
-    define can_edit: can_administer or editor
+    define can_edit: admin or editor
     define can_view: can_edit or viewer
 
     # Capabilities. What routes check. Each one gates a real route; retiring a
@@ -21,7 +19,7 @@ type platform
     define can_create_stack: can_edit
     # Granting and revoking platform roles, and the platform-wide person
     # search that picking someone for a role needs.
-    define can_manage_platform_access: can_administer
+    define can_manage_platform_access: admin
 
 type stack
   relations
@@ -38,7 +36,7 @@ type stack
 
     # A ladder: viewer < operator < approver < owner. Each rung includes the
     # one below it, so one grant per user is always enough to express a role.
-    define can_manage_access: owner or can_administer from parent
+    define can_manage_access: owner or admin from parent
     # Environment entries (secrets and variables) are managed by whoever
     # manages access today; a relation of their own lets the two part
     # without touching Go.

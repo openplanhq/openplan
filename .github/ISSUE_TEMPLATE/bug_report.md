@@ -28,7 +28,7 @@ contain sensitive identifiers.
 <!--
 Exact commands, not descriptions. If the reproduction needs the local stack:
 
-    docker compose up -d
+    OPENPLAN_PULL_POLICY=build docker compose up -d
     go run ./cmd/api
 
 The web UI starts with `npm run dev` from `web/`.

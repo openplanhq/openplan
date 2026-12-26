@@ -397,8 +397,8 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, ownVer
 
 	// After both migrations, because the embedded server resolves its store and
 	// model against the schema they create. Before the service, because every
-	// authorization answer comes from it, and before SeedRoot, which writes
-	// root's tuple.
+	// authorization answer comes from it, and before firstAdmins, which writes
+	// to it.
 	auth, err := deps.newAuthorization(ctx, pool, cfg.Security.OpenFGA.StoreName)
 	if err != nil {
 		return fmt.Errorf("start authorization: %w", err)
@@ -476,12 +476,10 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, ownVer
 		return fmt.Errorf("wire session store: %w", err)
 	}
 
-	// Before serving, not alongside it. A fresh install has zero
-	// administrators and granting admin requires already being one, so until
-	// this has run there is no way to administer anything — and the failure is
-	// silent, because every route simply answers 403.
-	if err := bootstrap.SeedRoot(ctx, auth, cfg.Security.Root.Subjects...); err != nil {
-		return fmt.Errorf("seed root: %w", err)
+	// Before serving, not alongside it: a preview whose admins weren't made
+	// answers 403 to everyone, and nothing there says why.
+	if err := firstAdmins(ctx, app.PlatformAdmins{Work: store, Authorization: auth, TenantID: cfg.Security.TenantID}, cfg.Security.FirstAdminIDs); err != nil {
+		return err
 	}
 	// Before serving too: until it has run, a stack from before the template
 	// catalog leaves its people unable to read templates.

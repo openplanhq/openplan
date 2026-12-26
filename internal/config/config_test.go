@@ -46,7 +46,6 @@ func developmentAPIEnv() env {
 		"OIDC_CLIENT_ID":            "openplan-api",
 		"OIDC_CLIENT_SECRET":        "openplan-api-local-only",
 		"SESSION_ENCRYPTION_KEY":    "b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0",
-		"OPENPLAN_ROOT_SUBJECT":     "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs",
 	}
 }
 
@@ -114,7 +113,6 @@ func TestLoadAPIConfigLoadsTheDevelopmentExample(t *testing.T) {
 	assert.Equal(t, "openplan-api", cfg.Security.OIDC.ClientID)
 	assert.Equal(t, "openplan-api-local-only", cfg.Security.OIDC.ClientSecret.Value())
 	assert.Equal(t, "http://dex.localhost:5556/dex", cfg.Security.OIDC.IssuerURL.String())
-	assert.Equal(t, []string{"CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs"}, cfg.Security.Root.Subjects)
 }
 
 // The defaults are spelled out rather than taken from the constants, so a
@@ -198,7 +196,6 @@ func TestLoadAPIConfigRefusesAMissingRequiredSetting(t *testing.T) {
 		{"OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET is required"},
 		{"OPENPLAN_PUBLIC_URL", "OPENPLAN_PUBLIC_URL is required"},
 		{"SESSION_ENCRYPTION_KEY", "SESSION_ENCRYPTION_KEY is required"},
-		{"OPENPLAN_ROOT_SUBJECT", "OPENPLAN_ROOT_SUBJECT is required"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,7 +217,6 @@ func TestLoadAPIConfigRefusesAWhitespaceOnlyRequiredSetting(t *testing.T) {
 		{"OIDC_CLIENT_ID", "OIDC_CLIENT_ID is required"},
 		{"OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET is required"},
 		{"SESSION_ENCRYPTION_KEY", "SESSION_ENCRYPTION_KEY is required"},
-		{"OPENPLAN_ROOT_SUBJECT", "OPENPLAN_ROOT_SUBJECT is required"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

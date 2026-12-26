@@ -224,12 +224,6 @@ func TestNewGrantRefusesTheStructuralParentEdge(t *testing.T) {
 	require.ErrorIs(t, err, authorization.ErrInvalidInput)
 }
 
-func TestNewGrantRefusesTheStructuralRootRelation(t *testing.T) {
-	_, err := authorization.NewGrant(subject(t, "alice"), authorization.Platform, authorization.RelationRoot)
-
-	require.ErrorIs(t, err, authorization.ErrInvalidInput)
-}
-
 func TestNewGrantRefusesADerivedRelation(t *testing.T) {
 	_, err := authorization.NewGrant(subject(t, "alice"), stackObject(t, "abc"), authorization.RelationCanView)
 

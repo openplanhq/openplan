@@ -18,8 +18,8 @@ tokens runs use for AWS in [workload identity](workload-identity.md).
 3. Nothing in a request names the actor: a route that reads a body refuses
    an unknown field (`400`), and the actor recorded for a request is always
    the session's subject. What no request caused is recorded as
-   `system:make-admin`, a name no person's id can have: an id with a colon
-   can't hold a role.
+   `system:make-admin` or `system:first-admins`, names no person's id can have:
+   an id with a colon can't hold a role.
 4. A path naming a tenant other than `default` is a `404` before its handler
    runs.
 5. Every write is authorized before it changes anything, and every read
@@ -91,7 +91,9 @@ How each link is protected:
 
 Authorization is decided when a command is accepted. A run keeps going if the
 person who started it loses access; approving, discarding and ending it are
-new commands, authorized afresh.
+new commands, authorized afresh. A platform role change is decided twice: once
+it has its turn, the api asks again whether its author is an admin, so someone
+whose role was just taken can't finish one and put themselves back (`403`).
 
 ## Authentication
 
@@ -149,17 +151,17 @@ Platform roles are relations on the one `platform` object:
 | `viewer` | Reading templates; viewing every stack |
 | `editor` | A viewer's, and registering and managing templates, and creating stacks |
 | `admin` | An editor's, and granting platform roles, and everything on every stack |
-| `root` | An admin's. See below |
 
 A platform role reaches a stack through the stack's `parent` edge, written
 with its owner's grant when the stack is created.
 
-Root is checked at every boot and written for each `sub` in
-`OPENPLAN_ROOT_SUBJECT` when it's missing, with no audit event. Nothing
-removes it: the grant API can't grant, revoke or list it, and changing the
-setting leaves the previous root as root (#922). Root doesn't count as an
-admin: the last `admin` can't be removed or demoted, whether there is a root
-or not.
+openplan never comes with an admin: whoever runs the server makes the first one
+([authentication](authentication.md#the-first-admin)). The last admin can't be
+removed or demoted through the api.
+
+Up to v0.5.0 a `root` role stood above admin. At every start the api deletes
+what is left of it, and logs who lost it. That log line is the only record:
+there is no audit event.
 
 ### Stack roles
 
@@ -173,10 +175,10 @@ each holding every permission of the one below:
 | `approver` | yes | yes | yes | no |
 | `owner` | yes | yes | yes | yes |
 | Platform `viewer`, `editor` | yes | no | no | no |
-| Platform `admin`, `root` | yes | yes | yes | yes |
+| Platform `admin` | yes | yes | yes | yes |
 
 Only direct roles can be granted. A derived permission can't be written, and
-neither can `parent` or `root`. A person holds one role on a stack: granting
+neither can `parent`. A person holds one role on a stack: granting
 another replaces it, though two concurrent changes can leave them two (#422).
 
 ### Reading templates
@@ -194,7 +196,7 @@ beside the stacks. Both questions are asked of it:
 |---|---|---|
 | Holds a role on any of the tenant's stacks | yes | no |
 | Platform `viewer` | yes | no |
-| Platform `editor`, `admin`, `root` | yes | yes |
+| Platform `editor`, `admin` | yes | yes |
 | Signed in, no role | no | no |
 
 A platform role reaches the catalog through its `parent` edge, as it reaches a
@@ -223,7 +225,7 @@ stack's `parent` edge, a full check for each stack.
 | Read templates, their revisions and variables | Catalog `can_view`: any role |
 | Register a template, re-point it, sync it or delete it | Catalog `can_manage`: platform editor and up |
 | Create a stack | Platform `can_create_stack`: editor and up |
-| List, grant and revoke platform roles; search everyone who has signed in | Platform `can_manage_platform_access`: admin and root |
+| List, grant and revoke platform roles; search everyone who has signed in | Platform `can_manage_platform_access`: admin |
 | Read a stack and what's in it: installed templates, runs, logs, plan changes, AWS connections; see what needs attention | `can_view` |
 | Install a template, edit its configuration, change its revision; start a run; discard a plan; end a run whose workflow is gone; search people to grant | `can_operate` |
 | Approve a plan; start a run with auto-approve | `can_approve` |
@@ -291,6 +293,8 @@ OpenFGA's own write path without its transaction; the differential test
   stored, rather than return a shorter list that looks ordinary.
 - Someone who has never signed in can't be granted a role (`422`, issue
   `not_signed_in`): openplan knows a person only once Dex has signed them in.
+  `OPENPLAN_FIRST_ADMIN_IDS` is the exception: it names people by id before
+  they have.
 
 ## Failures
 
@@ -330,6 +334,7 @@ records the operation attempted, a stable reason and the id it targeted.
 |---|---|---|
 | `grant`, `revoke` | A stack is created and its creator becomes owner; a stack or platform role is granted, changed or revoked | In the change's transaction: the change doesn't commit without it |
 | `grant`, `revoke`, by `system:make-admin` | `openplan-api make-admin` gives someone the admin role, and with `--only` takes it from each of the others | In the change's transaction. It has no request id, and can't say who ran the command |
+| `grant`, by `system:first-admins` | At a start where nobody is an admin, `OPENPLAN_FIRST_ADMIN_IDS` makes someone one | In the change's transaction, with no request id |
 | `approval_granted` | A plan is approved, or a run starts with auto-approve. It records the approver, the stack, the run (as the id it targeted), the tenant, the outcome and the request id | In the approval's transaction |
 | `run_discarded` | A plan waiting for approval, or approved and not yet applying, is discarded. It records whoever discarded it, and the rest as an approval does. A discard that comes too late records nothing | In the discard's transaction |
 | `stack_deleted` | A stack is deleted. It ends every role on the stack, so none of them gets a `revoke` of its own. A delete refused because of what is in the stack records nothing | In the delete's transaction |
@@ -474,7 +479,8 @@ The guard tests cover what would otherwise fail silently, in production:
   Postgres.
 - Platform role changes taking turns: two at the same moment, each on a
   connection of its own, against a real Postgres
-  (`internal/postgres/platform_roles_test.go`).
+  (`internal/postgres/platform_roles_test.go`), and a change whose author has
+  just lost the admin role.
 - The sandbox: `make sandbox-test`, against runsc in the executor image.
 - The web server's headers: `deploy/web/nginx_test.go` checks that the chart's
   copy sends the image's, and HSTS.

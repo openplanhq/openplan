@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"net/url"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/authorization"
@@ -187,6 +189,27 @@ func TestMakeAdmin_WarnsAboutAnAccountThatComesWithOpenplan(t *testing.T) {
 				assert.True(t, strings.HasSuffix(got.stdout, "they need to reload the page.\n"+warning), got.stdout)
 			}
 		})
+	}
+}
+
+// An account's id comes from its userID in the config openplan ships, so a
+// changed userID there would silence the warning.
+func TestShippedAccounts_AreTheOnesInDexsConfig(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/dex/config.yaml")
+	require.NoError(t, err)
+	var dex struct {
+		StaticPasswords []struct {
+			UserID string `yaml:"userID"`
+		} `yaml:"staticPasswords"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &dex))
+	require.Len(t, dex.StaticPasswords, 2)
+
+	for _, account := range dex.StaticPasswords {
+		// Dex's id is base64url of a protobuf: field 1 the user's ID, field 2
+		// the connector's, "local" for password accounts.
+		id := base64.RawURLEncoding.EncodeToString([]byte("\x0a\x24" + account.UserID + "\x12\x05local"))
+		assert.Contains(t, shippedAccounts, id)
 	}
 }
 

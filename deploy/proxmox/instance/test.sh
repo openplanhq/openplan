@@ -42,10 +42,21 @@ for want in \
   'value: "http://minio.minio.svc.cluster.local:9000"' \
   'value: "https://ci.live.openplan.run/dex"' \
   'value: "openplan-api"' \
-  'value: "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs Cgg0ODAxMTc2MhIGZ2l0aHVi"' \
   'value: "https://ci.live.openplan.run"'; do
   has "$api" "$want" || fail "the api isn't wired with $want"
 done
+# first_admins: the agents' account and the owner's GitHub account are admins
+# from an instance's first start, with nobody running anything. Prod has admins
+# already and names none.
+block "$api" "$(printf '            - name: OPENPLAN_FIRST_ADMIN_IDS\n              value: "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs Cgg0ODAxMTc2MhIGZ2l0aHVi"')" || fail "an instance's first admins aren't the agents and the owner"
+# What Argo CD passes for prod, from its own Application.
+prod=$(awk '/- name:/ { name = $3 } /value:/ && name { gsub(/"/, "", $2); print "--set " name "=" $2; name = "" }' deploy/proxmox/argocd/apps/prod.yaml)
+# shellcheck disable=SC2086 # one word per parameter on purpose
+prodapi=$(helm template openplan-prod "$chart" -n openplan-prod $prod --show-only charts/openplan/templates/api-deployment.yaml)
+has "$prodapi" 'value: "https://live.openplan.run"' || fail "prod's parameters didn't reach the chart"
+if has "$prodapi" OPENPLAN_FIRST_ADMIN_IDS; then fail "prod names first admins"; fi
+if out=$(render --set openplan.api.rootSubject=CiQ3YzRi 2>&1); then fail "an instance rendered with the old root setting"; fi
+has "$out" 'api.rootSubject is no longer used' || fail "the old root setting failed without saying why: $out"
 executor=$(render --show-only charts/openplan/templates/executor-deployment.yaml)
 has "$executor" 'key: valkey-executor-url' || fail "the executor isn't wired to its Valkey user"
 ingress=$(render --show-only charts/openplan/templates/ingress.yaml)
@@ -140,8 +151,8 @@ if has "$dex" 'member@openplan.local'; then fail "prod has the account previews 
 
 # github_connector: with an OAuth app's client ID, Dex signs in with GitHub
 # too (#956), on the instance's own callback. The id is github everywhere: it's
-# part of every GitHub user's sub, so prod and each preview give one person
-# the same root. The secret is optional, so Dex starts before it arrives. The
+# part of every GitHub user's sub, so one person has one id on prod and on each
+# preview. The secret is optional, so Dex starts before it arrives. The
 # client ID is quoted: an older app's all-hex one could read as a number.
 gh=$(render --set github.clientID=Ov23liTESTTESTTESTTE --show-only templates/dex.yaml)
 block "$gh" "$(printf '    connectors:\n      - type: github\n        id: github\n        name: GitHub\n        config:\n          clientID: "Ov23liTESTTESTTESTTE"\n          clientSecret: $GITHUB_CLIENT_SECRET\n          redirectURI: https://ci.live.openplan.run/dex/callback')" || fail "Dex's GitHub connector isn't the instance's"

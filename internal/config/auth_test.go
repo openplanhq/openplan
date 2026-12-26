@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,17 +12,15 @@ import (
 	"github.com/vishu42/openplan/internal/config"
 )
 
-// A retired setting left in an environment is refused by name, so it is
-// removed rather than trusted: a root password would protect nothing while
-// looking as if it does.
+// A retired setting left in an environment is refused by name, so whoever
+// relied on it learns that it does nothing.
 func TestLoadAPIConfigRefusesARetiredSetting(t *testing.T) {
 	cases := []struct {
 		name    string
 		message string
 	}{
 		{"OIDC_AUDIENCE", "OIDC_AUDIENCE is retired"},
-		{"OPENPLAN_ROOT_PASSWORD", "OPENPLAN_ROOT_PASSWORD is retired"},
-		{"OPENPLAN_ROOT_USERNAME", "OPENPLAN_ROOT_USERNAME is retired"},
+		{"OPENPLAN_ROOT_SUBJECT", `OPENPLAN_ROOT_SUBJECT is no longer used: openplan has no root role any more. Delete it. If you ran this install as root and aren't an admin, start the previous version once more and give yourself the admin role on Access, or run "openplan-api make-admin <id>" inside the api container once this version is up.`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,7 +128,6 @@ func TestLoadAPIConfigRefusesAnIdentifierThatIsNotSafeOpaque(t *testing.T) {
 		name, value string
 	}{
 		{"OIDC_CLIENT_ID", "openplan api"},
-		{"OPENPLAN_ROOT_SUBJECT", "CiQ3YzRi CiQ3\x1bYzRi"},
 		{"OPENFGA_STORE_NAME", "openplan\x1bstore"},
 	}
 	for _, tc := range cases {
@@ -146,24 +144,54 @@ func TestLoadAPIConfigRefusesAnIdentifierThatIsNotSafeOpaque(t *testing.T) {
 func TestLoadAPIConfigTrimsWhitespaceAroundIdentifiers(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
 		with("OIDC_CLIENT_ID", " openplan-api\n").
-		with("OPENPLAN_ROOT_SUBJECT", "\tCiQ3YzRi ").
 		with("OPENFGA_STORE_NAME", "  acme ").getenv)
 
 	require.NoError(t, err)
 	assert.Equal(t, "openplan-api", cfg.Security.OIDC.ClientID)
-	assert.Equal(t, []string{"CiQ3YzRi"}, cfg.Security.Root.Subjects)
 	assert.Equal(t, "acme", cfg.Security.OpenFGA.StoreName)
 }
 
-// Root can be more than one person: an SSO root and a break-glass password
-// root from the first boot. A sub can't contain whitespace, so whitespace
-// separates them, and a single sub means what it always did.
-func TestLoadAPIConfigReadsEveryRootSubject(t *testing.T) {
+func TestLoadAPIConfigReadsEveryFirstAdminOnce(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
-		with("OPENPLAN_ROOT_SUBJECT", " CiQ3YzRi\tCgg0ODAx \n").getenv)
+		with("OPENPLAN_FIRST_ADMIN_IDS", " CiQ3YzRi\tCgg0ODAx CiQ3YzRi \n").getenv)
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"CiQ3YzRi", "Cgg0ODAx"}, cfg.Security.Root.Subjects)
+	assert.Equal(t, []string{"CiQ3YzRi", "Cgg0ODAx"}, cfg.Security.FirstAdminIDs)
+}
+
+func TestLoadAPIConfigNeedsNoFirstAdmins(t *testing.T) {
+	for _, value := range []string{"", " \n"} {
+		cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_FIRST_ADMIN_IDS", value).getenv)
+
+		require.NoError(t, err)
+		assert.Empty(t, cfg.Security.FirstAdminIDs)
+	}
+}
+
+// Whoever this names becomes an admin, and then the setting is used up. An id
+// nobody can sign in with would use it up for good, so what Dex can't issue
+// stops the start: its ids are base64url.
+func TestLoadAPIConfigRefusesAFirstAdminDexCannotIssue(t *testing.T) {
+	tooLong := strings.Repeat("a", 508) // with "user:", one byte past OpenFGA's 512
+	cases := map[string]struct{ value, shown string }{
+		"an email":                    {"ada@example.com", `"ada@example.com"`},
+		"commas between ids":          {"CiQ3YzRi,Cgg0ODAx", `"CiQ3YzRi,Cgg0ODAx"`},
+		"a colon":                     {"user:CiQ3YzRi", `"user:CiQ3YzRi"`},
+		"a hash":                      {"CiQ3YzRi#member", `"CiQ3YzRi#member"`},
+		"everyone":                    {"*", `"*"`},
+		"quotes kept from a file":     {`"CiQ3YzRi"`, `"\"CiQ3YzRi\""`},
+		"a list printed as text":      {"[CiQ3YzRi", `"[CiQ3YzRi"`},
+		"a control character":         {"CiQ3\x1bYzRi", `"CiQ3\x1bYzRi"`},
+		"too long for a role":         {tooLong, `"` + tooLong + `"`},
+		"one wrong id beside a right": {"CiQ3YzRi ada@example.com", `"ada@example.com"`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_FIRST_ADMIN_IDS", tc.value).getenv)
+
+			assertRefused(t, err, "OPENPLAN_FIRST_ADMIN_IDS has "+tc.shown+", which can't be someone's id. Use the id openplan shows them, not an email, and put a space between ids.")
+		})
+	}
 }
 
 func TestLoadAPIConfigReadsTheSessionLifetimes(t *testing.T) {

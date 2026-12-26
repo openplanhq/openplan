@@ -11,6 +11,7 @@ import (
 
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/authorization"
+	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/postgres"
 )
 
@@ -149,7 +150,57 @@ func TestTwoAdminsTakingEachOthersRoleAtOnceLeaveOne(t *testing.T) {
 			outcomes := []error{adaTakesBeas(), beaTakesAdas()}
 			assert.Len(t, a.admins(), 1)
 			assert.Contains(t, outcomes, error(nil), "neither change was saved")
-			assert.ErrorIs(t, errors.Join(outcomes...), app.ErrLastAdmin)
+			assert.ErrorIs(t, errors.Join(outcomes...), app.ErrForbidden)
+		})
+	}
+}
+
+// make-admin --only takes ada's role while a change of hers is on its way, past
+// the permission check: it must not go through, or she could put herself back.
+func TestSomeoneWhoJustLostAdminCannotChangePlatformRoles(t *testing.T) {
+	t.Parallel()
+	changes := map[string]struct {
+		change    func(a access) func(context.Context, *postgres.Store) error
+		operation domain.AuditOperation
+		target    string
+	}{
+		"to give themselves the role again": {
+			func(a access) func(context.Context, *postgres.Store) error {
+				return a.assignPlatformRole("ada", "ada", "admin")
+			},
+			domain.AuditOperationAssignPlatformRole, "ada",
+		},
+		"to give someone a role": {
+			func(a access) func(context.Context, *postgres.Store) error {
+				return a.assignPlatformRole("ada", "pat", "viewer")
+			},
+			domain.AuditOperationAssignPlatformRole, "pat",
+		},
+		"to remove the new admin": {
+			func(a access) func(context.Context, *postgres.Store) error { return a.revokePlatformRole("ada", "cy") },
+			domain.AuditOperationRevokePlatformRole, "cy",
+		},
+	}
+	for name, tc := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := withAccess(t)
+			letGo := a.holdPlatformRoleTurn()
+			makeOnlyCy := a.racing(func(ctx context.Context, store *postgres.Store) error {
+				_, err := a.platformAdmins(store).Make(ctx, domain.AuditActorMakeAdmin, "cy", true)
+				return err
+			})
+			adas := a.racing(tc.change(a))
+
+			letGo()
+
+			require.NoError(t, makeOnlyCy())
+			require.ErrorIs(t, adas(), app.ErrForbidden)
+			assert.Equal(t, []string{"cy"}, a.admins())
+			assert.Equal(t, []domain.SecurityAuditEvent{madeAdmin("cy", ""), lostAdmin("ada"), {
+				ActorSubject: "ada", Action: domain.AuditActionFailedAccessAttempt, TenantID: tenantA, Outcome: domain.AuditOutcomeFailure,
+				Operation: tc.operation, Reason: domain.AuditReasonForbidden, TargetID: tc.target,
+			}}, a.recorded())
 		})
 	}
 }

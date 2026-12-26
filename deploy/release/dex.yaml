@@ -54,10 +54,10 @@ staticClients:
 
 enablePasswordDB: true
 
-# The local stack's administrator, and a second person with no role, so that
-# granting, changing and revoking access can be tried against someone other
-# than yourself. Their userIDs are fixed because the OIDC sub Dex issues is
-# derived from each and the connector ID ("local"), and that sub is what
+# Two people to sign in as, so that granting, changing and revoking access can
+# be tried on someone other than yourself. Neither has a role: openplan never
+# comes with an admin. Their userIDs are fixed because the OIDC sub Dex issues
+# is derived from each and the connector ID ("local"), and that sub is what
 # openplan grants authority to. Changing either strands every grant.
 #
 # Each hash is bcrypt of the password, base64-encoded: a raw bcrypt hash

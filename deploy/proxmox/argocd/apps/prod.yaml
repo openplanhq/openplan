@@ -34,6 +34,10 @@ spec:
           value: https://live.openplan.run/dex
         - name: openplan.s3.bucket
           value: openplan-prod
+        # None on prod: the agents' account is only a viewer there. Admins are
+        # made on Access, or with openplan-api make-admin.
+        - name: openplan.api.firstAdminIDs
+          value: ""
   destination:
     server: https://kubernetes.default.svc
     namespace: openplan-prod

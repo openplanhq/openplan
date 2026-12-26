@@ -33,9 +33,8 @@ What a production install relies on. The
 - **Dex signs people in, and OpenFGA decides what they may do.** The api
   speaks OIDC to the issuer it's configured with; every deployment openplan
   ships uses Dex, and other providers plug in as Dex connectors. openplan
-  holds no password, and no role comes from a token. Root is an identity at
-  the provider plus a tuple the api writes for `OPENPLAN_ROOT_SUBJECT` when
-  it's missing; recovering it goes through Dex.
+  holds no password, and no role comes from a token. openplan never comes with
+  an admin: whoever runs the server makes the first one.
 - **Whoever runs the server is above every role.** Anyone who can run a
   program in the api's container, or who has its `POSTGRES_URL`, can
   [make themselves an admin](docs/operations.md#make-someone-an-admin). The
@@ -90,9 +89,6 @@ What a production install relies on. The
   access is revoked or the session ends. Nothing at Dex reaches openplan
   after sign-in: a person disabled there keeps their session until its
   bound, and their grants until someone revokes them.
-- **Root.** Changing `OPENPLAN_ROOT_SUBJECT` leaves the previous root as
-  root, and the grant API can't see or revoke it (#922). Writing root records
-  no audit event.
 - **Rate limiting.** No openplan endpoint has any (#39).
 - **Self-approval.** Anyone who may approve a plan may approve their own.
 - **Keys.** The credential encryption key can't be rotated (#324), and an

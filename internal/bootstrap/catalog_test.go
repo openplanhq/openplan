@@ -2,9 +2,11 @@ package bootstrap_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -102,4 +104,31 @@ func canViewCatalog(t *testing.T, auth *authorization.Authorization, sub string)
 	allowed, err := auth.Can(context.Background(), sub, authorization.RelationCanView, catalog)
 	require.NoError(t, err)
 	return allowed
+}
+
+func newAuthorization(t *testing.T) *authorization.Authorization {
+	t.Helper()
+	auth, err := authorization.NewWithDatastore(context.Background(), memory.New(), "openplan")
+	require.NoError(t, err)
+	t.Cleanup(auth.Close)
+	return auth
+}
+
+func subject(t *testing.T, sub string) authorization.Subject {
+	t.Helper()
+	subject, err := authorization.SubjectFromOIDCSub(sub)
+	require.NoError(t, err)
+	return subject
+}
+
+var errWriteRefused = errors.New("tuple write refused")
+
+// failingWrites is a working datastore whose tuple writes fail, so reads
+// (and the model the engine bootstraps) behave normally.
+type failingWrites struct {
+	storage.OpenFGADatastore
+}
+
+func (failingWrites) Write(context.Context, string, storage.Deletes, storage.Writes, ...storage.TupleWriteOption) error {
+	return errWriteRefused
 }

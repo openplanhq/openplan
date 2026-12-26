@@ -1,3 +1,5 @@
+// Package bootstrap holds what the api reconciles in the permission store at
+// each start, before it serves.
 package bootstrap
 
 import (
@@ -14,10 +16,10 @@ import (
 // stacks an install had before there was a catalog, and for one an older
 // replica makes while an upgrade is still rolling out.
 //
-// Like SeedRoot it runs before serving, only adds, and stops the boot when it
-// fails: without it people would be refused the templates and nothing would say
-// why. stacks are the ones that exist: a deleted one's members hold no role, so
-// its place would let nobody in, but every check would read it.
+// It runs before serving, only adds, and stops the boot when it fails: without
+// it people would be refused the templates and nothing would say why. stacks
+// are the ones that exist: a deleted one's members hold no role, so its place
+// would let nobody in, but every check would read it.
 func SeedCatalog(ctx context.Context, auth *authorization.Authorization, tenantID domain.TenantID, stacks []domain.Stack) error {
 	catalog, err := authorization.CatalogOf(string(tenantID))
 	if err != nil {

@@ -24,6 +24,6 @@ variable "admin_password" {
   validation {
     # bcrypt reads only the first 72 bytes, and htpasswd refuses long ones.
     condition     = var.admin_password == null || (length(coalesce(var.admin_password, "x")) >= 16 && length(coalesce(var.admin_password, "x")) <= 72)
-    error_message = "admin_password must be 16 to 72 characters: it opens prod and every preview as the admin."
+    error_message = "admin_password must be 16 to 72 characters: it opens prod and every preview as admin@openplan.local."
   }
 }

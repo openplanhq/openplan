@@ -85,26 +85,28 @@ api as it does from a browser. The `staticClients` entry registers openplan:
 `<OPENPLAN_PUBLIC_URL>/v1/auth/callback`.
 
 **Choose each connector's `id` once.** The `sub` Dex issues is
-`base64url(protobuf{user_id, connector_id})`, and openplan grants roles, root
-included, to the `sub`. Renaming a connector gives everyone who signs in
+`base64url(protobuf{user_id, connector_id})`, and openplan gives roles to the
+`sub`. Renaming a connector gives everyone who signs in
 through it a new `sub`, with none of their grants.
 
-**Remove the shipped password users.** Each shipped config has two
-`staticPasswords` users with published passwords, `admin@openplan.local` /
-`admin-local-only` and `member@openplan.local` / `member-local-only`, and the
-shipped `OPENPLAN_ROOT_SUBJECT` makes `admin@openplan.local` root. Anyone who
-reaches Dex can sign in as them. Delete them, or give them hashes of
-passwords of your own. With no password users left, `enablePasswordDB: false`
-turns Dex's password form off.
+**Replace the shipped accounts with your own sign-in, in this order.** Each
+shipped config has two `staticPasswords` users with published passwords,
+`admin@openplan.local` / `admin-local-only` and `member@openplan.local` /
+`member-local-only`. Anyone who reaches Dex can sign in as them.
 
-**Make your first administrator root.** `OPENPLAN_ROOT_SUBJECT`
-(`api.rootSubject` in the chart) names root by `sub`. To find someone's, have
-them sign in through the connector, then open `https://<host>/v1/me` in the
-same browser: `sub` is theirs. Set it and restart the api, which makes that
-`sub` root as it starts. The previous root stays root. Without a restart, run
-the line in [Make someone an admin](operations.md#make-someone-an-admin).
-To keep a password root beside an SSO one from a fresh install's first boot,
-list both subs, separated by a space.
+1. **Make your own sign-in an admin.** Sign in through the connector and run
+   the line on the page you get
+   ([Make someone an admin](operations.md#make-someone-an-admin)). In v0.5.0 and
+   earlier, which have no such line, the shipped account gives you the role on
+   Access.
+2. **Take every role from the shipped account:** admin, if you made it one, on
+   openplan's Access page, and its role on each stack's Access page. It owns the
+   stacks it created, so make your own sign-in an owner of those first. Removing
+   the account alone isn't enough: its roles stay, and the next release's
+   `dex.yaml` brings the account back, with its published password.
+3. **Remove both accounts** from Dex's config, or give them hashes of passwords
+   of your own, and restart Dex. With no password users left,
+   `enablePasswordDB: false` turns Dex's password form off.
 
 ## Docker Compose for a team
 
@@ -141,7 +143,7 @@ after each upgrade.
 | `OPENPLAN_ENVIRONMENT` | `development` | `production`, which refuses plain HTTP URLs and every published key and password, marks cookies `Secure`, and logs JSON |
 | `OPENPLAN_PUBLIC_URL` | `http://localhost:5173` | The HTTPS address people open. Dex's redirect URI in `dex.yaml` follows it. |
 | `OIDC_ISSUER_URL` | `http://dex.localhost:5556/dex` | Dex's HTTPS issuer, the same string as `issuer` in `dex.yaml` |
-| `OPENPLAN_ROOT_SUBJECT` | `admin@openplan.local`'s `sub` | Your first administrator's (above) |
+| `OPENPLAN_FIRST_ADMIN_IDS` | Empty: nobody is an admin | Empty. Make your own sign-in an admin (above) |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | Not set, so only public repositories | A GitHub App, for private ones (`.env.example`) |
 | `staticPasswords` in `dex.yaml` | Two users with published passwords | Removed, with a connector instead (above) |
 
