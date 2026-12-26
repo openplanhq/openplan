@@ -78,6 +78,47 @@ func TestAStacksWholeLifeNeedsOneConnection(t *testing.T) {
 	require.NoError(t, service.DeleteStack(ctx, app.DeleteStackCommand{TenantID: tenantA, StackID: "stack-1"}), "delete it")
 }
 
+func TestAPlatformRolesWholeLifeNeedsOneConnection(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	service := a.overConnections(1)
+	ctx, cancel := context.WithTimeout(as(t.Context(), "ada"), patience)
+	defer cancel()
+
+	_, err := service.AssignPlatformRole(ctx, app.AssignPlatformRoleCommand{TenantID: tenantA, UserSub: "pat", Role: "viewer"})
+	require.NoError(t, err, "grant one")
+	_, err = service.AssignPlatformRole(ctx, app.AssignPlatformRoleCommand{TenantID: tenantA, UserSub: "pat", Role: "editor"})
+	require.NoError(t, err, "change it")
+	_, err = service.ListPlatformGrants(ctx, app.ListPlatformGrantsCommand{TenantID: tenantA})
+	require.NoError(t, err, "list them")
+	require.NoError(t, service.RevokePlatformRole(ctx, app.RevokePlatformRoleCommand{TenantID: tenantA, UserSub: "pat"}), "revoke it")
+}
+
+// A platform role change that waits for its turn holds a connection while it
+// does. Ten of them share two here, with the checks in between.
+func TestPlatformRoleChangesThatWaitForTheirTurnAllFinish(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	service := a.overConnections(2)
+	ctx, cancel := context.WithTimeout(as(t.Context(), "ada"), patience)
+	defer cancel()
+
+	outcomes := make([]error, 10)
+	var inFlight sync.WaitGroup
+	for person := range outcomes {
+		sub := fmt.Sprintf("pat-%d", person)
+		a.exec(`insert into users (sub, display_name, email, first_seen_at, last_seen_at) values ($1, $1, $1, now(), now())`, sub)
+		inFlight.Go(func() {
+			_, outcomes[person] = service.AssignPlatformRole(ctx, app.AssignPlatformRoleCommand{TenantID: tenantA, UserSub: sub, Role: "viewer"})
+		})
+	}
+	inFlight.Wait()
+
+	for _, outcome := range outcomes {
+		assert.NoError(t, outcome)
+	}
+}
+
 // A delete waits for the stack's row while it holds a connection, and so does
 // every write to the stack while a delete is in flight. All of them, and the
 // checks in between, share two connections here.

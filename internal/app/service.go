@@ -118,6 +118,10 @@ type TxRepo interface {
 	// has no such template.
 	ChangeTemplateRef(ctx context.Context, tenantID domain.TenantID, id domain.TemplateID, sourceRef string) (domain.Template, error)
 	AppendAuditEvent(ctx context.Context, event domain.SecurityAuditEvent) error
+	// TakePlatformRoleTurn waits until no other transaction that took the turn
+	// is open, and keeps the next one waiting until this one ends. A change of
+	// platform roles takes it before it reads who holds them.
+	TakePlatformRoleTurn(ctx context.Context) error
 	// CreateTemplateRun stores the run and returns its number. It is
 	// ErrTemplateRunInFlight while another run of the stack template is,
 	// ErrNotFound when the tenant has no such stack template, and
@@ -1836,8 +1840,9 @@ func (service *Service) grantViews(ctx context.Context, grants []authorization.G
 	return views, nil
 }
 
-// convergeGrant leaves subject holding exactly desired on object, and runs
-// inside the caller's transaction. Converging rather than delete-then-write
+// convergeGrant leaves subject holding exactly desired on object, or nothing
+// when desired is the zero Relation, and runs inside the caller's
+// transaction. Converging rather than delete-then-write
 // means stale roles go and desired is written only when it isn't already
 // held, so the subject is never left with no role in between, and a repeated
 // request writes nothing: OpenFGA refuses a write of a tuple that exists.
@@ -1848,8 +1853,8 @@ func (service *Service) grantViews(ctx context.Context, grants []authorization.G
 //
 // Only object's grants are read or changed, so a person's platform role and
 // their stack roles never touch each other.
-func (service *Service) convergeGrant(ctx context.Context, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants, held []authorization.Grant) error) ([]authorization.Grant, error) {
-	grants, err := service.Authorization.ListGrants(ctx, object)
+func convergeGrant(ctx context.Context, auth *authorization.Authorization, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants, held []authorization.Grant) error) ([]authorization.Grant, error) {
+	grants, err := auth.ListGrants(ctx, object)
 	if err != nil {
 		return nil, err
 	}
@@ -1871,16 +1876,16 @@ func (service *Service) convergeGrant(ctx context.Context, object authorization.
 		stale = append(stale, grant)
 	}
 	if len(stale) > 0 {
-		if err := service.Authorization.Revoke(ctx, stale...); err != nil {
+		if err := auth.Revoke(ctx, stale...); err != nil {
 			return nil, err
 		}
 	}
-	if !alreadyHeld {
+	if !alreadyHeld && desired != (authorization.Relation{}) {
 		grant, err := authorization.NewGrant(subject, object, desired)
 		if err != nil {
 			return nil, err
 		}
-		if err := service.Authorization.Grant(ctx, grant); err != nil {
+		if err := auth.Grant(ctx, grant); err != nil {
 			return nil, err
 		}
 	}
@@ -1991,7 +1996,7 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 			return err
 		}
 		var err error
-		before, err = service.convergeGrant(ctx, object, subject, desired, func(grants, held []authorization.Grant) error {
+		before, err = convergeGrant(ctx, service.Authorization, object, subject, desired, func(grants, held []authorization.Grant) error {
 			if desired != authorization.RelationOwner && soleOwner(grants, held) {
 				return fmt.Errorf("%w: assign another owner before changing this role", ErrLastOwner)
 			}
@@ -2200,19 +2205,10 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 	var before []authorization.Grant
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
 		var err error
-		before, err = service.convergeGrant(ctx, authorization.Platform, subject, desired, nil)
-		if err != nil {
-			return err
-		}
-		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
-			ActorSubject: principal.Subject,
-			Action:       domain.AuditActionGrant,
-			TargetUser:   command.UserSub,
-			TenantID:     command.TenantID,
-			OldRole:      highestRole(before, platformRoles),
-			NewRole:      command.Role,
-			Outcome:      domain.AuditOutcomeSuccess,
+		before, err = changePlatformRole(ctx, service.Authorization, repository, platformRoleChange{
+			Actor: principal.Subject, TenantID: command.TenantID, Subject: subject, Desired: desired,
 		})
+		return err
 	}); err != nil {
 		return AssignRoleResult{}, fmt.Errorf("assign platform role: %w", err)
 	}
@@ -2245,24 +2241,10 @@ func (service *Service) RevokePlatformRole(ctx context.Context, command RevokePl
 	}
 
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
-		grants, err := service.Authorization.ListGrants(ctx, authorization.Platform)
-		if err != nil {
-			return err
-		}
-		held := heldBy(grants, subject)
-		if len(held) > 0 {
-			if err := service.Authorization.Revoke(ctx, held...); err != nil {
-				return err
-			}
-		}
-		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
-			ActorSubject: principal.Subject,
-			Action:       domain.AuditActionRevoke,
-			TargetUser:   command.UserSub,
-			TenantID:     command.TenantID,
-			OldRole:      highestRole(held, platformRoles),
-			Outcome:      domain.AuditOutcomeSuccess,
+		_, err := changePlatformRole(ctx, service.Authorization, repository, platformRoleChange{
+			Actor: principal.Subject, TenantID: command.TenantID, Subject: subject,
 		})
+		return err
 	}); err != nil {
 		return fmt.Errorf("revoke platform role: %w", err)
 	}
