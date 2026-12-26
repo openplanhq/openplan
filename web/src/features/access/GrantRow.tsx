@@ -26,7 +26,7 @@ export default function GrantRow({
   roles: readonly RoleDefinition[];
   grant: GrantView;
   isMe: boolean;
-  /** The role and Remove can't change, such as for a stack's only owner. */
+  /** The role and Remove can't change, such as for a stack's only owner or the last admin. */
   locked?: boolean;
   /** A role change is saving. */
   rolePending?: boolean;

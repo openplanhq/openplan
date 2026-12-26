@@ -70,6 +70,7 @@ export const problemTypes = {
   duplicateStackTemplateKey: `${problemBase}duplicate-stack-template-key`,
   duplicateCredentialName: `${problemBase}duplicate-credential-name`,
   lastOwner: `${problemBase}last-owner`,
+  lastAdmin: `${problemBase}last-admin`,
   credentialEncryptionUnavailable: `${problemBase}credential-encryption-unavailable`,
   awsConnectionExists: `${problemBase}aws-connection-exists`,
   queueUnavailable: `${problemBase}queue-unavailable`

@@ -60,8 +60,6 @@ export default function StackAccessScreen() {
         error={grants.error}
         onRetry={() => void grants.refetch()}
         meSub={me?.sub}
-        // The server refuses to remove or demote a stack's last owner.
-        lockLastTop
         useSearch={useSearch}
         assign={(userSub, role) => assign.mutateAsync({ userSub, role })}
         revoke={(userSub) => revoke.mutateAsync(userSub)}

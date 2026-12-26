@@ -39,8 +39,9 @@ interface AccessCopy {
  * platform's Access screen passes its own roles, words and calls.
  *
  * Every change acts at once (owner, 2026-10-19): no confirm, no Undo, your
- * own access included. What the server will refuse (removing or demoting
- * the only owner, with lockLastTop) is never offered.
+ * own access included. What the server will refuse (removing or demoting the
+ * only one who holds the top role, a stack's owner or the platform's admin) is
+ * never offered.
  */
 export default function AccessList({
   roles,
@@ -50,7 +51,6 @@ export default function AccessList({
   error,
   onRetry,
   meSub,
-  lockLastTop,
   useSearch,
   assign,
   revoke,
@@ -66,8 +66,6 @@ export default function AccessList({
   error: unknown;
   onRetry: () => void;
   meSub?: string;
-  /** The server refuses to remove or demote the last holder of the top role. */
-  lockLastTop: boolean;
   useSearch: (query: string) => { data?: UserProfile[] };
   assign: (sub: string, role: string) => Promise<unknown>;
   revoke: (sub: string) => Promise<unknown>;
@@ -321,7 +319,7 @@ export default function AccessList({
                   isMe={sub === meSub}
                   // Locked without a line saying why: the owner's call for
                   // this screen (2026-10-19), over the design system's rule.
-                  locked={lockLastTop && grant.role === top && topHolders === 1}
+                  locked={grant.role === top && topHolders === 1}
                   rolePending={drafts[sub] !== undefined}
                   busy={busy === sub}
                   error={rowErrors[sub]}
