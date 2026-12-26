@@ -479,8 +479,10 @@ spec:
                   key: database-url
 ```
 
-`kubectl -n <namespace> logs job/make-admin` shows what it printed. Two
-installs need more than `POSTGRES_URL`:
+`kubectl -n <namespace> logs job/make-admin` shows what it printed. To run it
+again, for someone else or after a typo, delete it first:
+`kubectl -n <namespace> delete job make-admin`. Two installs need more than
+`POSTGRES_URL`:
 
 - **One whose api sets `OPENFGA_STORE_NAME`** passes the same value here.
   Where two installs share a database, leaving it out makes the person an
@@ -498,14 +500,14 @@ docker compose -p openplan exec api openplan-api make-admin --only <id>
 ```
 
 On another install, put `--only` before the id in its own line. Everyone else
-loses the admin role in the same step, and the line lists them. They are
-refused from their next request on, without being signed out; a live log they
-already have open can go on for up to 20 seconds. That covers the platform.
-Then undo what the account did, starting with what goes on working for
-whoever had it:
+loses the admin role in the same step, and the line lists them. What only an
+admin may do is refused from their next request on, without signing them out;
+a live log they already have open can go on for up to 20 seconds. Then undo
+what the account did, starting with what goes on working for whoever had it:
 
-1. **Roles on stacks haven't changed.** Open each stack's Access page and
-   remove whoever shouldn't be there.
+1. **Other roles haven't changed.** Open Access and remove the editors and
+   viewers who shouldn't be there: an editor can point every template at other
+   code. Then do the same on each stack's Access page.
 2. **Templates.** Check each one's repository and ref: a template pointed at
    someone else's code runs that code the next time a stack moves to it. The
    audit trail doesn't record that change.
@@ -525,6 +527,9 @@ whoever had it:
    order by id;
    ```
 
+   The `revoke` rows by `system:make-admin` say who lost the admin role, should
+   you need that list again.
+
 Last, take the account back where it lives, in Dex or at the provider behind
 it. Until then, whoever has it can still sign in, with no more than the roles
 left to it.
@@ -539,7 +544,8 @@ left to it.
   docker compose -f docker-compose.release.yaml run --rm --no-deps api make-admin <id>
   ```
 
-  On Kubernetes, use the Job above.
+  In a git checkout, leave out `-f docker-compose.release.yaml`. On
+  Kubernetes, use the Job above.
 - **An admin lost their password.** They are still an admin: reset the
   password where the account lives. For a Dex password user that is the
   hash in Dex's config (`staticPasswords`, bcrypt, written base64-encoded in
