@@ -6,6 +6,8 @@ description: |-
   `last-admin`). A caller whose own admin role was taken while they
   waited their turn is refused (`403`).
 
+  Needs `platform#can_manage_platform_access`.
+
   Removes every platform role platform_grant_sub holds: skipped unless you set it.
 method: DELETE
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/platform/grants/{{platform_grant_sub}}'

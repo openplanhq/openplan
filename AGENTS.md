@@ -69,7 +69,8 @@ and the router, query client and components stay real.
 
 **Guard tests** check behaviour that would otherwise fail silently, in
 production: the authorization model matrix and the differential test
-(`internal/authorization`), the sandbox tests (`internal/sandbox/sandboxtest`,
+(`internal/authorization`), the API spec against the server
+(`internal/api/openapi_test.go`), the sandbox tests (`internal/sandbox/sandboxtest`,
 `make sandbox-test`), the workflow replay test (`internal/workflows`,
 `make workflow-replay`) and the release stack's check against the dev stack
 (`deploy/release`).

@@ -12,6 +12,8 @@ description: |-
   template's latest. The template keeps the ref it follows. The answer's
   `latest_sync` is the sync just queued; read the template while
   `latest_sync.status` is `syncing` to follow it.
+
+  Needs `catalog#can_manage`.
 method: POST
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/templates'
 headers:

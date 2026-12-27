@@ -8,6 +8,8 @@ description: |-
   run, a plan waiting for approval included: a run snapshots the config
   when it starts, and the plan being reviewed has to stay a plan of what
   the installed template says. Apply or discard the run first.
+
+  Needs `stack#can_operate`.
 method: PUT
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/config'
 headers:

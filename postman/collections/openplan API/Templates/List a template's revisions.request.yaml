@@ -2,6 +2,8 @@ $kind: http-request
 description: |-
   Newest first, a page at a time. A template no sync has recorded a
   revision of yet has an empty list; an unknown template is a `404`.
+
+  Needs `catalog#can_view`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/templates/{{template_id}}/revisions?limit=50'
 queryParams:

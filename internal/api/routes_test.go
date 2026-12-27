@@ -43,15 +43,6 @@ func TestCreateStack_WithoutANameIsValidationFailedOnName(t *testing.T) {
 		response.Body.String())
 }
 
-func TestCreateStack_PlatformViewerIsForbidden(t *testing.T) {
-	h := newHarness(t)
-	h.world.GrantPlatform("vera", authorization.RelationViewer)
-
-	response := h.call("vera", http.MethodPost, tenantRoot+"/stacks", `{"name":"Billing Team"}`)
-
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
-}
-
 func TestDeleteStack_Is204AndTheStackIsGone(t *testing.T) {
 	h := newHarness(t)
 	h.world.GivenIdleStackTemplate()
@@ -75,16 +66,6 @@ func TestDeleteStack_WithSomethingInTheWayIsStackInUse(t *testing.T) {
 		`"detail":"Still in the way: st-1 (run #7 is waiting for approval: approve or discard it).",`+
 		`"blockers":[{"stack_template_id":"st-1","key":"","reason":"run_unfinished","run_number":7,"run_status":"waiting_approval"}]}`,
 		response.Body.String())
-}
-
-func TestDeleteStack_ApproverIsForbidden(t *testing.T) {
-	h := newHarness(t)
-	h.world.GivenIdleStackTemplate()
-	h.world.GrantStack("abe", authorization.RelationApprover)
-
-	response := h.call("abe", http.MethodDelete, tenantRoot+"/stacks/stack-1", "")
-
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
 }
 
 // A credential has no read of its own, so its 201 carries no Location, and a

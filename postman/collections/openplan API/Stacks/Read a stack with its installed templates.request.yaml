@@ -1,4 +1,5 @@
 $kind: http-request
+description: Needs `stack#can_view`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}'
 scripts:

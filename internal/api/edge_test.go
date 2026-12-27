@@ -208,17 +208,6 @@ func TestTenantRoute_QueryParameterPostgresCannotHoldIsInvalidQuery(t *testing.T
 
 const startPlan = `{"operation":"plan"}`
 
-func TestStartRun_ViewerIsForbidden(t *testing.T) {
-	h := newHarness(t)
-	h.world.GivenIdleStackTemplate()
-	h.world.GrantStack("vic", authorization.RelationViewer)
-
-	response := h.call("vic", http.MethodPost, tenantRoot+"/stack-templates/st-1/runs", startPlan)
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
-}
-
 // A write by someone who can't view the stack answers what a template that
 // doesn't exist answers (next test), so a refusal never confirms it exists.
 func TestStartRun_StrangerToTheStackGetsNotFound(t *testing.T) {
@@ -238,17 +227,6 @@ func TestStartRun_TemplateThatDoesNotExistIsNotFound(t *testing.T) {
 	response := h.call("ada", http.MethodPost, tenantRoot+"/stack-templates/st-missing/runs", startPlan)
 
 	assert.JSONEq(t, notFoundBody, response.Body.String())
-}
-
-func TestListCredentials_ViewerIsForbidden(t *testing.T) {
-	h := newHarness(t)
-	h.world.GivenStack()
-	h.world.GrantStack("vic", authorization.RelationViewer)
-
-	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks/stack-1/credentials", "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
 }
 
 func TestUnroutedPath_IsANotFoundProblem(t *testing.T) {

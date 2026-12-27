@@ -47,6 +47,13 @@ info:
     allow this action, such as a viewer starting a run or listing
     credentials. A refusal never confirms that a stack you can't see exists.
 
+    Each route's `security` names the permission it needs, as
+    `<object>#<permission>`: `stack#can_operate` is `can_operate` on the stack
+    the path leads to, and the other two objects are the `platform` and the
+    template `catalog`. A route that names none takes only a session. Which
+    roles hold which permission is in `docs/security-architecture.md`, "Roles
+    and permissions".
+
     ## Request bodies
 
     JSON request bodies must be exactly one JSON object, and unknown fields are
@@ -479,6 +486,8 @@ paths:
         `latest_sync` is the sync just queued; read the template while
         `latest_sync.status` is `syncing` to follow it.
       operationId: createTemplate
+      security:
+        - sessionCookie: [catalog#can_manage]
       requestBody:
         required: true
         content:
@@ -513,6 +522,8 @@ paths:
         Newest first, a page at a time. A template shows from the moment it is
         registered, before any sync has recorded a revision of it.
       operationId: listTemplates
+      security:
+        - sessionCookie: [catalog#can_view]
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
@@ -537,6 +548,8 @@ paths:
       tags: [Templates]
       summary: Read a template
       operationId: getTemplate
+      security:
+        - sessionCookie: [catalog#can_view]
       responses:
         "200":
           description: The template.
@@ -563,6 +576,8 @@ paths:
         template's latest. Sending the template's current ref only syncs it
         again.
       operationId: updateTemplate
+      security:
+        - sessionCookie: [catalog#can_manage]
       requestBody:
         required: true
         content:
@@ -597,6 +612,8 @@ paths:
 
         A sync still running ends without recording anything.
       operationId: deleteTemplate
+      security:
+        - sessionCookie: [catalog#can_manage]
       responses:
         "204":
           description: Deleted.
@@ -625,6 +642,8 @@ paths:
         template, whose `latest_sync` is the sync just queued; a sync has no
         read of its own, so read the template to follow it.
       operationId: startTemplateSync
+      security:
+        - sessionCookie: [catalog#can_manage]
       requestBody:
         required: false
         content:
@@ -661,6 +680,8 @@ paths:
         Newest first, a page at a time. A template no sync has recorded a
         revision of yet has an empty list; an unknown template is a `404`.
       operationId: listTemplateRevisionsForTemplate
+      security:
+        - sessionCookie: [catalog#can_view]
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
@@ -693,6 +714,8 @@ paths:
 
         This is the schema a stack template's `config` is validated against.
       operationId: listTemplateRevisionVariables
+      security:
+        - sessionCookie: [catalog#can_view]
       responses:
         "200":
           description: The revision's variables.
@@ -716,6 +739,8 @@ paths:
         `201` response describes a stack that is already usable and a failure
         leaves no stack behind. There is nothing to poll.
       operationId: createStack
+      security:
+        - sessionCookie: [platform#can_create_stack]
       requestBody:
         required: true
         content:
@@ -754,7 +779,8 @@ paths:
       tags: [Stacks]
       summary: List stacks
       description: |
-        Only the stacks the caller may view, newest first, a page at a time.
+        Only the stacks the caller may view (`stack#can_view`), newest first,
+        a page at a time.
         Each carries its `effective_capabilities`, so a client renders the
         controls a person actually has rather than probing for them.
 
@@ -793,8 +819,8 @@ paths:
       summary: List what needs a person
       description: |
         Plans waiting for approval and destroys that failed, on every stack
-        the caller may view: waiting plans first, then failed destroys, each
-        newest first. Viewing a stack is enough to see its items; approving
+        the caller may view (`stack#can_view`): waiting plans first, then
+        failed destroys, each newest first. Viewing a stack is enough to see its items; approving
         is checked when someone approves.
       operationId: listAttention
       responses:
@@ -816,6 +842,8 @@ paths:
       tags: [Stacks]
       summary: Read a stack with its installed templates
       operationId: getStack
+      security:
+        - sessionCookie: [stack#can_view]
       responses:
         "200":
           description: The stack and its installed templates.
@@ -830,8 +858,7 @@ paths:
       tags: [Stacks]
       summary: Delete a stack
       description: |
-        Deletes the stack for everyone, for a caller who manages its access:
-        its owners and platform administrators. It can't be undone.
+        Deletes the stack for everyone. It can't be undone.
 
         Refused until every template in the stack is destroyed, and while a
         run is unfinished. A template no apply ever started on isn't in the
@@ -845,6 +872,8 @@ paths:
         its slug. openplan keeps its runs and their logs, out of the API's
         reach.
       operationId: deleteStack
+      security:
+        - sessionCookie: [stack#can_manage_access]
       responses:
         "204":
           description: Deleted.
@@ -872,6 +901,8 @@ paths:
         `config` is validated against the revision's variables, so register the
         revision and read its variables first.
       operationId: addTemplateToStack
+      security:
+        - sessionCookie: [stack#can_operate]
       requestBody:
         required: true
         content:
@@ -926,6 +957,8 @@ paths:
         `name` is the provider environment variable name, such as
         `AWS_SECRET_ACCESS_KEY`.
       operationId: createStackCredential
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       requestBody:
         required: true
         content:
@@ -959,6 +992,8 @@ paths:
         Metadata for every credential, and the value of each one that is not
         sensitive, oldest first. Sensitive values are never returned.
       operationId: listStackCredentials
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       responses:
         "200":
           description: The stack's credentials.
@@ -980,6 +1015,8 @@ paths:
       tags: [Credentials]
       summary: Delete a stack-scoped credential
       operationId: deleteStackCredential
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       responses:
         "204":
           description: Deleted.
@@ -997,9 +1034,11 @@ paths:
       tags: [Cloud credentials]
       summary: Read the stack's AWS connection
       description: |
-        The connection, waiting or connected. Anyone who can view the stack
-        can read it: account ids and role names are no secret.
+        The connection, waiting or connected. Account ids and role names are
+        no secret.
       operationId: getStackAWSConnection
+      security:
+        - sessionCookie: [stack#can_view]
       responses:
         "200":
           description: The connection.
@@ -1020,6 +1059,8 @@ paths:
         there, then the connection is confirmed. openplan never calls AWS.
         A connected connection is never edited: disconnect it first.
       operationId: startStackAWSConnection
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       requestBody:
         required: true
         content:
@@ -1052,6 +1093,8 @@ paths:
         with its roles. What it made in AWS stays there until its
         CloudFormation stack is deleted.
       operationId: disconnectStackAWS
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       parameters:
         - name: status
           in: query
@@ -1089,6 +1132,8 @@ paths:
         hand in the Environment. openplan can't check it. Confirming again
         keeps the first confirmation.
       operationId: confirmStackAWSConnection
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       responses:
         "200":
           description: The connected connection.
@@ -1112,8 +1157,10 @@ paths:
         it does once a connection there was confirmed. A start there that
         leaves out `create_identity_provider` then doesn't register it, so
         the Connect AWS form asks this to show what AWS will create before
-        it starts. Only who may start the stack's connection may ask.
+        it starts.
       operationId: getStackAWSIdentityProvider
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       parameters:
         - name: account_id
           in: query
@@ -1146,8 +1193,10 @@ paths:
         template. Each item is what the template's own read answers, with
         `stack_template_id` saying whose it is; a template with none is not
         listed. The stack's own connection is not in it, and a destroyed
-        template's is left out. Anyone who can view the stack can read it.
+        template's is left out.
       operationId: listStackTemplateAWSConnections
+      security:
+        - sessionCookie: [stack#can_view]
       responses:
         "200":
           description: The installed templates' connections, by template.
@@ -1171,9 +1220,10 @@ paths:
         `stack_template_id`: the metadata, and the value of each one that is
         not sensitive. By template, and oldest first within one. The stack's
         own credentials are not in it, and a destroyed template's are left
-        out. Only who may manage the stack's credentials may read it, as for
-        one template's list. Sensitive values are never returned.
+        out. Sensitive values are never returned.
       operationId: listStackTemplateCredentialsOfStack
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       responses:
         "200":
           description: The installed templates' credentials.
@@ -1194,6 +1244,8 @@ paths:
       tags: [Access]
       summary: List role grants on a stack
       operationId: listStackGrants
+      security:
+        - sessionCookie: [stack#can_manage_access]
       responses:
         "200":
           description: Who has a role on this stack.
@@ -1238,6 +1290,8 @@ paths:
         request already performed. The role is written in the request's own
         transaction, so it is in effect when the response arrives.
       operationId: assignStackRole
+      security:
+        - sessionCookie: [stack#can_manage_access]
       requestBody:
         required: true
         content:
@@ -1279,6 +1333,8 @@ paths:
       tags: [Access]
       summary: Revoke a role on a stack
       operationId: revokeStackRole
+      security:
+        - sessionCookie: [stack#can_manage_access]
       responses:
         "204":
           description: Revoked.
@@ -1299,9 +1355,10 @@ paths:
       tags: [Access]
       summary: List platform role grants
       description: |
-        Who holds a platform role. Needs `can_manage_platform_access`, which
-        platform administrators hold.
+        Who holds a platform role.
       operationId: listPlatformGrants
+      security:
+        - sessionCookie: [platform#can_manage_platform_access]
       responses:
         "200":
           description: Who holds a platform role.
@@ -1345,6 +1402,8 @@ paths:
         role is written in the request's own transaction, so it is in effect
         when the response arrives.
       operationId: assignPlatformRole
+      security:
+        - sessionCookie: [platform#can_manage_platform_access]
       requestBody:
         required: true
         content:
@@ -1393,6 +1452,8 @@ paths:
         `last-admin`). A caller whose own admin role was taken while they
         waited their turn is refused (`403`).
       operationId: revokePlatformRole
+      security:
+        - sessionCookie: [platform#can_manage_platform_access]
       responses:
         "204":
           description: Revoked.
@@ -1423,6 +1484,8 @@ paths:
         when it starts, and the plan being reviewed has to stay a plan of what
         the installed template says. Apply or discard the run first.
       operationId: updateStackTemplateConfig
+      security:
+        - sessionCookie: [stack#can_operate]
       requestBody:
         required: true
         content:
@@ -1476,6 +1539,8 @@ paths:
         Omit `config` to carry the current one forward; supply it when the new
         revision's variables changed.
       operationId: changeStackTemplateRevision
+      security:
+        - sessionCookie: [stack#can_operate]
       requestBody:
         required: true
         content:
@@ -1524,6 +1589,8 @@ paths:
         for a single installed template; the override's own `sensitive` decides whether
         its value is shown.
       operationId: createStackTemplateCredential
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       requestBody:
         required: true
         content:
@@ -1557,6 +1624,8 @@ paths:
         Metadata for every credential, and the value of each one that is not
         sensitive, oldest first. Sensitive values are never returned.
       operationId: listStackTemplateCredentials
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       responses:
         "200":
           description: The installed template's credentials.
@@ -1578,6 +1647,8 @@ paths:
       tags: [Credentials]
       summary: Delete a template-scoped credential
       operationId: deleteStackTemplateCredential
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       responses:
         "204":
           description: Deleted.
@@ -1595,9 +1666,11 @@ paths:
       tags: [Cloud credentials]
       summary: Read the template's own AWS connection
       description: |
-        The connection, waiting or connected. Anyone who can view the stack
-        can read it: account ids and role names are no secret.
+        The connection, waiting or connected. Account ids and role names are
+        no secret.
       operationId: getStackTemplateAWSConnection
+      security:
+        - sessionCookie: [stack#can_view]
       responses:
         "200":
           description: The connection.
@@ -1618,6 +1691,8 @@ paths:
         there, then the connection is confirmed. openplan never calls AWS.
         A connected connection is never edited: disconnect it first.
       operationId: startStackTemplateAWSConnection
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       requestBody:
         required: true
         content:
@@ -1650,6 +1725,8 @@ paths:
         with its roles. What it made in AWS stays there until its
         CloudFormation stack is deleted.
       operationId: disconnectStackTemplateAWS
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       parameters:
         - name: status
           in: query
@@ -1687,6 +1764,8 @@ paths:
         hand in the Environment. openplan can't check it. Confirming again
         keeps the first confirmation.
       operationId: confirmStackTemplateAWSConnection
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       responses:
         "200":
           description: The connected connection.
@@ -1710,8 +1789,10 @@ paths:
         it does once a connection there was confirmed. A start there that
         leaves out `create_identity_provider` then doesn't register it, so
         the Connect AWS form asks this to show what AWS will create before
-        it starts. Only who may start the template's own connection may ask.
+        it starts.
       operationId: getStackTemplateAWSIdentityProvider
+      security:
+        - sessionCookie: [stack#can_manage_credentials]
       parameters:
         - name: account_id
           in: query
@@ -1753,14 +1834,15 @@ paths:
         `auto_approve` is allowed on `apply` only. The run then plans and
         applies that plan straight away, with nothing to approve: it records
         what the plan changes, as any plan with changes does, then the counts
-        the apply reports. It takes approve permission on the stack as well as
-        operate permission.
+        the apply reports. It takes `stack#can_approve` too.
 
         One installed template runs one operation at a time, and a plan waiting for
         approval counts. Starting a second while one is in flight returns `409
         run-in-flight` — the competing run is visible through the list
         endpoint, so a client can wait for it, or approve or discard it.
       operationId: startTemplateRun
+      security:
+        - sessionCookie: [stack#can_operate]
       requestBody:
         required: true
         content:
@@ -1812,6 +1894,8 @@ paths:
       summary: List an installed template's runs
       description: Most recent first, a page at a time.
       operationId: listTemplateRuns
+      security:
+        - sessionCookie: [stack#can_view]
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
@@ -1847,6 +1931,8 @@ paths:
         list can be opened directly. A number with no run, or one that isn't
         a positive integer, returns `404`.
       operationId: getTemplateRunByNumber
+      security:
+        - sessionCookie: [stack#can_view]
       responses:
         "200":
           description: The run.
@@ -1867,6 +1953,8 @@ paths:
       summary: Read a run
       description: Poll this to follow a run. `status` moves through the `TemplateRunStatus` values.
       operationId: getTemplateRun
+      security:
+        - sessionCookie: [stack#can_view]
       responses:
         "200":
           description: The run's current state.
@@ -1905,6 +1993,8 @@ paths:
         as a plan format it doesn't read; the plan log has them). A run whose
         plan has not finished, or had no changes, answers an empty list.
       operationId: listTemplateRunResourceChanges
+      security:
+        - sessionCookie: [stack#can_view]
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
@@ -1934,6 +2024,8 @@ paths:
         read yet. Fetch a `complete` log's body from the per-log endpoint by
         the log's `name`.
       operationId: listTemplateRunLogs
+      security:
+        - sessionCookie: [stack#can_view]
       responses:
         "200":
           description: One entry per started command.
@@ -1966,6 +2058,8 @@ paths:
         `409 log-live`, a `lost` one `404 log-lost`. A log that has not
         started yet, or a name that isn't a log name, returns `404`.
       operationId: getTemplateRunLog
+      security:
+        - sessionCookie: [stack#can_view]
       responses:
         "200":
           description: The command's output.
@@ -2048,6 +2142,8 @@ paths:
         the reconnect gets what any request would: `401`, `404`, `503`, or
         the stream again.
       operationId: streamTemplateRunLog
+      security:
+        - sessionCookie: [stack#can_view]
       responses:
         "200":
           description: The log's events, until its `log_end`.
@@ -2097,6 +2193,8 @@ paths:
         run, now `approved`, while its apply waits for an executor; poll the
         run until its `status` is terminal.
       operationId: approveRun
+      security:
+        - sessionCookie: [stack#can_approve]
       requestBody:
         required: false
         content:
@@ -2142,12 +2240,14 @@ paths:
         and its plan can never be applied. A run that is planning or applying
         cannot be stopped.
 
-        Anyone who can operate the stack may discard a plan, whoever started
-        or approved it. The run says who did, as `discarded_by`, and the
-        discard is recorded in the audit trail.
+        It doesn't matter who started or approved the plan. The run says who
+        discarded it, as `discarded_by`, and the discard is recorded in the
+        audit trail.
 
         The body is optional: send no body to discard without a reason.
       operationId: discardRun
+      security:
+        - sessionCookie: [stack#can_operate]
       requestBody:
         required: false
         content:
@@ -2194,11 +2294,12 @@ paths:
 
         Ending a run does not undo anything it did. If its apply had started,
         the infrastructure may have changed: plan again before relying on
-        the installed template. Needs `can_operate` on the stack, as
-        discarding does.
+        the installed template.
 
         The body is optional: send no body to end without a reason.
       operationId: endRun
+      security:
+        - sessionCookie: [stack#can_operate]
       requestBody:
         required: false
         content:
@@ -2245,10 +2346,12 @@ paths:
         that order, so one kept across a changed `q` resumes after the same
         name.
 
-        Who may search: with `stack_id`, anyone with operator access or
-        higher on that stack (a stack the caller can't see is `404`, a viewer
-        is `403`); without it, platform administrators only.
+        With `stack_id` it takes `stack#can_operate` on that stack, and
+        without it `platform#can_manage_platform_access`.
       operationId: searchUsers
+      security:
+        - sessionCookie: [stack#can_operate]
+        - sessionCookie: [platform#can_manage_platform_access]
       parameters:
         - name: stack_id
           in: query
@@ -3756,8 +3859,7 @@ components:
           type: boolean
           description: |
             Plan and apply straight away, with no approval. Allowed on `apply`
-            only. Needs approve permission on the stack as well as operate
-            permission.
+            only.
       required: [operation]
 
     OperationType:

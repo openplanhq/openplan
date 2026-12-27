@@ -18,6 +18,8 @@ description: |-
   `unavailable` (the plan had changes this openplan couldn't list, such
   as a plan format it doesn't read; the plan log has them). A run whose
   plan has not finished, or had no changes, answers an empty list.
+
+  Needs `stack#can_view`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/template-runs/{{run_id}}/changes?limit=50'
 queryParams:

@@ -8,8 +8,8 @@
 // asynchronous run, which negative cases pin down the error envelope — lives
 // in this package's overrides and contract checks.
 //
-// A spec change must be followed by `make postman-collection`, or the
-// committed collection goes stale.
+// A spec change must be followed by `make postman-collection`: the test here
+// fails until it is.
 //
 // It writes two forms of the same collection: Postman's git-native v3 YAML
 // under postman/collections, which the Postman CLI lints and runs, and a v2.1

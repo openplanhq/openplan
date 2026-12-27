@@ -36,6 +36,8 @@ description: |-
   the reconnect gets what any request would: `401`, `404`, `503`, or
   the stream again.
 
+  Needs `stack#can_view`.
+
   In a collection run the plan has finished, so the stream is one `log_end` and closes.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/template-runs/{{run_id}}/logs/{{name}}/events'

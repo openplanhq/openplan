@@ -1,4 +1,5 @@
 $kind: http-request
+description: Needs `stack#can_manage_access`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/grants'
 scripts:

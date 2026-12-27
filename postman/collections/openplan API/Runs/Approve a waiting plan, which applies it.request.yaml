@@ -14,6 +14,8 @@ description: |-
   run, now `approved`, while its apply waits for an executor; poll the
   run until its `status` is terminal.
 
+  Needs `stack#can_approve`.
+
   `409` when the plan had no changes, so there is nothing to approve.
 method: POST
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/template-runs/{{run_id}}/approve'

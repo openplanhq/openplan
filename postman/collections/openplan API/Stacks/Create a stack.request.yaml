@@ -4,6 +4,8 @@ description: |-
   that make the stack reachable are written in one transaction, so a
   `201` response describes a stack that is already usable and a failure
   leaves no stack behind. There is nothing to poll.
+
+  Needs `platform#can_create_stack`.
 method: POST
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks'
 headers:
