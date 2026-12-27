@@ -12,6 +12,22 @@ Architecture and design notes are in `docs/`, while OpenFGA models are in
 `openfga/`, authored in the `.fga` DSL and transformed to OpenFGA's wire format
 in process.
 
+## API Endpoints
+
+`docs/openapi.yaml` is the only source of truth for the API: which endpoints
+exist, who may call each one (its `security`), what it takes and what it
+returns. To learn any of that, read the spec, not another document. To change
+it, change the spec in the same PR as the code.
+
+Never write it down in another document: name the route where a reader needs it
+and link to the spec for the rest. A plan may describe the change it proposes,
+not the endpoints as they are.
+
+`postman/` is generated from the spec, never edited by hand; `CONTRIBUTING.md`
+has the commands. A test compares the spec's routes and permissions with the
+server; nothing compares its request and response bodies, so check those against
+the handler yourself.
+
 ## Build, Test, and Development Commands
 
 Run backend tests and formatting from the repository root:
