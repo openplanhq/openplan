@@ -3340,11 +3340,13 @@ components:
           description: Human-readable label.
         slug:
           type: string
-          description: URL-safe identifier, unique within the tenant.
+          description: |
+            URL-safe identifier, unique within the tenant. Made from the name
+            when left out.
         tags:
           type: object
           additionalProperties: { type: string }
-      required: [name, slug]
+      required: [name]
 
     Stack:
       type: object
