@@ -192,6 +192,34 @@ If End run answers `503 workflows-unavailable`, openplan could not ask
 Temporal and changed nothing. Check that the api can reach Temporal
 (`TEMPORAL_ADDRESS`) and try again.
 
+## One run filled the disk for the others
+
+The runs on an executor share its run root (8 GiB in Compose and the chart), so
+a template that fills it, by accident or on purpose, fails every run beside it
+with "no space left on device". On Kubernetes the kubelet may evict the
+executor instead.
+
+To contain that, set `EXECUTOR_WORKSPACE_MIB` on the executor (the chart's
+`executor.workspaceMiB`). Each run's workspace, where its template, modules and
+providers are installed, then has that much space and no more. It is off by
+default because the space is memory:
+
+- **Memory.** The executor refuses to start unless `EXECUTOR_MAX_SESSIONS`
+  workspaces fit in its memory: its container's limit, or the machine's without
+  one, as in Compose. With 2048 MiB workspaces, Compose's default of 20
+  sessions needs 40 GiB, so lower `EXECUTOR_MAX_SESSIONS` with it. The
+  executor's message names both settings.
+- **Size.** Installed, the AWS provider takes 777 MiB, azurerm 219 MiB and
+  google 135 MiB. What a run writes also counts against its sandbox's memory
+  (`EXECUTOR_SANDBOX_MEMORY_MIB`) while the command that wrote it runs.
+
+A run that outgrows its workspace fails with "the run's workspace ran out of
+space (limit 2048 MiB)", and the runs beside it carry on. A plan that failed
+this way changed nothing: raise the limit and plan again. An apply can have
+stopped halfway, with the state still locked: raise the limit, then plan again
+and read what the plan says is real before applying anything, as after a run
+you ended (above).
+
 ## Templates sync themselves
 
 Every 5 minutes the api asks GitHub where the branch each template follows

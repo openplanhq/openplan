@@ -159,6 +159,11 @@ executor:
   # the default 2Gi pod; the executor's own default (20 sessions of 2048 MiB)
   # would need 40 GiB. More runs at once come from replicas.
   maxSessions: 1
+  # MiB for each run's workspace, so a run that fills it fails alone. 0 is off:
+  # the runs share runRoot's disk. It is memory (a tmpfs), so resources above
+  # must grow by maxSessions times this, and the executor refuses to start when
+  # the workspaces alone don't fit. The AWS provider takes 777 MiB installed.
+  workspaceMiB: 0
   # Each sandbox's limits. Empty means the executor's default.
   sandbox:
     # MiB of memory.

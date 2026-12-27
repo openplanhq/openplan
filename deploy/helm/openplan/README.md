@@ -186,6 +186,7 @@ the key in it.
 | `executor.replicas` | `1` | Executors. Each runs `executor.maxSessions` runs at once, one by default, so this is how many runs go at once. |
 | `executor.resources` | 2 CPU, 2Gi, requests equal to limits | Requests and limits for the executor container. Override requests and limits together; see "Sizing the executor". |
 | `executor.maxSessions` | `1` | Runs at once on one executor, each in its own sandbox. |
+| `executor.workspaceMiB` | `0` (off) | A size, in MiB, for each run's workspace, so a run that fills it can't fail the others. Held in memory; see "Sizing the executor". |
 | `executor.sandbox.memoryMiB` | `1536` | Memory per sandbox, in MiB. See "Sizing the executor" before you raise it. |
 | `executor.sandbox.cpus`, `executor.sandbox.pids` | `2`, `1024` | CPUs and processes per sandbox. |
 | `executor.sandbox.subnet` | `10.237.0.0/24` | The IPv4 subnet the sandboxes' addresses come from, `/29` or larger. Move it if it collides with your pod or service CIDR. |
@@ -237,6 +238,17 @@ The run root holds the checked-out template and providers of every run in
 flight. When it passes `executor.runRoot.sizeLimit`, the kubelet evicts the
 executor pod, and every run on it fails.
 
+**Runs that mustn't break each other's: size each workspace.** With one run per
+executor, the default, a run that fills the disk fails only itself. With
+`executor.maxSessions` above 1, set `executor.workspaceMiB` to give each run's
+workspace a size of its own: a run that fills it fails with "the run's
+workspace ran out of space", and the runs beside it carry on. The space is a
+tmpfs, so it is memory in this pod rather than disk. Raise the executor's
+memory to at least `executor.maxSessions` × (`executor.sandbox.memoryMiB` +
+`executor.workspaceMiB`) + 512Mi; the executor refuses to start when the
+workspaces alone don't fit. Installed, the AWS provider takes 777 MiB, azurerm
+219 MiB and google 135 MiB, so 2048 is a fair start.
+
 ## Running it
 
 - **A rollout of the executor kills its in-flight runs.** A run's sandbox and
@@ -267,8 +279,9 @@ executor pod, and every run on it fails.
 
 - **The executor restarts at startup.** Its log names what it refused. The
   usual causes: cgroup v1 or a host cgroup namespace on the node; a run root
-  mounted `noexec`; IP forwarding off because the init container was blocked
-  by Pod Security.
+  mounted `noexec`; `executor.maxSessions` workspaces of
+  `executor.workspaceMiB` that don't fit in its memory limit; IP forwarding
+  off because the init container was blocked by Pod Security.
 - **The api restarts at startup.** It checks its configuration and fetches
   Dex's discovery document at startup, and its log names what failed. If Dex can't be reached, check that `oidc.issuerURL` resolves from
   inside the pod, and that the api trusts Dex's certificate (set

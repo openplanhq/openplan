@@ -73,7 +73,10 @@ What a production install relies on. The
   or in pieces gets past it, and so does a rotated credential's earlier value,
   which a plan shows where a resource still holds it. Everyone who can view
   the stack can read both (#444).
-- **Disk.** A run's workspace has no quota (#505).
+- **Disk.** The runs on one executor share its disk, so one that fills it
+  fails the others, unless `EXECUTOR_WORKSPACE_MIB` gives each run's
+  workspace a size of its own. It is off by default, because it holds the
+  workspaces in memory.
 - **Escaping gVisor.** Code that escapes lands as root in the executor
   container, which runs with `SYS_ADMIN` and no seccomp or AppArmor profile,
   and reaches every stack's run output through the executor's S3 key and

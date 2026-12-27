@@ -81,7 +81,13 @@ type ExecutorConfig struct {
 	TemporalAddress   string
 	TemporalNamespace string
 	// RunRoot is where each run's workspace is checked out.
-	RunRoot       string
+	RunRoot string
+	// WorkspaceMiB, when set, is the size of each run's workspace, a tmpfs of
+	// its own, so a run that fills it fails alone (#505). A tmpfs is memory,
+	// so every session's must fit in the executor's: see CheckWorkspacesFit.
+	// That is why it is off, 0, unless an operator asks for it: the runs then
+	// share the run root's space.
+	WorkspaceMiB  int64
 	ArtifactStore ArtifactStoreConfig
 	// ValkeyURL is the Valkey, as a redis:// or rediss:// URL, that the
 	// executor streams running commands' output to.
@@ -311,6 +317,11 @@ func LoadExecutorConfig(getenv func(string) string) (ExecutorConfig, error) {
 			return ExecutorConfig{}, err
 		}
 	}
+	if raw := strings.TrimSpace(getenv("EXECUTOR_WORKSPACE_MIB")); raw != "" {
+		if cfg.WorkspaceMiB, err = strconv.ParseInt(raw, 10, 64); err != nil || cfg.WorkspaceMiB < 0 {
+			return ExecutorConfig{}, configError("EXECUTOR_WORKSPACE_MIB must be 0 (off) or a positive integer, got %q", raw)
+		}
+	}
 	// Every running sandbox holds one of the subnet's addresses, and every
 	// session can be running one. Too few, and activities would fail to start
 	// once the addresses ran out, rather than the executor refuse its config.
@@ -327,6 +338,21 @@ func LoadExecutorConfig(getenv func(string) string) (ExecutorConfig, error) {
 	}
 
 	return cfg, nil
+}
+
+// CheckWorkspacesFit refuses a configuration whose sessions' workspaces,
+// every one full at once, outgrow memoryMiB, the memory the executor may use.
+// A workspace is a tmpfs, and what a sandbox writes there is charged to its
+// cgroup and, once it exits, to the executor's (measured for #505), so past
+// that the runs filling theirs would run the executor out of memory before
+// any met its quota. It counts the workspaces only, as #505 asks: the
+// sandboxes' memory limits are ceilings a deployment may overcommit.
+func (cfg ExecutorConfig) CheckWorkspacesFit(memoryMiB int64) error {
+	// Divided rather than multiplied, so no setting can overflow it.
+	if cfg.WorkspaceMiB > memoryMiB/int64(cfg.MaxSessions) {
+		return configError("EXECUTOR_MAX_SESSIONS (%d) workspaces of EXECUTOR_WORKSPACE_MIB (%d MiB) don't fit in the %d MiB of memory this executor has: a workspace is held in memory, so lower one of them or give the executor more", cfg.MaxSessions, cfg.WorkspaceMiB, memoryMiB)
+	}
+	return nil
 }
 
 // sandboxAddresses is how many sandboxes subnet can address at once: all of

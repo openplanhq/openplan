@@ -7,6 +7,7 @@ package sandboxtest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -37,6 +38,11 @@ const (
 	state     = "/var/lib/openplan/sandboxes"
 	guestRoot = "/opt/openplan/guest"
 	runsc     = "/usr/local/bin/runsc"
+	// workspaceMiB is a sized workspace: room for the random provider
+	// TestASandboxReachesTheInternet installs, and small enough to fill well
+	// inside a sandbox's memory, which a sized workspace's writes count
+	// against.
+	workspaceMiB = 128
 )
 
 var (
@@ -84,9 +90,23 @@ type run struct {
 	logs int
 }
 
+// newRun is a run as the executor does it by default: its workspace a plain
+// directory in the run root.
 func newRun(t *testing.T, runner sandbox.Runner, store config.ArtifactStoreConfig) *run {
 	t.Helper()
-	a := activities.NewTemplateRunActivities(runner, sandbox.Workspaces{Root: runRoot}, store, nil, runseal.NewKeyRing())
+	return newRunIn(t, sandbox.Workspaces{Root: runRoot}, runner, store)
+}
+
+// newSizedRun is a run where EXECUTOR_WORKSPACE_MIB is set: its workspace is a
+// tmpfs of its own, workspaceMiB in size.
+func newSizedRun(t *testing.T, runner sandbox.Runner) *run {
+	t.Helper()
+	return newRunIn(t, sandbox.Workspaces{Root: runRoot, SizeMiB: workspaceMiB}, runner, config.ArtifactStoreConfig{})
+}
+
+func newRunIn(t *testing.T, workspaces sandbox.Workspaces, runner sandbox.Runner, store config.ArtifactStoreConfig) *run {
+	t.Helper()
+	a := activities.NewTemplateRunActivities(runner, workspaces, store, nil, runseal.NewKeyRing())
 	// Numbered: a test with two runs must not give both one run directory.
 	id := fmt.Sprintf("%s_%d", strings.ReplaceAll(t.Name(), "/", "_"), runs.Add(1))
 	out, err := a.PrepareWorkspace(context.Background(), domain.PrepareWorkspaceActivityInput{TenantID: "tenant", RunID: domain.TemplateRunID(id)})
@@ -303,6 +323,62 @@ func TestAMemoryHogFailsOnlyItsOwnActivity(t *testing.T) {
 	}
 }
 
+// #505: the hog writes twice its workspace and fails, in words, on ENOSPC,
+// while its neighbour writes half of its own and finishes. Both stay well
+// inside their sandboxes' memory, so only the quota can stop the hog.
+func TestARunThatFillsItsWorkspaceFailsAlone(t *testing.T) {
+	runtime := newRuntime(t, 512)
+	hog := newSizedRun(t, runtime)
+	hog.template(t, fmt.Sprintf(`dd if=/dev/zero of=fill bs=1M count=%d`, 2*workspaceMiB))
+	neighbour := newSizedRun(t, runtime)
+	// Then long enough for the hog to have filled its workspace.
+	neighbour.template(t, fmt.Sprintf(`dd if=/dev/zero of=fill bs=1M count=%d && sleep 5`, workspaceMiB/2))
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := neighbour.apply(context.Background(), t, nil); err != nil {
+			t.Errorf("neighbour: %v\n%s", err, neighbour.log(t, "apply-2.log"))
+		}
+	})
+	err := hog.apply(context.Background(), t, nil)
+	wg.Wait()
+
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the run's workspace ran out of space (limit %d MiB)", workspaceMiB)) {
+		t.Fatalf("hog error = %v, want its workspace out of space", err)
+	}
+	if log := hog.log(t, "apply-2.log"); !strings.Contains(log, "No space left on device") {
+		t.Fatalf("the hog's write never met ENOSPC:\n%s", log)
+	}
+}
+
+// Tenant code owns its workspace, so it can take away the access deleting
+// its files needs, at every level. Cleanup removes a sized workspace all the
+// same, and leaves nothing mounted: its memory would never come back.
+// (internal/sandbox's own tests check the plain directory.)
+func TestCleanupRemovesASizedWorkspaceTenantCodeLockedItselfOutOf(t *testing.T) {
+	r := newSizedRun(t, newRuntime(t, 512))
+	r.template(t, `mkdir -p locked/deeper && echo provider > locked/deeper/file && chmod 000 locked/deeper locked`)
+	if err := r.apply(context.Background(), t, nil); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	err := r.activities.CleanupWorkspace(context.Background(), domain.CleanupWorkspaceActivityInput{TenantID: "tenant", RunID: domain.TemplateRunID(r.id)})
+
+	if err != nil {
+		t.Fatalf("CleanupWorkspace: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(r.workspace)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the run's directory is still there: %v", err)
+	}
+	mounts, err := os.ReadFile("/proc/self/mounts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(mounts), r.workspace) {
+		t.Fatalf("the workspace is still mounted:\n%s", mounts)
+	}
+}
+
 func TestAForkBombIsContained(t *testing.T) {
 	runtime := newRuntime(t, 512)
 	bomb := newRun(t, runtime, config.ArtifactStoreConfig{})
@@ -392,9 +468,18 @@ func eth0Addresses(t *testing.T) []string {
 // The network (#245): a real clone and a real provider download, each from
 // a sandbox of its own, while the executor keeps its address.
 func TestASandboxReachesTheInternet(t *testing.T) {
+	installsAndRunsAProvider(t, newRun(t, newRuntime(t, 512), config.ArtifactStoreConfig{}))
+}
+
+// A provider is a program, so a sized workspace must not be mounted noexec.
+func TestAProviderRunsFromASizedWorkspace(t *testing.T) {
+	installsAndRunsAProvider(t, newSizedRun(t, newRuntime(t, 512)))
+}
+
+func installsAndRunsAProvider(t *testing.T, r *run) {
+	t.Helper()
 	before := eth0Addresses(t)
 	ctx := context.Background()
-	r := newRun(t, newRuntime(t, 512), config.ArtifactStoreConfig{})
 	// octocat/Hello-World's first commit: tiny, public, and never moving.
 	if _, err := r.activities.FetchSource(ctx, domain.FetchSourceActivityInput{
 		TenantID: "tenant", RunID: domain.TemplateRunID(r.id), RepoOwner: "octocat", RepoName: "Hello-World",

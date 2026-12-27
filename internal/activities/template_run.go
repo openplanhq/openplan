@@ -182,7 +182,7 @@ func (activities *TemplateRunActivities) FetchSource(ctx context.Context, input 
 		Mounts: []sandbox.Mount{{Path: workspace}},
 	}, io.Discard)
 	if err != nil {
-		return domain.FetchSourceActivityOutput{}, fmt.Errorf("fetch source: %w%s", err, input.FetchHint)
+		return domain.FetchSourceActivityOutput{}, fmt.Errorf("fetch source: %w%s", activities.workspaces.Explain(string(input.TenantID), string(input.RunID), err), input.FetchHint)
 	}
 	return domain.FetchSourceActivityOutput{TerraformPath: terraformPath}, nil
 }
@@ -257,6 +257,10 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 	stopLive()
 	stopHeartbeat()
 	if runErr != nil {
+		// A full workspace is the reason, whatever the command printed about
+		// it, so the run leads with it: explained, the error is no longer the
+		// command's own exit, and carries no message to lead with instead.
+		runErr = activities.workspaces.Explain(string(input.TenantID), string(input.RunID), runErr)
 		var message string
 		// Only the command's own exit is explained by what it printed. A
 		// sandbox that failed after an error was printed, such as one that
@@ -443,7 +447,10 @@ func (activities *TemplateRunActivities) transferPlan(ctx context.Context, input
 		Mounts:   append([]sandbox.Mount{{Path: workspace, ReadOnly: readOnly}}, mounts...),
 		Groups:   groups,
 	}, io.Discard)
-	return err
+	if readOnly {
+		return err
+	}
+	return activities.workspaces.Explain(string(input.TenantID), string(input.RunID), err)
 }
 
 // storeAccess is what a storage sandbox needs beyond its request: on the

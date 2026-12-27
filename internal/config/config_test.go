@@ -528,6 +528,33 @@ func TestLoadExecutorConfigReadsTheSandboxLimits(t *testing.T) {
 	assert.Equal(t, int64(512), cfg.Sandbox.Pids)
 }
 
+func TestLoadExecutorConfigReadsTheWorkspaceSize(t *testing.T) {
+	cfg, err := config.LoadExecutorConfig(executorEnv().with("EXECUTOR_WORKSPACE_MIB", "4096").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(4096), cfg.WorkspaceMiB)
+}
+
+// Written out, 0 is what unset means: workspaces have no size of their own.
+func TestLoadExecutorConfigTakesAWorkspaceSizeOfZeroAsOff(t *testing.T) {
+	cfg, err := config.LoadExecutorConfig(executorEnv().with("EXECUTOR_WORKSPACE_MIB", "0").getenv)
+
+	require.NoError(t, err)
+	assert.Zero(t, cfg.WorkspaceMiB)
+}
+
+// Read as off, a mistyped size would leave an operator who asked for the
+// limit without one, and nothing saying so.
+func TestLoadExecutorConfigRefusesAWorkspaceSizeThatIsNoSize(t *testing.T) {
+	for _, value := range []string{"-1", "2Gi"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := config.LoadExecutorConfig(executorEnv().with("EXECUTOR_WORKSPACE_MIB", value).getenv)
+
+			assertRefused(t, err, `EXECUTOR_WORKSPACE_MIB must be 0 (off) or a positive integer, got "`+value+`"`)
+		})
+	}
+}
+
 // Each count must be a whole number of at least one; the refusal quotes the
 // value so the operator sees what was read.
 // The full set of values runs against one setting; each other count gets one
@@ -614,4 +641,23 @@ func TestLoadExecutorConfigRefusesASubnetTooSmallForMaxSessions(t *testing.T) {
 			assertRefused(t, err, tc.message)
 		})
 	}
+}
+
+// Two workspaces of 2048 MiB need 4096 MiB: they fit in 4096, exactly.
+func TestEveryWorkspaceFullAtOnceFitsInTheExecutorsMemory(t *testing.T) {
+	cfg := config.ExecutorConfig{MaxSessions: 2, WorkspaceMiB: 2048}
+
+	err := cfg.CheckWorkspacesFit(4096)
+
+	assert.NoError(t, err)
+}
+
+// One MiB short: a workspace is held in memory, so the runs filling theirs
+// at once would run the executor out of memory before any reached its quota.
+func TestWorkspacesThatOutgrowTheExecutorsMemoryAreRefused(t *testing.T) {
+	cfg := config.ExecutorConfig{MaxSessions: 2, WorkspaceMiB: 2048}
+
+	err := cfg.CheckWorkspacesFit(4095)
+
+	assertRefused(t, err, "EXECUTOR_MAX_SESSIONS (2) workspaces of EXECUTOR_WORKSPACE_MIB (2048 MiB) don't fit in the 4095 MiB of memory this executor has")
 }

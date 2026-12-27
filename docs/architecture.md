@@ -194,6 +194,7 @@ Every executor activity that touches tenant content runs in a gVisor sandbox of 
 | A network namespace per sandbox, wired to the executor's network through a bridge and NAT; its port on the bridge isolated, and traffic between sandboxes dropped; DNS through a relay in the executor | A run reaching another run's sandbox over the network; a sandbox taking the executor's own address, which runsc would do in the executor's namespace | `network.go`, `dns.go` |
 | Memory (with no swap), CPU and process limits per sandbox, or no sandbox | One run starving the others | `bundle.go`, `cgroup.go` |
 | The worker never opens a path a sandbox wrote, and our code inside a sandbox reads tofu's files as regular files only, without following links out | A planted symlink turning the worker, or a storage sandbox, against its own secrets | `frame.go`, `files.go` |
+| With `EXECUTOR_WORKSPACE_MIB` set (off by default), each run's workspace on a tmpfs of that size, with inodes in proportion; the executor refuses to start unless `EXECUTOR_MAX_SESSIONS` of them fit in its memory | One run filling the disk, or the inodes, for the others; a run that fills its own failing with a bare I/O error | `workspace.go`, `internal/config` |
 | The log spool outside the workspace, capped at 64 MiB per command | tofu editing its own log; one run filling the disk through its output | `internal/activities/spool.go` |
 | Sandbox user 70000, no capabilities, `no_new_privs` | Template code holding any privilege inside its sandbox | `bundle.go` |
 
@@ -202,7 +203,7 @@ What it does not cover:
 - Egress: a sandbox reaches whatever the executor reaches, through NAT. tofu reaches Temporal, the api, Postgres, Valkey and the cloud metadata address. Block the metadata address outside openplan (on AWS, require IMDSv2 with a PUT response hop limit of 1, since a hop limit alone doesn't block IMDSv1; a NetworkPolicy on Kubernetes).
 - Temporal has no access control yet (#246).
 - The run's own cloud credentials: tofu needs them, so a template's author can use or copy the credentials of whoever runs it. With [workload identity](workload-identity.md) those are a token that lives one command's budget and a role per phase, so plan, which runs before approval, can be given a role limited to reading (and writing its own state).
-- Disk: a workspace has no quota.
+- Disk, unless `EXECUTOR_WORKSPACE_MIB` is set: the runs on an executor share its run root, and one that fills it fails the others.
 - Escaping gVisor: code that escapes lands as root in the executor container, which runs with `SYS_ADMIN` and with Docker's seccomp and AppArmor profiles off.
 
 [SECURITY.md](../SECURITY.md) lists these gaps with openplan's others.
