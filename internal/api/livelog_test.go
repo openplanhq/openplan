@@ -113,7 +113,7 @@ func (h *harness) follow(lastEventID string) *httptest.ResponseRecorder {
 	if lastEventID != "" {
 		request.Header.Set("Last-Event-ID", lastEventID)
 	}
-	return serve(h.server, "ann", request)
+	return serve(h.t, h.server, "ann", request)
 }
 
 const endedComplete = "event: log_end\ndata: {\"state\":\"complete\"}\n\n"
@@ -160,7 +160,7 @@ func TestLogEvents_LiveLogWithoutLiveLogsIsUnavailable(t *testing.T) {
 func TestLogEvents_StrangerGetsNotFoundNotAStream(t *testing.T) {
 	h := logHarness(t, domain.TemplateRunLogComplete, nil)
 
-	response := serve(h.server, "sam", newRequest(http.MethodGet, plan1Events, ""))
+	response := serve(t, h.server, "sam", newRequest(http.MethodGet, plan1Events, ""))
 
 	assert.Equal(t, http.StatusNotFound, response.Code)
 	assert.JSONEq(t, notFoundBody, response.Body.String())

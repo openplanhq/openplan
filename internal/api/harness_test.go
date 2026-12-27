@@ -40,6 +40,7 @@ const anonymous = ""
 const runningVersion = "v9.8.7"
 
 type harness struct {
+	t      *testing.T
 	world  *apptest.World
 	server *api.Server
 }
@@ -47,14 +48,14 @@ type harness struct {
 func newHarness(t *testing.T, options ...api.ServerOption) *harness {
 	t.Helper()
 	world := apptest.NewWorld(t)
-	return &harness{world: world, server: api.NewServer(world.Service, apptest.Tenant, append(options, fixedRequestID, api.WithVersion(runningVersion))...)}
+	return &harness{t: t, world: world, server: api.NewServer(world.Service, apptest.Tenant, append(options, fixedRequestID, api.WithVersion(runningVersion))...)}
 }
 
 // call sends method path as sub, who the session middleware would have
 // authenticated; anonymous sends it with no principal. An empty body sends
 // none.
 func (h *harness) call(sub, method, path, body string) *httptest.ResponseRecorder {
-	return serve(h.server, sub, newRequest(method, path, body))
+	return serve(h.t, h.server, sub, newRequest(method, path, body))
 }
 
 func newRequest(method, path, body string) *http.Request {
@@ -62,15 +63,24 @@ func newRequest(method, path, body string) *http.Request {
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
-	return httptest.NewRequest(method, path, reader)
+	request := httptest.NewRequest(method, path, reader)
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return request
 }
 
-func serve(server http.Handler, sub string, request *http.Request) *httptest.ResponseRecorder {
+// serve answers request as sub, and holds the bodies both ways to the spec.
+func serve(t *testing.T, server http.Handler, sub string, request *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
 	if sub != anonymous {
 		request = request.WithContext(apptest.As(sub))
 	}
+	var sent bytes.Buffer
+	request.Body = io.NopCloser(io.TeeReader(request.Body, &sent))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
+	assertBodiesMatchSpec(t, request, sent.Bytes(), response)
 	return response
 }
 

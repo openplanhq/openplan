@@ -24,9 +24,9 @@ and link to the spec for the rest. A plan may describe the change it proposes,
 not the endpoints as they are.
 
 `postman/` is generated from the spec, never edited by hand; `CONTRIBUTING.md`
-has the commands. A test compares the spec's routes and permissions with the
-server; nothing compares its request and response bodies, so check those against
-the handler yourself.
+has the commands. The tests in `internal/api` hold the server to the spec:
+routes, permissions, statuses and bodies. They check only the bodies they get, so
+a new field needs a test that sends it.
 
 ## Build, Test, and Development Commands
 
@@ -86,7 +86,7 @@ and the router, query client and components stay real.
 **Guard tests** check behaviour that would otherwise fail silently, in
 production: the authorization model matrix and the differential test
 (`internal/authorization`), the API spec against the server
-(`internal/api/openapi_test.go`), the sandbox tests (`internal/sandbox/sandboxtest`,
+(`internal/api/openapi_test.go` and `openapi_bodies_test.go`), the sandbox tests (`internal/sandbox/sandboxtest`,
 `make sandbox-test`), the workflow replay test (`internal/workflows`,
 `make workflow-replay`) and the release stack's check against the dev stack
 (`deploy/release`).

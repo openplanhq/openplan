@@ -33,7 +33,7 @@ func unroutedWithID(t *testing.T, inbound string) *httptest.ResponseRecorder {
 	if inbound != "" {
 		request.Header.Set(api.RequestIDHeader, inbound)
 	}
-	return serve(api.NewServer(apptest.NewWorld(t).Service, apptest.Tenant), anonymous, request)
+	return serve(t, api.NewServer(apptest.NewWorld(t).Service, apptest.Tenant), anonymous, request)
 }
 
 func bodyRequestID(t *testing.T, response *httptest.ResponseRecorder) string {
@@ -80,7 +80,7 @@ func TestRequestID_AnAuditedWriteRecordsTheServersIDNotTheCallers(t *testing.T) 
 	request := newRequest(http.MethodPut, patsStackGrant, `{"role":"viewer"}`)
 	request.Header.Set(api.RequestIDHeader, "chosen-by-caller")
 
-	serve(h.server, "olive", request)
+	serve(t, h.server, "olive", request)
 
 	require.Len(t, h.world.Store.Audit, 1)
 	assert.Equal(t, requestID, h.world.Store.Audit[0].CorrelationID)
@@ -100,13 +100,13 @@ func TestRequestID_ALineTheRequestLogsCarriesIt(t *testing.T) {
 func lineLoggedWithInboundID(t *testing.T, inbound string) map[string]any {
 	t.Helper()
 	logs := captureLogs(t)
-	h := newHarness(t, api.WithReadiness(minute, api.Dependency{Name: "postgres", Check: down, Essential: true}))
+	h := newHarness(t, withDependencies(minute, down, up, up))
 	request := newRequest(http.MethodGet, "/readyz", "")
 	if inbound != "" {
 		request.Header.Set(api.RequestIDHeader, inbound)
 	}
 
-	serve(h.server, anonymous, request)
+	serve(t, h.server, anonymous, request)
 
 	return logLine(t, logs, "readiness: dependency is down")
 }

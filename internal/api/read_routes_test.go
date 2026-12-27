@@ -355,6 +355,19 @@ func TestListRuns_ViewerGetsTheTemplatesRuns(t *testing.T) {
 func TestGetRunByNumber_ViewerGetsTheRunWithItsExecutions(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantStack("vic", authorization.RelationViewer)
+	planned, one := &domain.PlanSummary{Add: 1}, 1
+	run := h.world.Store.Runs[apptest.RunID]
+	run.PlanSummary, run.PlanChangesState, run.PlanChangesTotal = planned, domain.PlanChangesComplete, &one
+	h.world.Store.Runs[apptest.RunID] = run
+	started := run.CreatedAt
+	h.world.Store.Executions[apptest.RunID] = []domain.TemplateRunWorkflowExecution{{
+		Phase: domain.RunPhasePlan, WorkflowID: "plan-run-7", Actor: "olly", Status: domain.TemplateRunExecutionSucceeded,
+		StartedAt: started, FinishedAt: started.Add(2 * time.Minute), Summary: planned,
+		Steps: []domain.TemplateRunStepExecution{{
+			Step: domain.TemplateRunStepPlanning, Status: domain.TemplateRunExecutionSucceeded,
+			StartedAt: started.Add(time.Minute), FinishedAt: started.Add(2 * time.Minute),
+		}},
+	}}
 
 	response := h.call("vic", http.MethodGet, tenantRoot+"/stack-templates/st-1/runs/7", "")
 
@@ -362,7 +375,11 @@ func TestGetRunByNumber_ViewerGetsTheRunWithItsExecutions(t *testing.T) {
 	assert.JSONEq(t, `{"id":"run-7","tenant_id":"tenant-1","stack_template_id":"st-1","template_revision_id":"rev-2","operation":"apply",`+
 		`"source_ref":"main","resolved_commit_sha":"abc123","status":"waiting_approval","step":"","trigger_actor":"olly","trigger_actor_display_name":"olly",`+
 		`"created_at":"2026-11-29T10:00:00Z","discarded_by":"","discarded_by_display_name":"","error_summary":"","command_error":"","failed_command":"","failed_command_line":"","run_number":7,"auto_approve":false,`+
-		`"plan_summary":null,"plan_changes":null,"executions":[]}`, response.Body.String())
+		`"plan_summary":{"add":1,"change":0,"destroy":0},"plan_changes":{"state":"complete","total":1},`+
+		`"executions":[{"phase":"plan","actor":"olly","actor_display_name":"olly","status":"succeeded",`+
+		`"started_at":"2026-11-29T10:00:00Z","finished_at":"2026-11-29T10:02:00Z","error_summary":"","command_error":"",`+
+		`"summary":{"add":1,"change":0,"destroy":0},"steps":[{"step":"planning","status":"succeeded",`+
+		`"started_at":"2026-11-29T10:01:00Z","finished_at":"2026-11-29T10:02:00Z"}]}]}`, response.Body.String())
 }
 
 // Values a change doesn't carry are null, not left out, so every change has

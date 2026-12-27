@@ -123,6 +123,9 @@ type Store struct {
 	LogBodies map[string][]byte
 	// Changes are each run's plan changes, in position order.
 	Changes map[domain.TemplateRunID][]domain.PlanResourceChange
+	// Executions are the workflows that carried each run, in the order they
+	// started. The workflow writes them, so no use case here adds one.
+	Executions map[domain.TemplateRunID][]domain.TemplateRunWorkflowExecution
 	// RefuseEnqueue, when set, fails every enqueue, as an outbox insert can
 	// fail after the transaction's other writes went in. RefuseAudit does the
 	// same to every audit event.
@@ -138,11 +141,12 @@ func NewStore() *Store {
 			Runs:           map[domain.TemplateRunID]domain.TemplateRun{},
 			Templates:      map[domain.TemplateID]domain.Template{},
 		},
-		Revisions: map[domain.TemplateRevisionID]domain.TemplateRevision{},
-		Variables: map[domain.TemplateRevisionID][]domain.TemplateVariable{},
-		Users:     map[string]app.UserProfile{},
-		LogBodies: map[string][]byte{},
-		Changes:   map[domain.TemplateRunID][]domain.PlanResourceChange{},
+		Revisions:  map[domain.TemplateRevisionID]domain.TemplateRevision{},
+		Variables:  map[domain.TemplateRevisionID][]domain.TemplateVariable{},
+		Users:      map[string]app.UserProfile{},
+		LogBodies:  map[string][]byte{},
+		Changes:    map[domain.TemplateRunID][]domain.PlanResourceChange{},
+		Executions: map[domain.TemplateRunID][]domain.TemplateRunWorkflowExecution{},
 	}
 }
 
@@ -677,10 +681,10 @@ func (s *Store) ApproveTemplateRun(_ context.Context, approval domain.TemplateRu
 	return nil
 }
 
-// ListTemplateRunExecutions holds no executions; like the Postgres store, it
-// says so with an empty slice, not nil.
-func (s *Store) ListTemplateRunExecutions(context.Context, domain.TenantID, domain.TemplateRunID) ([]domain.TemplateRunWorkflowExecution, error) {
-	return []domain.TemplateRunWorkflowExecution{}, nil
+// ListTemplateRunExecutions says a run has none with an empty slice, not nil,
+// like the Postgres store.
+func (s *Store) ListTemplateRunExecutions(_ context.Context, _ domain.TenantID, runID domain.TemplateRunID) ([]domain.TemplateRunWorkflowExecution, error) {
+	return append([]domain.TemplateRunWorkflowExecution{}, s.Executions[runID]...), nil
 }
 
 func (s *Store) DiscardTemplateRun(_ context.Context, discard domain.TemplateRunDiscard) (bool, error) {
