@@ -256,8 +256,8 @@ metadata:
 data:
   # deploy/dex/config.yaml served over HTTPS: the issuer and redirect move to
   # the Ingress hosts, because production mode refuses plain HTTP. The static
-  # users and their userIDs are unchanged, so the admin's OIDC sub (and so
-  # api.rootSubject in values.yaml) is the compose value.
+  # users and their userIDs are unchanged, so each has the id it has under
+  # compose.
   config.yaml: |
     # The browser and the api both reach this through Traefik: the
     # browser at dex.localhost on loopback, the api through setup.sh's CoreDNS

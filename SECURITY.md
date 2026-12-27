@@ -34,9 +34,13 @@ What a production install relies on. The
 - **Dex signs people in, and OpenFGA decides what they may do.** The api
   speaks OIDC to the issuer it's configured with; every deployment openplan
   ships uses Dex, and other providers plug in as Dex connectors. openplan
-  holds no password, and no role comes from a token. Root is an identity at
-  the provider plus a tuple the api writes for `OPENPLAN_ROOT_SUBJECT` when
-  it's missing; recovering it goes through Dex.
+  holds no password, and no role comes from a token. openplan never comes with
+  an admin: whoever runs the server makes the first one.
+- **Whoever runs the server is above every role.** Anyone who can run a
+  program in the api's container, or who has its `POSTGRES_URL`, can
+  [make themselves an admin](docs/operations.md#make-someone-an-admin). The
+  audit trail records the new admin, not who ran the command. No route of the
+  api does it.
 - **One tenant.** Every install serves the built-in tenant `default`.
 - **What openplan stores encrypted:** Environment entries (cloud credentials
   and other secrets), saved plans and their keys, the workload identity
@@ -65,12 +69,11 @@ What a production install relies on. The
   or copy the credentials of whoever runs it. On AWS,
   [workload identity](docs/workload-identity.md) narrows them to a short-lived
   token per command, and lets plan run under a role limited to reading.
-- **Masking.** A run's log masks credential values only as they are. A
-  template that prints one encoded or in pieces gets past it, and everyone who
-  can view the stack can read the log (#444).
-- **A plan's change list** masks only what tofu marks sensitive, so an
-  Environment secret a template uses where tofu doesn't mark it shows there
-  in the clear (#920).
+- **Masking.** A run's log and its plan's change list mask the run's
+  credential values only as they are now. A template that prints one encoded
+  or in pieces gets past it, and so does a rotated credential's earlier value,
+  which a plan shows where a resource still holds it. Everyone who can view
+  the stack can read both (#444).
 - **Escaping gVisor.** Code that escapes lands as root in the executor
   container, which runs with `SYS_ADMIN` and no seccomp or AppArmor profile,
   and reaches every stack's run output through the executor's S3 key and
@@ -79,23 +82,20 @@ What a production install relies on. The
   outside any sandbox, with no size cap on the clone; it parses the files and
   runs none of them. Whoever can push to a template's ref decides what its
   next sync records.
-- **Concurrent role changes** can leave a stack with no owner, or a person
-  with two roles (#244, #422).
-- **Revocation.** An open live-log stream keeps flowing after access is
-  revoked or the session ends, until its command finishes (#921). Nothing at
-  Dex reaches openplan after sign-in: a person disabled there keeps their
-  session until its bound, and their grants until someone revokes them.
-- **Root.** Changing `OPENPLAN_ROOT_SUBJECT` leaves the previous root as
-  root, and the grant API can't see or revoke it (#922). Writing root records
-  no audit event.
+- **Concurrent changes to a stack's roles** can leave the stack with no
+  owner, or a person with two roles on it (#244, #422). Platform role changes
+  take turns.
+- **Revocation.** An open live-log stream goes on for up to 20 seconds after
+  access is revoked or the session ends. Nothing at Dex reaches openplan
+  after sign-in: a person disabled there keeps their session until its
+  bound, and their grants until someone revokes them.
 - **Rate limiting.** No openplan endpoint has any (#39).
 - **Self-approval.** Anyone who may approve a plan may approve their own.
 - **Keys.** The credential encryption key can't be rotated (#324), and an
   encrypted value isn't bound to the column it was written to (#810).
 - **The audit trail** has no reader but SQL (#327) and isn't append-only in
-  the database itself. Besides access changes and approvals it records only
-  refusals; an approval's event names no stack or run, and a caller can
-  choose its request id (#923).
+  the database itself. Besides access changes, approvals, discarded plans and
+  deleted stacks it records only refusals.
 - **TLS to Postgres and Valkey** isn't required. Postgres's default tries TLS
   without checking the certificate and falls back to plaintext; Valkey uses
   TLS only with a `rediss://` URL.

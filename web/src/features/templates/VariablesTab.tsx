@@ -78,7 +78,7 @@ export default function VariablesTab() {
                 templateVariable.name
               )}
             </TableCell>
-            <TableCell className={cn(cellClass, "font-mono text-caption whitespace-normal text-muted-foreground wrap-anywhere")}>
+            <TableCell className={cn(cellClass, "font-mono text-meta whitespace-normal text-muted-foreground wrap-anywhere")}>
               <Breakable pieces={typePieces(templateVariable.type_expression || "any")} />
             </TableCell>
             <TableCell className={cn(cellClass, "text-meta", templateVariable.required ? "font-medium text-foreground" : "text-muted-foreground")}>

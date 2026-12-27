@@ -26,11 +26,19 @@ const (
 // ErrInvalidInput reports input that could not name a subject, object or
 // relation at all -- a malformed identifier, not a refused request.
 //
-// It is the only sentinel this package exports. A denial is (false, nil) and a
-// provider failure is an ordinary wrapped error; callers branch on neither.
-// This one is different because callers genuinely act on it: a malformed stack
-// id must read as invalid input rather than as a server fault.
+// Beside Open's refusals it is the only sentinel this package exports. A denial
+// is (false, nil) and a provider failure is an ordinary wrapped error; callers
+// branch on neither. This one is different because callers genuinely act on it:
+// a malformed stack id must read as invalid input rather than as a server
+// fault.
 var ErrInvalidInput = errors.New("invalid authorization input")
+
+// Why Open refuses, in words for whoever ran the command that asked.
+var (
+	ErrNeverStarted = errors.New("openplan has never started on this database")
+	ErrNoStore      = errors.New("there is no permission store")
+	ErrOtherVersion = errors.New("this openplan-api is another version than the one that started on this database")
+)
 
 type identifier struct {
 	objectType ObjectType
@@ -100,6 +108,7 @@ const (
 	TypeUser     ObjectType = "user"
 	TypeStack    ObjectType = "stack"
 	TypePlatform ObjectType = "platform"
+	TypeCatalog  ObjectType = "catalog"
 )
 
 // PlatformID is the id of the platform singleton. Every global authorization
@@ -111,6 +120,9 @@ const PlatformID = "openplan"
 // Subject is the tuple's user slot: who is acting.
 type Subject struct {
 	identifier
+	// members makes it everyone who holds a role on the stack it names rather
+	// than the stack, which can't act. Only StackMembers sets it.
+	members bool
 }
 
 // subjectTypes are the object types allowed in a tuple's user slot. This is the
@@ -160,9 +172,10 @@ func mustSubject(objectType ObjectType, id string) Subject {
 //
 // Named for its original and still most common caller, a verified ID token's
 // "sub" claim, where the character rules matter most because that identifier
-// is the one openplan does not originate. Root seeding reaches it too, with the
-// configured OPENPLAN_ROOT_SUBJECT; the rules are the same either way, which is
-// why they are enforced here rather than at each caller.
+// is the one openplan does not originate. openplan-api make-admin and
+// OPENPLAN_FIRST_ADMIN_IDS reach it too, with ids a person typed; the rules are
+// the same either way, which is why they are enforced here rather than at each
+// caller.
 //
 //	SubjectFromOIDCSub("00u1b2c3")      → Subject{"user:00u1b2c3"}, nil
 //	SubjectFromOIDCSub("kc-sub-123")    → Subject{"user:kc-sub-123"}, nil
@@ -188,7 +201,35 @@ func SubjectFromOIDCSub(sub string) (Subject, error) {
 //	SubjectFromOIDCSub("alice").Valid()  → true
 //	Subject{}.Valid()                    → false
 func (subject Subject) Valid() bool {
+	if subject.members {
+		return subject.valid() && subject.objectType == TypeStack
+	}
 	return subject.valid() && subjectTypes[subject.objectType]
+}
+
+// String renders the subject as a tuple's user slot holds it.
+//
+//	SubjectFromOIDCSub("alice").String()  → "user:alice"
+//	StackMembers(stack:abc).String()      → "stack:abc#member"
+func (subject Subject) String() string {
+	if subject.members {
+		return subject.identifier.String() + "#member"
+	}
+	return subject.identifier.String()
+}
+
+// StackMembers is everyone who holds a role on stack, as the one subject a
+// grant on another object can name. Who that is follows the stack's roles:
+// nothing is stored per person.
+//
+//	StackMembers(stack:abc)          → Subject{"stack:abc#member"}, nil
+//	StackMembers(platform:openplan)  → Subject{}, ErrInvalidInput
+func StackMembers(stack Object) (Subject, error) {
+	subject := Subject{identifier: stack.identifier, members: true}
+	if !subject.Valid() {
+		return Subject{}, fmt.Errorf("%w: only a stack has members", ErrInvalidInput)
+	}
+	return subject, nil
 }
 
 // Object is the tuple's object slot: the resource being acted on.
@@ -215,6 +256,13 @@ func ObjectFromID(objectType ObjectType, id string) (Object, error) {
 		return Object{}, fmt.Errorf("%w: %s identifier is too long", ErrInvalidInput, objectType)
 	}
 	return Object{identifier: ident}, nil
+}
+
+// CatalogOf returns the object that holds every template of a tenant.
+//
+//	CatalogOf("default")  → Object{"catalog:default"}, nil
+func CatalogOf(tenantID string) (Object, error) {
+	return ObjectFromID(TypeCatalog, tenantID)
 }
 
 // Valid reports whether the object is a canonical, validated identifier. Any
@@ -273,6 +321,18 @@ func NewGrant(subject Subject, object Object, relation Relation) (Grant, error) 
 	return grant, nil
 }
 
+// NewCatalogGrant lets everyone who holds a role on stack read the templates in
+// catalog. A stack that exists has this one grant, beside its roles.
+//
+//	NewCatalogGrant(stack:abc, catalog:default)  → {stack:abc#member, viewer, catalog:default}
+func NewCatalogGrant(stack, catalog Object) (Grant, error) {
+	members, err := StackMembers(stack)
+	if err != nil {
+		return Grant{}, err
+	}
+	return NewGrant(members, catalog, RelationViewer)
+}
+
 // Subject returns the grant subject.
 //
 //	NewGrant(user:alice, stack:abc, RelationOwner) then .Subject().String()  → "user:alice"
@@ -313,8 +373,7 @@ func (grant Grant) Valid() bool {
 
 // NewStructuralRelationship builds a stored edge the grant API neither writes
 // nor lists: {platform:openplan, parent, stack:X}, the edge that carries
-// administrator inheritance onto a stack, and {user:X, root,
-// platform:openplan}, which root seeding writes at boot.
+// administrator inheritance onto a stack.
 //
 // It is a separate door from NewGrant on purpose. Grant.Valid requires a
 // grantable relation, and that refusal is the only thing standing between a

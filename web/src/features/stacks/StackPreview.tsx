@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { Link } from "react-router";
 import { useStackQuery } from "../../api/queries";
 import type { AttentionItem, Stack, StackTemplate } from "../../api/types";
@@ -16,20 +16,21 @@ import DataTable, { metaCellClass as cellClass } from "../../shared/DataTable";
 import TimeSince from "../../shared/TimeSince";
 import MiddleCut from "../../shared/MiddleCut";
 import CopyButton from "../../shared/CopyButton";
-import { modulePath, moduleTreeURL } from "../templates/templateLinks";
+import ExternalLink from "../../shared/ExternalLink";
+import { modulePath, moduleTreeURL, templateSource } from "../templates/templateLinks";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
 // openplan UI's ResourceRow as table cells: template | status | time since.
 // Status and time are as wide as their widest real string plus padding
-// (measured in Geist at 13px: "waiting for approval" with its icon 142px in
-// the middle column's 16; "59 minutes ago" 92px in the last column's 24). The
+// (measured in Geist at meta: "waiting for approval" with its icon 145px in
+// the middle column's 16; "59 minutes ago" 95px in the last column's 24). The
 // template takes the rest, down to the table's measured minimum
 // (min-w-preview-table), so nothing scrolls at 1024. There is no action
 // column: a status that needs a person is the link to it, so nothing appears
 // or moves when a plan starts to wait (#789).
-const STATUS_WIDTH = "w-40";
-const TIME_WIDTH = "w-29";
+const STATUS_WIDTH = "w-41";
+const TIME_WIDTH = "w-30";
 
 // openplan UI's PreviewPanel: the right side of the stacks index, the
 // selected stack at a glance, with links into its sections and its own page.
@@ -102,7 +103,7 @@ export default function StackPreview({
                   <TableCell className={cellClass}>
                     <Link
                       to={`${base}/templates/${stackTemplate.id}`}
-                      className="block truncate font-mono text-meta text-foreground hover:text-primary hover:underline focus-visible:-outline-offset-2"
+                      className="block truncate font-mono text-meta text-foreground hover:text-primary hover:underline"
                       title={label}
                     >
                       {label}
@@ -151,22 +152,18 @@ function TemplateSource({ stackTemplate }: { stackTemplate: StackTemplate }) {
     return null;
   }
   const path = modulePath(stackTemplate.root_path);
-  const source = `${stackTemplate.repo_owner}/${stackTemplate.repo_name}${path ? `/${path}` : ""}`;
+  const source = templateSource(stackTemplate);
   return (
     <span className="flex min-w-0 items-center gap-1">
-      <a
+      <ExternalLink
         href={moduleTreeURL(stackTemplate)}
-        target="_blank"
-        rel="noreferrer"
-        title={source}
-        // Named outright: the cut splits the text into boxes that a screen
-        // reader would read with stray breaks.
-        aria-label={`Repository: ${source}, on GitHub (opens in a new tab)`}
-        className="flex min-w-0 items-baseline font-mono text-caption text-muted-foreground hover:text-primary hover:underline"
+        site="GitHub"
+        term="Repository"
+        label={source}
+        className="flex min-w-0 items-baseline text-meta text-muted-foreground"
       >
         <MiddleCut value={source} />
-        <ArrowUpRight aria-hidden="true" strokeWidth={2.25} className="relative top-px ml-1 size-3 shrink-0 text-subtle-foreground" />
-      </a>
+      </ExternalLink>
       <CopyButton
         value={source}
         label={path ? "Copy repository and folder" : "Copy repository"}

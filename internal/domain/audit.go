@@ -6,6 +6,15 @@ import (
 	"time"
 )
 
+// Who the trail says made someone an admin where no signed-in person did: the
+// command on the server, where openplan can't tell who ran it, and
+// OPENPLAN_FIRST_ADMIN_IDS. No person's id can look like these: an id with a
+// colon can't hold a role.
+const (
+	AuditActorMakeAdmin   = "system:make-admin"
+	AuditActorFirstAdmins = "system:first-admins"
+)
+
 // AuditAction identifies a security-relevant authorization event.
 type AuditAction string
 
@@ -15,6 +24,8 @@ const (
 	AuditActionFailedAccessAttempt AuditAction = "failed_access_attempt"
 	AuditActionApprovalGranted     AuditAction = "approval_granted"
 	AuditActionApprovalRejected    AuditAction = "approval_rejected"
+	AuditActionRunDiscarded        AuditAction = "run_discarded"
+	AuditActionStackDeleted        AuditAction = "stack_deleted"
 )
 
 // AuditOutcome reports whether the audited operation succeeded or failed.
@@ -36,6 +47,7 @@ const (
 	AuditOperationChangeTemplateRef           AuditOperation = "change_template_ref"
 	AuditOperationDeleteTemplate              AuditOperation = "delete_template"
 	AuditOperationCreateStack                 AuditOperation = "create_stack"
+	AuditOperationDeleteStack                 AuditOperation = "delete_stack"
 	AuditOperationAssignPlatformRole          AuditOperation = "assign_platform_role"
 	AuditOperationRevokePlatformRole          AuditOperation = "revoke_platform_role"
 	AuditOperationAddTemplateToStack          AuditOperation = "add_template_to_stack"
@@ -63,13 +75,15 @@ const (
 	AuditReasonForbidden        AuditReason = "forbidden"
 	AuditReasonNotFound         AuditReason = "not_found"
 	AuditReasonLastOwner        AuditReason = "last_owner"
+	AuditReasonLastAdmin        AuditReason = "last_admin"
 	AuditReasonRunNotApprovable AuditReason = "run_not_approvable"
 	AuditReasonPlanStale        AuditReason = "plan_stale"
 )
 
-// SecurityAuditEvent is one append-only authorization audit record. Operation,
-// Reason and TargetID are set on failure events only: on a success, Action
-// already says what happened.
+// SecurityAuditEvent is one append-only authorization audit record. Operation
+// and Reason are set on failure events only: on a success, Action already
+// says what happened. TargetID is the id a failure targeted, and the run
+// someone approved or discarded.
 type SecurityAuditEvent struct {
 	ID            int64          `json:"id"`
 	RecordedAt    time.Time      `json:"recorded_at"`

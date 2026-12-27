@@ -5,7 +5,9 @@ description: |-
   template. Each item is what the template's own read answers, with
   `stack_template_id` saying whose it is; a template with none is not
   listed. The stack's own connection is not in it, and a destroyed
-  template's is left out. Anyone who can view the stack can read it.
+  template's is left out.
+
+  Needs `stack#can_view`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/template-aws-connections'
 scripts:

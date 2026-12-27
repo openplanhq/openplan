@@ -286,6 +286,12 @@ type TemplateRun struct {
 	// CompletedAt is omitted from JSON until the run ends, rather than
 	// reading as the zero time.
 	CompletedAt time.Time `json:"completed_at,omitzero"`
+	// DiscardedBy is who discarded the run's plan, which ended the run, so
+	// CompletedAt is when. Empty for a run that ended any other way.
+	DiscardedBy UserID `json:"discarded_by"`
+	// DiscardedByDisplayName labels DiscardedBy for people, as
+	// TriggerActorDisplayName labels the run's trigger actor.
+	DiscardedByDisplayName string `json:"discarded_by_display_name"`
 	// ErrorSummary is why the run failed: its failed workflow execution's
 	// error. Empty otherwise.
 	ErrorSummary string `json:"error_summary"`

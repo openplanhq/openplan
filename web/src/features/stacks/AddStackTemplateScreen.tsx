@@ -10,6 +10,7 @@ import {
   useTemplatesQuery
 } from "../../api/queries";
 import type { Template } from "../../api/types";
+import { useAuth } from "../../auth/AuthContext";
 import { useStackCapabilities } from "../../auth/useStackCapabilities";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
@@ -44,6 +45,7 @@ export default function AddStackTemplateScreen() {
   const tenantID = useTenantID();
   const { stackId = "" } = useParams<{ stackId: string }>();
   const canSetSecrets = useStackCapabilities(stackId)?.can_manage_access === true;
+  const canPublish = useAuth().me?.global_capabilities.can_manage_templates === true;
   const navigate = useNavigate();
   const [chosenTemplateID, setChosenTemplateID] = useState("");
   // "" until someone picks a revision in the select: the template's latest.
@@ -197,12 +199,16 @@ export default function AddStackTemplateScreen() {
     content = (
       <EmptyState
         title="No templates registered yet"
-        description="Register a template, then add it to this stack."
+        description={
+          canPublish ? "Register a template, then add it to this stack." : "Templates appear here once someone who can publish registers one."
+        }
         action={
-          <Link to="/templates/new" className={cn(buttonClass("primary"), "pointer-coarse:h-11")}>
-            <Plus data-icon="inline-start" aria-hidden="true" />
-            Register template
-          </Link>
+          canPublish && (
+            <Link to="/templates/new" className={cn(buttonClass("primary"), "pointer-coarse:h-11")}>
+              <Plus data-icon="inline-start" aria-hidden="true" />
+              Register template
+            </Link>
+          )
         }
       />
     );

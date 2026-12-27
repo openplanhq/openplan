@@ -51,6 +51,29 @@ func TestReleaseDexConfigIsTheDevOne(t *testing.T) {
 	assert.Equal(t, parse(t, "../dex/config.yaml"), parse(t, "dex.yaml"))
 }
 
+// openplan never comes with an admin: nobody is one until someone runs
+// make-admin, or .env names them. Compared on their own, because environment
+// drops an empty value, so a file that forgot the setting would pass there.
+func TestNeitherStackComesWithAnAdmin(t *testing.T) {
+	for _, path := range []string{devCompose, releaseCompose} {
+		t.Run(path, func(t *testing.T) {
+			api := parse(t, path).(map[string]any)["services"].(map[string]any)["api"].(map[string]any)
+
+			assert.Subset(t, api["environment"], map[string]any{"OPENPLAN_FIRST_ADMIN_IDS": "${OPENPLAN_FIRST_ADMIN_IDS:-}"})
+			// The api refuses to start with the setting root had.
+			assert.NotContains(t, api["environment"], "OPENPLAN_ROOT_SUBJECT")
+		})
+	}
+}
+
+func TestTheExampleSettingsNameNoAdmin(t *testing.T) {
+	example, err := os.ReadFile("../../.env.example")
+
+	require.NoError(t, err)
+	assert.Contains(t, string(example), "\nOPENPLAN_FIRST_ADMIN_IDS=\n")
+	assert.NotContains(t, string(example), "\nOPENPLAN_ROOT_SUBJECT=")
+}
+
 func parse(t *testing.T, path string) any {
 	t.Helper()
 	raw, err := os.ReadFile(path)

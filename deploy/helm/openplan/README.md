@@ -115,7 +115,6 @@ oidc:
   clientID: openplan
   clientSecretSecret: {name: openplan-credentials, key: oidc-client-secret}
 api:
-  rootSubject: <the OIDC sub of the first administrator>
   sessionEncryptionKeySecret: {name: openplan-credentials, key: session-encryption-key}
   credentialEncryptionKeySecret: {name: openplan-credentials, key: credential-encryption-key}
   trustedCASecret: openplan-trusted-ca   # only for an internal CA
@@ -140,8 +139,17 @@ kubectl -n openplan rollout status deployment/openplan-executor
 it can't be scheduled or refuses to start, the UI still works, but every plan
 and apply waits ten minutes for an executor and then fails.
 
-**6. Sign in** at `https://<host>` as the user whose `sub` you set in
-`api.rootSubject`.
+**6. Sign in** at `https://<host>` and make yourself an admin. (Chart 0.5.0 and
+earlier still want `api.rootSubject` instead: follow the README of the version
+you install.) Nobody is one yet. The page you get has the line to run under "I run the server openplan is
+on", with your id in it. It is the one `helm install` printed:
+
+```sh
+kubectl -n openplan exec deployment/openplan-api -- openplan-api make-admin <id>
+```
+
+Then reload the page. [Make someone an admin](../../../docs/operations.md#make-someone-an-admin)
+has the same for where nobody may run commands in pods.
 
 ## Values
 
@@ -166,10 +174,11 @@ the key in it.
 | `oidc.issuerURL` | required | Dex's issuer, `https://...`. |
 | `oidc.clientID` | required | openplan's client ID in Dex. |
 | `oidc.clientSecretSecret` | required | openplan's client secret in Dex. |
-| `api.rootSubject` | required | The OIDC `sub` of the first administrator. |
+| `api.firstAdminIDs` | none | For automation: the ids of people who become admins at a start where nobody is one, as a list or a string with spaces between them. Quote each id: YAML can read a long number as a float. One that can't be an id, such as an email, stops the api, after the old one is gone; a mistyped one becomes an admin nobody can sign in as, and uses the setting up. Take the setting out once someone is an admin. |
 | `api.sessionEncryptionKeySecret` | required | 32 random bytes as hex (`openssl rand -hex 32`) that seal sign-in sessions. |
 | `api.credentialEncryptionKeySecret` | required | 32 random bytes as hex, different from the session key, that encrypt stored credentials. |
 | `api.terraformTimeout` | openplan's default | The longest one Terraform command may run, as a duration such as `90m`. |
+| `api.templatePollInterval` | openplan's default, `5m` | How often openplan checks each template's branch for new commits and syncs it when it moved, as a duration such as `10m`; `0` turns polling off. |
 | `api.workloadIdentityIssuer` | `https://<ingress.host>/oidc` | The OIDC issuer template runs' AWS workload identity tokens name; a cloud must reach its two `.well-known` documents. Set it to a public bucket's URL for an install a cloud can't reach. Chosen once: every trust policy names it. |
 | `api.githubApp.id`, `api.githubApp.privateKeySecret` | none | A GitHub App that clones private template repositories. Set both or neither. |
 | `api.trustedCASecret` | none | A Secret whose `ca.crt` the api trusts, for Dex behind an internal CA. |
@@ -184,7 +193,7 @@ the key in it.
 | `executor.runRoot.sizeLimit` | `8Gi` | Disk for the logs of the runs in flight on one executor. |
 | `ingress.className` | the cluster default | The IngressClass. |
 | `ingress.host` | required | The host openplan is served on. The api's public URL is `https://<host>`. |
-| `ingress.tlsSecretName` | required | The `kubernetes.io/tls` Secret for the host. |
+| `ingress.tlsSecretName` | the controller's default certificate | The `kubernetes.io/tls` Secret for the host. Leave it empty only when the controller's default certificate is valid for the host (a wildcard, say): most controllers' own default is self-signed, and Contour serves no HTTPS for a host without a Secret. |
 
 A required value that is missing fails `helm install` with a message naming
 the key.
@@ -248,6 +257,11 @@ pod, and every run on it fails.
 - **A rollout of the executor kills its in-flight runs.** A run's sandbox and
   its key live in the executor pod, so `helm upgrade`, a node drain or a
   crash fails the runs on that pod. Upgrade when nothing is running.
+- **Coming from v0.5.0 or earlier,** give yourself the admin role on Access
+  while the old version still runs, then delete `api.rootSubject` from your
+  values: the chart doesn't render until it is gone. The
+  [runbook](../../../docs/operations.md#from-v050-or-earlier-root-is-gone) has
+  every step.
 - **The api runs one replica** and is replaced, not rolled, on upgrade, so
   the UI is down for the seconds the new api takes to start and migrate.
 - Neither the run root nor the sandbox state survives a restart. Logs and
@@ -278,15 +292,23 @@ pod, and every run on it fails.
 
 ## What has been tested, and what hasn't
 
-The chart is tested only on Docker Desktop's Kubernetes (cri-dockerd, cgroup
-v2, arm64). A pass there does not prove:
+The chart has run on two clusters:
+
+- Docker Desktop's Kubernetes (cri-dockerd, cgroup v2, arm64), where it is
+  tested.
+- A two-node k3s cluster of 4 vCPU / 6 GiB VMs, with the executor alone on
+  one node, for the executor load test (#776): chart `0.0.0-develop.238`
+  held up to 16 plans at once on one executor pod, with no failures, no OOM
+  kills and no executor restarts.
+
+Neither proves:
 
 - containerd's handling of the cgroup namespace on managed clusters
 - AppArmor or SELinux enforcement (GKE's Container-Optimized OS,
   Bottlerocket). The chart sets `appArmorProfile: Unconfined` on the
   executor; Docker Desktop's kernel has no AppArmor, so whether a node
   honours that field is unproven.
-- scheduling and storage across several nodes
+- storage across several nodes, or clusters of more than two
 - amd64 nodes
 - real DNS and TLS
 
@@ -309,16 +331,21 @@ installed (`brew install mkcert` on macOS):
 
 ```sh
 ./deploy/docker-desktop/setup.sh
-helm install openplan deploy/helm/openplan -n openplan -f deploy/docker-desktop/values.yaml
+helm install openplan deploy/helm/openplan -n openplan -f deploy/docker-desktop/values.yaml \
+  --set image.tag=sha-$(git rev-parse HEAD)
 ```
 
 A chart from a checkout carries a placeholder version (`0.0.0-dev`) with no
-images behind it, so `values.yaml` there runs `main`'s latest build. For the
-release you checked out, add `--set image.tag=` and its version without the
-`v`, such as `1.0.0`.
+images behind it. `sha-<commit>` are the images `publish.yml` builds for
+`develop`, a few minutes after a push. It skips a commit when a newer one
+lands meanwhile, so if the pull fails, check out a newer one. Without the
+`--set`, `values.yaml` there runs
+`main`'s latest build, which can be older than the chart. For the release you
+checked out, set `image.tag` to its version without the `v`, such as `1.0.0`.
 
-Then open `https://openplan.localhost` and sign in as
-`admin@openplan.local` / `admin-local-only`. `setup.sh` runs `mkcert -install`,
+Then open `https://openplan.localhost`, sign in as
+`admin@openplan.local` / `admin-local-only`, and make it an admin with the
+line on the page, as in step 6 above. `setup.sh` runs `mkcert -install`,
 which adds mkcert's CA to the system trust store (asking for your password the
 first time), so the browser trusts the site without a warning. This setup
 runs the chart's defaults, which fit in Docker Desktop's VM of about 8 GiB: one

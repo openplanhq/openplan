@@ -123,7 +123,7 @@ function StackTemplateRow({
   return (
     <Link to={to} aria-current={selected ? "true" : undefined} className={listItemClass(selected)}>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className={cn("truncate font-mono text-meta leading-label font-medium", selected && "text-primary-strong")} title={label}>
+        <span className={cn("truncate font-mono text-meta font-medium", selected && "text-primary-strong")} title={label}>
           {label}
         </span>
         {/* What last happened sits at the row's right edge, so every row's
@@ -131,7 +131,7 @@ function StackTemplateRow({
             can be a long ref: it gives way, cut with its full text in a
             title, so the time (a failed destroy's, say) stays readable and
             nothing runs under the chips. */}
-        <span className="flex min-w-0 items-center gap-3 text-caption text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-3 text-meta text-muted-foreground">
           <span className="min-w-0 truncate font-mono" title={stackTemplate.source_ref}>
             {stackTemplate.source_ref}
           </span>

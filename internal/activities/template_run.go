@@ -14,16 +14,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/vishu42/openplan/internal/config"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/githubrepo"
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/runseal"
 	"github.com/vishu42/openplan/internal/sandbox"
 	"github.com/vishu42/openplan/internal/workloadidentity"
-	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -92,12 +91,6 @@ type TemplateRunActivities struct {
 	// keys holds each in-flight run's private sealing key. It never enters a
 	// sandbox.
 	keys *runseal.KeyRing
-	// heartbeat reports liveness to Temporal. Tests replace it; a zero value
-	// means recordActivityHeartbeat, which is a no-op off an activity context.
-	heartbeat func(context.Context)
-	// heartbeatInterval overrides domain.TerraformHeartbeatInterval in tests
-	// that cannot wait twenty seconds for a tick.
-	heartbeatInterval time.Duration
 	// live is where RunTerraform publishes each command's spool as it grows,
 	// from this process: the sandbox never holds the Valkey credential. Nil
 	// leaves live logs off.
@@ -163,7 +156,7 @@ func (activities *TemplateRunActivities) FetchSource(ctx context.Context, input 
 	if err != nil {
 		return domain.FetchSourceActivityOutput{}, err
 	}
-	repoURL, err := gitHubRepoURL(input.RepoOwner, input.RepoName)
+	repoURL, err := githubrepo.URL(input.RepoOwner, input.RepoName)
 	if err != nil {
 		return domain.FetchSourceActivityOutput{}, err
 	}
@@ -247,12 +240,12 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 		stopLive = flusher.Start(ctx)
 	}
 
-	stopHeartbeat := activities.startHeartbeat(ctx)
+	stopHeartbeat := startHeartbeat(ctx)
 	data, runErr := activities.sandbox.Run(ctx, sandbox.Job{
 		Activity: bodyRunTerraform,
 		Request: runTerraformRequest{
 			TerraformPath: path, WorkspaceName: input.WorkspaceName, Command: input.Command,
-			ConfigJSON: input.ConfigJSON, Environment: credentials.Environment, IdentityToken: credentials.IdentityToken,
+			ConfigJSON: input.ConfigJSON, RunCredentials: credentials,
 		},
 		Mounts: []sandbox.Mount{{Path: workspace}},
 	}, spool)
@@ -307,10 +300,7 @@ func (activities *TemplateRunActivities) RunTerraform(ctx context.Context, input
 // error summary, read by every viewer of the stack; the spool's redaction
 // never sees it. An error with nothing to mask keeps its chain.
 func redactedError(err error, secrets []string) error {
-	text := err.Error()
-	for _, secret := range secrets {
-		text = strings.ReplaceAll(text, secret, string(redactedMark))
-	}
+	text := domain.Redact(err.Error(), secrets)
 	if text == err.Error() {
 		return err
 	}
@@ -500,67 +490,6 @@ func (activities *TemplateRunActivities) ReleaseRunKey(_ context.Context, input 
 	return nil
 }
 
-// recordActivityHeartbeat reports to Temporal when there is an activity to
-// report to. RunTerraform is exercised directly by tests holding an ordinary
-// context, where recording a heartbeat would panic.
-//
-// The heartbeat carries no details. Temporal does not read them: what keeps an
-// activity alive is that a heartbeat arrived, not what it said, and the
-// timeout behaves identically whether the payload describes the command's
-// progress or is empty. Progress reporting is worth adding back the day
-// someone needs to diagnose a stalled run from the Temporal UI, and it would
-// have to carry what the command has produced and how long it has been quiet,
-// since neither is derivable from the heartbeat timestamps Temporal keeps on
-// its own. Nothing reads it today, so nothing is sent.
-func recordActivityHeartbeat(ctx context.Context) {
-	if !activity.IsActivity(ctx) {
-		return
-	}
-	activity.RecordHeartbeat(ctx)
-}
-
-// startHeartbeat reports liveness to Temporal until the returned stop function
-// is called.
-//
-// The ticker is what keeps a long apply alive: Temporal fails an activity that
-// misses its heartbeat timeout, so a command that runs for the better part of
-// an hour has to say so on its own, and only the executor knows it is still
-// there. Stopping is synchronous -- the goroutine has ended before stop
-// returns -- so no heartbeat is recorded after the activity has returned.
-func (activities *TemplateRunActivities) startHeartbeat(ctx context.Context) (stop func()) {
-	heartbeat := activities.heartbeat
-	if heartbeat == nil {
-		heartbeat = recordActivityHeartbeat
-	}
-	interval := activities.heartbeatInterval
-	if interval <= 0 {
-		interval = domain.TerraformHeartbeatInterval
-	}
-
-	done := make(chan struct{})
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				heartbeat(ctx)
-			}
-		}
-	}()
-
-	return func() {
-		close(done)
-		<-stopped
-	}
-}
-
 // redactingWriter replaces credential values in command output before it
 // reaches the log. Output arrives in chunks cut anywhere (pipe reads, the
 // sandbox's 32 KiB frames), so a value can straddle two writes and be whole
@@ -590,7 +519,7 @@ func newRedactingWriter(writer io.WriteCloser, secrets []string) *redactingWrite
 	return &redactingWriter{writer: writer, secrets: values, maxHeld: 4 * longest}
 }
 
-var redactedMark = []byte("******")
+var redactedMark = []byte(domain.RedactedValue)
 
 // Write redacts configured secrets before forwarding command output to the
 // destination, keeping back only what a value may still be running through.
@@ -684,9 +613,10 @@ func (writer *redactingWriter) Close() error {
 	return errors.Join(flushErr, writer.writer.Close())
 }
 
-// redactedValues lists the values to scrub from Terraform logs, longest first
-// so a value that contains another is replaced whole: every non-empty value
-// except those whose name is marked plain.
+// redactedValues lists the values to scrub from what a run shows (its log,
+// its error, its plan's change list), longest first so a value that contains
+// another is replaced whole: every non-empty value except those whose name is
+// marked plain.
 func redactedValues(credentials domain.RunCredentials) []string {
 	secrets := make([]string, 0, len(credentials.Environment))
 	for name, value := range credentials.Environment {

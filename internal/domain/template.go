@@ -160,8 +160,13 @@ type Template struct {
 	Tags        []string `json:"tags"`
 	// LatestTemplateRevisionID is empty until a sync records a revision.
 	LatestTemplateRevisionID TemplateRevisionID `json:"latest_template_revision_id"`
-	CreatedAt                time.Time          `json:"created_at"`
-	UpdatedAt                time.Time          `json:"updated_at"`
+	// LatestCommitSHA and LatestCommitSubject are the latest revision's commit
+	// and its subject line: what a stack installing the template gets, even
+	// while a later sync fails. Both are empty until a sync records a revision.
+	LatestCommitSHA     string    `json:"latest_commit_sha"`
+	LatestCommitSubject string    `json:"latest_commit_subject"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 	// LatestSync is the newest sync requested for the template, nil until one
 	// is. Not serialised as is: its stored status is not what a reader is
 	// shown (see LatestTemplateSync.StatusAt).
@@ -230,6 +235,30 @@ func (sync LatestTemplateSync) StatusAt(now time.Time) TemplateSyncStatus {
 	return TemplateSyncFailed
 }
 
+// SyncDue reports whether the template poll should sync the template, whose
+// branch names head now: not when head is already its latest revision, nor
+// while a sync is under way, nor when its newest sync already synced or found
+// invalid head on the template's own ref. A sync that failed or stalled is
+// infrastructure's doing, so head is worth another try.
+func (template Template) SyncDue(head string, now time.Time) bool {
+	if head == template.LatestCommitSHA {
+		return false
+	}
+	sync := template.LatestSync
+	if sync == nil {
+		return true
+	}
+	switch sync.StatusAt(now) {
+	case TemplateSyncSyncing:
+		return false
+	case TemplateSyncFailed, TemplateSyncStalled:
+		return true
+	case TemplateSyncSynced, TemplateSyncUpToDate, TemplateSyncInvalid:
+		// Finished: due unless it was head, on this ref.
+	}
+	return sync.SourceRef != template.SourceRef || sync.ResolvedCommitSHA != head
+}
+
 // FallbackTemplateName names a template whose source does not name itself:
 // the last element of its root path, or the repository name for a template
 // at the repository root.
@@ -257,6 +286,10 @@ type TemplateRevision struct {
 	Tags              []string               `json:"tags"`
 	Status            TemplateRevisionStatus `json:"status"`
 	CreatedAt         time.Time              `json:"created_at"`
+	// InLatestHistory is whether the commit is in the history of the
+	// template's latest commit. Nil is not known, which a revision of the
+	// template's own ref stays: only one from another ref needs asking.
+	InLatestHistory *bool `json:"in_latest_history"`
 }
 
 // TemplateSync is one sync of a template: cloning its repository at its ref

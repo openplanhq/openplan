@@ -8,7 +8,7 @@ describe("role ladders", () => {
     expect(STACK_ROLES.map((role) => role.value)).toEqual(["owner", "approver", "operator", "viewer"]);
   });
 
-  it("orders the platform roles from admin down to viewer, without root, which is never granted", () => {
+  it("orders the platform roles from admin down to viewer", () => {
     expect(PLATFORM_ROLES.map((role) => role.value)).toEqual(["admin", "editor", "viewer"]);
   });
 });

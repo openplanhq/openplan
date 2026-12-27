@@ -1,9 +1,11 @@
-import { ArrowRight, Hourglass, Layers, Plus } from "lucide-react";
-import { useState } from "react";
+import { ArrowRight, Hourglass, Layers, Plus, TriangleAlert } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { classifyQueryError } from "../../api/problems";
 import { useAttentionQuery, useStackQuery, useStacksQuery } from "../../api/queries";
+import { queryKeys } from "../../api/queryKeys";
 import type { AttentionItem, StackListItem } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
@@ -15,6 +17,7 @@ import { attentionByStack, attentionByStackTemplate, attentionSummary } from "./
 import { stacksPath } from "./templateSelection";
 import type { StackAttention } from "./attention";
 import AttentionChips from "./AttentionChips";
+import NoAccess from "./NoAccess";
 import StackPreview from "./StackPreview";
 import { buttonClass } from "../../shared/buttonClass";
 import { listItemClass } from "../../shared/listItemClass";
@@ -22,6 +25,7 @@ import SearchField from "../../shared/SearchField";
 import SplitView from "../../shared/SplitView";
 import LoadMoreButton from "../../shared/LoadMoreButton";
 import { useDebounce } from "../../shared/useDebounce";
+import DeletedNote from "../../shared/DeletedNote";
 import EmptyState from "../../shared/EmptyState";
 import LoadError from "../../shared/LoadError";
 import Separator from "../../shared/Separator";
@@ -59,7 +63,9 @@ export default function StacksListScreen() {
   // fails the stacks still show, without the summary line and chips.
   const attention = useAttentionQuery(tenantID).data ?? [];
   const boundary = useQueryErrorBoundary(error);
-  const canCreateStack = useAuth().me?.global_capabilities.can_create_stack === true;
+  const { me } = useAuth();
+  const canCreateStack = me?.global_capabilities.can_create_stack === true;
+  const hasNoRole = me?.global_capabilities.can_read_templates === false;
   const [searchParams] = useSearchParams();
   const linkedID = searchParams.get("stack") ?? "";
   const listed = stacks?.find((stack) => stack.id === linkedID);
@@ -72,6 +78,19 @@ export default function StacksListScreen() {
   // first answer says so; its retries would only answer the same.
   const linkedAnswer = classifyQueryError(linkedQuery.error ?? linkedQuery.failureReason);
   const showsLinked = readsLinked && linkedAnswer !== 403 && linkedAnswer !== 404;
+
+  // While a new filter loads, the last one's stacks stay on screen, so only an
+  // empty answer to no filter at all means there are no stacks for them.
+  const noStacks = stacks?.length === 0 && query === "" && !stacksQuery.isPlaceholderData;
+
+  // A tab reads what someone may do once, and what an empty list means depends
+  // on it: their last role may have gone since, or they may have their first.
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (noStacks) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+    }
+  }, [noStacks, queryClient]);
 
   // The header and the rail stand while the stacks load and when they fail, so
   // the page keeps its title, its one action and its frame, and only the list
@@ -89,6 +108,7 @@ export default function StacksListScreen() {
         </RequireCapability>
       }
     >
+      <DeletedNote />
       <AttentionSummary items={attention} />
     </PageHeader>
   );
@@ -122,9 +142,17 @@ export default function StacksListScreen() {
   // With nothing left to show, there is no preview.
   const selected: StackListItem | undefined = showsLinked ? undefined : (listed ?? stacks[0]);
   const byStack = attentionByStack(attention);
-  // While a new filter loads, the last one's stacks stay on screen, so only an
-  // empty answer to no filter at all means the tenant has no stacks.
-  const noStacks = stacks.length === 0 && query === "" && !stacksQuery.isPlaceholderData;
+
+  // Both have to hold: an older api, in an upgrade, makes a stack readable
+  // before its people's templates are.
+  if (noStacks && hasNoRole) {
+    return (
+      <section>
+        {header()}
+        <NoAccess me={me} />
+      </section>
+    );
+  }
 
   // A new install has nothing to list, so its first screen is the page-level
   // empty state alone, with no rail.
@@ -134,8 +162,8 @@ export default function StacksListScreen() {
         {header()}
         {/* openplan UI's page-level EmptyState: a card, its one icon plain
             rather than on a tile. It says what a stack is for and offers the
-            action that makes one; someone who may not create one learns how
-            one reaches them. */}
+            action that makes one. Someone who may not create one is a
+            platform viewer, who sees every stack there is. */}
         <EmptyState
           variant="page"
           icon={Layers}
@@ -144,7 +172,7 @@ export default function StacksListScreen() {
           description={
             canCreateStack
               ? "Create a stack for each environment you deploy to, such as prod or staging."
-              : "Stacks appear here once someone gives you access to one."
+              : "Stacks appear here once someone creates one."
           }
           action={
             canCreateStack && (
@@ -218,25 +246,31 @@ function LinkedStackPreview({ query, attention }: { query: ReturnType<typeof use
 }
 
 // One line under the title that says what needs a person, linking to the page
-// that lists it. Nothing at all when nothing does.
+// that lists it: red when anything failed, amber when everything only waits.
+// Nothing at all when nothing needs a person.
 function AttentionSummary({ items }: { items: AttentionItem[] }) {
   const summary = attentionSummary(items);
   if (!summary) {
     return null;
   }
+  const Icon = summary.failed ? TriangleAlert : Hourglass;
+  const tone = summary.failed ? "text-destructive" : "text-warning";
   return (
     <Link
       to="/stacks/attention"
+      data-tone={summary.failed ? "failed" : "attention"}
       className="group inline-flex min-h-7 w-fit flex-wrap items-center gap-x-2 text-body text-muted-foreground"
     >
-      <Hourglass aria-hidden="true" className="size-4 shrink-0 text-warning" />
-      <span className="font-medium text-warning underline-offset-3 group-hover:underline">{summary.lead}</span>
+      <Icon aria-hidden="true" className={cn("size-4 shrink-0", tone)} />
+      <span className={cn("font-medium underline-offset-3 group-hover:underline", tone)}>{summary.lead}</span>
       <Separator />
-      <span>{summary.breakdown}</span>
-      <ArrowRight
-        aria-hidden="true"
-        className="size-4 shrink-0 text-subtle-foreground transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none"
-      />
+      <span className="flex items-center gap-2">
+        {summary.breakdown}
+        <ArrowRight
+          aria-hidden="true"
+          className="size-4 shrink-0 text-subtle-foreground transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none"
+        />
+      </span>
     </Link>
   );
 }
@@ -267,7 +301,7 @@ function StackRow({ stack, selected, attention }: { stack: StackListItem; select
           </span>
           {/* A slug the name already gives would only repeat it. */}
           {!stack.slug_is_derived && (
-            <span className="min-w-0 truncate font-mono text-caption text-muted-foreground" title={stack.slug}>
+            <span className="min-w-0 truncate font-mono text-meta text-muted-foreground" title={stack.slug}>
               {stack.slug}
             </span>
           )}
@@ -286,7 +320,7 @@ function TemplateCount({ templates, selected }: { templates: number; selected: b
   const empty = templates === 0;
   return (
     <span
-      className={cn("flex items-center gap-1.25 text-caption", empty && !selected ? "text-subtle-foreground" : "text-muted-foreground")}
+      className={cn("flex items-center gap-1.25 text-meta", empty && !selected ? "text-subtle-foreground" : "text-muted-foreground")}
     >
       <Layers aria-hidden="true" className="size-3 shrink-0" strokeWidth={2.25} />
       {empty ? (

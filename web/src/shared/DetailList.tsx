@@ -25,7 +25,7 @@ export function Detail({ term, mono = false, children }: { term: string; mono?: 
   const termId = useId();
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <dt id={termId} className="text-caption text-muted-foreground">
+      <dt id={termId} className="text-meta text-muted-foreground">
         {term}
       </dt>
       <dd aria-labelledby={termId} className={cn("text-meta wrap-anywhere", mono && "font-mono")}>

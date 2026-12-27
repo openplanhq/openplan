@@ -72,13 +72,11 @@ const RADIUS_TOKENS = ["--radius", "--radius-sm", "--radius-md", "--radius-lg", 
 const TYPE_ROLES = [
   { role: "page-title", className: "text-page-title" },
   { role: "title", className: "text-title" },
-  { role: "wordmark", className: "text-wordmark" },
   { role: "section-title", className: "text-section-title" },
   { role: "label", className: "text-label" },
   { role: "body", className: "text-body" },
   { role: "meta", className: "text-meta" },
-  { role: "caption", className: "text-caption" },
-  { role: "log", className: "font-mono text-log" }
+  { role: "tiny", className: "text-tiny" }
 ];
 const TYPE_STEPS = TYPE_ROLES.map(({ role }) => `--text-${role}`);
 
@@ -127,8 +125,8 @@ function Specimen({
   return (
     <div className="grid gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <span className="text-caption font-medium">{label}</span>
-        {hint && <span className="text-caption text-muted-foreground">{hint}</span>}
+        <span className="text-meta font-medium">{label}</span>
+        {hint && <span className="text-meta text-muted-foreground">{hint}</span>}
       </div>
       <div className={cn("flex flex-wrap items-center gap-3", stack && "flex-col items-start")}>{children}</div>
     </div>
@@ -170,9 +168,9 @@ export default function StyleGuide() {
   return (
     <div className="min-h-svh md:flex">
       <aside className="border-b bg-card p-6 md:sticky md:top-0 md:max-h-svh md:w-60 md:shrink-0 md:self-start md:overflow-y-auto md:border-r md:border-b-0">
-        <div className="mb-6 font-heading text-wordmark">
+        <div className="mb-6 font-heading text-title">
           openplan
-          <span className="block font-mono text-caption font-normal tracking-wide text-muted-foreground uppercase">Design system</span>
+          <span className="block font-mono text-meta font-normal tracking-wide text-muted-foreground uppercase">Design system</span>
         </div>
         <nav aria-label="Design system sections">
           <ol className="m-0 grid list-none gap-1 p-0">
@@ -211,8 +209,8 @@ export default function StyleGuide() {
                 {THEME_SWATCHES.map(({ name, className }) => (
                   <div key={name} data-swatch={name} className="flex flex-col gap-1.5">
                     <div className={cn("h-10 rounded-md border", className)} />
-                    <code className="font-mono text-caption text-muted-foreground">--{name}</code>
-                    <code className="font-mono text-caption text-muted-foreground">{colours[`--${name}`] || "—"}</code>
+                    <code className="font-mono text-meta text-muted-foreground">--{name}</code>
+                    <code className="font-mono text-meta text-muted-foreground">{colours[`--${name}`] || "—"}</code>
                   </div>
                 ))}
               </div>
@@ -337,7 +335,7 @@ export default function StyleGuide() {
                         <TableCell className="truncate font-medium" title={name}>
                           {name}
                         </TableCell>
-                        <TableCell className="truncate font-mono text-caption text-muted-foreground" title={slug}>
+                        <TableCell className="truncate font-mono text-meta text-muted-foreground" title={slug}>
                           {slug}
                         </TableCell>
                       </TableRow>
@@ -350,7 +348,7 @@ export default function StyleGuide() {
               <ScrollArea className="max-h-40 w-full max-w-md rounded-lg border bg-foreground">
                 <ScrollAreaViewport className="max-h-40 overflow-auto">
                   <ScrollAreaContent className="p-4">
-                    <pre className="m-0 font-mono text-caption whitespace-pre-wrap text-background">
+                    <pre className="m-0 font-mono text-meta whitespace-pre-wrap text-background">
                       {Array.from({ length: 16 }, (_, index) => `plan-${index + 1}: Terraform resource details`).join("\n")}
                     </pre>
                   </ScrollAreaContent>
@@ -430,8 +428,8 @@ export default function StyleGuide() {
                 {COLOUR_TOKENS.map((token) => (
                   <dl className="m-0 grid gap-1" key={token}>
                     <div className="h-12 rounded-md border" style={{ background: `var(${token})` }} aria-hidden="true" />
-                    <dt className="font-mono text-caption">{token}</dt>
-                    <dd className="m-0 font-mono text-caption text-muted-foreground">{colours[token] || "—"}</dd>
+                    <dt className="font-mono text-meta">{token}</dt>
+                    <dd className="m-0 font-mono text-meta text-muted-foreground">{colours[token] || "—"}</dd>
                   </dl>
                 ))}
               </div>
@@ -450,8 +448,8 @@ export default function StyleGuide() {
               <dl className="m-0 grid gap-1">
                 {FONT_TOKENS.map((token) => (
                   <div className="flex flex-wrap gap-2" key={token}>
-                    <dt className="font-mono text-caption">{token}</dt>
-                    <dd className="m-0 font-mono text-caption text-muted-foreground">{fonts[token] || "—"}</dd>
+                    <dt className="font-mono text-meta">{token}</dt>
+                    <dd className="m-0 font-mono text-meta text-muted-foreground">{fonts[token] || "—"}</dd>
                   </div>
                 ))}
               </dl>
@@ -461,7 +459,7 @@ export default function StyleGuide() {
               <dl className="m-0 grid w-full gap-2">
                 {TYPE_ROLES.map(({ role, className }) => (
                   <div className="flex flex-wrap items-baseline gap-4 border-b pb-2" key={role}>
-                    <dt className="w-56 shrink-0 font-mono text-caption text-muted-foreground">
+                    <dt className="w-56 shrink-0 font-mono text-meta text-muted-foreground">
                       --text-{role} · {type[`--text-${role}`] || "—"}
                     </dt>
                     <dd className={`m-0 ${className}`}>Terraform</dd>
@@ -480,8 +478,8 @@ export default function StyleGuide() {
               {RADIUS_TOKENS.map((token) => (
                 <div key={token} className="grid justify-items-center gap-2">
                   <div className="size-16 border bg-muted" style={{ borderRadius: `var(${token})` }} />
-                  <span className="font-mono text-caption">{token}</span>
-                  <span className="font-mono text-caption text-muted-foreground">{radii[token] || "—"}</span>
+                  <span className="font-mono text-meta">{token}</span>
+                  <span className="font-mono text-meta text-muted-foreground">{radii[token] || "—"}</span>
                 </div>
               ))}
             </Specimen>

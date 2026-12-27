@@ -13,7 +13,7 @@ import (
 // Both sides are already protobuf -- ours from the DSL transform, the stored
 // one straight off the wire -- so proto.Equal answers this directly. It is the
 // canonicalization below that earns its place, because a false negative does
-// not fail loudly: resolveModel would write a new model version and re-pin the
+// not fail loudly: bootstrap would write a new model version and re-pin the
 // process on every restart, moving the id out from under tuples written
 // against the old one.
 //

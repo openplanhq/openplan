@@ -7,3 +7,7 @@ Open https://{{ .Values.ingress.host }} once the api is ready:
 If the api restarts instead, its log names what it refused:
 
   kubectl --namespace {{ .Release.Namespace }} logs deployment/{{ include "openplan.fullname" . }}-api
+
+To make someone an admin, have them sign in, then run this with the id openplan shows them:
+
+  kubectl --namespace {{ .Release.Namespace }} exec deployment/{{ include "openplan.fullname" . }}-api -- openplan-api make-admin <id>

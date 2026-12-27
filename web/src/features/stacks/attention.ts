@@ -17,24 +17,53 @@ export function failedOperation(item: AttentionItem): "plan" | "apply" {
   return item.run ? failedPhase(item.run) : "plan";
 }
 
-/** Counts each stack's items, by kind, failed runs by operation. A stack
-    with none has no entry. */
+/**
+ * The kinds of trouble, worst first: a failed apply or destroy may have
+ * changed real resources, a failed plan changed nothing, and a waiting plan
+ * has changed nothing yet. The list rows' Chips and the order of a stack's
+ * items read this rank.
+ */
+const RANK = ["applyFailed", "destroyFailed", "planFailed", "waiting"] as const satisfies readonly (keyof StackAttention)[];
+
+/** Which kind of trouble an item is, failed runs by operation. */
+function attentionKind(item: AttentionItem): keyof StackAttention {
+  if (item.kind === "waiting_approval") return "waiting";
+  if (item.kind === "destroy_failed") return "destroyFailed";
+  return failedOperation(item) === "apply" ? "applyFailed" : "planFailed";
+}
+
+/** Counts each stack's items, by kind. A stack with none has no entry. */
 export function attentionByStack(items: AttentionItem[]): Map<string, StackAttention> {
   const byStack = new Map<string, StackAttention>();
   for (const item of items) {
     const counts = byStack.get(item.stack.id) ?? { waiting: 0, destroyFailed: 0, planFailed: 0, applyFailed: 0 };
-    if (item.kind === "waiting_approval") {
-      counts.waiting += 1;
-    } else if (item.kind === "destroy_failed") {
-      counts.destroyFailed += 1;
-    } else if (failedOperation(item) === "apply") {
-      counts.applyFailed += 1;
-    } else {
-      counts.planFailed += 1;
-    }
+    counts[attentionKind(item)] += 1;
     byStack.set(item.stack.id, counts);
   }
   return byStack;
+}
+
+/** One stack and its items, as Needs attention lists them. */
+export interface StackItems {
+  stack: AttentionItem["stack"];
+  items: AttentionItem[];
+}
+
+/**
+ * Items under their stack, worst first: a stack's items by rank, then in the
+ * server's order (newest first), and the stacks by their worst item, then by
+ * where it stands in that order. A stable sort by rank does both, since each
+ * stack's worst item is the first of its items the sorted list reaches.
+ */
+export function groupAttentionByStack(items: AttentionItem[]): StackItems[] {
+  const ranked = [...items].sort((a, b) => RANK.indexOf(attentionKind(a)) - RANK.indexOf(attentionKind(b)));
+  const byStack = new Map<string, StackItems>();
+  for (const item of ranked) {
+    const group = byStack.get(item.stack.id) ?? { stack: item.stack, items: [] };
+    group.items.push(item);
+    byStack.set(item.stack.id, group);
+  }
+  return [...byStack.values()];
 }
 
 /** Each stack template's item, if it has one. A template whose destroy
@@ -48,41 +77,67 @@ export function attentionByStackTemplate(items: AttentionItem[]): Map<string, At
   return byTemplate;
 }
 
+/** One kind of trouble on a list row: its Chip's tone and words, and how
+    many items it stands for. */
+export interface AttentionMark {
+  tone: "destructive" | "warning";
+  label: string;
+  count: number;
+}
+
 /**
- * The summary line's two halves: how many stacks need attention, and what
- * the items are. Null when nothing does, since an all-clear line is noise.
+ * A stack's (or a template's, `single`) trouble in RANK order, kinds with none
+ * left out. A template has at most one plan waiting, so its row gives no count.
  */
-export function attentionSummary(items: AttentionItem[]): { lead: string; breakdown: string } | null {
+export function attentionMarks(attention: StackAttention, single = false): AttentionMark[] {
+  const labels: Record<keyof StackAttention, (count: number) => string> = {
+    applyFailed: (count) => runFailedChipLabel("apply", count),
+    destroyFailed: (count) => runFailedChipLabel("destroy", count),
+    planFailed: (count) => runFailedChipLabel("plan", count),
+    waiting: (count) => (single ? "plan to approve" : waitingChipLabel(count))
+  };
+  return RANK.filter((kind) => attention[kind] > 0).map((kind) => ({
+    tone: kind === "waiting" ? "warning" : "destructive",
+    label: labels[kind](attention[kind]),
+    count: attention[kind]
+  }));
+}
+
+/**
+ * The summary line: how many stacks need attention, then how many things
+ * failed (every kind together; Needs attention tells them apart) and how many
+ * plans wait. `failed` turns the line red. Null when nothing needs attention,
+ * since an all-clear line is noise.
+ */
+export function attentionSummary(items: AttentionItem[]): { lead: string; breakdown: string; failed: boolean } | null {
   if (items.length === 0) {
     return null;
   }
   const stacks = attentionByStack(items);
-  const total: StackAttention = { waiting: 0, destroyFailed: 0, planFailed: 0, applyFailed: 0 };
+  let failed = 0;
+  let waiting = 0;
   for (const counts of stacks.values()) {
-    total.waiting += counts.waiting;
-    total.destroyFailed += counts.destroyFailed;
-    total.planFailed += counts.planFailed;
-    total.applyFailed += counts.applyFailed;
+    failed += counts.applyFailed + counts.destroyFailed + counts.planFailed;
+    waiting += counts.waiting;
   }
   const parts: string[] = [];
-  if (total.waiting > 0) parts.push(`${pluralCount(total.waiting, "plan", "plans")} waiting for approval`);
-  if (total.destroyFailed > 0) parts.push(`${pluralCount(total.destroyFailed, "destroy", "destroys")} failed`);
-  if (total.planFailed > 0) parts.push(`${pluralCount(total.planFailed, "plan", "plans")} failed`);
-  if (total.applyFailed > 0) parts.push(`${pluralCount(total.applyFailed, "apply", "applies")} failed`);
+  if (failed > 0) parts.push(`${failed} failed`);
+  if (waiting > 0) parts.push(waitingChipLabel(waiting));
   return {
     lead: `${pluralCount(stacks.size, "stack needs", "stacks need")} attention`,
-    breakdown: parts.join(", ")
+    breakdown: parts.join(", "),
+    failed: failed > 0
   };
 }
 
 /** A list row's chip text for its waiting plans. */
-export function waitingChipLabel(waiting: number): string {
+function waitingChipLabel(waiting: number): string {
   return `${pluralCount(waiting, "plan", "plans")} to approve`;
 }
 
 /** A list row's chip text for its failed plans, applies or destroys: the
     word alone for one. */
-export function runFailedChipLabel(operation: "plan" | "apply" | "destroy", failed: number): string {
+function runFailedChipLabel(operation: "plan" | "apply" | "destroy", failed: number): string {
   if (failed === 1) {
     return `${operation} failed`;
   }

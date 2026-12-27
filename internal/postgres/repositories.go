@@ -66,19 +66,26 @@ func createTemplateSync(ctx context.Context, exec pgxExecutor, templateSync doma
 	return nil
 }
 
-// CreateCredential stores one already-encrypted credential under exactly one scope owner.
+// CreateCredential stores one already-encrypted credential under exactly one
+// scope owner. It is ErrNotFound when the owner's stack is gone, so no secret
+// is stored in a deleted one.
 func (store *Store) CreateCredential(ctx context.Context, credential domain.Credential) error {
-	_, err := store.pool.Exec(ctx, `
-		insert into scoped_credentials (id, tenant_id, stack_id, stack_template_id, name, ciphertext, sensitive, created_at)
-		values ($1, $2, nullif($3, ''), nullif($4, ''), $5, $6, $7, $8)
-	`, credential.ID, credential.TenantID, credential.StackID, credential.StackTemplateID, credential.Name, credential.Ciphertext, credential.Sensitive, credential.CreatedAt)
-	if duplicateConstraint(err, "scoped_credentials_stack_name_idx") || duplicateConstraint(err, "scoped_credentials_template_name_idx") {
-		return app.ErrDuplicateCredentialName
-	}
-	if err != nil {
-		return fmt.Errorf("create credential: %w", err)
-	}
-	return nil
+	return store.withTx(ctx, "create credential", func(tx pgx.Tx) error {
+		if err := holdOwnerStack(ctx, tx, credential.TenantID, credential.StackID, credential.StackTemplateID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			insert into scoped_credentials (id, tenant_id, stack_id, stack_template_id, name, ciphertext, sensitive, created_at)
+			values ($1, $2, nullif($3, ''), nullif($4, ''), $5, $6, $7, $8)
+		`, credential.ID, credential.TenantID, credential.StackID, credential.StackTemplateID, credential.Name, credential.Ciphertext, credential.Sensitive, credential.CreatedAt)
+		if duplicateConstraint(err, "scoped_credentials_stack_name_idx") || duplicateConstraint(err, "scoped_credentials_template_name_idx") {
+			return app.ErrDuplicateCredentialName
+		}
+		if err != nil {
+			return fmt.Errorf("create credential: %w", err)
+		}
+		return nil
+	})
 }
 
 // ListCredentials returns encrypted credential records owned directly by one
@@ -233,13 +240,15 @@ func templateSyncGone(ctx context.Context, exec pgxExecutor, tenantID domain.Ten
 // its template, has nothing left to record and succeeds too; see
 // templateSyncGone.
 func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.TemplateSyncStatusActivityInput) error {
-	// Only a terminal status completes the sync.
+	// Only a terminal status completes the sync. A write naming no commit
+	// keeps the one the sync was queued with: the template poll reads it to
+	// know it already tried that commit.
 	_, err := store.pool.Exec(ctx, `
 		update template_syncs
 		set
 			status = $1,
 			template_revision_id = nullif($2, ''),
-			resolved_commit_sha = $3,
+			resolved_commit_sha = coalesce(nullif($3, ''), resolved_commit_sha),
 			error_summary = $4,
 			error_code = $8,
 			completed_at = case when $7 then coalesce(completed_at, now()) else completed_at end
@@ -299,6 +308,18 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 		if err != nil {
 			return err
 		}
+		if latestMoved {
+			// Every answer was about the commit that was latest.
+			if _, err := tx.Exec(ctx, `
+				update template_revisions
+				set in_latest_history = null
+				where tenant_id = $1
+					and template_id = $2
+					and in_latest_history is not null
+			`, revision.TenantID, revision.TemplateID); err != nil {
+				return fmt.Errorf("forget the last latest's history: %w", err)
+			}
+		}
 		if insertedNew {
 			if err := insertTemplateVariables(ctx, tx, stored.ID, variables); err != nil {
 				return err
@@ -345,6 +366,74 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 		return domain.TemplateRevision{}, err
 	}
 	return stored, nil
+}
+
+// RevisionsFromOtherRefs is a template's latest commit, and the commits of its
+// revisions first synced from another ref than its own: the ones whose place in
+// the latest's history has to be asked (RecordInLatestHistory). latest is empty
+// while the template has none.
+func (store *Store) RevisionsFromOtherRefs(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID) (latest string, commits []string, err error) {
+	err = store.pool.QueryRow(ctx, `
+		select
+			coalesce(latest.resolved_commit_sha, ''),
+			array(
+				select r.resolved_commit_sha
+				from template_revisions r
+				where r.tenant_id = t.tenant_id
+					and r.template_id = t.id
+					and r.source_ref <> t.source_ref
+			)
+		from templates t
+		left join template_revisions latest on latest.id = t.latest_template_revision_id
+		where t.tenant_id = $1
+			and t.id = $2
+	`, tenantID, templateID).Scan(&latest, &commits)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, templateGone(templateID)
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("list revisions from other refs: %w", err)
+	}
+	return latest, commits, nil
+}
+
+// RecordInLatestHistory records which of a template's commits are in the
+// history of latest. answers holds each commit asked about; a revision it
+// leaves out keeps what it has. Answers about a commit that is no longer the
+// template's latest are dropped: another sync moved it while this one read the
+// history, and will answer itself.
+//
+// The template's row is locked as recordLatestTemplateRevision locks it, so
+// this waits for a sync moving latest: without it, that sync could clear the
+// old answers and commit between this statement's check of latest and its
+// write. A share lock would do for that, but would let two of these write the
+// same revisions side by side, in no set order, and deadlock.
+func (store *Store) RecordInLatestHistory(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, latest string, answers map[string]bool) error {
+	commits := make([]string, 0, len(answers))
+	contained := make([]bool, 0, len(answers))
+	for commit, in := range answers {
+		commits, contained = append(commits, commit), append(contained, in)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		with template as (
+			select t.id
+			from templates t
+			join template_revisions latest on latest.id = t.latest_template_revision_id
+			where t.tenant_id = $1
+				and t.id = $2
+				and latest.resolved_commit_sha = $3
+			for no key update of t
+		)
+		update template_revisions r
+		set in_latest_history = answer.contained
+		from template, unnest($4::text[], $5::boolean[]) as answer (commit_sha, contained)
+		where r.tenant_id = $1
+			and r.template_id = template.id
+			and r.resolved_commit_sha = answer.commit_sha
+	`, tenantID, templateID, latest, commits, contained); err != nil {
+		return fmt.Errorf("record which revisions are in the latest's history: %w", err)
+	}
+	return nil
 }
 
 // errSyncRecorded rolls back a sync's writes when the sync was already
@@ -559,6 +648,14 @@ func (store *Store) ListTemplatesPage(ctx context.Context, tenantID domain.Tenan
 	`, tenantID, afterCreatedAt, afterID, limit)
 }
 
+// ListAllTemplates reads every tenant's templates, one repository's together,
+// for the template poll, which asks each repository once.
+func (store *Store) ListAllTemplates(ctx context.Context) ([]domain.Template, error) {
+	return queryRows(ctx, store.pool, "list all templates", scanTemplate, selectTemplatesSQL+`
+		order by st.repo_owner, st.repo_name, st.id
+	`)
+}
+
 // keysetAfter unpacks a newest-first page's cursor into the (created_at, id)
 // its query reads below. No cursor is a null created_at, which the queries
 // read as starting from the newest.
@@ -573,9 +670,10 @@ func keysetAfter[ID ~string](label string, after *app.NewestFirstCursor[ID], lim
 }
 
 // selectTemplatesSQL reads templates with their latest revision's name,
-// description and tags, and their newest sync. The left joins keep a template
-// no sync has produced a revision for, or been requested for, yet. The
-// newest sync is one probe of the template_syncs index per template.
+// description, tags, commit and subject, and their newest sync. The left
+// joins keep a template no sync has produced a revision for, or been
+// requested for, yet. The newest sync is one probe of the template_syncs
+// index per template.
 const selectTemplatesSQL = `
 	select
 		st.id,
@@ -588,6 +686,8 @@ const selectTemplatesSQL = `
 		coalesce(tr.description, ''),
 		coalesce(tr.tags_json, '[]'::jsonb),
 		coalesce(st.latest_template_revision_id, ''),
+		coalesce(tr.resolved_commit_sha, ''),
+		coalesce(tr.commit_subject, ''),
 		st.created_at,
 		st.updated_at,
 		ls.status,
@@ -636,6 +736,8 @@ func scanTemplate(row pgx.Row) (domain.Template, error) {
 		&template.Description,
 		&tagsJSON,
 		&template.LatestTemplateRevisionID,
+		&template.LatestCommitSHA,
+		&template.LatestCommitSubject,
 		&template.CreatedAt,
 		&template.UpdatedAt,
 		&sync.status,
@@ -767,6 +869,7 @@ func (store *Store) GetStack(ctx context.Context, tenantID domain.TenantID, stac
 		from stacks
 		where tenant_id = $1
 			and id = $2
+			and deleted_at is null
 	`, tenantID, stackID)
 	stack, err := scanStack(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -783,6 +886,7 @@ func (store *Store) ListStacks(ctx context.Context, tenantID domain.TenantID) ([
 		select`+stackColumns+`
 		from stacks
 		where tenant_id = $1
+			and deleted_at is null
 		order by created_at desc, id desc
 	`, tenantID)
 }
@@ -796,6 +900,7 @@ func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID
 		select`+stackColumns+`
 		from stacks
 		where tenant_id = $1
+			and deleted_at is null
 			and ($2::timestamptz is null or (created_at, id) < ($2, $3))
 			and ($5::text = '' or name ilike $6 escape '\' or slug ilike $6 escape '\')
 		order by created_at desc, id desc
@@ -888,43 +993,39 @@ func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domai
 	}
 	desiredTemplateRevisionID := stackTemplate.DesiredTemplateRevisionID
 
-	// A new install has no pending plan and no last apply: both point at its
-	// runs, which come after it.
-	result, err := store.pool.Exec(ctx, `
-		insert into stack_templates (
-			id,
-			tenant_id,
-			stack_id,
+	return store.withTx(ctx, "create stack template", func(tx pgx.Tx) error {
+		if err := holdStack(ctx, tx, stackTemplate.TenantID, stackTemplate.StackID); err != nil {
+			return err
+		}
+		// A new install has no pending plan and no last apply: both point at its
+		// runs, which come after it.
+		_, err := tx.Exec(ctx, `
+			insert into stack_templates (
+				id,
+				tenant_id,
+				stack_id,
+				key,
+				template_id,
+				desired_template_revision_id,
+				workspace_name,
+				installed_config_json,
+				desired_config_json,
+				created_by,
+				lifecycle
+			) values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8::jsonb, $9::jsonb, $10, $11)
+		`,
+			stackTemplate.ID,
+			stackTemplate.TenantID,
+			stackTemplate.StackID,
 			key,
-			template_id,
-			desired_template_revision_id,
-			workspace_name,
-			installed_config_json,
-			desired_config_json,
-			created_by,
-			lifecycle
+			stackTemplate.TemplateID,
+			desiredTemplateRevisionID,
+			stackTemplate.WorkspaceName,
+			configJSON,
+			desiredConfigJSON,
+			stackTemplate.CreatedBy,
+			stackTemplate.Lifecycle,
 		)
-		select $1, $2, $3, $4, $5, nullif($6, ''), $7, $8::jsonb, $9::jsonb, $10, $11
-		where exists (
-			select 1
-			from stacks
-			where tenant_id = $2
-				and id = $3
-		)
-	`,
-		stackTemplate.ID,
-		stackTemplate.TenantID,
-		stackTemplate.StackID,
-		key,
-		stackTemplate.TemplateID,
-		desiredTemplateRevisionID,
-		stackTemplate.WorkspaceName,
-		configJSON,
-		desiredConfigJSON,
-		stackTemplate.CreatedBy,
-		stackTemplate.Lifecycle,
-	)
-	if err != nil {
 		if duplicateConstraint(err, "stack_templates_active_key_idx") {
 			return app.ErrDuplicateStackTemplateKey
 		}
@@ -936,12 +1037,11 @@ func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domai
 			foreignKeyViolation(err, "stack_templates_desired_template_revision_id_fkey") {
 			return app.ErrNotFound
 		}
-		return fmt.Errorf("create stack template: %w", err)
-	}
-	if result.RowsAffected() == 0 {
-		return app.ErrNotFound
-	}
-	return nil
+		if err != nil {
+			return fmt.Errorf("create stack template: %w", err)
+		}
+		return nil
+	})
 }
 
 func (store *Store) GetTemplateRevision(ctx context.Context, tenantID domain.TenantID, templateRevisionID domain.TemplateRevisionID) (domain.TemplateRevision, error) {
@@ -979,39 +1079,39 @@ func (store *Store) GetStackTemplate(ctx context.Context, tenantID domain.Tenant
 }
 
 func (store *Store) UpdateStackTemplateConfig(ctx context.Context, tenantID domain.TenantID, id domain.StackTemplateID, configJSON json.RawMessage) (domain.StackTemplate, error) {
-	row := store.pool.QueryRow(ctx, `
-		update stack_templates
-		set desired_config_json = $1::jsonb
-		where tenant_id = $2
-			and id = $3
-		returning`+stackTemplateColumns, domain.ConfigOrEmpty(configJSON), tenantID, id)
-	stackTemplate, err := scanStackTemplate(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.StackTemplate{}, app.ErrNotFound
-	}
-	if err != nil {
-		return domain.StackTemplate{}, fmt.Errorf("update stack template config: %w", err)
-	}
-	return stackTemplate, nil
+	return store.updateStackTemplate(ctx, "update stack template config", tenantID, id, `
+		desired_config_json = $3::jsonb
+	`, domain.ConfigOrEmpty(configJSON))
 }
 
 func (store *Store) UpdateStackTemplateDesiredRevision(ctx context.Context, tenantID domain.TenantID, id domain.StackTemplateID, templateRevisionID domain.TemplateRevisionID, configJSON json.RawMessage) (domain.StackTemplate, error) {
-	row := store.pool.QueryRow(ctx, `
-		update stack_templates
-		set
-			desired_template_revision_id = $1,
-			desired_config_json = $2::jsonb
-		where tenant_id = $3
-			and id = $4
-		returning`+stackTemplateColumns, templateRevisionID, domain.ConfigOrEmpty(configJSON), tenantID, id)
-	stackTemplate, err := scanStackTemplate(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.StackTemplate{}, app.ErrNotFound
-	}
-	if err != nil {
-		return domain.StackTemplate{}, fmt.Errorf("update stack template desired revision: %w", err)
-	}
-	return stackTemplate, nil
+	return store.updateStackTemplate(ctx, "update stack template desired revision", tenantID, id, `
+		desired_template_revision_id = $3,
+		desired_config_json = $4::jsonb
+	`, templateRevisionID, domain.ConfigOrEmpty(configJSON))
+}
+
+// updateStackTemplate writes set, a set clause of the caller's whose values
+// start at $3, to an install, and returns the install as stored. It is
+// ErrNotFound when the tenant has no such install, or its stack is gone.
+func (store *Store) updateStackTemplate(ctx context.Context, label string, tenantID domain.TenantID, id domain.StackTemplateID, set string, values ...any) (domain.StackTemplate, error) {
+	var stackTemplate domain.StackTemplate
+	err := store.withTx(ctx, label, func(tx pgx.Tx) error {
+		if err := holdStackOf(ctx, tx, tenantID, id); err != nil {
+			return err
+		}
+		var err error
+		stackTemplate, err = scanStackTemplate(tx.QueryRow(ctx, `
+			update stack_templates
+			set `+set+`
+			where tenant_id = $1 and id = $2
+			returning`+stackTemplateColumns, append([]any{tenantID, id}, values...)...))
+		if err != nil {
+			return fmt.Errorf("%s: %w", label, err)
+		}
+		return nil
+	})
+	return stackTemplate, err
 }
 
 func (store *Store) CreateTemplateRun(ctx context.Context, run domain.TemplateRun) (int, error) {
@@ -1028,10 +1128,14 @@ func (store *Store) CreateTemplateRun(ctx context.Context, run domain.TemplateRu
 // number is max + 1 within the stack template, computed by the insert itself;
 // see migration 0022 for why that needs no counter. A new run has not
 // finished, so it is stored without a completion time, and one with no
-// creation time is given the time it is stored. It is refused while another
-// run is in flight, and when the stack template's lifecycle, as of the
-// commit, doesn't let the run's operation start.
+// creation time is given the time it is stored. It is refused when the stack
+// template or its stack is gone, while another run is in flight, and when the
+// stack template's lifecycle, as of the commit, doesn't let the run's
+// operation start.
 func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.TemplateRun) (int, error) {
+	if err := holdStackOf(ctx, exec, run.TenantID, run.StackTemplateID); err != nil {
+		return 0, err
+	}
 	var runNumber int
 	err := exec.QueryRow(ctx, `
 		insert into template_runs (
@@ -1117,9 +1221,6 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 			and id = $2
 		for no key update
 	`, run.TenantID, run.StackTemplateID).Scan(&lifecycle)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, app.ErrNotFound
-	}
 	if err != nil {
 		return 0, fmt.Errorf("read stack template lifecycle: %w", err)
 	}
@@ -1142,6 +1243,9 @@ func createTemplateRun(ctx context.Context, exec pgxExecutor, run domain.Templat
 //
 // Each is a lateral lookup on an indexed key, so a list of runs is still one
 // query. Callers append the where clause, and the order for a list.
+//
+// Who discarded a run is read only from a canceled one: endTemplateRun writes
+// the operator who ended a run to the same columns, and that run fails.
 const templateRunSelect = `
 	select
 		r.id,
@@ -1161,6 +1265,7 @@ const templateRunSelect = `
 		r.trigger_actor,
 		r.created_at,
 		r.completed_at,
+		case when r.status = 'canceled' then r.cancellation_requested_by else '' end,
 		coalesce(failed.error_summary, ''),
 		coalesce(failed.command_error, ''),
 		coalesce(failed.failed_command, ''),
@@ -1220,6 +1325,7 @@ func scanTemplateRun(row pgx.Row) (domain.TemplateRun, error) {
 		&run.TriggerActor,
 		&run.CreatedAt,
 		&completedAt,
+		&run.DiscardedBy,
 		&run.ErrorSummary,
 		&run.CommandError,
 		&run.FailedCommand,
@@ -1804,7 +1910,8 @@ const templateRevisionColumns = `
 	description,
 	tags_json,
 	status,
-	created_at
+	created_at,
+	in_latest_history
 `
 
 func scanStackTemplate(row pgx.Row) (domain.StackTemplate, error) {
@@ -1877,6 +1984,7 @@ func scanTemplateRevision(row pgx.Row) (domain.TemplateRevision, error) {
 		&tagsJSON,
 		&templateRevision.Status,
 		&templateRevision.CreatedAt,
+		&templateRevision.InLatestHistory,
 	); err != nil {
 		return domain.TemplateRevision{}, err
 	}
@@ -2057,7 +2165,7 @@ func insertTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision dom
 	inserted, err := scanTemplateRevision(tx.QueryRow(ctx, `
 		insert into template_revisions (`+templateRevisionColumns+`) values (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9,
-			$10, $11, $12::jsonb, $13, coalesce($14::timestamptz, now())
+			$10, $11, $12::jsonb, $13, coalesce($14::timestamptz, now()), null
 		)
 		on conflict (tenant_id, template_id, resolved_commit_sha) do nothing
 		returning`+templateRevisionColumns,

@@ -15,7 +15,7 @@ import type { ReactNode } from "react";
 export default function SplitView({ list, header, children }: { list: ReactNode; header?: ReactNode; children?: ReactNode }) {
   return (
     <div className="-m-8 flex">
-      <div className="sticky top-top-bar flex h-below-top-bar w-90 shrink-0 flex-col border-r bg-card">{list}</div>
+      <div className="sticky top-top-bar flex h-below-top-bar w-96 shrink-0 flex-col border-r bg-card">{list}</div>
       <div className="min-w-0 flex-1 p-8">
         {header}
         {children && <div className="overflow-clip rounded-panel border bg-card">{children}</div>}

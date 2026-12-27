@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 
 // openplan UI's form controls, drawn on shadcn's Input and SelectTrigger:
-// 36px tall, 13px mono text, a 12px inset, and focus as the 2px ring outline
+// 36px tall, mono meta text, a 12px inset, and focus as the 2px ring outline
 // every other control has, in place of the vendored translucent ring.
 const FOCUS = cn(
   "focus-visible:border-input focus-visible:ring-0",
@@ -37,5 +37,5 @@ export const selectTriggerClass = cn(
   FOCUS
 );
 
-/** A sans field label above its control: 13px at weight 500. */
-export const fieldLabelClass = "text-meta leading-label font-medium";
+/** A sans field label above its control: meta at weight 500. */
+export const fieldLabelClass = "text-meta font-medium";

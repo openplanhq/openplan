@@ -6,6 +6,8 @@ description: |-
   Takes no fields: send `{}` or no body at all. Returns `202` with the
   template, whose `latest_sync` is the sync just queued; a sync has no
   read of its own, so read the template to follow it.
+
+  Needs `catalog#can_manage`.
 method: POST
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/templates/{{template_id}}/syncs'
 headers:

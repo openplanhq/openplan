@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { Link } from "react-router";
+import RequireCapability from "../../auth/RequireCapability";
 import StatusLabel from "../../shared/StatusLabel";
 import { revisionIndicator } from "../templates/revisionIndicator";
 import type { Template, TemplateRevision } from "../../api/types";
@@ -73,9 +74,11 @@ export default function TemplateSearch({
         empty={
           <>
             <span>No templates match this search.</span>
-            <Link to="/templates/new" className="font-medium text-primary hover:underline">
-              Register template
-            </Link>
+            <RequireCapability capability="can_manage_templates">
+              <Link to="/templates/new" className="font-medium text-primary hover:underline">
+                Register template
+              </Link>
+            </RequireCapability>
           </>
         }
         count={countLabel(matches.length, shown.length, query.trim() !== "")}
@@ -91,7 +94,7 @@ export default function TemplateSearch({
           />
         )}
       </SearchPicker>
-      <p id={hintId} className="text-caption text-muted-foreground">
+      <p id={hintId} className="text-meta text-muted-foreground">
         {pluralCount(templates.length, "template", "templates")} in{" "}
         {pluralCount(repositoryCount, "repository", "repositories")}.
       </p>
@@ -116,7 +119,7 @@ export function TemplateSource({
   // The root path adds nothing at the repository root, or when it is the name.
   const showPath = templateRootPathLabel(root_path, templateDisplayName(template)) !== "";
   return (
-    <span className={cn("font-mono text-caption text-muted-foreground", className)}>
+    <span className={cn("font-mono text-meta text-muted-foreground", className)}>
       <Highlighted text={`${repo_owner}/${repo_name}`} hits={repositoryHits} markClassName="font-medium" />
       {showPath && (
         <>

@@ -24,6 +24,7 @@ import (
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/authorization"
+	"github.com/vishu42/openplan/internal/bootstrap"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/queue"
 )
@@ -49,6 +50,9 @@ const (
 	CredentialID    domain.CredentialID       = "cred-1"
 	// SourceRef is the ref the fixture's template follows.
 	SourceRef = "main"
+	// CommitSHA and CommitSubject are rev-2's commit, which run #7 resolved.
+	CommitSHA     = "abc123"
+	CommitSubject = "Add the network"
 )
 
 var Now = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -74,6 +78,7 @@ type State struct {
 	Enqueued          []queue.Request
 	Approvals         []domain.TemplateRunApproval
 	Ends              []domain.TemplateRunEnd
+	Deletes           []domain.StackDelete
 	Audit             []domain.SecurityAuditEvent
 }
 
@@ -90,6 +95,7 @@ func (s State) Clone() State {
 		Enqueued:          slices.Clone(s.Enqueued),
 		Approvals:         slices.Clone(s.Approvals),
 		Ends:              slices.Clone(s.Ends),
+		Deletes:           slices.Clone(s.Deletes),
 		Audit:             slices.Clone(s.Audit),
 	}
 }
@@ -118,8 +124,10 @@ type Store struct {
 	// Changes are each run's plan changes, in position order.
 	Changes map[domain.TemplateRunID][]domain.PlanResourceChange
 	// RefuseEnqueue, when set, fails every enqueue, as an outbox insert can
-	// fail after the transaction's other writes went in.
+	// fail after the transaction's other writes went in. RefuseAudit does the
+	// same to every audit event.
 	RefuseEnqueue error
+	RefuseAudit   error
 }
 
 func NewStore() *Store {
@@ -161,14 +169,72 @@ func (s *Store) Enqueue(_ context.Context, requests ...queue.Request) error {
 }
 
 func (s *Store) AppendAuditEvent(_ context.Context, event domain.SecurityAuditEvent) error {
+	if s.RefuseAudit != nil {
+		return s.RefuseAudit
+	}
 	s.Audit = append(s.Audit, event)
 	return nil
 }
+
+// TakePlatformRoleTurn has nothing to wait for: the fake runs one transaction
+// at a time. That the turn holds is shown on Postgres.
+func (s *Store) TakePlatformRoleTurn(context.Context) error { return nil }
 
 // Stacks.
 
 func (s *Store) CreateStack(_ context.Context, stack domain.Stack) error {
 	s.Stacks[stack.ID] = stack
+	return nil
+}
+
+func (s *Store) HoldStack(ctx context.Context, tenantID domain.TenantID, id domain.StackID) error {
+	_, err := s.GetStack(ctx, tenantID, id)
+	return err
+}
+
+// DeleteStack follows the Postgres store: refused by any install that isn't
+// destroyed but was applied, and the stack's entries and connections go with it.
+// The fake keeps no run's steps, so an install counts as applied from its last
+// apply alone.
+func (s *Store) DeleteStack(ctx context.Context, stack domain.StackDelete) error {
+	if _, err := s.GetStack(ctx, stack.TenantID, stack.StackID); err != nil {
+		return err
+	}
+	var blockers []domain.StackBlocker
+	installs := map[domain.StackTemplateID]bool{}
+	for _, install := range s.StackTemplates {
+		if install.StackID != stack.StackID {
+			continue
+		}
+		installs[install.ID] = true
+		blocker := domain.StackBlocker{StackTemplateID: install.ID, Key: install.Key}
+		for _, run := range s.Runs {
+			if run.StackTemplateID == install.ID && !run.Status.Terminal() {
+				blocker.RunNumber, blocker.RunStatus = run.RunNumber, run.Status
+			}
+		}
+		blocker.Reason = domain.DeleteBlockReason(install.Lifecycle, install.LastAppliedRunID != "", blocker.RunNumber != 0)
+		if blocker.Reason != "" {
+			blockers = append(blockers, blocker)
+		}
+	}
+	if len(blockers) > 0 {
+		slices.SortFunc(blockers, func(a, b domain.StackBlocker) int { return cmp.Compare(a.Key, b.Key) })
+		return &app.StackInUseError{Blockers: blockers}
+	}
+	for id := range installs {
+		install := s.StackTemplates[id]
+		install.Lifecycle, install.TemplateID = domain.StackTemplateDestroyed, ""
+		s.StackTemplates[id] = install
+	}
+	s.Credentials = slices.DeleteFunc(s.Credentials, func(credential domain.Credential) bool {
+		return credential.StackID == stack.StackID || installs[credential.StackTemplateID]
+	})
+	s.AWSConnections = slices.DeleteFunc(s.AWSConnections, func(connection domain.AWSConnection) bool {
+		return connection.StackID == stack.StackID || installs[connection.StackTemplateID]
+	})
+	delete(s.Stacks, stack.StackID)
+	s.Deletes = append(s.Deletes, stack)
 	return nil
 }
 
@@ -622,6 +688,7 @@ func (s *Store) DiscardTemplateRun(_ context.Context, discard domain.TemplateRun
 	if !ok || (run.Status != domain.TemplateRunWaitingApproval && run.Status != domain.TemplateRunApproved) {
 		return false, nil
 	}
+	run.DiscardedBy = discard.RequestedBy
 	s.Runs[run.ID] = withStatus(run, domain.TemplateRunCanceled)
 	return true, nil
 }
@@ -692,6 +759,15 @@ func (s *Store) ListTemplatesPage(_ context.Context, tenantID domain.TenantID, a
 		}
 	}
 	return newestFirst(templates, func(template domain.Template) (time.Time, domain.TemplateID) { return template.CreatedAt, template.ID }, after, limit)
+}
+
+// ListAllTemplates orders templates as the store does: by repository, then id.
+func (s *Store) ListAllTemplates(context.Context) ([]domain.Template, error) {
+	templates := slices.Collect(maps.Values(s.Templates))
+	slices.SortFunc(templates, func(a, b domain.Template) int {
+		return cmp.Or(cmp.Compare(a.RepoOwner, b.RepoOwner), cmp.Compare(a.RepoName, b.RepoName), cmp.Compare(a.ID, b.ID))
+	})
+	return templates, nil
 }
 
 func (s *Store) ListTemplateRevisionsBySourcePage(_ context.Context, tenantID domain.TenantID, id domain.TemplateID, after *app.TemplateRevisionCursor, limit int) ([]domain.TemplateRevision, error) {
@@ -898,6 +974,7 @@ func NewWorld(t *testing.T) *World {
 	auth, err := authorization.NewWithDatastore(context.Background(), memory.New(), "openplan")
 	require.NoError(t, err)
 	t.Cleanup(auth.Close)
+	require.NoError(t, bootstrap.SeedCatalog(context.Background(), auth, Tenant, nil))
 
 	s := NewStore()
 	cipher := &Cipher{sealed: map[string]string{}}
@@ -1015,23 +1092,27 @@ func (w *World) GivenStack() {
 }
 
 // GivenStackIn stores a stack of tenantID, its slug its name lowercased, and
-// links it to the platform, as CreateStack does, so platform roles reach it.
-// There is one platform for the whole deployment, so a stack of another
-// tenant is linked to the same one.
+// links it to the platform and to its tenant's template catalog, as CreateStack
+// does, so platform roles reach it and its people read the templates. There is
+// one platform for the whole deployment, so a stack of another tenant is linked
+// to the same one.
 func (w *World) GivenStackIn(tenantID domain.TenantID, id domain.StackID, name string, createdAt time.Time) {
 	w.t.Helper()
-	w.Store.Stacks[id] = domain.Stack{ID: id, TenantID: tenantID, Name: name, Slug: strings.ToLower(name), Status: domain.StackStatusReady, CreatedAt: createdAt}
+	stack := domain.Stack{ID: id, TenantID: tenantID, Name: name, Slug: strings.ToLower(name), Status: domain.StackStatusReady, CreatedAt: createdAt}
+	w.Store.Stacks[id] = stack
 	parent, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, StackObjectOf(w.t, id), authorization.RelationParent)
 	require.NoError(w.t, err)
 	require.NoError(w.t, w.Auth.Grant(context.Background(), parent))
+	require.NoError(w.t, bootstrap.SeedCatalog(context.Background(), w.Auth, tenantID, []domain.Stack{stack}))
 }
 
 // GivenRevision stores an active revision of the fixture's template with the
-// given variables, recorded three days before the fixed clock's now.
+// given variables, recorded three days before the fixed clock's now, on
+// commit abc123 ("Add the network").
 func (w *World) GivenRevision(id domain.TemplateRevisionID, variables ...domain.TemplateVariable) {
 	w.Store.Revisions[id] = domain.TemplateRevision{
 		ID: id, TenantID: Tenant, TemplateID: TemplateID, Name: "network",
-		RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, ResolvedCommitSHA: "abc123",
+		RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, ResolvedCommitSHA: CommitSHA, CommitSubject: CommitSubject,
 		RootPath: ".", Status: domain.TemplateRevisionActive, CreatedAt: Now.Add(-72 * time.Hour),
 	}
 	variables = slices.Clone(variables)
@@ -1054,7 +1135,8 @@ func (w *World) GivenIdleStackTemplate() {
 	// its latest revision, a day later, as the store reads it back.
 	w.Store.Templates[TemplateID] = domain.Template{
 		ID: TemplateID, TenantID: Tenant, RepoOwner: "acme", RepoName: "infra", SourceRef: SourceRef, RootPath: ".",
-		Name: "network", LatestTemplateRevisionID: RevisionID, CreatedAt: Now.Add(-96 * time.Hour),
+		Name: "network", LatestTemplateRevisionID: RevisionID, LatestCommitSHA: CommitSHA, LatestCommitSubject: CommitSubject,
+		CreatedAt: Now.Add(-96 * time.Hour),
 	}
 	w.Store.StackTemplates[StackTemplateID] = domain.StackTemplate{
 		ID:                        StackTemplateID,
@@ -1087,7 +1169,7 @@ func (w *World) GivenPlanWaitingApproval() {
 		TemplateID:         TemplateID,
 		Operation:          domain.OperationApply,
 		SourceRef:          SourceRef,
-		ResolvedCommitSHA:  "abc123",
+		ResolvedCommitSHA:  CommitSHA,
 		WorkspaceName:      "payments_st1",
 		ConfigJSON:         json.RawMessage(`{"size":"m"}`),
 		Status:             domain.TemplateRunWaitingApproval,

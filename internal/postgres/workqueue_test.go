@@ -59,6 +59,22 @@ func TestEnqueueingAJobAgainKeepsTheFirst(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from work_queue`))
 }
 
+func TestEnqueueingWithADelayHoldsTheItemBack(t *testing.T) {
+	t.Parallel()
+	for name, kind := range map[string]queue.Kind{"reconcile": keyedKind, "job": jobKind} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := queueStore(t)
+
+			require.NoError(t, f.store.Enqueue(t.Context(), queue.Request{Kind: kind, Payload: json.RawMessage(`{"key": "sync-1"}`), Delay: hour}))
+
+			items, err := f.store.Claim(t.Context(), hour, 10, nil)
+			require.NoError(t, err)
+			assert.Empty(t, items)
+		})
+	}
+}
+
 func TestEnqueueingWithoutQueueSpecsIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := postgrestest.MigratedPool(t)

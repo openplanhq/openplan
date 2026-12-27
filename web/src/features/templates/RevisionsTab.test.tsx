@@ -154,8 +154,9 @@ describe("RevisionsTab", () => {
     const [, row] = await revisionRows();
 
     // The subject and latest, then the commit, its branch and the time, with
-    // nothing between. The time's hidden description follows it in the text.
-    expect(row).toHaveTextContent(/^Tag every subnetlatestCommit: 2222222, on GitHub \(opens in a new tab\)main3 days ago/);
+    // nothing between. The time's hidden description follows it in the text;
+    // the commit's link says what it is and where it goes in its name.
+    expect(row).toHaveTextContent(/^Tag every subnetlatest2222222main3 days ago/);
   });
 
   it("says a revision is validating", async () => {
@@ -192,6 +193,6 @@ describe("RevisionsTab", () => {
     const [, row] = await revisionRows();
 
     // No subject leads the row: only latest, then the commit.
-    expect(row).toHaveTextContent(/^latestCommit: 2222222, on GitHub/);
+    expect(row).toHaveTextContent(/^latest2222222/);
   });
 });

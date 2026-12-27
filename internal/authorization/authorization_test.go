@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -325,23 +326,6 @@ func TestListGrantsFailsWhenTheStoreHoldsATupleTheModelCannotStore(t *testing.T)
 	assert.Nil(t, grants)
 }
 
-func TestListGrantsLeavesRootOffThePlatformsGrants(t *testing.T) {
-	// Root is seeded at boot, not granted, so the platform's access list
-	// shows the roles the grant API manages and nothing else.
-	ctx := context.Background()
-	auth, _ := newAuthorization(t)
-	root, err := authorization.NewStructuralRelationship(subject(t, "rooty"), authorization.Platform, authorization.RelationRoot)
-	require.NoError(t, err)
-	admin, err := authorization.NewGrant(subject(t, "ada"), authorization.Platform, authorization.RelationAdmin)
-	require.NoError(t, err)
-	require.NoError(t, auth.Grant(ctx, root, admin))
-
-	grants, err := auth.ListGrants(ctx, authorization.Platform)
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"user:ada admin platform:openplan"}, render(grants))
-}
-
 func TestListGrantsRefusesAZeroObjectAsInvalidInput(t *testing.T) {
 	auth, _ := newAuthorization(t)
 
@@ -436,12 +420,123 @@ func TestRevokeRemovesTheGrantAndItsAccess(t *testing.T) {
 	assert.False(t, allowed)
 }
 
+func TestEnsureAddsWhatIsMissingBesideWhatIsThere(t *testing.T) {
+	auth, datastore := newAuthorization(t)
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, "one")...))
+
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, "one", "two")...))
+
+	assert.Equal(t, []string{"stack:one#member", "stack:two#member"}, catalogViewers(t, auth, datastore))
+}
+
+func TestEnsureWritesMoreGrantsThanOneWriteTakes(t *testing.T) {
+	// OpenFGA refuses more than 100 tuples in one write.
+	auth, datastore := newAuthorization(t)
+	stacks := make([]string, 201)
+	for index := range stacks {
+		stacks[index] = fmt.Sprintf("stack-%03d", index)
+	}
+
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, stacks...)...))
+
+	assert.Len(t, catalogViewers(t, auth, datastore), 201)
+}
+
+func TestEnsureOutlastsOtherReplicasWritingFirst(t *testing.T) {
+	// Replicas starting together all find the grants missing, and one that
+	// writes after another is refused, though what it wanted is now there. Ten
+	// replicas can do that to one of them nine times.
+	datastore := &beaten{OpenFGADatastore: memory.New(), times: 9}
+	auth := start(t, datastore, "openplan")
+
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, "one")...))
+
+	assert.Equal(t, []string{"stack:one#member"}, catalogViewers(t, auth, datastore))
+}
+
+func TestEnsureReturnsAnErrorWhenTheWriteKeepsFailing(t *testing.T) {
+	auth := start(t, tuplesUnwritable{memory.New()}, "openplan")
+
+	err := auth.Ensure(context.Background(), catalogGrants(t, "one")...)
+
+	require.ErrorContains(t, err, "ensure: ")
+}
+
 func TestRevokeRefusesAnEmptyMutation(t *testing.T) {
 	auth, _ := newAuthorization(t)
 
 	err := auth.Revoke(context.Background())
 
 	require.ErrorIs(t, err, authorization.ErrInvalidInput)
+}
+
+func TestRevokeAllRemovesEveryGrantOnTheObject(t *testing.T) {
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	grant(t, auth, "bob", "one", authorization.RelationViewer)
+
+	require.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+
+	assert.Empty(t, listGrants(t, auth, "one"))
+}
+
+func TestRevokeAllCutsThePlatformsReachToTheObject(t *testing.T) {
+	// A platform admin reaches a stack through its parent edge, which
+	// ListGrants leaves out and Revoke can't name.
+	ctx := context.Background()
+	auth, _ := newAuthorization(t)
+	parent, err := authorization.NewStructuralRelationship(authorization.PlatformSubject, stackObject(t, "one"), authorization.RelationParent)
+	require.NoError(t, err)
+	admin, err := authorization.NewGrant(subject(t, "ada"), authorization.Platform, authorization.RelationAdmin)
+	require.NoError(t, err)
+	require.NoError(t, auth.Grant(ctx, parent, admin))
+
+	require.NoError(t, auth.RevokeAll(ctx, stackObject(t, "one")))
+
+	allowed, err := auth.Can(ctx, "ada", authorization.RelationCanView, stackObject(t, "one"))
+	require.NoError(t, err)
+	assert.False(t, allowed)
+}
+
+func TestRevokeAllLeavesOtherObjectsAlone(t *testing.T) {
+	auth, _ := newAuthorization(t)
+	grant(t, auth, "alice", "one", authorization.RelationOwner)
+	grant(t, auth, "alice", "two", authorization.RelationOwner)
+
+	require.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+
+	assert.Equal(t, []string{"user:alice owner stack:two"}, listGrants(t, auth, "two"))
+}
+
+func TestRevokeAllRemovesMoreGrantsThanOneWriteTakes(t *testing.T) {
+	// OpenFGA refuses more than 100 tuples in one write.
+	auth, _ := newAuthorization(t)
+	grantViewers(t, auth, "one", 201)
+
+	require.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+
+	assert.Empty(t, listGrants(t, auth, "one"))
+}
+
+func TestRevokeAllTakesTheStackOutOfTheCatalog(t *testing.T) {
+	auth, datastore := newAuthorization(t)
+	require.NoError(t, auth.Ensure(context.Background(), catalogGrants(t, "one", "two")...))
+
+	require.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+
+	assert.Equal(t, []string{"stack:two#member"}, catalogViewers(t, auth, datastore))
+}
+
+func TestRevokeAllOnAnObjectNobodyHoldsAnythingOnDoesNothing(t *testing.T) {
+	auth, _ := newAuthorization(t)
+
+	assert.NoError(t, auth.RevokeAll(context.Background(), stackObject(t, "one")))
+}
+
+func TestRevokeAllRefusesAZeroObjectAsInvalidInput(t *testing.T) {
+	auth, _ := newAuthorization(t)
+
+	assert.ErrorIs(t, auth.RevokeAll(context.Background(), authorization.Object{}), authorization.ErrInvalidInput)
 }
 
 // newAuthorization returns an engine over a fresh in-memory datastore, and
@@ -460,6 +555,62 @@ type modelUnreadable struct {
 
 func (modelUnreadable) ReadAuthorizationModel(context.Context, string, string) (*openfgav1.AuthorizationModel, error) {
 	return nil, errors.New("the model cannot be read")
+}
+
+// tuplesUnwritable is a datastore that refuses every tuple write.
+type tuplesUnwritable struct {
+	storage.OpenFGADatastore
+}
+
+var errTuplesUnwritable = errors.New("the tuples cannot be written")
+
+func (tuplesUnwritable) Write(context.Context, string, storage.Deletes, storage.Writes, ...storage.TupleWriteOption) error {
+	return errTuplesUnwritable
+}
+
+// beaten is a datastore where another replica's identical write lands just
+// before this one's, which then conflicts with it, as many times as it says.
+type beaten struct {
+	storage.OpenFGADatastore
+	times int
+}
+
+func (store *beaten) Write(ctx context.Context, storeID string, deletes storage.Deletes, writes storage.Writes, opts ...storage.TupleWriteOption) error {
+	if err := store.OpenFGADatastore.Write(ctx, storeID, deletes, writes, opts...); err != nil || store.times == 0 {
+		return err
+	}
+	store.times--
+	return storage.ErrWriteConflictOnInsert
+}
+
+// catalogGrants puts each stack's members among the viewers of the catalog.
+func catalogGrants(t *testing.T, stackIDs ...string) []authorization.Grant {
+	t.Helper()
+	grants := make([]authorization.Grant, len(stackIDs))
+	for index, stackID := range stackIDs {
+		grant, err := authorization.NewCatalogGrant(stackObject(t, stackID), catalogObject(t, "default"))
+		require.NoError(t, err)
+		grants[index] = grant
+	}
+	return grants
+}
+
+// catalogViewers is who the catalog names as a viewer, as stored, in order.
+func catalogViewers(t *testing.T, auth *authorization.Authorization, datastore storage.OpenFGADatastore) []string {
+	t.Helper()
+	tuples, err := datastore.Read(context.Background(), auth.StoreID(), storage.ReadFilter{Object: "catalog:default", Relation: "viewer"}, storage.ReadOptions{})
+	require.NoError(t, err)
+	defer tuples.Stop()
+	viewers := []string{}
+	for {
+		stored, err := tuples.Next(context.Background())
+		if errors.Is(err, storage.ErrIteratorDone) {
+			slices.Sort(viewers)
+			return viewers
+		}
+		require.NoError(t, err)
+		viewers = append(viewers, stored.GetKey().GetUser())
+	}
 }
 
 func newGrant(t *testing.T, sub, stackID string, relation authorization.Relation) authorization.Grant {

@@ -16,9 +16,6 @@ tuples:
   - user: platform:openplan
     relation: parent
     object: stack:example
-  - user: user:root
-    relation: root
-    object: platform:openplan
   - user: user:admin
     relation: admin
     object: platform:openplan
@@ -28,6 +25,12 @@ tuples:
   - user: user:platform-viewer
     relation: viewer
     object: platform:openplan
+  - user: platform:openplan
+    relation: parent
+    object: catalog:default
+  - user: stack:example#member
+    relation: viewer
+    object: catalog:default
   # stack:orphan deliberately has no parent tuple.
   - user: user:owner
     relation: owner
@@ -79,70 +82,39 @@ tests:
 
   - name: every platform role capability
     check:
-      - user: user:root
-        object: platform:openplan
-        assertions:
-          can_administer: true
-          can_edit: true
-          can_view: true
-          can_create_stack: true
-          can_manage_templates: true
-          can_read_template: true
-          can_manage_platform_access: true
       - user: user:admin
         object: platform:openplan
         assertions:
-          can_administer: true
           can_edit: true
           can_view: true
           can_create_stack: true
-          can_manage_templates: true
-          can_read_template: true
           can_manage_platform_access: true
       - user: user:editor
         object: platform:openplan
         assertions:
-          can_administer: false
           can_edit: true
           can_view: true
           can_create_stack: true
-          can_manage_templates: true
-          can_read_template: true
           can_manage_platform_access: false
       - user: user:platform-viewer
         object: platform:openplan
         assertions:
-          can_administer: false
           can_edit: false
           can_view: true
           can_create_stack: false
-          # A platform viewer may read the catalog but never publish to it.
-          can_manage_templates: false
-          can_read_template: true
           can_manage_platform_access: false
       - user: user:unrelated
         object: platform:openplan
         assertions:
-          can_administer: false
           can_edit: false
           can_view: false
           can_create_stack: false
-          can_manage_templates: false
-          can_read_template: false
           can_manage_platform_access: false
 
   # Platform tiers reach stacks monotonically: administrators get everything,
   # editors and viewers get read-only, and neither may operate or approve.
   - name: platform roles reaching a stack through its parent
     check:
-      - user: user:root
-        object: stack:example
-        assertions:
-          can_view: true
-          can_operate: true
-          can_approve: true
-          can_manage_access: true
-          can_manage_credentials: true
       - user: user:admin
         object: stack:example
         assertions:
@@ -188,3 +160,83 @@ tests:
           can_view: true
           can_manage_access: true
           can_manage_credentials: true
+
+  # Every template is in the catalog. A platform role reaches it as it reaches a
+  # stack. A stack role doesn't: the stack's people do, because the catalog
+  # names them as a viewer.
+  - name: who reads and who changes the template catalog
+    check:
+      - user: user:admin
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: true
+      - user: user:editor
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: true
+      - user: user:platform-viewer
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:owner
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:operator
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:approver
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:viewer
+        object: catalog:default
+        assertions:
+          can_view: true
+          can_manage: false
+      - user: user:unrelated
+        object: catalog:default
+        assertions:
+          can_view: false
+          can_manage: false
+
+  # The group the catalog names holds the stack's own roles and nobody else.
+  # Someone who only reaches the stack through the platform is not in it: a
+  # group that followed parent would cost a full check for every stack.
+  - name: a stack's members hold a role on the stack itself
+    check:
+      - user: user:owner
+        object: stack:example
+        assertions:
+          member: true
+      - user: user:operator
+        object: stack:example
+        assertions:
+          member: true
+      - user: user:approver
+        object: stack:example
+        assertions:
+          member: true
+      - user: user:viewer
+        object: stack:example
+        assertions:
+          member: true
+      - user: user:admin
+        object: stack:example
+        assertions:
+          member: false
+      - user: user:platform-viewer
+        object: stack:example
+        assertions:
+          member: false
+      - user: user:unrelated
+        object: stack:example
+        assertions:
+          member: false

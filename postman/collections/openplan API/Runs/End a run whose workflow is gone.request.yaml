@@ -17,10 +17,11 @@ description: |-
 
   Ending a run does not undo anything it did. If its apply had started,
   the infrastructure may have changed: plan again before relying on
-  the installed template. Needs `can_operate` on the stack, as
-  discarding does.
+  the installed template.
 
   The body is optional: send no body to end without a reason.
+
+  Needs `stack#can_operate`.
 method: POST
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/template-runs/{{run_id}}/end'
 headers:

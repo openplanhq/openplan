@@ -19,6 +19,7 @@ type CapabilityKey = GlobalCapabilityKey | StackCapabilityKey;
 const GLOBAL_CAPABILITY_KEYS: readonly GlobalCapabilityKey[] = [
   "can_create_stack",
   "can_manage_templates",
+  "can_read_templates",
   "can_manage_platform_access"
 ];
 

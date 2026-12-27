@@ -18,5 +18,6 @@ func Registered() []Registration {
 		{Name: domain.TemplatePlanWorkflowName, Workflow: TemplatePlanWorkflow},
 		{Name: domain.TemplateApplyWorkflowName, Workflow: TemplateApplyWorkflow},
 		{Name: domain.TemplateSyncWorkflowName, Workflow: TemplateSyncWorkflow},
+		{Name: domain.TemplatePollWorkflowName, Workflow: TemplatePollWorkflow},
 	}
 }

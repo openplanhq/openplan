@@ -30,6 +30,6 @@ write_files:
       ${indent(6, client_ca_key)}
 runcmd:
   - systemctl enable --now qemu-guest-agent
-  # Traefik off: the dependencies template installs its own, the same on
+  # Traefik off: the traefik template installs its own, the same on
   # every cluster.
   - curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION='${k3s_version}' K3S_TOKEN='${token}' sh -s - server --disable traefik --tls-san ${address} --node-ip ${address}

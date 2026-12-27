@@ -153,11 +153,4 @@ describe("VariablesTab", () => {
     expect(row).toHaveTextContent("Where the VPC lives");
   });
 
-  it("shows the first template's variables on /templates itself", async () => {
-    routesWith();
-
-    renderTemplatesPage("/templates");
-
-    expect(await variableRow("region")).toBeInTheDocument();
-  });
 });

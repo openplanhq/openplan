@@ -70,7 +70,7 @@ function CopyableDetail({ term, value, children }: { term: string; value: string
           <CopyButton value={value} label={`Copy ${term.toLowerCase()}`} className="ml-1.5 align-middle" />
         </span>
       </span>
-      {children && <span className="mt-1 block text-caption text-muted-foreground">{children}</span>}
+      {children && <span className="mt-1 block text-meta text-muted-foreground">{children}</span>}
     </Detail>
   );
 }

@@ -46,7 +46,6 @@ func developmentAPIEnv() env {
 		"OIDC_CLIENT_ID":            "openplan-api",
 		"OIDC_CLIENT_SECRET":        "openplan-api-local-only",
 		"SESSION_ENCRYPTION_KEY":    "b6f1d2c4a8e0937516243b8c5d7e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0",
-		"OPENPLAN_ROOT_SUBJECT":     "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs",
 	}
 }
 
@@ -114,7 +113,6 @@ func TestLoadAPIConfigLoadsTheDevelopmentExample(t *testing.T) {
 	assert.Equal(t, "openplan-api", cfg.Security.OIDC.ClientID)
 	assert.Equal(t, "openplan-api-local-only", cfg.Security.OIDC.ClientSecret.Value())
 	assert.Equal(t, "http://dex.localhost:5556/dex", cfg.Security.OIDC.IssuerURL.String())
-	assert.Equal(t, "CiQ3YzRiMmYwZS0zZDFhLTRlOGItOWY2Yy0yYTVkOGUxYjBjNDcSBWxvY2Fs", cfg.Security.Root.Subject)
 }
 
 // The defaults are spelled out rather than taken from the constants, so a
@@ -198,7 +196,6 @@ func TestLoadAPIConfigRefusesAMissingRequiredSetting(t *testing.T) {
 		{"OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET is required"},
 		{"OPENPLAN_PUBLIC_URL", "OPENPLAN_PUBLIC_URL is required"},
 		{"SESSION_ENCRYPTION_KEY", "SESSION_ENCRYPTION_KEY is required"},
-		{"OPENPLAN_ROOT_SUBJECT", "OPENPLAN_ROOT_SUBJECT is required"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,7 +217,6 @@ func TestLoadAPIConfigRefusesAWhitespaceOnlyRequiredSetting(t *testing.T) {
 		{"OIDC_CLIENT_ID", "OIDC_CLIENT_ID is required"},
 		{"OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET is required"},
 		{"SESSION_ENCRYPTION_KEY", "SESSION_ENCRYPTION_KEY is required"},
-		{"OPENPLAN_ROOT_SUBJECT", "OPENPLAN_ROOT_SUBJECT is required"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -236,6 +232,37 @@ func TestLoadAPIConfigReadsTheTerraformTimeout(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, 90*time.Minute, cfg.TerraformTimeout)
+}
+
+func TestLoadAPIConfigPollsTemplatesEveryFiveMinutesByDefault(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Minute, cfg.TemplatePollInterval)
+}
+
+func TestLoadAPIConfigReadsTheTemplatePollInterval(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_TEMPLATE_POLL_INTERVAL", "90s").getenv)
+
+	require.NoError(t, err)
+	assert.Equal(t, 90*time.Second, cfg.TemplatePollInterval)
+}
+
+func TestLoadAPIConfigReadsAZeroTemplatePollIntervalAsOff(t *testing.T) {
+	cfg, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_TEMPLATE_POLL_INTERVAL", "0").getenv)
+
+	require.NoError(t, err)
+	assert.Zero(t, cfg.TemplatePollInterval)
+}
+
+func TestLoadAPIConfigRefusesATemplatePollIntervalThatIsNotOffOrAMinute(t *testing.T) {
+	// Polling every few seconds would ask GitHub about every repository that
+	// often; a typo should fail startup, not hammer it.
+	for _, value := range []string{"30s", "-5m", "soon"} {
+		_, err := config.LoadAPIConfig(developmentAPIEnv().with("OPENPLAN_TEMPLATE_POLL_INTERVAL", value).getenv)
+
+		assert.ErrorContains(t, err, "OPENPLAN_TEMPLATE_POLL_INTERVAL must be 0 (off) or at least 1m", value)
+	}
 }
 
 // docs/operations.md, "Logs": JSON in production, text anywhere else.

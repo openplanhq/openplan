@@ -17,9 +17,9 @@ import { defaultStackTemplate, stackSectionOf } from "./templateSelection";
 // <Outlet />. With no template in the URL, the index draws the default one
 // (see defaultStackTemplate) without changing the URL.
 //
-// The stack's own sections (Environment, Cloud credentials, Access) draw into
-// the same panel, so the rail and the header stay put and the person keeps
-// their place: the header marks the section, and no template is selected.
+// The stack's own sections (Environment, Cloud credentials, Access, Settings)
+// draw into the same panel, so the rail and the header stay put and the person
+// keeps their place: the header marks the section, and no template is selected.
 //
 // The default is picked once, when the stack's own path opens, and kept while
 // the person stays on it: a plan approved underneath must not swap the panel

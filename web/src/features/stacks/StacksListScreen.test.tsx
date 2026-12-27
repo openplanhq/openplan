@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { AttentionItem, StackListItem, StackTemplate } from "../../api/types";
 import type { Me, StackCapabilities } from "../../auth/types";
-import { buildAttention, buildMe, buildRun, buildStackTemplate, buildStackView } from "../../test/builders";
+import { buildAttention, buildMe, buildRun, buildStackTemplate, buildStackView, viewer } from "../../test/builders";
 import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
 import { renderPage } from "../../test/render";
 import StacksListScreen from "./StacksListScreen";
@@ -37,7 +37,7 @@ function routesWith(overrides: Record<string, Response | (() => Response | Promi
   });
 }
 
-const stackCreator = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: false, can_manage_platform_access: false } });
+const stackCreator = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 
 function renderStacks(url = "/stacks", me: Me = buildMe()) {
   return renderPage(<StacksListScreen />, { url, me });
@@ -157,6 +157,45 @@ describe("StacksListScreen", () => {
     expect(await within(await screen.findByRole("list", { name: "Stacks" })).findByText("1 plan to approve")).toBeInTheDocument();
   });
 
+  const onStaging = { id: "stack-2", name: "Staging", slug: "staging" };
+  const appliedThenFailed = buildRun({ operation: "apply", status: "failed", plan_summary: { add: 1, change: 0, destroy: 0 } });
+
+  it("chips a stack's row with its worst trouble, then how many more", async () => {
+    // Two failed applies lead; the destroy and the two waiting plans make 3 more.
+    routesWith({
+      [ATTENTION]: page([
+        buildAttention("waiting_approval", { stack: onStaging }),
+        buildAttention("run_failed", { stack: onStaging, run: appliedThenFailed }),
+        buildAttention("destroy_failed", { stack: onStaging }),
+        buildAttention("run_failed", { stack: onStaging, run: appliedThenFailed }),
+        buildAttention("waiting_approval", { stack: onStaging })
+      ])
+    });
+    renderStacks();
+
+    const row = await screen.findByRole("link", { name: /^Staging/ });
+    expect(await within(row).findByText("2 applies failed")).toBeInTheDocument();
+    expect(within(row).getByText("+3")).toBeInTheDocument();
+    expect(within(row).queryByText("destroy failed")).not.toBeInTheDocument();
+    expect(within(row).queryByText("2 plans to approve")).not.toBeInTheDocument();
+    expect(row).toHaveAccessibleName(/2 applies failed\s*, destroy failed, 2 plans to approve/);
+    expect(row).not.toHaveAccessibleName(/\+3/);
+  });
+
+  it("shows no count when a row has one kind of trouble", async () => {
+    routesWith({
+      [ATTENTION]: page([
+        buildAttention("run_failed", { stack: onStaging, run: appliedThenFailed }),
+        buildAttention("run_failed", { stack: onStaging, run: appliedThenFailed })
+      ])
+    });
+    renderStacks();
+
+    const row = await screen.findByRole("link", { name: /^Staging/ });
+    expect(await within(row).findByText("2 applies failed")).toBeInTheDocument();
+    expect(within(row).queryByText(/^\+\d/)).not.toBeInTheDocument();
+  });
+
   // Two items on two stacks: one waiting plan on payments, one failed destroy on staging.
   const onTwoStacks = page([
     buildAttention("waiting_approval"),
@@ -171,12 +210,28 @@ describe("StacksListScreen", () => {
     expect(await screen.findByRole("link", { name: /^2 stacks need attention/ })).toHaveAttribute("href", "/stacks/attention");
   });
 
-  it("says what needs attention, by kind", async () => {
+  it("says how many failed and how many plans wait", async () => {
     routesWith({ [ATTENTION]: onTwoStacks });
 
     renderStacks();
 
-    expect(await screen.findByText("1 plan waiting for approval, 1 destroy failed")).toBeInTheDocument();
+    expect(await screen.findByText("1 failed, 1 plan to approve")).toBeInTheDocument();
+  });
+
+  it("marks the summary failed when anything failed", async () => {
+    routesWith({ [ATTENTION]: onTwoStacks });
+
+    renderStacks();
+
+    expect(await screen.findByRole("link", { name: /^2 stacks need attention/ })).toHaveAttribute("data-tone", "failed");
+  });
+
+  it("marks the summary waiting when nothing failed", async () => {
+    routesWith({ [ATTENTION]: page([buildAttention("waiting_approval")]) });
+
+    renderStacks();
+
+    expect(await screen.findByRole("link", { name: /^1 stack needs attention/ })).toHaveAttribute("data-tone", "attention");
   });
 
   it("shows no summary when nothing needs attention", async () => {
@@ -203,17 +258,35 @@ describe("StacksListScreen", () => {
     expect(await screen.findByText("Create a stack for each environment you deploy to, such as prod or staging.")).toBeInTheDocument();
   });
 
-  it("tells someone who may not create a stack how one reaches them", async () => {
+  it("tells a platform viewer, who sees every stack, when there will be one", async () => {
     routesWith({ [STACKS]: page([]) });
 
-    renderStacks();
+    renderStacks("/stacks", viewer);
 
-    expect(await screen.findByText("Stacks appear here once someone gives you access to one.")).toBeInTheDocument();
+    expect(await screen.findByText("Stacks appear here once someone creates one.")).toBeInTheDocument();
+  });
+
+  it("tells someone with no role anywhere that they have no access, in place of the empty state", async () => {
+    routesWith({ [STACKS]: page([]) });
+
+    renderStacks("/stacks", buildMe());
+
+    expect(await screen.findByRole("heading", { name: "You don't have access to any stacks" })).toBeInTheDocument();
+    expect(screen.queryByText("No stacks yet")).not.toBeInTheDocument();
+  });
+
+  it("lists the stacks someone can see even where their capabilities say they have no role", async () => {
+    // An older api, in an upgrade, makes a stack readable before its templates.
+    routesWith();
+
+    renderStacks("/stacks", buildMe());
+
+    expect(await screen.findByRole("list", { name: "Stacks" })).toBeInTheDocument();
   });
 
   it("offers no Create stack in the empty state to someone who may not create one", async () => {
     routesWith({ [STACKS]: page([]) });
-    renderStacks();
+    renderStacks("/stacks", viewer);
 
     await screen.findByRole("heading", { name: "No stacks yet" });
 
@@ -523,7 +596,7 @@ describe("StacksListScreen's preview", () => {
 
     const table = await templatesTable();
 
-    expect(within(table).getByRole("link", { name: /^Repository:/ })).toHaveAttribute("title", "acme/infra/modules/vm");
+    expect(within(within(table).getByRole("link", { name: /^Repository:/ })).getByTitle("acme/infra/modules/vm")).toBeInTheDocument();
   });
 
   it("links to the ref itself for a module at the repository root", async () => {
@@ -619,6 +692,15 @@ describe("StacksListScreen's preview", () => {
 
     expect(screen.getByRole("link", { name: "Environment" })).toHaveAttribute("href", "/stacks/stack-1/environment");
     expect(screen.getByRole("link", { name: "Access" })).toHaveAttribute("href", "/stacks/stack-1/access");
+  });
+
+  it("leaves the stack's Settings to its own page", async () => {
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, { can_manage_access: true }) });
+    renderStacks();
+
+    await screen.findByRole("link", { name: "Access" });
+
+    expect(screen.queryByRole("link", { name: "Settings" })).not.toBeInTheDocument();
   });
 
   it("does not link to Environment or Access for someone who cannot manage the stack's access", async () => {

@@ -1,10 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Template, TemplateLatestSync } from "../../api/types";
-import { buildRevision, buildTemplate } from "../../test/builders";
+import { buildRevision, buildTemplate, viewer } from "../../test/builders";
 import { invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf, viewer } from "./templatesPageTesting";
+import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf } from "./templatesPageTesting";
 
 // /templates/new (RegisterTemplatePanel): the request it sends, the
 // registration it follows while the template's first sync runs, and every
@@ -40,6 +40,8 @@ interface Server {
   listsRevision?: boolean;
   /** The answer to deleting the new template. */
   remove?: Answer;
+  /** The answer to reading the list once following it answers synced, in place of the list. */
+  listOnceSynced?: Answer;
 }
 
 async function answerWith(answer: Answer): Promise<Response> {
@@ -50,11 +52,11 @@ async function answerWith(answer: Answer): Promise<Response> {
     followed without an answer. The list holds vpc once it is registered, with
     its revision once following it answers synced, and no longer once it is
     deleted, when reading it answers 404. */
-function routesWith({ register = json(registered), follow = never, listsRevision = true, remove = noContent() }: Server = {}) {
+function routesWith({ register = json(registered), follow = never, listsRevision = true, remove = noContent(), listOnceSynced }: Server = {}) {
   let state: "none" | "registered" | "synced" | "deleted" = "none";
   const listed = { none: [dns], registered: [dns, registered], synced: [dns, listsRevision ? recorded : registered], deleted: [dns] };
   return stubRoutes({
-    [TEMPLATES]: () => page(listed[state]),
+    [TEMPLATES]: () => (state === "synced" && listOnceSynced ? answerWith(listOnceSynced) : page(listed[state])),
     [`POST ${TEMPLATES}`]: async () => {
       const answer = await answerWith(register);
       state = answer.ok ? "registered" : state;
@@ -118,6 +120,32 @@ function progress() {
 }
 
 describe("RegisterTemplatePanel", () => {
+  it("names its page in a trail back to Templates", async () => {
+    routesWith();
+    openRegister();
+
+    const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
+
+    expect(within(trail).getByRole("link", { name: "Templates" })).toHaveAttribute("href", "/templates");
+    expect(within(trail).getByText("Register template")).toBeInTheDocument();
+  });
+
+  it("heads its page with its name", async () => {
+    routesWith();
+    openRegister();
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Register template" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 2, name: "Register template" })).not.toBeInTheDocument();
+  });
+
+  // It can't say how soon: the interval is the operator's, and 0 turns it off.
+  it("says a branch's new commits sync on their own unless that's off, and at once with Sync", async () => {
+    routesWith();
+    openRegister();
+
+    expect(await field("Ref")).toHaveAccessibleDescription("A branch or a tag. A branch's new commits sync on their own, unless automatic sync is off; Sync picks them up at once.");
+  });
+
   it("starts from hashicorp's repositories at main, at the repository root", async () => {
     routesWith();
     openRegister();
@@ -206,22 +234,12 @@ describe("RegisterTemplatePanel", () => {
       expect(screen.getByRole("button", { name: "Register template" })).toBeDisabled();
     });
 
-    it("lists the new template at once", async () => {
-      routesWith();
-      openRegister();
-
-      await registerVpc();
-
-      await waitFor(() => expect(within(screen.getByRole("list", { name: "Templates" })).getByRole("link", { name: /^vpc/ })).toBeInTheDocument());
-    });
-
     it("stays on the form while the list does not yet hold the revision the sync recorded", async () => {
       routesWith({ follow: json(recorded), listsRevision: false });
       openRegister();
 
       await registerVpc();
 
-      await waitFor(() => expect(screen.getByRole("list", { name: "Templates" })).toHaveTextContent("vpc"));
       expect(await progress()).toBeInTheDocument();
     });
   });
@@ -233,7 +251,7 @@ describe("RegisterTemplatePanel", () => {
 
       await registerVpc();
 
-      expect(await screen.findByRole("heading", { level: 2, name: "vpc" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { level: 1, name: "vpc" })).toBeInTheDocument();
     });
 
     it("opens it on its Variables tab, in place of the form", async () => {
@@ -250,6 +268,15 @@ describe("RegisterTemplatePanel", () => {
       await registerVpc();
 
       await waitFor(() => expect(router.state.historyAction).toBe("REPLACE"));
+    });
+
+    it("says the templates could not load when reading the list fails, rather than registering on", async () => {
+      routesWith({ follow: json(recorded), listOnceSynced: serverError() });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByText("Something went wrong while loading templates.")).toBeInTheDocument();
     });
   });
 
@@ -340,7 +367,7 @@ describe("RegisterTemplatePanel", () => {
       await registerVpc();
 
       await screen.findByRole("alert");
-      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Register template");
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Register template");
     });
 
     // The panel says nothing was registered, so nothing may be left behind:

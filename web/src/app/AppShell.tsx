@@ -1,13 +1,16 @@
 import { NavLink, Outlet, useMatches } from "react-router";
+import { useVersionQuery } from "../api/queries";
 import { useAuth } from "../auth/AuthContext";
+import type { Me } from "../auth/types";
 import { buttonClass } from "../shared/buttonClass";
 import { cn } from "@/lib/utils";
 
-const navItems: { to: string; label: string; manage?: true }[] = [
+// A section that takes a capability is offered only to people who hold it:
+// anyone else would land on a refusal.
+const navItems: { to: string; label: string; capability?: keyof Me["global_capabilities"] }[] = [
   { to: "/stacks", label: "Stacks" },
-  { to: "/templates", label: "Templates" },
-  // Only for people who manage platform access: anyone else would land on a refusal.
-  { to: "/access", label: "Access", manage: true }
+  { to: "/templates", label: "Templates", capability: "can_read_templates" },
+  { to: "/access", label: "Access", capability: "can_manage_platform_access" }
 ];
 
 const isDebug = import.meta.env.DEV || import.meta.env.VITE_DEBUG === "true";
@@ -39,11 +42,14 @@ export default function AppShell() {
           rail sticks just under it. */}
       <header className="sticky top-0 z-5 flex h-top-bar items-center justify-between gap-6 border-b bg-background px-6">
         <div className="flex items-center gap-8">
-          <span className="text-wordmark">openplan</span>
+          <div className="flex items-baseline gap-2">
+            <span className="text-title">openplan</span>
+            <RunningVersion />
+          </div>
           <nav className="flex items-center gap-1" aria-label="Primary">
             {/* The section you are in is marked, with the muted fill its
                 hover shows; NavLink sets aria-current="page" on it. */}
-            {navItems.filter((item) => !item.manage || me?.global_capabilities.can_manage_platform_access).map((item) => (
+            {navItems.filter((item) => !item.capability || me?.global_capabilities[item.capability]).map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}
@@ -56,7 +62,7 @@ export default function AppShell() {
         </div>
         {/* openplan has one tenant, so the header names no tenant: the
             right side is who you are and the way out (#488). */}
-        <div className="flex min-w-0 items-center gap-3 text-body text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-3 text-meta text-muted-foreground">
           {status === "loading" && <span>Loading...</span>}
           {me && (
             <>
@@ -70,15 +76,37 @@ export default function AppShell() {
           )}
         </div>
       </header>
-      {/* A canvas page takes the window's width: Stacks, a stack (its
-          sections included) and Templates are split views whose rail undoes
-          this padding to sit flush, and the narrower ones (platform Access,
-          attention, Create stack) cap themselves, loading included. */}
+      {/* A canvas page takes the window's width: Stacks and a stack (its
+          sections included) are split views whose rail undoes this padding
+          to sit flush, Templates' list and pages fill it, and the narrower
+          ones (platform Access, attention, Create stack) cap themselves,
+          loading included. */}
       <main className={cn("mx-auto w-full", canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
         <Outlet />
       </main>
       {isDebug && <DebugPanel />}
     </div>
+  );
+}
+
+// Which openplan this is, for a bug report or to see that an upgrade landed. A
+// release shows whole (v0.6.0), any other build as the first 8 characters of its
+// commit. It is the api's version, so its tooltip says so: the web files can't
+// hold one of their own, since anyone can fetch them without signing in.
+//
+// It keeps its line and room for 8 characters while there is no version to show,
+// so nothing beside it moves when one arrives, and nothing is said if none does.
+function RunningVersion() {
+  const { data } = useVersionQuery();
+  const version = data?.version;
+  const isCommit = version !== undefined && /^[0-9a-f]{40}$/.test(version);
+  return (
+    <span
+      className="min-w-16 font-mono text-meta whitespace-nowrap text-muted-foreground"
+      title={version && `The API is running ${isCommit ? `commit ${version}` : version}`}
+    >
+      {(isCommit ? version.slice(0, 8) : version) ?? <>&nbsp;</>}
+    </span>
   );
 }
 
@@ -91,11 +119,12 @@ function DebugPanel() {
     ["Tenant", me?.tenant_id ?? "-"],
     ["can_create_stack", me?.global_capabilities.can_create_stack.toString() ?? "-"],
     ["can_manage_templates", me?.global_capabilities.can_manage_templates.toString() ?? "-"],
+    ["can_read_templates", me?.global_capabilities.can_read_templates.toString() ?? "-"],
     ["can_manage_platform_access", me?.global_capabilities.can_manage_platform_access.toString() ?? "-"]
   ];
 
   return (
-    <details className="mx-6 my-8 border-t pt-4 font-mono text-caption">
+    <details className="mx-6 my-8 border-t pt-4 font-mono text-meta">
       <summary className="cursor-pointer tracking-wide text-muted-foreground uppercase">IDs (debug)</summary>
       <dl className="mt-4 grid gap-2">
         {rows.map(([label, value]) => (

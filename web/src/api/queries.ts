@@ -1,6 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import * as client from "./client";
+import { classifyQueryError } from "./problems";
 import { queryKeys } from "./queryKeys";
 import { isMovingRun, isSyncSettled, isTerminalRunStatus } from "./polling";
 import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackTemplate, Template, TemplateRun, TemplateRunStatus } from "./types";
@@ -9,6 +10,15 @@ import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, Start
 // the last page, which is how TanStack Query knows there is no next page.
 function nextCursor<T>(page: ListPage<T>): string | undefined {
   return page.next_cursor ?? undefined;
+}
+
+/**
+ * Which openplan is running, read once a page load: a new api comes with a new
+ * page. A failure isn't tried again, since nobody is waiting on the answer and
+ * an api too old to have one never will.
+ */
+export function useVersionQuery() {
+  return useQuery({ queryKey: queryKeys.version, queryFn: client.getVersion, staleTime: Infinity, retry: false });
 }
 
 /**
@@ -394,6 +404,38 @@ export function useCreateStackMutation(tenantID: string) {
   });
 }
 
+// A deleted stack leaves the lists. Both are dropped, not read again here, so
+// the stacks page the person lands on next never shows it for a moment first.
+// Its own read is asked for again instead: whoever is still on one of its pages
+// is told it isn't there. So is /v1/me, since it may have been the only stack
+// that let them read templates.
+//
+// It resolves to whether this deleted the stack. A 404 is false, not a failure:
+// the stack isn't there for the person either way, but the server says the same
+// of one deleted already and of one their access to ended.
+export function useDeleteStackMutation(tenantID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (stackID: string) => {
+      try {
+        await client.deleteStack(tenantID, stackID);
+        return true;
+      } catch (error) {
+        if (classifyQueryError(error) === 404) {
+          return false;
+        }
+        throw error;
+      }
+    },
+    onSuccess: (_, stackID) => {
+      queryClient.removeQueries({ queryKey: queryKeys.stacks(tenantID) });
+      queryClient.removeQueries({ queryKey: queryKeys.attention(tenantID) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+    }
+  });
+}
+
 export function useAddTemplateToStackMutation(tenantID: string, stackID: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -508,13 +550,14 @@ export function useSearchUsersQuery(tenantID: string, stackID: string, query: st
   });
 }
 
+// The role mutations read the list again after a refusal too: the server refuses
+// to take the last owner's or admin's role, and the page offered it only
+// because its list was out of date.
 export function useAssignStackRoleMutation(tenantID: string, stackID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ userSub, role }: { userSub: string; role: string }) => client.assignStackRole(tenantID, stackID, userSub, { role }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.stackGrants(tenantID, stackID) });
-    }
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.stackGrants(tenantID, stackID) })
   });
 }
 
@@ -522,9 +565,7 @@ export function useRevokeStackRoleMutation(tenantID: string, stackID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (userSub: string) => client.revokeStackRole(tenantID, stackID, userSub),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.stackGrants(tenantID, stackID) });
-    }
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.stackGrants(tenantID, stackID) })
   });
 }
 
@@ -539,7 +580,7 @@ export function useAssignPlatformRoleMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ userSub, role }: { userSub: string; role: string }) => client.assignPlatformRole(tenantID, userSub, { role }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
   });
 }
 
@@ -547,6 +588,6 @@ export function useRevokePlatformRoleMutation(tenantID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (userSub: string) => client.revokePlatformRole(tenantID, userSub),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.platformGrants(tenantID) })
   });
 }

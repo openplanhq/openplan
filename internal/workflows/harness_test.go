@@ -30,6 +30,7 @@ import (
 // FinishPlan is the exception: what a plan's outcome is decides the whole
 // rest of the plan workflow, so every test that reaches it says which.
 var healthyActivities = map[string]any{
+	domain.SyncMovedTemplatesActivityName:       func(context.Context) error { return nil },
 	domain.RecordTemplateRunStatusActivityName:  func(context.Context, domain.TemplateRunStatusActivityInput) error { return nil },
 	domain.RecordTemplateRunStepActivityName:    func(context.Context, domain.TemplateRunStepActivityInput) error { return nil },
 	domain.RecordTemplateRunEventActivityName:   func(context.Context, domain.TemplateRunEventActivityInput) error { return nil },

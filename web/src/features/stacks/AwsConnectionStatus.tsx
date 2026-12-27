@@ -16,6 +16,7 @@ import { buttonClass } from "../../shared/buttonClass";
 import Code from "../../shared/Code";
 import DataTable, { metaCellClass } from "../../shared/DataTable";
 import { Detail, DetailList } from "../../shared/DetailList";
+import { DOCS } from "../../shared/docs";
 import ErrorLine from "../../shared/ErrorLine";
 import InlineConfirm from "../../shared/InlineConfirm";
 import Separator from "../../shared/Separator";
@@ -28,9 +29,8 @@ import { cn } from "@/lib/utils";
 // AWS, so "connected" is only ever what a person said; until then the page
 // says who is finishing it and since when, and what to do when AWS refuses.
 
-// Where setting AWS up by hand is written down, on the default branch, so
-// the link holds before and after a release.
-export const BY_HAND_DOCS = "https://github.com/openplanhq/openplan/blob/HEAD/docs/workload-identity.md#set-up-aws-by-hand";
+// Where setting AWS up by hand is written down.
+export const BY_HAND_DOCS = `${DOCS}/workload-identity.md#set-up-aws-by-hand`;
 
 const ACCESS_KEY = "AWS_ACCESS_KEY_ID";
 const PROVIDER_AUTH = "OPENPLAN_AWS_PROVIDER_AUTH";
@@ -231,7 +231,7 @@ function linkIssuer(link: string): string {
 export function InfoNote({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <p className={cn("flex gap-1.5 text-meta text-muted-foreground", className)}>
-      <Info aria-hidden="true" strokeWidth={2.25} className="mt-0.5 size-3.5 shrink-0" />
+      <Info aria-hidden="true" strokeWidth={2.25} className="h-lh w-3.5 shrink-0" />
       <span>{children}</span>
     </p>
   );
@@ -529,7 +529,7 @@ function FinishSteps({ account }: { account: string }) {
     <ol className="flex max-w-155 flex-col gap-3.5">
       {steps.map((step, index) => (
         <li key={index} className="flex gap-3 text-body">
-          <span aria-hidden="true" className="flex size-5.5 shrink-0 items-center justify-center rounded-full border text-caption font-medium text-muted-foreground">
+          <span aria-hidden="true" className="mt-0.5 flex size-5.5 shrink-0 items-center justify-center rounded-full border text-meta font-medium text-muted-foreground">
             {index + 1}
           </span>
           <span>{step}</span>

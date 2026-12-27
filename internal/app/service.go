@@ -51,6 +51,7 @@ var (
 	// workflow is gone cannot be known.
 	ErrWorkflowsUnavailable            = errors.New("workflows cannot be reached")
 	ErrLastOwner                       = errors.New("cannot remove the last stack owner")
+	ErrLastAdmin                       = errors.New("cannot remove the last platform admin")
 	ErrCredentialNameInvalid           = errors.New("credential name is invalid")
 	ErrDuplicateCredentialName         = errors.New("duplicate credential name")
 	ErrCredentialEncryptionUnavailable = errors.New("credential encryption is unavailable")
@@ -60,6 +61,9 @@ var (
 	// ErrTemplateInUse refuses deleting a template while a stack has an
 	// install of it that isn't destroyed.
 	ErrTemplateInUse = errors.New("template is installed in a stack")
+	// ErrStackInUse refuses deleting a stack while an install in it isn't
+	// destroyed, or has a run unfinished.
+	ErrStackInUse = errors.New("stack has installs that are not destroyed")
 	// ErrTemplateRunLogLive and ErrTemplateRunLogLost refuse a log body that
 	// is not in the object store: one still being written, or one that
 	// never will be.
@@ -95,6 +99,17 @@ type (
 // appears; every other repository method keeps opening its own transaction.
 type TxRepo interface {
 	CreateStack(ctx context.Context, stack domain.Stack) error
+	// HoldStack keeps the stack from being deleted until the transaction
+	// ends, for a write that adds something to it. It is ErrNotFound when the
+	// tenant has no such stack, or it has been deleted.
+	HoldStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) error
+	// DeleteStack deletes the stack with its Environment entries and AWS
+	// connections, its installs' included, and keeps its installs and their
+	// runs as history. It is a StackInUseError while an install that was, or
+	// may have been, applied isn't destroyed or a run is unfinished, and
+	// ErrNotFound when the tenant has no such stack, or it has been deleted
+	// already.
+	DeleteStack(ctx context.Context, stack domain.StackDelete) error
 	// CreateTemplate stores the template unless one of its repository and
 	// root path already exists, and returns whichever is stored, so
 	// registering a path twice, on any refs, lands on one template.
@@ -104,6 +119,10 @@ type TxRepo interface {
 	// has no such template.
 	ChangeTemplateRef(ctx context.Context, tenantID domain.TenantID, id domain.TemplateID, sourceRef string) (domain.Template, error)
 	AppendAuditEvent(ctx context.Context, event domain.SecurityAuditEvent) error
+	// TakePlatformRoleTurn waits until no other transaction that took the turn
+	// is open, and keeps the next one waiting until this one ends. A change of
+	// platform roles takes it before it reads who holds them.
+	TakePlatformRoleTurn(ctx context.Context) error
 	// CreateTemplateRun stores the run and returns its number. It is
 	// ErrTemplateRunInFlight while another run of the stack template is,
 	// ErrNotFound when the tenant has no such stack template, and
@@ -216,6 +235,9 @@ type TemplateRepository interface {
 	// ListTemplatesPage returns up to limit templates after the cursor,
 	// newest first.
 	ListTemplatesPage(ctx context.Context, tenantID domain.TenantID, after *TemplateCursor, limit int) ([]domain.Template, error)
+	// ListAllTemplates returns every tenant's templates, one repository's
+	// together.
+	ListAllTemplates(ctx context.Context) ([]domain.Template, error)
 	// ListTemplateRevisionsBySourcePage returns up to limit of one template's
 	// revisions after the cursor, newest first; none for an unknown template.
 	ListTemplateRevisionsBySourcePage(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, after *TemplateRevisionCursor, limit int) ([]domain.TemplateRevision, error)
@@ -765,7 +787,7 @@ type GetTemplateRevisionVariablesCommand struct {
 // failed (owner decision, 2026-10-21). The template, its sync and the sync's intent commit together:
 // a sync never runs for a template that was not stored.
 func (service *Service) RegisterTemplate(ctx context.Context, command RegisterTemplateCommand) (StartedTemplateSync, error) {
-	principal, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationRegisterTemplate, TenantID: command.TenantID}, authorization.RelationCanManageTemplates)
+	principal, err := service.guardCatalogWrite(ctx, writeAttempt{Operation: domain.AuditOperationRegisterTemplate, TenantID: command.TenantID})
 	if err != nil {
 		return StartedTemplateSync{}, err
 	}
@@ -790,7 +812,7 @@ func (service *Service) RegisterTemplate(ctx context.Context, command RegisterTe
 		if err != nil {
 			return err
 		}
-		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, source.SourceRef, actor)
+		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, source.SourceRef, actor, "", 0)
 		return err
 	}); err != nil {
 		return StartedTemplateSync{}, fmt.Errorf("register template: %w", err)
@@ -801,7 +823,7 @@ func (service *Service) RegisterTemplate(ctx context.Context, command RegisterTe
 // StartTemplateSync queues a sync of a registered template, to pick up a new
 // commit on its ref or retry a sync that failed.
 func (service *Service) StartTemplateSync(ctx context.Context, command StartTemplateSyncCommand) (StartedTemplateSync, error) {
-	principal, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationStartTemplateSync, TenantID: command.TenantID, TargetID: string(command.TemplateID)}, authorization.RelationCanManageTemplates)
+	principal, err := service.guardCatalogWrite(ctx, writeAttempt{Operation: domain.AuditOperationStartTemplateSync, TenantID: command.TenantID, TargetID: string(command.TemplateID)})
 	if err != nil {
 		return StartedTemplateSync{}, err
 	}
@@ -816,7 +838,7 @@ func (service *Service) StartTemplateSync(ctx context.Context, command StartTemp
 	}
 	var started StartedTemplateSync
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer) error {
-		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor)
+		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor, "", 0)
 		return err
 	}); err != nil {
 		return StartedTemplateSync{}, fmt.Errorf("start template sync: %w", err)
@@ -832,7 +854,7 @@ func (service *Service) StartTemplateSync(ctx context.Context, command StartTemp
 // never becomes the template's latest. The change and its sync commit
 // together.
 func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTemplateRefCommand) (StartedTemplateSync, error) {
-	principal, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationChangeTemplateRef, TenantID: command.TenantID, TargetID: string(command.TemplateID)}, authorization.RelationCanManageTemplates)
+	principal, err := service.guardCatalogWrite(ctx, writeAttempt{Operation: domain.AuditOperationChangeTemplateRef, TenantID: command.TenantID, TargetID: string(command.TemplateID)})
 	if err != nil {
 		return StartedTemplateSync{}, err
 	}
@@ -851,7 +873,7 @@ func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTem
 		if err != nil {
 			return err
 		}
-		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor)
+		started, err = service.queueTemplateSync(ctx, repository, enqueuer, template, template.SourceRef, actor, "", 0)
 		return err
 	}); err != nil {
 		return StartedTemplateSync{}, fmt.Errorf("change template ref: %w", err)
@@ -865,19 +887,23 @@ func (service *Service) ChangeTemplateRef(ctx context.Context, command ChangeTem
 // it clones exactly what the template names; ref is the template's own except
 // when a register names another ref of its path (#747). The template comes
 // back with this sync as its latest, which a read after the commit would also
-// find, so the answer never shows the sync it replaced.
-func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer, template domain.Template, ref string, actor domain.UserID) (StartedTemplateSync, error) {
+// find, so the answer never shows the sync it replaced. commit is the one the
+// template poll saw on ref, empty when a person asked: stored as the sync's
+// resolved commit from the start, it tells the next poll this one was tried.
+// delay holds the sync's start back, which only the poll does.
+func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo, enqueuer queue.Enqueuer, template domain.Template, ref string, actor domain.UserID, commit string, delay time.Duration) (StartedTemplateSync, error) {
 	templateSync := domain.TemplateSync{
-		ID:          service.SyncIDs.NewTemplateSyncID(),
-		TenantID:    template.TenantID,
-		TemplateID:  template.ID,
-		RepoOwner:   template.RepoOwner,
-		RepoName:    template.RepoName,
-		SourceRef:   ref,
-		RootPath:    template.RootPath,
-		Status:      domain.TemplateSyncStatePending,
-		RequestedBy: actor,
-		RequestedAt: service.Clock.Now(),
+		ID:                service.SyncIDs.NewTemplateSyncID(),
+		TenantID:          template.TenantID,
+		TemplateID:        template.ID,
+		RepoOwner:         template.RepoOwner,
+		RepoName:          template.RepoName,
+		SourceRef:         ref,
+		RootPath:          template.RootPath,
+		Status:            domain.TemplateSyncStatePending,
+		ResolvedCommitSHA: commit,
+		RequestedBy:       actor,
+		RequestedAt:       service.Clock.Now(),
 	}
 	request, err := startWorkflowRequest(KindStartTemplateSync, StartTemplateSyncPayload(domain.TemplateSyncWorkflowInput{
 		SyncID:     templateSync.ID,
@@ -891,6 +917,7 @@ func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo
 	if err != nil {
 		return StartedTemplateSync{}, err
 	}
+	request.Delay = delay
 	if err := repository.CreateTemplateSync(ctx, templateSync); err != nil {
 		return StartedTemplateSync{}, err
 	}
@@ -903,7 +930,7 @@ func (service *Service) queueTemplateSync(ctx context.Context, repository TxRepo
 
 // CreateStack creates a tenant-owned infrastructure stack.
 func (service *Service) CreateStack(ctx context.Context, command CreateStackCommand) (domain.Stack, error) {
-	principal, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationCreateStack, TenantID: command.TenantID}, authorization.RelationCanCreateStack)
+	principal, err := service.guardObjectWrite(ctx, writeAttempt{Operation: domain.AuditOperationCreateStack, TenantID: command.TenantID}, authorization.Platform, authorization.RelationCanCreateStack)
 	if err != nil {
 		return domain.Stack{}, err
 	}
@@ -960,6 +987,16 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 	if err != nil {
 		return domain.Stack{}, fmt.Errorf("build stack parent edge: %w", err)
 	}
+	// And its place in the template catalog: without it, whoever is given a role
+	// on the stack can't read the templates installing one takes.
+	catalog, err := catalogOf(command.TenantID)
+	if err != nil {
+		return domain.Stack{}, err
+	}
+	catalogGrant, err := authorization.NewCatalogGrant(object, catalog)
+	if err != nil {
+		return domain.Stack{}, fmt.Errorf("build stack catalog grant: %w", err)
+	}
 
 	auditEvent := domain.SecurityAuditEvent{
 		ActorSubject: string(actor),
@@ -981,7 +1018,7 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 		if err := appendAuditEvent(ctx, repository, auditEvent); err != nil {
 			return err
 		}
-		return service.Authorization.Grant(ctx, owner, parent)
+		return service.Authorization.Grant(ctx, owner, parent, catalogGrant)
 	}); err != nil {
 		// The store knows only that the slug clashed. Which field made the
 		// slug is known here: when none was sent it came from the name, and
@@ -1116,7 +1153,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 
 	// Labelled before the run is created, so a failed lookup starts nothing
 	// rather than reporting an error for a run that did start.
-	if err := service.labelTriggerActors(ctx, &run); err != nil {
+	if err := service.labelRunActors(ctx, &run); err != nil {
 		return domain.TemplateRun{}, fmt.Errorf("start template run: %w", err)
 	}
 
@@ -1135,7 +1172,7 @@ func (service *Service) StartTemplateRun(ctx context.Context, command StartTempl
 		}
 		run.RunNumber = runNumber
 		if command.AutoApprove {
-			if err := appendAuditEvent(ctx, repository, approvalGranted(actor, command.TenantID)); err != nil {
+			if err := appendAuditEvent(ctx, repository, runAuditEvent(domain.AuditActionApprovalGranted, actor, stackTemplate.StackID, run)); err != nil {
 				return err
 			}
 		}
@@ -1575,7 +1612,7 @@ func (service *Service) ListTemplates(ctx context.Context, command ListTemplates
 	if err != nil {
 		return Page[domain.Template]{}, err
 	}
-	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
+	if err := service.authorizeTemplateRead(ctx, command.TenantID); err != nil {
 		return Page[domain.Template]{}, err
 	}
 
@@ -1593,7 +1630,7 @@ func (service *Service) GetTemplate(ctx context.Context, command GetTemplateComm
 	if err := validateTemplateID(command.TemplateID); err != nil {
 		return domain.Template{}, err
 	}
-	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
+	if err := service.authorizeTemplateRead(ctx, command.TenantID); err != nil {
 		return domain.Template{}, err
 	}
 
@@ -1609,7 +1646,7 @@ func (service *Service) GetTemplate(ctx context.Context, command GetTemplateComm
 // can't slip between a check and the delete. A sync running across the
 // delete finds its template gone and ends.
 func (service *Service) DeleteTemplate(ctx context.Context, command DeleteTemplateCommand) error {
-	if _, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationDeleteTemplate, TenantID: command.TenantID, TargetID: string(command.TemplateID)}, authorization.RelationCanManageTemplates); err != nil {
+	if _, err := service.guardCatalogWrite(ctx, writeAttempt{Operation: domain.AuditOperationDeleteTemplate, TenantID: command.TenantID, TargetID: string(command.TemplateID)}); err != nil {
 		return err
 	}
 	if err := validateTemplateID(command.TemplateID); err != nil {
@@ -1636,7 +1673,7 @@ func (service *Service) ListTemplateRevisionsForTemplate(ctx context.Context, co
 	if err != nil {
 		return Page[domain.TemplateRevision]{}, err
 	}
-	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
+	if err := service.authorizeTemplateRead(ctx, command.TenantID); err != nil {
 		return Page[domain.TemplateRevision]{}, err
 	}
 
@@ -1709,7 +1746,7 @@ func (service *Service) SearchUsers(ctx context.Context, command SearchUsersComm
 // in another tenant, is ErrNotFound as everywhere else.
 func (service *Service) authorizeUserSearch(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) error {
 	if stackID == "" {
-		return authorizePlatform(ctx, service.Authorization, authorization.RelationCanManagePlatformAccess)
+		return authorizeObject(ctx, service.Authorization, authorization.Platform, authorization.RelationCanManagePlatformAccess)
 	}
 	_, err := service.authorizeTenantStack(ctx, tenantID, stackID, authorization.RelationCanOperate)
 	return err
@@ -1740,7 +1777,7 @@ func (service *Service) GetTemplateRevisionVariables(ctx context.Context, comman
 	if err := validateGetTemplateRevisionVariablesCommand(command); err != nil {
 		return nil, err
 	}
-	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanReadTemplate); err != nil {
+	if err := service.authorizeTemplateRead(ctx, command.TenantID); err != nil {
 		return nil, err
 	}
 
@@ -1804,8 +1841,9 @@ func (service *Service) grantViews(ctx context.Context, grants []authorization.G
 	return views, nil
 }
 
-// convergeGrant leaves subject holding exactly desired on object, and runs
-// inside the caller's transaction. Converging rather than delete-then-write
+// convergeGrant leaves subject holding exactly desired on object, or nothing
+// when desired is the zero Relation, and runs inside the caller's
+// transaction. Converging rather than delete-then-write
 // means stale roles go and desired is written only when it isn't already
 // held, so the subject is never left with no role in between, and a repeated
 // request writes nothing: OpenFGA refuses a write of a tuple that exists.
@@ -1816,8 +1854,8 @@ func (service *Service) grantViews(ctx context.Context, grants []authorization.G
 //
 // Only object's grants are read or changed, so a person's platform role and
 // their stack roles never touch each other.
-func (service *Service) convergeGrant(ctx context.Context, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants, held []authorization.Grant) error) ([]authorization.Grant, error) {
-	grants, err := service.Authorization.ListGrants(ctx, object)
+func convergeGrant(ctx context.Context, auth *authorization.Authorization, object authorization.Object, subject authorization.Subject, desired authorization.Relation, guard func(grants, held []authorization.Grant) error) ([]authorization.Grant, error) {
+	grants, err := auth.ListGrants(ctx, object)
 	if err != nil {
 		return nil, err
 	}
@@ -1839,16 +1877,16 @@ func (service *Service) convergeGrant(ctx context.Context, object authorization.
 		stale = append(stale, grant)
 	}
 	if len(stale) > 0 {
-		if err := service.Authorization.Revoke(ctx, stale...); err != nil {
+		if err := auth.Revoke(ctx, stale...); err != nil {
 			return nil, err
 		}
 	}
-	if !alreadyHeld {
+	if !alreadyHeld && desired != (authorization.Relation{}) {
 		grant, err := authorization.NewGrant(subject, object, desired)
 		if err != nil {
 			return nil, err
 		}
-		if err := service.Authorization.Grant(ctx, grant); err != nil {
+		if err := auth.Grant(ctx, grant); err != nil {
 			return nil, err
 		}
 	}
@@ -1881,20 +1919,20 @@ func highestRole(held []authorization.Grant, ladder []authorization.Relation) st
 	return ladder[highest].String()
 }
 
-// soleOwner reports whether held, one person's grants on a stack, include
-// owner while grants, everyone's on it, hold no other owner: taking owner
-// from that person would leave the stack with none. It looks at every role
+// soleHolder reports whether held, one person's grants on an object, include
+// top while grants, everyone's on it, hold no other: taking top from that
+// person would leave the object with nobody who has it. It looks at every role
 // the person holds, not one of them, since a race (#422) can leave a person
 // with two.
-func soleOwner(grants, held []authorization.Grant) bool {
-	isOwner := func(grant authorization.Grant) bool { return grant.Relation() == authorization.RelationOwner }
-	owners := 0
+func soleHolder(grants, held []authorization.Grant, top authorization.Relation) bool {
+	isTop := func(grant authorization.Grant) bool { return grant.Relation() == top }
+	holders := 0
 	for _, grant := range grants {
-		if isOwner(grant) {
-			owners++
+		if isTop(grant) {
+			holders++
 		}
 	}
-	return owners == 1 && slices.ContainsFunc(held, isOwner)
+	return holders == 1 && slices.ContainsFunc(held, isTop)
 }
 
 //nolint:gocognit // Authorization logic; split it only as a reviewed refactor.
@@ -1949,13 +1987,18 @@ func (service *Service) AssignStackRole(ctx context.Context, command AssignStack
 
 	// Everything below runs inside the transaction, including the read the
 	// last-owner guard depends on, so the guard and the write see one state.
+	// The stack is held first: a role granted as it is deleted would outlive
+	// it, and open what is left of it to whoever got the role.
 	// #422: under READ COMMITTED that read takes no lock, so two demotions of
 	// different owners can still both pass it.
 	var before []authorization.Grant
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
+		if err := repository.HoldStack(ctx, command.TenantID, command.StackID); err != nil {
+			return err
+		}
 		var err error
-		before, err = service.convergeGrant(ctx, object, subject, desired, func(grants, held []authorization.Grant) error {
-			if desired != authorization.RelationOwner && soleOwner(grants, held) {
+		before, err = convergeGrant(ctx, service.Authorization, object, subject, desired, func(grants, held []authorization.Grant) error {
+			if desired != authorization.RelationOwner && soleHolder(grants, held, authorization.RelationOwner) {
 				return fmt.Errorf("%w: assign another owner before changing this role", ErrLastOwner)
 			}
 			return nil
@@ -2025,26 +2068,23 @@ func (service *Service) RevokeStackRole(ctx context.Context, command RevokeStack
 		return fmt.Errorf("%w: invalid user sub", ErrInvalidCommand)
 	}
 
-	// The read, the last-owner guard and the revoke all run inside one
-	// transaction. Outside it, two concurrent revokes could each see two owners,
-	// each pass the guard, and leave the stack with none.
+	// The read, the last-owner guard and the revoke run in one transaction, as
+	// AssignStackRole's do, with the same gap: two revokes of different owners
+	// at once can both pass the guard (#244).
 	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
-		currentGrants, err := service.Authorization.ListGrants(ctx, object)
-		if err != nil {
+		if err := repository.HoldStack(ctx, command.TenantID, command.StackID); err != nil {
 			return err
 		}
-
-		held := heldBy(currentGrants, subject)
-		if soleOwner(currentGrants, held) {
-			return fmt.Errorf("%w: cannot remove the last owner; assign another owner first", ErrLastOwner)
-		}
-
 		// Revoking what is not held is not an error: the caller asked for the
 		// subject to have no access, and they already have none.
-		if len(held) > 0 {
-			if err := service.Authorization.Revoke(ctx, held...); err != nil {
-				return err
+		held, err := convergeGrant(ctx, service.Authorization, object, subject, authorization.Relation{}, func(grants, held []authorization.Grant) error {
+			if soleHolder(grants, held, authorization.RelationOwner) {
+				return fmt.Errorf("%w: cannot remove the last owner; assign another owner first", ErrLastOwner)
 			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 
 		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
@@ -2088,18 +2128,15 @@ var stackRoles = []authorization.Relation{
 	authorization.RelationOwner,
 }
 
-// root is not among the platform's roles: it comes from OPENPLAN_ROOT_SUBJECT
-// at boot.
 var platformRoles = []authorization.Relation{
 	authorization.RelationViewer,
 	authorization.RelationEditor,
 	authorization.RelationAdmin,
 }
 
-// ListPlatformGrants lists who holds a platform role. Root is not among them:
-// it is seeded at boot, not granted, and ListGrants skips it.
+// ListPlatformGrants lists who holds a platform role.
 func (service *Service) ListPlatformGrants(ctx context.Context, command ListPlatformGrantsCommand) (ListPlatformGrantsResult, error) {
-	if err := authorizePlatform(ctx, service.Authorization, authorization.RelationCanManagePlatformAccess); err != nil {
+	if err := authorizeObject(ctx, service.Authorization, authorization.Platform, authorization.RelationCanManagePlatformAccess); err != nil {
 		return ListPlatformGrantsResult{}, err
 	}
 	if err := service.requireUserRepository(); err != nil {
@@ -2117,10 +2154,9 @@ func (service *Service) ListPlatformGrants(ctx context.Context, command ListPlat
 }
 
 // AssignPlatformRole sets one person's platform role, as AssignStackRole does
-// for a stack, with no last-admin guard: root can't be revoked through the
-// API, so the platform stays administrable whoever gives up admin.
+// for a stack. The last admin can't be demoted: see setPlatformRole.
 func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPlatformRoleCommand) (AssignRoleResult, error) {
-	principal, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationAssignPlatformRole, TenantID: command.TenantID, TargetID: command.UserSub}, authorization.RelationCanManagePlatformAccess)
+	principal, err := service.guardObjectWrite(ctx, writeAttempt{Operation: domain.AuditOperationAssignPlatformRole, TenantID: command.TenantID, TargetID: command.UserSub}, authorization.Platform, authorization.RelationCanManagePlatformAccess)
 	if err != nil {
 		return AssignRoleResult{}, err
 	}
@@ -2157,23 +2193,10 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 			"that person hasn't signed in to openplan yet; they need to sign in once before a role can be granted", "user_sub")
 	}
 
-	var before []authorization.Grant
-	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
-		var err error
-		before, err = service.convergeGrant(ctx, authorization.Platform, subject, desired, nil)
-		if err != nil {
-			return err
-		}
-		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
-			ActorSubject: principal.Subject,
-			Action:       domain.AuditActionGrant,
-			TargetUser:   command.UserSub,
-			TenantID:     command.TenantID,
-			OldRole:      highestRole(before, platformRoles),
-			NewRole:      command.Role,
-			Outcome:      domain.AuditOutcomeSuccess,
-		})
-	}); err != nil {
+	before, err := service.setPlatformRole(ctx, principal, domain.AuditOperationAssignPlatformRole, platformRoleChange{
+		TenantID: command.TenantID, Subject: subject, Desired: desired,
+	})
+	if err != nil {
 		return AssignRoleResult{}, fmt.Errorf("assign platform role: %w", err)
 	}
 
@@ -2190,9 +2213,10 @@ func (service *Service) AssignPlatformRole(ctx context.Context, command AssignPl
 
 // RevokePlatformRole removes every platform role the person holds. Revoking
 // what isn't held is not an error: they already have no platform role, which
-// is what the caller asked for.
+// is what the caller asked for. The last admin can't be removed: see
+// setPlatformRole.
 func (service *Service) RevokePlatformRole(ctx context.Context, command RevokePlatformRoleCommand) error {
-	principal, err := service.guardPlatformWrite(ctx, writeAttempt{Operation: domain.AuditOperationRevokePlatformRole, TenantID: command.TenantID, TargetID: command.UserSub}, authorization.RelationCanManagePlatformAccess)
+	principal, err := service.guardObjectWrite(ctx, writeAttempt{Operation: domain.AuditOperationRevokePlatformRole, TenantID: command.TenantID, TargetID: command.UserSub}, authorization.Platform, authorization.RelationCanManagePlatformAccess)
 	if err != nil {
 		return err
 	}
@@ -2204,25 +2228,8 @@ func (service *Service) RevokePlatformRole(ctx context.Context, command RevokePl
 		return fmt.Errorf("%w: invalid user sub", ErrInvalidCommand)
 	}
 
-	if err := service.Work.InTx(ctx, func(ctx context.Context, repository TxRepo, _ queue.Enqueuer) error {
-		grants, err := service.Authorization.ListGrants(ctx, authorization.Platform)
-		if err != nil {
-			return err
-		}
-		held := heldBy(grants, subject)
-		if len(held) > 0 {
-			if err := service.Authorization.Revoke(ctx, held...); err != nil {
-				return err
-			}
-		}
-		return appendAuditEvent(ctx, repository, domain.SecurityAuditEvent{
-			ActorSubject: principal.Subject,
-			Action:       domain.AuditActionRevoke,
-			TargetUser:   command.UserSub,
-			TenantID:     command.TenantID,
-			OldRole:      highestRole(held, platformRoles),
-			Outcome:      domain.AuditOutcomeSuccess,
-		})
+	if _, err := service.setPlatformRole(ctx, principal, domain.AuditOperationRevokePlatformRole, platformRoleChange{
+		TenantID: command.TenantID, Subject: subject,
 	}); err != nil {
 		return fmt.Errorf("revoke platform role: %w", err)
 	}
@@ -2278,7 +2285,7 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 		if err := repository.ApproveTemplateRun(ctx, approval); err != nil {
 			return err
 		}
-		if err := appendAuditEvent(ctx, repository, approvalGranted(actor, command.TenantID)); err != nil {
+		if err := appendAuditEvent(ctx, repository, runAuditEvent(domain.AuditActionApprovalGranted, actor, stackTemplate.StackID, run)); err != nil {
 			return err
 		}
 		return enqueuer.Enqueue(ctx, request)
@@ -2297,14 +2304,17 @@ func (service *Service) ApproveRun(ctx context.Context, command ApproveRunComman
 	return run, nil
 }
 
-// approvalGranted is the audit event for an approval: an explicit one, or
-// the one a run started with auto-approve gives itself.
-func approvalGranted(actor domain.UserID, tenantID domain.TenantID) domain.SecurityAuditEvent {
+// runAuditEvent is the audit event for what someone did about a run's plan:
+// approved it, by hand or by starting the run with auto-approve, or discarded
+// it. It names the run and its stack, so the log says what they acted on.
+func runAuditEvent(action domain.AuditAction, actor domain.UserID, stackID domain.StackID, run domain.TemplateRun) domain.SecurityAuditEvent {
 	return domain.SecurityAuditEvent{
 		ActorSubject: string(actor),
-		Action:       domain.AuditActionApprovalGranted,
-		TenantID:     tenantID,
+		Action:       action,
+		TenantID:     run.TenantID,
+		StackID:      stackID,
 		Outcome:      domain.AuditOutcomeSuccess,
+		TargetID:     string(run.ID),
 	}
 }
 
@@ -2365,9 +2375,11 @@ func templateRunWorkflowInput(run domain.TemplateRun, templateRevision domain.Te
 // claimed by its apply. Neither has a workflow running: the plan workflow ended
 // with the plan, and the apply workflow has not begun. So discarding is one
 // write, which also drops the saved plan's key; a run past that point has
-// nothing left to discard and is refused.
+// nothing left to discard and is refused. Any operator may discard a plan
+// someone else started or approved, so the discard commits only with the audit
+// event that says who did.
 func (service *Service) DiscardRun(ctx context.Context, command DiscardRunCommand) error {
-	principal, _, _, err := service.guardRunWrite(ctx, writeAttempt{Operation: domain.AuditOperationDiscardRun, TenantID: command.TenantID, TargetID: string(command.RunID)}, command.RunID, authorization.RelationCanOperate)
+	principal, run, stackTemplate, err := service.guardRunWrite(ctx, writeAttempt{Operation: domain.AuditOperationDiscardRun, TenantID: command.TenantID, TargetID: string(command.RunID)}, command.RunID, authorization.RelationCanOperate)
 	if err != nil {
 		return err
 	}
@@ -2388,7 +2400,7 @@ func (service *Service) DiscardRun(ctx context.Context, command DiscardRunComman
 		if !discarded {
 			return ErrRunNotDiscardable
 		}
-		return nil
+		return appendAuditEvent(ctx, repository, runAuditEvent(domain.AuditActionRunDiscarded, actor, stackTemplate.StackID, run))
 	}); err != nil {
 		return fmt.Errorf("discard template run: %w", err)
 	}
@@ -2525,7 +2537,7 @@ func (service *Service) describeTemplateRun(ctx context.Context, run *domain.Tem
 		return fmt.Errorf("list template run executions: %w", err)
 	}
 	run.Executions = executions
-	return service.labelTriggerActors(ctx, run)
+	return service.labelRunActors(ctx, run)
 }
 
 // ListTemplateRuns returns tenant-owned runs for one stack template, most recent first,
@@ -2557,7 +2569,7 @@ func (service *Service) ListTemplateRuns(ctx context.Context, command ListTempla
 	if len(page.Items) == 0 {
 		return page, nil
 	}
-	if err := service.labelTriggerActors(ctx, pointers(page.Items)...); err != nil {
+	if err := service.labelRunActors(ctx, pointers(page.Items)...); err != nil {
 		return Page[domain.TemplateRun]{}, fmt.Errorf("list template runs: %w", err)
 	}
 
@@ -2588,30 +2600,32 @@ func (service *Service) GetTemplateRunByNumber(ctx context.Context, command GetT
 	return run, nil
 }
 
-// labelTriggerActors fills each run's TriggerActorDisplayName, and each of its
-// executions' ActorDisplayName: the users projection's name for the subject,
-// or the subject itself when it has no row, as a grants list labels one. One
-// lookup covers every run.
-func (service *Service) labelTriggerActors(ctx context.Context, runs ...*domain.TemplateRun) error {
+// labelRunActors fills the display name of everyone on each run: who started
+// it, who discarded it (empty when nobody did), and the actor of each of its
+// executions. A name is the users projection's for the subject, or the subject
+// itself when it has no row, as a grants list labels one. One lookup covers
+// every run.
+func (service *Service) labelRunActors(ctx context.Context, runs ...*domain.TemplateRun) error {
 	if err := service.requireUserRepository(); err != nil {
 		return err
 	}
 	subs := make([]string, 0, len(runs))
 	for _, run := range runs {
-		subs = append(subs, string(run.TriggerActor))
+		subs = append(subs, string(run.TriggerActor), string(run.DiscardedBy))
 		for _, execution := range run.Executions {
 			subs = append(subs, string(execution.Actor))
 		}
 	}
 	profiles, err := service.Users.UsersBySubs(ctx, subs)
 	if err != nil {
-		return fmt.Errorf("look up trigger actors: %w", err)
+		return fmt.Errorf("look up run actors: %w", err)
 	}
 	label := func(sub domain.UserID) string {
 		return profiles[string(sub)].nameOr(string(sub))
 	}
 	for _, run := range runs {
 		run.TriggerActorDisplayName = label(run.TriggerActor)
+		run.DiscardedByDisplayName = label(run.DiscardedBy)
 		for i := range run.Executions {
 			run.Executions[i].ActorDisplayName = label(run.Executions[i].Actor)
 		}
@@ -2663,23 +2677,6 @@ func (service *Service) GetTemplateRunLogMetadata(ctx context.Context, command G
 		return domain.TemplateRunLog{}, fmt.Errorf("get template run log metadata: %w", err)
 	}
 	return deriveTemplateRunLogState(log, run.Status), nil
-}
-
-// TemplateRunLogState is a log's state as GetTemplateRunLogMetadata derives
-// it, without the authorization check. It is for a live log stream re-checking
-// whether its log has ended, after GetTemplateRunLogMetadata authorized the
-// viewer when the stream opened: the stream shares one re-check among every
-// viewer of the log, so the check must not depend on who is asking.
-func (service *Service) TemplateRunLogState(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID, name string) (domain.TemplateRunLogState, error) {
-	run, err := service.TemplateRuns.GetTemplateRun(ctx, tenantID, runID)
-	if err != nil {
-		return "", fmt.Errorf("get template run: %w", err)
-	}
-	log, err := service.TemplateRunLogMetadata.GetTemplateRunLog(ctx, tenantID, runID, name)
-	if err != nil {
-		return "", fmt.Errorf("get template run log metadata: %w", err)
-	}
-	return deriveTemplateRunLogState(log, run.Status).State, nil
 }
 
 // deriveTemplateRunLogState reports a live log of a finished run as lost. Only

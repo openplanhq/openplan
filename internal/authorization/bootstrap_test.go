@@ -217,6 +217,45 @@ func TestNewRefusesAMatchingModelWhoseIDIsUnsafe(t *testing.T) {
 	require.ErrorContains(t, err, "unsafe id")
 }
 
+// Open is for a command beside a running api: it takes the store and model the
+// api made, and makes neither. Another store would hold a role the api never
+// sees, and another model would be one the api didn't choose.
+
+func TestOpenAdoptsTheStoreAndModelTheAPIMade(t *testing.T) {
+	datastore := memory.New()
+	api := start(t, datastore, "openplan")
+
+	opened, err := authorization.OpenOverDatastoreForTest(t.Context(), datastore, "openplan")
+
+	require.NoError(t, err)
+	t.Cleanup(opened.Close)
+	assert.Equal(t, api.StoreID(), opened.StoreID())
+	assert.Equal(t, api.ModelID(), opened.ModelID())
+}
+
+func TestOpenWithNoStoreOfThatNameMakesNone(t *testing.T) {
+	datastore := memory.New()
+	start(t, datastore, "openplan")
+
+	_, err := authorization.OpenOverDatastoreForTest(t.Context(), datastore, "opneplan")
+
+	require.ErrorIs(t, err, authorization.ErrNoStore)
+	stores, _, listErr := datastore.ListStores(t.Context(), storage.ListStoresOptions{Pagination: storage.NewPaginationOptions(100, "")})
+	require.NoError(t, listErr)
+	assert.Len(t, stores, 1)
+}
+
+func TestOpenOnAnotherVersionsStoreWritesNoModel(t *testing.T) {
+	datastore := memory.New()
+	createStore(t, datastore, existingStoreID, "openplan")
+	require.NoError(t, datastore.WriteAuthorizationModel(t.Context(), existingStoreID, userOnlyModel(existingModelID)))
+
+	_, err := authorization.OpenOverDatastoreForTest(t.Context(), datastore, "openplan")
+
+	require.ErrorIs(t, err, authorization.ErrOtherVersion)
+	assert.Equal(t, 1, countModels(t, datastore, existingStoreID))
+}
+
 // start runs bootstrap over datastore. Closing the Authorization leaves the
 // in-memory datastore usable, so a test can start a second process on it.
 func start(t *testing.T, datastore storage.OpenFGADatastore, storeName string) *authorization.Authorization {

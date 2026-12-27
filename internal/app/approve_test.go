@@ -65,7 +65,9 @@ func TestApproveRun_ApprovalIsAudited(t *testing.T) {
 		ActorSubject: approver,
 		Action:       domain.AuditActionApprovalGranted,
 		TenantID:     apptest.Tenant,
+		StackID:      apptest.StackID,
 		Outcome:      domain.AuditOutcomeSuccess,
+		TargetID:     string(apptest.RunID),
 	}}, w.Store.Audit)
 }
 

@@ -19,6 +19,10 @@ RUN apk add --no-cache ca-certificates git \
     && chown -R openplan:openplan /var/lib/openplan \
     && chmod 2770 /var/lib/openplan/artifacts
 COPY --from=build /out/openplan-api /usr/local/bin/openplan-api
+# Which build this is, for the api to say when it runs (internal/version). The
+# last layer, so a new version alone rebuilds nothing above it.
+ARG OPENPLAN_VERSION
+RUN echo "$OPENPLAN_VERSION" > /etc/openplan-version
 
 USER openplan
 EXPOSE 8081

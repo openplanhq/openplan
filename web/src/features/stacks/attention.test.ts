@@ -3,11 +3,11 @@ import { buildAttention, buildRun } from "../../test/builders";
 import {
   attentionByStack,
   attentionByStackTemplate,
+  attentionMarks,
   attentionRunPath,
   attentionSummary,
   failedOperation,
-  runFailedChipLabel,
-  waitingChipLabel
+  groupAttentionByStack
 } from "./attention";
 
 const payments = { id: "stack-1", name: "Payments", slug: "payments" };
@@ -81,7 +81,8 @@ describe("attentionSummary", () => {
     expect(attentionSummary(items)?.lead).toBe("2 stacks need attention");
   });
 
-  it("breaks the items down across stacks, in a fixed order, leaving out kinds with none", () => {
+  it("counts what failed and what waits, across stacks", () => {
+    // One failed apply and one failed destroy make 2 failed; two plans wait.
     const items = [
       buildAttention("run_failed", { stack: search, run: failedApply }),
       buildAttention("waiting_approval", { stack: payments }),
@@ -89,44 +90,40 @@ describe("attentionSummary", () => {
       buildAttention("destroy_failed", { stack: payments })
     ];
 
-    expect(attentionSummary(items)?.breakdown).toBe("2 plans waiting for approval, 1 destroy failed, 1 apply failed");
+    expect(attentionSummary(items)).toMatchObject({ breakdown: "2 failed, 2 plans to approve", failed: true });
   });
 
-  it("pluralizes failed plans, destroys and applies", () => {
-    const items = [
-      buildAttention("run_failed", { run: failedPlan }),
-      buildAttention("run_failed", { run: failedPlan }),
-      buildAttention("destroy_failed"),
-      buildAttention("destroy_failed"),
-      buildAttention("run_failed", { run: failedApply }),
-      buildAttention("run_failed", { run: failedApply })
-    ];
+  it("says only what waits when nothing failed", () => {
+    const items = [buildAttention("waiting_approval", { stack: payments }), buildAttention("waiting_approval", { stack: search })];
 
-    expect(attentionSummary(items)?.breakdown).toBe("2 destroys failed, 2 plans failed, 2 applies failed");
+    expect(attentionSummary(items)).toMatchObject({ breakdown: "2 plans to approve", failed: false });
+  });
+
+  it("says only what failed when nothing waits", () => {
+    expect(attentionSummary([buildAttention("run_failed", { run: failedPlan })])).toMatchObject({ breakdown: "1 failed", failed: true });
   });
 });
 
-describe("waitingChipLabel", () => {
-  it("counts one plan to approve", () => {
-    expect(waitingChipLabel(1)).toBe("1 plan to approve");
+describe("attentionMarks", () => {
+  it("ranks a stack's trouble worst first: applies, destroys, plans, then plans to approve", () => {
+    expect(attentionMarks({ waiting: 3, destroyFailed: 1, planFailed: 2, applyFailed: 4 })).toEqual([
+      { tone: "destructive", label: "4 applies failed", count: 4 },
+      { tone: "destructive", label: "destroy failed", count: 1 },
+      { tone: "destructive", label: "2 plans failed", count: 2 },
+      { tone: "warning", label: "3 plans to approve", count: 3 }
+    ]);
   });
 
-  it("counts several plans to approve", () => {
-    expect(waitingChipLabel(3)).toBe("3 plans to approve");
-  });
-});
-
-describe("runFailedChipLabel", () => {
-  it("says the word alone for one", () => {
-    expect(runFailedChipLabel("destroy", 1)).toBe("destroy failed");
+  it("leaves out kinds with none", () => {
+    expect(attentionMarks({ waiting: 10, destroyFailed: 0, planFailed: 0, applyFailed: 0 })).toEqual([
+      { tone: "warning", label: "10 plans to approve", count: 10 }
+    ]);
   });
 
-  it("counts several applies as applies", () => {
-    expect(runFailedChipLabel("apply", 2)).toBe("2 applies failed");
-  });
+  it("says plan to approve with no count on a template's row", () => {
+    const labels = attentionMarks({ waiting: 1, destroyFailed: 1, planFailed: 0, applyFailed: 0 }, true).map((mark) => mark.label);
 
-  it("counts several plans with a plain s", () => {
-    expect(runFailedChipLabel("plan", 3)).toBe("3 plans failed");
+    expect(labels).toEqual(["destroy failed", "plan to approve"]);
   });
 });
 
@@ -139,5 +136,50 @@ describe("attentionRunPath", () => {
 
   it("is null for an item with no run", () => {
     expect(attentionRunPath(buildAttention("destroy_failed", { run: null }))).toBeNull();
+  });
+});
+
+describe("groupAttentionByStack", () => {
+  // A stack template named by its id, so the expected orders below read as ids.
+  const on = (id: string) => ({ id, key: id, workspace_name: id, display_name: "", shares_name: false });
+  const ids = (items: { stack_template: { id: string } }[]) => items.map((item) => item.stack_template.id);
+
+  it("lists a stack's failed applies before its failed plans", () => {
+    const groups = groupAttentionByStack([
+      buildAttention("run_failed", { stack: payments, stack_template: on("st-3"), run: failedPlan }),
+      buildAttention("run_failed", { stack: payments, stack_template: on("st-2"), run: failedApply })
+    ]);
+
+    expect(groups.map((group) => group.stack.id)).toEqual(["stack-1"]);
+    expect(ids(groups[0].items)).toEqual(["st-2", "st-3"]);
+  });
+
+  it("orders stacks by their worst item", () => {
+    const groups = groupAttentionByStack([
+      buildAttention("run_failed", { stack: payments, run: failedPlan }),
+      buildAttention("run_failed", { stack: search, run: failedApply })
+    ]);
+
+    expect(groups.map((group) => group.stack.id)).toEqual(["stack-2", "stack-1"]);
+  });
+
+  it("keeps the server's order among equals", () => {
+    const groups = groupAttentionByStack([
+      buildAttention("waiting_approval", { stack: search, stack_template: on("st-1") }),
+      buildAttention("waiting_approval", { stack: payments, stack_template: on("st-2") }),
+      buildAttention("waiting_approval", { stack: search, stack_template: on("st-3") })
+    ]);
+
+    expect(groups.map((group) => group.stack.id)).toEqual(["stack-2", "stack-1"]);
+    expect(ids(groups[0].items)).toEqual(["st-1", "st-3"]);
+  });
+
+  it("ranks a failed run with no run on record as a failed plan", () => {
+    const groups = groupAttentionByStack([
+      buildAttention("run_failed", { stack: payments, stack_template: on("st-5"), run: null }),
+      buildAttention("run_failed", { stack: payments, stack_template: on("st-2"), run: failedApply })
+    ]);
+
+    expect(ids(groups[0].items)).toEqual(["st-2", "st-5"]);
   });
 });

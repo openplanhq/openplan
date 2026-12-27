@@ -21,4 +21,11 @@ describe("MiddleCut", () => {
 
     expect(screen.getByTitle("infra")).toHaveTextContent(/^infra$/);
   });
+
+  it("marks the letters a filter matched, on both sides of the cut", () => {
+    // "ra" is found in "infra" (the start) and in "grafana" (the last segment).
+    render(<MiddleCut value="acme/infra/grafana" hits={[8, 9, 12, 13]} />);
+
+    expect(screen.getAllByText("ra", { selector: "mark" })).toHaveLength(2);
+  });
 });

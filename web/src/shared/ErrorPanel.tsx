@@ -36,7 +36,7 @@ export default function ErrorPanel({
   title: ReactNode;
   /** The title's element: a heading where the panel heads a section. */
   titleAs?: "h4" | "p";
-  /** The next step, in one or two sentences. */
+  /** The next step, in one or two sentences, or a list of them. */
   children?: ReactNode;
   /**
    * What the thing that failed printed, shown open above the details: a
@@ -57,14 +57,14 @@ export default function ErrorPanel({
 
   return (
     <div role={live ? "alert" : undefined} className="flex min-w-0 items-start gap-3 rounded-lg border px-5 py-4">
-      <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+      <TriangleAlert aria-hidden="true" className="h-lh w-4 shrink-0 text-destructive" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <Title id={titleId} className="text-label text-foreground">
           {title}
         </Title>
-        {children !== undefined && <p className="text-meta text-muted-foreground">{children}</p>}
+        {children !== undefined && <div className="text-meta text-muted-foreground">{children}</div>}
         {output !== undefined && output.trim() !== "" && (
-          <pre className="m-0 mt-1 font-mono text-log whitespace-pre-wrap text-code-foreground wrap-anywhere">{output}</pre>
+          <pre className="m-0 mt-1 font-mono text-meta whitespace-pre-wrap text-code-foreground wrap-anywhere">{output}</pre>
         )}
         {hasDetails && detailsCollapsed && (
           <button
@@ -82,7 +82,7 @@ export default function ErrorPanel({
         {hasDetails && open && (
           <pre
             id={detailsId}
-            className="m-0 mt-1 font-mono text-log whitespace-pre-wrap text-code-foreground wrap-anywhere"
+            className="m-0 mt-1 font-mono text-meta whitespace-pre-wrap text-code-foreground wrap-anywhere"
           >
             {details}
           </pre>

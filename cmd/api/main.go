@@ -28,11 +28,14 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/encryption"
 	"github.com/vishu42/openplan/internal/githubapp"
+	"github.com/vishu42/openplan/internal/githubrepo"
 	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/postgres"
 	"github.com/vishu42/openplan/internal/queue"
+	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/temporal"
+	"github.com/vishu42/openplan/internal/version"
 	"github.com/vishu42/openplan/internal/workflows"
 	"github.com/vishu42/openplan/internal/workloadidentity"
 	"go.temporal.io/sdk/activity"
@@ -123,9 +126,9 @@ type apiDependencies struct {
 	newWorker          func(client.Client, string, temporalworker.Options) temporalWorker
 	newDispatcher      func(client.Client, temporal.DispatcherOptions) app.WorkflowDispatcher
 	newQueueController func(controlStore, app.WorkflowDispatcher) (queueController, error)
-	// registerControl attaches both workflows and every control activity to the
+	// registerControl attaches every workflow and control activity to the
 	// worker polling the control queue.
-	registerControl func(temporalWorker, controlStore, activities.GitHubTokenSource, logsink.Stream, activities.PlanChangesReader, *workloadidentity.Issuer)
+	registerControl func(temporalWorker, controlStore, githubrepo.TokenSource, logsink.Stream, activities.PlanChangesReader, *workloadidentity.Issuer, templatePoller)
 }
 
 // optionalPort narrows the wired store to a port it may not implement, nil
@@ -152,7 +155,12 @@ func main() {
 	// failure to start included.
 	slog.SetDefault(newLogger(os.Stderr, os.Getenv))
 	ctx, stop := shutdownContext()
-	err := run(ctx, os.Getenv)
+	if words := os.Args[1:]; len(words) > 0 {
+		code := runWords(ctx, words, os.Getenv, os.Stdout, os.Stderr, openAdminsOnPostgres)
+		stop()
+		os.Exit(code)
+	}
+	err := run(ctx, os.Getenv, version.Read(version.ImagePath))
 	stop()
 	if err != nil {
 		slog.Error("openplan API failed", "error", err)
@@ -195,7 +203,7 @@ func concretePool(pool postgresPool) (*pgxpool.Pool, error) {
 func defaultAPIDependencies() apiDependencies {
 	return apiDependencies{
 		newPostgresPool: func(ctx context.Context, databaseURL string) (postgresPool, error) {
-			return pgxpool.New(ctx, databaseURL)
+			return postgres.NewPool(ctx, databaseURL)
 		},
 		migratePostgres: func(ctx context.Context, pool postgresPool) error {
 			pgxPool, err := concretePool(pool)
@@ -261,8 +269,13 @@ func defaultAPIDependencies() apiDependencies {
 	}
 }
 
+// templatePoller syncs the templates whose branch moved; *app.Service is one.
+type templatePoller interface {
+	SyncMovedTemplates(context.Context, app.BranchHeads) error
+}
+
 // identity is nil on an install with no workload identity issuer.
-func registerControl(worker temporalWorker, store controlStore, gitHubTokens activities.GitHubTokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) {
+func registerControl(worker temporalWorker, store controlStore, gitHubTokens githubrepo.TokenSource, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer, poller templatePoller) {
 	for _, registration := range workflows.Registered() {
 		worker.RegisterWorkflowWithOptions(registration.Workflow, workflow.RegisterOptions{
 			Name: registration.Name,
@@ -311,13 +324,24 @@ func registerControl(worker temporalWorker, store controlStore, gitHubTokens act
 	worker.RegisterActivityWithOptions(sync.SyncTemplate, activity.RegisterOptions{
 		Name: domain.SyncTemplateActivityName,
 	})
+
+	// The poll asks GitHub with the same tokens the sync clones with.
+	repos := githubrepo.Repos{Git: runner.NewLocalGitRunner(), Tokens: gitHubTokens}
+	worker.RegisterActivityWithOptions(activities.Heartbeating(func(ctx context.Context) error {
+		return poller.SyncMovedTemplates(ctx, repos)
+	}), activity.RegisterOptions{
+		Name: domain.SyncMovedTemplatesActivityName,
+	})
 }
 
-func run(ctx context.Context, getenv func(string) string) error {
-	return runWithDependencies(ctx, getenv, defaultAPIDependencies())
+func run(ctx context.Context, getenv func(string) string, ownVersion string) error {
+	// Before anything that can fail, so a start that fails has said which
+	// version it was.
+	slog.InfoContext(ctx, "openplan API starting", "version", ownVersion)
+	return runWithDependencies(ctx, getenv, ownVersion, defaultAPIDependencies())
 }
 
-func runWithDependencies(ctx context.Context, getenv func(string) string, deps apiDependencies) error {
+func runWithDependencies(ctx context.Context, getenv func(string) string, ownVersion string, deps apiDependencies) error {
 	cfg, err := config.LoadAPIConfig(getenv)
 	if err != nil {
 		return fmt.Errorf("load api config: %w", err)
@@ -373,8 +397,8 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 
 	// After both migrations, because the embedded server resolves its store and
 	// model against the schema they create. Before the service, because every
-	// authorization answer comes from it, and before SeedRoot, which writes
-	// root's tuple.
+	// authorization answer comes from it, and before firstAdmins, which writes
+	// to it.
 	auth, err := deps.newAuthorization(ctx, pool, cfg.Security.OpenFGA.StoreName)
 	if err != nil {
 		return fmt.Errorf("start authorization: %w", err)
@@ -452,12 +476,19 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 		return fmt.Errorf("wire session store: %w", err)
 	}
 
-	// Before serving, not alongside it. A fresh install has zero
-	// administrators and granting admin requires already being one, so until
-	// this has run there is no way to administer anything — and the failure is
-	// silent, because every route simply answers 403.
-	if err := bootstrap.SeedRoot(ctx, auth, cfg.Security.Root.Subject); err != nil {
-		return fmt.Errorf("seed root: %w", err)
+	// Before serving, not alongside it: a preview whose admins weren't made
+	// answers 403 to everyone, and nothing there says why.
+	if err := firstAdmins(ctx, app.PlatformAdmins{Work: store, Authorization: auth, TenantID: cfg.Security.TenantID}, cfg.Security.FirstAdminIDs); err != nil {
+		return err
+	}
+	// Before serving too: until it has run, a stack from before the template
+	// catalog leaves its people unable to read templates.
+	stacks, err := store.ListStacks(ctx, cfg.Security.TenantID)
+	if err != nil {
+		return fmt.Errorf("list stacks for the template catalog: %w", err)
+	}
+	if err := bootstrap.SeedCatalog(ctx, auth, cfg.Security.TenantID, stacks); err != nil {
+		return err
 	}
 
 	// Before the handler, which reports on it at /readyz; closed after the
@@ -486,6 +517,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 			SessionIdleTTL:      cfg.Security.SessionIdleTTL,
 		}),
 		api.WithWorkloadIdentity(workloadIssuer),
+		api.WithVersion(ownVersion),
 		api.WithReadiness(readinessTimeout,
 			// Every request reads its session from Postgres, and authorization
 			// answers from it too: without it the api can serve nothing.
@@ -512,7 +544,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 	// plan's executor uploaded of its resource changes; the var _ assertion
 	// under the imports keeps that true at compile time.
 	planChanges, _ := logReader.(activities.PlanChangesReader)
-	stopControlPlane, err := startControlPlane(ctx, cfg, deps, temporalClient, store, liveLogs, planChanges, workloadIssuer)
+	stopControlPlane, err := startControlPlane(ctx, cfg, deps, temporalClient, store, liveLogs, planChanges, workloadIssuer, service)
 	if err != nil {
 		return err
 	}
@@ -540,14 +572,14 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, deps a
 // keys, and the process that runs tenant Terraform must hold neither. The
 // returned function stops the queue loop, then the worker; the caller owns
 // the Temporal client and closes it after.
-func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, temporalClient client.Client, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer) (func(), error) {
+func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDependencies, temporalClient client.Client, store appRepositories, live logsink.Stream, planChanges activities.PlanChangesReader, identity *workloadidentity.Issuer, poller templatePoller) (func(), error) {
 	control, err := requiredPort[controlStore](store)
 	if err != nil {
 		return nil, fmt.Errorf("wire control plane store: %w", err)
 	}
 
 	// A nil interface, not a typed nil pointer, when no App is configured.
-	var gitHubTokens activities.GitHubTokenSource
+	var gitHubTokens githubrepo.TokenSource
 	if cfg.GitHubApp.Enabled() {
 		privateKey, err := githubapp.ParsePrivateKey(cfg.GitHubApp.PrivateKey.Value())
 		if err != nil {
@@ -559,7 +591,7 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 
 	// TODO: no session worker here?
 	worker := deps.newWorker(temporalClient, domain.ControlTaskQueue, temporalworker.Options{})
-	deps.registerControl(worker, control, gitHubTokens, live, planChanges, identity)
+	deps.registerControl(worker, control, gitHubTokens, live, planChanges, identity, poller)
 	controller, err := deps.newQueueController(control, deps.newDispatcher(temporalClient, temporal.DispatcherOptions{
 		TerraformTimeout: cfg.TerraformTimeout,
 	}))
@@ -568,6 +600,11 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 	}
 	if err := worker.Start(); err != nil {
 		return nil, fmt.Errorf("start control worker: %w", err)
+	}
+	// Polling is not essential: without its schedule, a template syncs when
+	// someone presses Sync, as it always has.
+	if err := temporal.SyncTemplatePollSchedule(ctx, temporalClient.ScheduleClient(), cfg.TemplatePollInterval); err != nil {
+		slog.WarnContext(ctx, "template poll schedule not set: templates sync only when someone presses Sync", "error", err)
 	}
 
 	controllerCtx, cancelController := context.WithCancel(ctx)

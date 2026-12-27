@@ -131,9 +131,9 @@ func TestDisconnectingWithNothingThereIsNotFound(t *testing.T) {
 	assert.ErrorIs(t, err, app.ErrNotFound)
 }
 
-// A stack with installs can't be deleted (0054 restricts it), so these are
-// the two deletions that can happen: the stack once it has none, and an
-// install on its own.
+// The keys' cascades, for a row removed by hand: openplan removes neither a
+// stack's row nor an install's, and deleting a stack erases its connections
+// itself. A stack's row with installs can't be removed (0054 restricts it).
 func TestDeletingTheStackDeletesItsConnection(t *testing.T) {
 	t.Parallel()
 	f := installable(t)

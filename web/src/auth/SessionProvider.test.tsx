@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMe } from "../api/client";
+import { queryKeys } from "../api/queryKeys";
 import { buildMe } from "../test/builders";
 import { json, problem, stubFetch } from "../test/fetch";
 import { testQueryClient } from "../test/render";
@@ -18,9 +19,9 @@ function stubLocation() {
   return assign;
 }
 
-function renderSession() {
+function renderSession(queryClient = testQueryClient()) {
   return render(
-    <QueryClientProvider client={testQueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={["/stacks"]}>
         <Routes>
           <Route element={<SessionProvider />}>
@@ -101,6 +102,23 @@ describe("SessionProvider", () => {
 
     expect(await screen.findByText("the app")).toBeInTheDocument();
     expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("keeps the page when reading /v1/me again fails", async () => {
+    // Screens ask again after a role may have changed. The api being down for a
+    // moment is no reason to take the page away.
+    const queryClient = testQueryClient();
+    stubFetch(json(buildMe()), serverError());
+    renderSession(queryClient);
+    await screen.findByText("the app");
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: queryKeys.me });
+      // The query client tells React in a task of its own.
+      await new Promise((told) => setTimeout(told));
+    });
+
+    expect(screen.getByText("the app")).toBeInTheDocument();
   });
 
   it("forgets the sign-in attempts once the session holds", async () => {

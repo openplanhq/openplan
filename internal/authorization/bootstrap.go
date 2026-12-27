@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"github.com/openfga/openfga/pkg/storage"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/vishu42/openplan/internal/strval"
@@ -42,22 +46,99 @@ func (auth *Authorization) bootstrap(ctx context.Context, storeName string) erro
 		return err
 	}
 
-	storeID, err := auth.resolveStore(ctx, storeName)
+	storeID, err := auth.findStore(ctx, storeName)
 	if err != nil {
 		return err
 	}
-
-	modelID, err := auth.resolveModel(ctx, storeID, desired)
-	if err != nil {
+	if storeID == "" {
+		if storeID, err = auth.createStore(ctx, storeName); err != nil {
+			return err
+		}
+	}
+	auth.storeID = storeID
+	if err := auth.dropRoot(ctx); err != nil {
 		return err
 	}
 
-	auth.storeID, auth.modelID = storeID, modelID
+	modelID, err := auth.findModel(ctx, storeID, desired)
+	if err != nil {
+		return err
+	}
+	if modelID == "" {
+		if modelID, err = auth.writeModel(ctx, storeID, desired); err != nil {
+			return err
+		}
+	}
+	auth.modelID = modelID
 	return nil
 }
 
-// resolveStore finds the single store with this name, or creates it.
-func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (string, error) {
+// adopt resolves the store and model as bootstrap does, and refuses where
+// bootstrap would create one: see Open.
+func (auth *Authorization) adopt(ctx context.Context, storeName string) error {
+	desired, err := desiredModel()
+	if err != nil {
+		return err
+	}
+	storeID, err := auth.findStore(ctx, storeName)
+	if err != nil {
+		return err
+	}
+	if storeID == "" {
+		return fmt.Errorf("%w called %s: check OPENFGA_STORE_NAME", ErrNoStore, storeName)
+	}
+	modelID, err := auth.findModel(ctx, storeID, desired)
+	if err != nil {
+		return err
+	}
+	if modelID == "" {
+		return ErrOtherVersion
+	}
+	auth.storeID, auth.modelID = storeID, modelID
+	return auth.dropRoot(ctx)
+}
+
+// dropRoot removes the root role, which openplan had up to v0.5.0, from
+// everyone who still holds it, and logs who: nothing else records that. It
+// comes before the model without root is stored, because ListGrants refuses a
+// record of a relation it doesn't know, and with it Access, every platform
+// role change and make-admin would fail.
+//
+// It runs at every start, since going back to an older release writes the
+// records again. Installs upgrade one release at a time, so it can go a
+// release or two after the first without root.
+func (auth *Authorization) dropRoot(ctx context.Context) error {
+	var roots []*openfgav1.TupleKeyWithoutCondition
+	if err := auth.eachTuple(ctx, &openfgav1.ReadRequestTupleKey{Object: Platform.String(), Relation: "root"}, func(key *openfgav1.TupleKey) error {
+		roots = append(roots, withoutCondition(key))
+		return nil
+	}); err != nil {
+		return fmt.Errorf("authorization: read root records: %w", err)
+	}
+	// Before the delete: a name logged twice after a failed one is better than
+	// none.
+	for _, root := range roots {
+		slog.WarnContext(ctx, fmt.Sprintf(`%[1]s was root. openplan has no root role any more, so that role is removed. If they should be an admin and aren't, run "openplan-api make-admin %[1]s" inside the api container.`, strings.TrimPrefix(root.GetUser(), string(TypeUser)+":")))
+	}
+	for chunk := range slices.Chunk(roots, storage.DefaultMaxTuplesPerWrite) {
+		if _, err := auth.server.Write(ctx, &openfgav1.WriteRequest{
+			StoreId: auth.storeID,
+			// Another api starting beside this one may have been first.
+			Deletes: &openfgav1.WriteRequestDeletes{TupleKeys: chunk, OnMissing: "ignore"},
+		}); err != nil {
+			return fmt.Errorf("authorization: remove root records: %w", err)
+		}
+	}
+	return nil
+}
+
+func withoutCondition(key *openfgav1.TupleKey) *openfgav1.TupleKeyWithoutCondition {
+	return &openfgav1.TupleKeyWithoutCondition{User: key.GetUser(), Relation: key.GetRelation(), Object: key.GetObject()}
+}
+
+// findStore is the id of the single store with this name, or "" when there is
+// none.
+func (auth *Authorization) findStore(ctx context.Context, storeName string) (string, error) {
 	var matches []string
 	err := eachPage(errors.New("authorization: list stores repeated a continuation token"), func(token string) (string, error) {
 		response, err := auth.server.ListStores(ctx, &openfgav1.ListStoresRequest{
@@ -87,7 +168,10 @@ func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (
 	if len(matches) == 1 {
 		return matches[0], nil
 	}
+	return "", nil
+}
 
+func (auth *Authorization) createStore(ctx context.Context, storeName string) (string, error) {
 	created, err := auth.server.CreateStore(ctx, &openfgav1.CreateStoreRequest{Name: storeName})
 	if err != nil {
 		return "", fmt.Errorf("authorization: create store %q: %w", storeName, err)
@@ -98,9 +182,9 @@ func (auth *Authorization) resolveStore(ctx context.Context, storeName string) (
 	return created.GetId(), nil
 }
 
-// resolveModel adopts the stored model matching the repository's, or writes a
-// new version when none does.
-func (auth *Authorization) resolveModel(ctx context.Context, storeID string, desired *openfgav1.AuthorizationModel) (string, error) {
+// findModel is the id of the stored model that matches the repository's, or ""
+// when none does.
+func (auth *Authorization) findModel(ctx context.Context, storeID string, desired *openfgav1.AuthorizationModel) (string, error) {
 	var matches []string
 	err := eachPage(errors.New("authorization: list models repeated a continuation token"), func(token string) (string, error) {
 		response, err := auth.server.ReadAuthorizationModels(ctx, &openfgav1.ReadAuthorizationModelsRequest{
@@ -131,7 +215,10 @@ func (auth *Authorization) resolveModel(ctx context.Context, storeID string, des
 	if len(matches) == 1 {
 		return matches[0], nil
 	}
+	return "", nil
+}
 
+func (auth *Authorization) writeModel(ctx context.Context, storeID string, desired *openfgav1.AuthorizationModel) (string, error) {
 	written, err := auth.server.WriteAuthorizationModel(ctx, writeModelRequest(storeID, desired))
 	if err != nil {
 		return "", fmt.Errorf("authorization: write model in store %q: %w", storeID, err)

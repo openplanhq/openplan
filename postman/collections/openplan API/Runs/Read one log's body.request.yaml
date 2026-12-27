@@ -4,6 +4,8 @@ description: |-
   log whose `state` is `complete` has a body: a `live` one returns
   `409 log-live`, a `lost` one `404 log-lost`. A log that has not
   started yet, or a name that isn't a log name, returns `404`.
+
+  Needs `stack#can_view`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/template-runs/{{run_id}}/logs/{{name}}'
 scripts:

@@ -8,7 +8,7 @@ import { textareaClass } from "./fieldClass";
     so it matches the Name box beside it, then growing with what is typed or
     pasted to about sixteen lines, and scrolling past that. It grows on its
     own, so there is no resize handle. */
-export const valueTextClass = "min-h-0 max-h-80 resize-none px-3 py-2 font-mono text-meta placeholder:text-subtle-foreground pointer-coarse:py-3";
+export const valueTextClass = "min-h-8.5 max-h-80 resize-none px-3 py-1.5 font-mono text-meta placeholder:text-subtle-foreground pointer-coarse:py-3";
 
 /** Opts both Value boxes out of Grammarly and LanguageTool. Those extensions
     leave password inputs alone but read textareas, and a secret's mask is

@@ -1,0 +1,27 @@
+# Temporal and Valkey have no access control, and a template's sandbox reaches
+# whatever its executor reaches, so only the instance's own pods may connect
+# to them; another instance's template can't. Dex also takes Traefik, which
+# serves it to the browser. k3s enforces NetworkPolicies.
+{{- range $name := list "temporal" "valkey" "dex" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "instance.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        {{- if eq $name "dex" }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+        {{- end }}
+{{- end }}

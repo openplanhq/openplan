@@ -130,7 +130,7 @@ func (service *Service) ListAttention(ctx context.Context, command ListAttention
 	}
 	markSharedNames(items, installs)
 	if len(runs) > 0 {
-		if err := service.labelTriggerActors(ctx, runs...); err != nil {
+		if err := service.labelRunActors(ctx, runs...); err != nil {
 			return nil, fmt.Errorf("list attention: %w", err)
 		}
 	}

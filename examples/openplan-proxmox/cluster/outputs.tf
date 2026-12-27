@@ -1,6 +1,6 @@
-# In the shapes the dependencies and openplan templates take: base64, as
-# kubeconfig holds them. They read these from this module's state; the client
-# key never has to be copied anywhere.
+# Base64, as kubeconfig holds them. The other templates read these from this
+# module's state through modules/cluster, so the client key never has to be
+# copied anywhere.
 output "api_url" {
   description = "The cluster's API server."
   value       = "https://${local.server}:6443"

@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 export default function ErrorLine({ children, live = true, id }: { children: ReactNode; live?: boolean; id?: string }) {
   return (
     <p id={id} role={live ? "alert" : undefined} className="flex items-start gap-2 text-meta text-destructive">
-      <TriangleAlert aria-hidden="true" strokeWidth={2.25} className="mt-0.5 size-3.5 shrink-0" />
+      <TriangleAlert aria-hidden="true" strokeWidth={2.25} className="h-lh w-3.5 shrink-0" />
       <span className="min-w-0 wrap-anywhere">{children}</span>
     </p>
   );

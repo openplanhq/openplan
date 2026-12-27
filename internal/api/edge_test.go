@@ -2,9 +2,11 @@ package api_test
 
 import (
 	"net/http"
+	"net/http/httputil"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/vishu42/openplan/internal/api"
 	"github.com/vishu42/openplan/internal/app/apptest"
@@ -19,7 +21,7 @@ import (
 // session store: no request can authenticate against it.
 func authenticatedServer(t *testing.T) http.Handler {
 	t.Helper()
-	return api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant)
+	return api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, fixedRequestID)
 }
 
 func TestAuthenticatedServer_TenantRouteWithoutASessionIs401(t *testing.T) {
@@ -85,6 +87,58 @@ func TestUnauthorized_MiddlewaresBodyEqualsTheAPIs(t *testing.T) {
 
 	assert.JSONEq(t, apis.Body.String(), middlewares.Body.String())
 	assert.Equal(t, apis.Header().Get("Content-Type"), middlewares.Header().Get("Content-Type"))
+}
+
+// Anyone signed in may ask, uma with no role included.
+func TestVersion_ASessionIsToldTheApisOwn(t *testing.T) {
+	h := newAuthHarness(t, nil)
+	h.givenSession("cookie-1", "uma", "sid-1")
+
+	response := h.send(newRequest(http.MethodGet, "/v1/version", ""), sessionCookie("cookie-1"))
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"version":"v9.8.7"}`, response.Body.String())
+}
+
+// The handler refuses an anonymous request itself, so the route left off the
+// middleware would still not answer.
+func TestVersion_WithoutAPrincipalIs401(t *testing.T) {
+	h := newHarness(t)
+
+	response := h.call(anonymous, http.MethodGet, "/v1/version", "")
+
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.JSONEq(t, unauthorizedBody, response.Body.String())
+}
+
+// The exact version tells a stranger which known holes to try, so no answer
+// that needs no session says it.
+func TestVersion_NoAnswerWithoutASessionHoldsIt(t *testing.T) {
+	requests := map[string]struct{ method, path string }{
+		"the caller's identity":      {http.MethodGet, "/v1/me"},
+		"a tenant route":             {http.MethodGet, tenantRoot + "/stacks"},
+		"the version itself":         {http.MethodGet, "/v1/version"},
+		"a path nothing serves":      {http.MethodGet, "/v1/does-not-exist"},
+		"the liveness probe":         {http.MethodGet, "/healthz"},
+		"the readiness probe":        {http.MethodGet, "/readyz"},
+		"starting a sign-in":         {http.MethodGet, "/v1/auth/login"},
+		"a sign-in's callback":       {http.MethodGet, "/v1/auth/callback"},
+		"signing out":                {http.MethodPost, "/v1/auth/logout"},
+		"the provider's sign-out":    {http.MethodPost, "/v1/auth/backchannel-logout"},
+		"the identity issuer":        {http.MethodGet, "/oidc/.well-known/openid-configuration"},
+		"the identity issuer's keys": {http.MethodGet, "/oidc/.well-known/jwks.json"},
+	}
+	for name, request := range requests {
+		t.Run(name, func(t *testing.T) {
+			h := newAuthHarness(t, nil)
+
+			response := h.send(newRequest(request.method, request.path, ""))
+
+			answer, err := httputil.DumpResponse(response.Result(), true)
+			require.NoError(t, err)
+			assert.NotContains(t, string(answer), runningVersion)
+		})
+	}
 }
 
 func TestTenantRoute_AnotherTenantIs404(t *testing.T) {
@@ -154,17 +208,6 @@ func TestTenantRoute_QueryParameterPostgresCannotHoldIsInvalidQuery(t *testing.T
 
 const startPlan = `{"operation":"plan"}`
 
-func TestStartRun_ViewerIsForbidden(t *testing.T) {
-	h := newHarness(t)
-	h.world.GivenIdleStackTemplate()
-	h.world.GrantStack("vic", authorization.RelationViewer)
-
-	response := h.call("vic", http.MethodPost, tenantRoot+"/stack-templates/st-1/runs", startPlan)
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
-}
-
 // A write by someone who can't view the stack answers what a template that
 // doesn't exist answers (next test), so a refusal never confirms it exists.
 func TestStartRun_StrangerToTheStackGetsNotFound(t *testing.T) {
@@ -184,17 +227,6 @@ func TestStartRun_TemplateThatDoesNotExistIsNotFound(t *testing.T) {
 	response := h.call("ada", http.MethodPost, tenantRoot+"/stack-templates/st-missing/runs", startPlan)
 
 	assert.JSONEq(t, notFoundBody, response.Body.String())
-}
-
-func TestListCredentials_ViewerIsForbidden(t *testing.T) {
-	h := newHarness(t)
-	h.world.GivenStack()
-	h.world.GrantStack("vic", authorization.RelationViewer)
-
-	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks/stack-1/credentials", "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
 }
 
 func TestUnroutedPath_IsANotFoundProblem(t *testing.T) {

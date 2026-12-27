@@ -35,8 +35,10 @@ type Server struct {
 	tenantID domain.TenantID
 	queue    queue.Reader
 	liveLogs LiveLogSubscriber
-	// liveLogStates is the live streams' shared re-check of each log's state.
-	liveLogStates *liveLogStateCache
+	// liveLogTicks starts the interval on which an open live stream
+	// re-checks its viewer and its log, returning its ticks and how to stop
+	// it.
+	liveLogTicks func() (<-chan time.Time, func())
 	// liveStreamsClosing closes when the process is stopping, which ends
 	// every open live stream: http.Server.Shutdown waits for handlers, and a
 	// stream otherwise lasts as long as its viewer.
@@ -44,11 +46,14 @@ type Server struct {
 	closeLiveStreams   sync.Once
 	auth               AuthConfig
 	identity           *workloadidentity.Issuer
+	version            string
 	mux                *http.ServeMux
 	handler            http.Handler
 	// What /readyz checks, and how long it may take; see WithReadiness.
 	dependencies     []Dependency
 	readinessTimeout time.Duration
+	// newRequestID mints each request's id.
+	newRequestID func() string
 }
 
 // ServerOption configures optional server dependencies.
@@ -75,6 +80,12 @@ func WithWorkloadIdentity(issuer *workloadidentity.Issuer) ServerOption {
 			server.identity = issuer
 		}
 	}
+}
+
+// WithVersion is the version GET /v1/version answers with. Put it in no answer
+// that needs no session: it tells a stranger which known holes to try.
+func WithVersion(version string) ServerOption {
+	return func(server *Server) { server.version = version }
 }
 
 // CloseLiveStreams ends every open live log stream as still live, so each
@@ -155,9 +166,10 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server := &Server{
 		service:            service,
 		tenantID:           tenantID,
-		liveLogStates:      newLiveLogStateCache(),
+		liveLogTicks:       liveLogTicker,
 		liveStreamsClosing: make(chan struct{}),
 		mux:                http.NewServeMux(),
+		newRequestID:       randomRequestID,
 	}
 	for _, option := range options {
 		option(server)
@@ -190,6 +202,10 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	// Identity route.
 	// Returns the authenticated principal's identity, global capabilities, and configured tenant.
 	server.mux.HandleFunc("GET /v1/me", server.handleMe)
+
+	// Version route.
+	// Says which build of openplan is running, to anyone signed in.
+	server.mux.HandleFunc("GET /v1/version", server.handleVersion)
 
 	// Template routes.
 	// Registers a GitHub Terraform source as a template and starts syncing it.
@@ -225,6 +241,8 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("GET", "/attention", server.handleListAttention)
 	// Reads one stack with installed templates.
 	server.handleTenantRoute("GET", "/stacks/{stack_id}", server.handleGetStack)
+	// Deletes a stack whose templates are destroyed or were never applied.
+	server.handleTenantRoute("DELETE", "/stacks/{stack_id}", server.handleDeleteStack)
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/credentials", stackCredentials.create)
 	server.handleTenantRoute("GET", "/stacks/{stack_id}/credentials", stackCredentials.list)
 	server.handleTenantRoute("DELETE", "/stacks/{stack_id}/credentials/{credential_id}", stackCredentials.delete)
@@ -378,12 +396,27 @@ func (server *Server) handleMe(response http.ResponseWriter, request *http.Reque
 		writeAppError(response, app.ErrUnauthenticated)
 		return
 	}
-	capabilities, err := app.ResolvePlatformCapabilities(request.Context(), server.service.Authorization)
+	capabilities, err := server.service.ResolvePlatformCapabilities(request.Context(), server.tenantID)
 	if err != nil {
 		writeAppError(response, err)
 		return
 	}
 	writeJSON(response, http.StatusOK, meFromPrincipal(principal, server.tenantID, globalCapabilities(capabilities)))
+}
+
+// versionResponse is this api's own build (internal/version). The executor and
+// the web server can run another in the middle of an upgrade.
+type versionResponse struct {
+	Version string `json:"version"`
+}
+
+// handleVersion says which build of openplan this api is.
+func (server *Server) handleVersion(response http.ResponseWriter, request *http.Request) {
+	if _, ok := authentication.PrincipalFromContext(request.Context()); !ok {
+		writeAppError(response, app.ErrUnauthenticated)
+		return
+	}
+	writeJSON(response, http.StatusOK, versionResponse{Version: server.version})
 }
 
 // loggedPathIDs are the path IDs a tenant route puts on its context, so each
@@ -436,7 +469,7 @@ func unstorableParameters(query url.Values) []problemFieldError {
 }
 
 func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Request) {
-	withRequestID(server.handler).ServeHTTP(response, request)
+	server.withRequestID(server.handler).ServeHTTP(response, request)
 }
 
 // maxRequestBodyBytes caps every JSON request body. The largest legitimate one
@@ -817,6 +850,14 @@ func (server *Server) handleGetStack(response http.ResponseWriter, request *http
 	}
 
 	writeJSON(response, http.StatusOK, newStackViewResponse(view, server.identity))
+}
+
+func (server *Server) handleDeleteStack(response http.ResponseWriter, request *http.Request) {
+	err := server.service.DeleteStack(request.Context(), app.DeleteStackCommand{
+		TenantID: domain.TenantID(request.PathValue("tenant_id")),
+		StackID:  domain.StackID(request.PathValue("stack_id")),
+	})
+	writeNoContent(response, err)
 }
 
 // credentialRoutes serves one scope's credentials: a stack's, or a stack

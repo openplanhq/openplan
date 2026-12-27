@@ -40,7 +40,7 @@ export function templateTabOf(pathname: string): TemplateTab {
 }
 
 /** The stack's own sections, each drawn in the panel beside its templates. */
-export type StackSection = "environment" | "cloud-credentials" | "access";
+export type StackSection = "environment" | "cloud-credentials" | "access" | "settings";
 
 /** The stack section a path is on, or null on a template or the stack's index. */
 export function stackSectionOf(pathname: string): StackSection | null {
@@ -52,6 +52,8 @@ export function stackSectionOf(pathname: string): StackSection | null {
       return "cloud-credentials";
     case "access":
       return "access";
+    case "settings":
+      return "settings";
     default:
       return null;
   }

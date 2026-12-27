@@ -257,18 +257,32 @@ func (f fixture) holdRow(table, id string) func() {
 	return func() { _ = tx.Rollback(context.Background()) }
 }
 
-// racingStart starts run on a store of its own and returns once the start
-// waits on a lock, with a wait for what the start returns.
-func (f fixture) racingStart(run domain.TemplateRun) func() (int, error) {
+// racing starts write on a store of its own and returns once it waits on a
+// lock, with a wait for what it returns.
+func (f fixture) racing(write func(context.Context, *postgres.Store) error) (outcome func() error) {
 	f.t.Helper()
 	store, name := f.namedStore()
-	var number int
 	var err error
 	var wg sync.WaitGroup
-	wg.Go(func() { number, err = store.CreateTemplateRun(f.t.Context(), run) })
+	wg.Go(func() { err = write(f.t.Context(), store) })
 	f.waitForLockWaiters(name, 1)
-	return func() (int, error) {
+	return func() error {
 		wg.Wait()
+		return err
+	}
+}
+
+// racingStart is racing for a run's start, with the number the run got.
+func (f fixture) racingStart(run domain.TemplateRun) func() (int, error) {
+	f.t.Helper()
+	var number int
+	outcome := f.racing(func(ctx context.Context, store *postgres.Store) error {
+		var err error
+		number, err = store.CreateTemplateRun(ctx, run)
+		return err
+	})
+	return func() (int, error) {
+		err := outcome()
 		return number, err
 	}
 }

@@ -200,6 +200,96 @@ func TestResolveHeadFailureReportsBothStreams(t *testing.T) {
 	assert.Equal(t, runner.Commit{}, commit)
 }
 
+func TestBranchHeadsAsksForExactlyTheBranchesWithTheTokenOnlyInTheEnvironment(t *testing.T) {
+	// --heads makes GitHub send branches only: a pattern alone is matched on
+	// the client, after every tag and pull request ref came over the wire.
+	executor := newFakeExecutor()
+
+	_, err := runner.NewLocalGitRunnerWithExecutor(executor).BranchHeads(context.Background(), repoURL, []string{"main", "release"}, runner.NewGitCredential(token))
+
+	require.NoError(t, err)
+	assert.Equal(t, []call{{
+		Env:  credentialEnv,
+		Name: "git",
+		Args: []string{"ls-remote", "--heads", "https://github.com/acme/infra.git", "refs/heads/main", "refs/heads/release"},
+	}}, executor.calls)
+}
+
+func TestBranchHeadsReadsOnlyTheAskedBranchesFromStdout(t *testing.T) {
+	// ls-remote matches a pattern against a ref's tail, so a branch named
+	// feature/refs/heads/main answers for main too: only the exact name
+	// counts. A branch the remote lacks prints nothing.
+	executor := newFakeExecutor(printing(
+		"1111111111111111111111111111111111111111\trefs/heads/main\n"+
+			"2222222222222222222222222222222222222222\trefs/heads/feature/refs/heads/main\n",
+		"warning: redirecting to https://github.com/acme/infra.git/\n",
+		nil,
+	))
+
+	heads, err := runner.NewLocalGitRunnerWithExecutor(executor).BranchHeads(context.Background(), repoURL, []string{"main", "gone"}, runner.GitCredential{})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"main": "1111111111111111111111111111111111111111"}, heads)
+}
+
+func TestBranchHeadsFailureIsAGitCommandErrorWithTheTokenScrubbed(t *testing.T) {
+	executor := newFakeExecutor(printing("", "fatal: unable to access with "+token+" and "+basicAuth+"\n", exitError{code: 128}))
+
+	_, err := runner.NewLocalGitRunnerWithExecutor(executor).BranchHeads(context.Background(), repoURL, []string{"main"}, runner.NewGitCredential(token))
+
+	var gitErr *runner.GitCommandError
+	require.ErrorAs(t, err, &gitErr)
+	assert.Equal(t, runner.GitCommandLsRemote, gitErr.Command)
+	assert.NotContains(t, gitErr.Output, token)
+	assert.NotContains(t, gitErr.Output, basicAuth)
+}
+
+func TestInHistoryAnswersForEveryCommitAsked(t *testing.T) {
+	executor := newFakeExecutor(printing("", "", nil), printing("latest\naaa\nroot\n", "", nil))
+
+	answers, err := runner.NewLocalGitRunnerWithExecutor(executor).InHistory(context.Background(), "/work/repo", "latest", []string{"aaa", "ccc"}, runner.GitCredential{})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"aaa": true, "ccc": false}, answers)
+}
+
+func TestInHistoryFetchesCommitsWithoutTheirFiles(t *testing.T) {
+	// tree:0 leaves out every tree and file: only the commits are read. The
+	// depth is git's own word for all of it, and unlike --unshallow a clone
+	// that is already complete accepts it.
+	executor := newFakeExecutor()
+
+	_, err := runner.NewLocalGitRunnerWithExecutor(executor).InHistory(context.Background(), "/work/repo", "latest", []string{"aaa"}, runner.NewGitCredential(token))
+
+	require.NoError(t, err)
+	assert.Equal(t, []call{
+		{Env: credentialEnv, Name: "git", Args: []string{"-C", "/work/repo", "fetch", "--quiet", "--no-tags", "--depth=2147483647", "--filter=tree:0", "origin", "latest"}},
+		{Env: anonymousEnv, Name: "git", Args: []string{"-C", "/work/repo", "rev-list", "latest"}},
+	}, executor.calls)
+}
+
+func TestInHistoryFailureIsAGitCommandErrorWithTheTokenScrubbed(t *testing.T) {
+	executor := newFakeExecutor(printing("", "fatal: unable to access with "+token+" and "+basicAuth+"\n", exitError{code: 128}))
+
+	_, err := runner.NewLocalGitRunnerWithExecutor(executor).InHistory(context.Background(), "/work/repo", "latest", []string{"aaa"}, runner.NewGitCredential(token))
+
+	var gitErr *runner.GitCommandError
+	require.ErrorAs(t, err, &gitErr)
+	assert.Equal(t, runner.GitCommandHistory, gitErr.Command)
+	assert.NotContains(t, gitErr.Output, token)
+	assert.NotContains(t, gitErr.Output, basicAuth)
+}
+
+func TestInHistoryFailsWhenTheHistoryCannotBeListed(t *testing.T) {
+	// Half a list would read as commits that aren't there.
+	executor := newFakeExecutor(printing("", "", nil), printing("latest\n", "fatal: bad object\n", exitError{code: 128}))
+
+	answers, err := runner.NewLocalGitRunnerWithExecutor(executor).InHistory(context.Background(), "/work/repo", "latest", []string{"aaa"}, runner.GitCredential{})
+
+	require.Error(t, err)
+	assert.Nil(t, answers)
+}
+
 func TestCancellingTheCallerStopsEveryGitCommand(t *testing.T) {
 	// A cancelled sync or fetch must stop git, not leave it fetching.
 	ctx := cancelled()

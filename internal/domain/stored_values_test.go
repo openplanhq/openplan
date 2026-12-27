@@ -204,6 +204,8 @@ func TestStoredSpelling_AuditActionAndOutcome(t *testing.T) {
 		string(domain.AuditActionFailedAccessAttempt): "failed_access_attempt",
 		string(domain.AuditActionApprovalGranted):     "approval_granted",
 		string(domain.AuditActionApprovalRejected):    "approval_rejected",
+		string(domain.AuditActionRunDiscarded):        "run_discarded",
+		string(domain.AuditActionStackDeleted):        "stack_deleted",
 		string(domain.AuditOutcomeSuccess):            "success",
 		string(domain.AuditOutcomeFailure):            "failure",
 	}
@@ -221,6 +223,7 @@ func TestStoredSpelling_AuditOperation(t *testing.T) {
 		domain.AuditOperationChangeTemplateRef:           "change_template_ref",
 		domain.AuditOperationDeleteTemplate:              "delete_template",
 		domain.AuditOperationCreateStack:                 "create_stack",
+		domain.AuditOperationDeleteStack:                 "delete_stack",
 		domain.AuditOperationAssignPlatformRole:          "assign_platform_role",
 		domain.AuditOperationRevokePlatformRole:          "revoke_platform_role",
 		domain.AuditOperationAddTemplateToStack:          "add_template_to_stack",
@@ -243,11 +246,17 @@ func TestStoredSpelling_AuditOperation(t *testing.T) {
 	}
 }
 
+func TestStoredSpelling_AuditActor(t *testing.T) {
+	assert.Equal(t, "system:make-admin", domain.AuditActorMakeAdmin)
+	assert.Equal(t, "system:first-admins", domain.AuditActorFirstAdmins)
+}
+
 func TestStoredSpelling_AuditReason(t *testing.T) {
 	cases := map[domain.AuditReason]string{
 		domain.AuditReasonForbidden:        "forbidden",
 		domain.AuditReasonNotFound:         "not_found",
 		domain.AuditReasonLastOwner:        "last_owner",
+		domain.AuditReasonLastAdmin:        "last_admin",
 		domain.AuditReasonRunNotApprovable: "run_not_approvable",
 		domain.AuditReasonPlanStale:        "plan_stale",
 	}

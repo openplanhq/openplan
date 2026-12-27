@@ -387,7 +387,8 @@ func TestStartTemplateRun_AutoApprovedApplyQueuesTheApplyWithNoPlan(t *testing.T
 }
 
 func TestStartTemplateRun_AutoApprovedApplyIsAuditedAsAnApproval(t *testing.T) {
-	// The approval is given at start, so its record is written at start.
+	// The approval is given at start, so its record is written at start. It
+	// names the run started, new-run-1, the first id the fixture mints.
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()
 	w.GrantStack(approver, authorization.RelationApprover)
@@ -396,7 +397,8 @@ func TestStartTemplateRun_AutoApprovedApplyIsAuditedAsAnApproval(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.SecurityAuditEvent{{
-		ActorSubject: approver, Action: domain.AuditActionApprovalGranted, TenantID: apptest.Tenant, Outcome: domain.AuditOutcomeSuccess,
+		ActorSubject: approver, Action: domain.AuditActionApprovalGranted, TenantID: apptest.Tenant, StackID: apptest.StackID,
+		Outcome: domain.AuditOutcomeSuccess, TargetID: "new-run-1",
 	}}, w.Store.Audit)
 }
 

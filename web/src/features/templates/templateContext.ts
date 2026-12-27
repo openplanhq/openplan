@@ -9,9 +9,8 @@ interface TemplateContextValue {
   latest: TemplateRevision;
 }
 
-// The template a panel is about, for the tabs and controls inside it. A React
-// context rather than the outlet's: /templates itself draws the first
-// template's Variables tab without a route of its own.
+// The template a page is about, for the tabs and controls inside it, which
+// the page provides around its <Outlet />.
 export const TemplateContext = createContext<TemplateContextValue | null>(null);
 
 export function useTemplate(): TemplateContextValue {

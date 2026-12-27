@@ -150,7 +150,8 @@ Argo CD is installing the rest. Watch it with:
   kubectl -n argocd get applications -w
 
 Once every Application is Synced and Healthy, open https://openplan.localhost
-and sign in as admin@openplan.local / admin-local-only.
+and sign in as admin@openplan.local / admin-local-only. Nobody is an admin yet:
+run the line under "I run the server openplan is on".
 
 Argo CD's own UI is https://argocd.localhost (once the root has issued its
 certificate), as admin, with the password from

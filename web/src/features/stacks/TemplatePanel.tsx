@@ -12,6 +12,7 @@ import { StackTemplateContext } from "./stackTemplateContext";
 import StackTemplateStatusLabel from "./StackTemplateStatusLabel";
 import { stackTemplateLabel } from "./stackWorkflow";
 import TemplateTabs from "./TemplateTabs";
+import UpdateNotice from "./UpdateNotice";
 import LoadError from "../../shared/LoadError";
 import LoadingLine from "../../shared/LoadingLine";
 import Separator from "../../shared/Separator";
@@ -94,7 +95,8 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
                 <StackTemplateStatusLabel stackTemplate={stackTemplate} attention={attention} />
               )}
               <Separator />
-              <span className="font-mono text-caption">{stackTemplate.source_ref}</span>
+              <span className="font-mono text-meta">{stackTemplate.source_ref}</span>
+              {!destroyed && <UpdateNotice stackId={stackId} stackTemplate={stackTemplate} />}
             </div>
           </div>
           {!destroyed && <TemplateTabs stackId={stackId} stackTemplateId={stackTemplate.id} />}

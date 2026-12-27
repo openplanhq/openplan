@@ -15,6 +15,7 @@ import type {
   PlanResourceChange,
   ProblemFieldError,
   Stack,
+  StackBlocker,
   StackListItem,
   StackTemplate,
   StackView,
@@ -36,6 +37,7 @@ export class ApiRequestError extends Error {
   readonly title: string;
   readonly detail: string;
   readonly errors: ProblemFieldError[];
+  readonly blockers: StackBlocker[];
   readonly requestId: string;
 
   constructor(problem: ApiProblem) {
@@ -46,6 +48,7 @@ export class ApiRequestError extends Error {
     this.title = problem.title;
     this.detail = problem.detail ?? "";
     this.errors = problem.errors ?? [];
+    this.blockers = problem.blockers ?? [];
     this.requestId = problem.request_id ?? "";
   }
 }
@@ -92,6 +95,12 @@ interface RunReasonRequest {
 
 export function getMe(): Promise<Me> {
   return requestJSON("/v1/me");
+}
+
+/** The build of openplan the api is: a release (v0.6.0), the commit of any
+    other published build, or dev. */
+export function getVersion(): Promise<{ version: string }> {
+  return requestJSON("/v1/version");
 }
 
 // Encodes every segment, fixed ones included (they encode to themselves).
@@ -203,6 +212,12 @@ export function createStack(tenantID: string, body: CreateStackRequest): Promise
     method: "POST",
     body: JSON.stringify(body)
   });
+}
+
+// Refused with stack-in-use, naming what is in the way, until every template
+// applied in the stack is destroyed.
+export function deleteStack(tenantID: string, stackID: string): Promise<void> {
+  return requestNoContent(tenantPath(tenantID, "stacks", stackID), { method: "DELETE" });
 }
 
 /** One page of the stacks the caller can view, newest first; q matches name or slug. */
@@ -411,8 +426,7 @@ export function revokeStackRole(tenantID: string, stackID: string, userSub: stri
   });
 }
 
-// Who holds a platform role. Root isn't among them: the server sets it from
-// OPENPLAN_ROOT_SUBJECT and never lists it as a grant.
+// Who holds a platform role.
 export function listPlatformGrants(tenantID: string): Promise<GrantView[]> {
   return listItems(tenantPath(tenantID, "platform", "grants"));
 }

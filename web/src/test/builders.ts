@@ -46,6 +46,7 @@ export function buildRevision(overrides: Partial<TemplateRevision> = {}): Templa
     tags: [],
     status: "active",
     created_at: "2026-03-14T05:21:00Z",
+    in_latest_history: null,
     ...overrides
   };
 }
@@ -78,6 +79,8 @@ export function buildRun(overrides: Partial<TemplateRun> = {}): TemplateRun {
     trigger_actor: "user-1",
     trigger_actor_display_name: "Ada",
     created_at: "2026-03-14T05:21:00Z",
+    discarded_by: "",
+    discarded_by_display_name: "",
     error_summary: "",
     command_error: "",
     failed_command: "",
@@ -156,6 +159,10 @@ export function buildTemplate(overrides: Partial<Template> = {}): Template {
     description: "",
     tags: [],
     latest_template_revision_id: "rev-1",
+    // rev-1's commit, as buildRevision has it: a template with a revision
+    // always has its commit.
+    latest_commit_sha: "0000000000000000000000000000000000000000",
+    latest_commit_subject: "",
     latest_sync: null,
     created_at: "2026-03-14T05:21:00Z",
     ...overrides
@@ -180,10 +187,13 @@ export function buildMe(overrides: Partial<Me> = {}): Me {
     sub: "user-1",
     display_name: "Ada",
     tenant_id: "tenant-1",
-    global_capabilities: { can_create_stack: false, can_manage_templates: false, can_manage_platform_access: false },
+    global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: false, can_manage_platform_access: false },
     ...overrides
   };
 }
+
+/** Someone whose role, on the platform or on some stack, lets them look and no more. */
+export const viewer = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 
 export function buildStackView(capabilities: Partial<StackCapabilities> = {}, templates: StackTemplate[] = []): StackView {
   return {

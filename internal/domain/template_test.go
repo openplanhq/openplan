@@ -240,3 +240,37 @@ func TestLatestTemplateSyncStatusAt_StateOutsideTheConstraintReadsFailed(t *test
 		})
 	}
 }
+
+func TestTemplate_SyncDue(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	head := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	older := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	sync := func(state domain.TemplateSyncState, ref, sha string, requested time.Duration) *domain.LatestTemplateSync {
+		return &domain.LatestTemplateSync{Status: state, SourceRef: ref, ResolvedCommitSHA: sha, RequestedAt: now.Add(-requested)}
+	}
+	cases := []struct {
+		name   string
+		latest string
+		sync   *domain.LatestTemplateSync
+		want   bool
+	}{
+		{"never synced", "", nil, true},
+		{"a sync is under way", older, sync(domain.TemplateSyncStatePending, "main", "", time.Minute), false},
+		// Past TemplateSyncStallsAfter (30 minutes) nothing is coming back.
+		{"a sync stalled", older, sync(domain.TemplateSyncStateRunning, "main", head, 31*time.Minute), true},
+		{"head is the latest revision", head, sync(domain.TemplateSyncStateCompleted, "feat/x", older, time.Hour), false},
+		{"head is synced", older, sync(domain.TemplateSyncStateCompleted, "main", head, time.Hour), false},
+		{"head was found invalid", older, sync(domain.TemplateSyncStateInvalid, "main", head, time.Hour), false},
+		{"head failed on infrastructure", older, sync(domain.TemplateSyncStateFailed, "main", head, time.Hour), true},
+		{"an older commit is synced", older, sync(domain.TemplateSyncStateCompleted, "main", older, time.Hour), true},
+		{"head came from another branch", older, sync(domain.TemplateSyncStateInvalid, "feat/x", head, time.Hour), true},
+		{"a person's sync failed before resolving", older, sync(domain.TemplateSyncStateInvalid, "main", "", time.Hour), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			template := domain.Template{SourceRef: "main", LatestCommitSHA: c.latest, LatestSync: c.sync}
+
+			assert.Equal(t, c.want, template.SyncDue(head, now))
+		})
+	}
+}

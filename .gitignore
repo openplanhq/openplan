@@ -20,3 +20,5 @@ worktrees
 /executor
 
 .impeccable/
+deploy/proxmox/instance/charts/
+deploy/proxmox/instance/Chart.lock

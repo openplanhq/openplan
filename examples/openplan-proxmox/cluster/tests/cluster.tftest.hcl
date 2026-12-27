@@ -75,7 +75,7 @@ run "only_the_server_gets_the_cas" {
 
   assert {
     condition     = strcontains(proxmox_virtual_environment_file.cloud_init[0].source_raw[0].data, "--disable traefik")
-    error_message = "k3s's own Traefik must be off: the dependencies template installs its own"
+    error_message = "k3s's own Traefik must be off: the traefik template installs its own"
   }
 }
 

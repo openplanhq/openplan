@@ -19,7 +19,6 @@ oidc:
   clientID: openplan
   clientSecretSecret: {name: openplan-oidc, key: client-secret}
 api:
-  rootSubject: placeholder-subject
   sessionEncryptionKeySecret: {name: openplan-keys, key: session}
   credentialEncryptionKeySecret: {name: openplan-keys, key: credential}
 ingress:

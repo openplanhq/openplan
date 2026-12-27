@@ -9,6 +9,7 @@ import (
 
 	"github.com/vishu42/openplan/internal/artifacts"
 	"github.com/vishu42/openplan/internal/domain"
+	"github.com/vishu42/openplan/internal/githubrepo"
 	"github.com/vishu42/openplan/internal/logsink"
 	"github.com/vishu42/openplan/internal/runseal"
 	"github.com/vishu42/openplan/internal/workloadidentity"
@@ -71,7 +72,7 @@ type PlanChangesReader interface {
 // process on the control queue, never next to tenant Terraform.
 type ControlActivities struct {
 	store    ControlStore
-	tokens   GitHubTokenSource
+	tokens   githubrepo.TokenSource
 	live     logsink.Stream
 	changes  PlanChangesReader
 	identity *workloadidentity.Issuer
@@ -89,7 +90,7 @@ func (activities *ControlActivities) WithPlanChanges(reader PlanChangesReader) *
 // which case sources are fetched unauthenticated. live is where a finished
 // log's end entry goes; nil skips it, which only tests that don't watch the
 // stream should do.
-func NewControlActivities(store ControlStore, tokens GitHubTokenSource, live logsink.Stream) *ControlActivities {
+func NewControlActivities(store ControlStore, tokens githubrepo.TokenSource, live logsink.Stream) *ControlActivities {
 	return &ControlActivities{store: store, tokens: tokens, live: live}
 }
 

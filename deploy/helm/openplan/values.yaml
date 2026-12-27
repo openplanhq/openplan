@@ -31,7 +31,8 @@ temporal:
 postgres:
   # Required. The api's database URL, password included, such as
   # postgres://openplan:<password>@postgres:5432/openplan?sslmode=require. The
-  # api migrates it at startup.
+  # api migrates it at startup, and opens at most 10 connections:
+  # &pool_max_conns=<n> on the URL changes that.
   urlSecret:
     name: ""
     key: ""
@@ -86,9 +87,10 @@ oidc:
     key: ""
 
 api:
-  # Required. The OIDC sub of the first administrator, who signs in to a fresh
-  # install and grants everyone else access.
-  rootSubject: ""
+  # Optional, for automation: the ids of people who become admins at a start
+  # where nobody is one. A list, or a string with spaces between them. People
+  # sign in and run the line `helm install` prints instead.
+  firstAdminIDs: []
   # Required. 32 random bytes (openssl rand -hex 32) that seal sign-in
   # sessions.
   sessionEncryptionKeySecret:
@@ -102,6 +104,10 @@ api:
   # The longest one Terraform command may run, as a duration such as 90m.
   # Empty means openplan's default.
   terraformTimeout: ""
+  # How often openplan checks each template's branch for new commits and
+  # syncs the template when it moved, as a duration such as 10m; 0 turns
+  # polling off. Empty means openplan's default, 5m.
+  templatePollInterval: ""
   # The OIDC issuer template runs' workload identity tokens name. Empty means
   # https://<ingress.host>/oidc, which a cloud must reach (HTTPS, no port). An
   # install it can't reach copies the two /oidc/.well-known documents to a
@@ -180,6 +186,8 @@ ingress:
   # https://<host>, so it must match the redirect URL registered with the
   # OIDC provider.
   host: ""
-  # Required. An existing kubernetes.io/tls Secret for the host. Production
-  # mode refuses plain HTTP, so there is no Ingress without TLS.
+  # An existing kubernetes.io/tls Secret for the host. Leave it empty only when
+  # the ingress controller's default certificate is valid for the host (a
+  # wildcard one, say): most controllers' own default is self-signed, and some
+  # (Contour) serve no HTTPS at all for a host without a Secret.
   tlsSecretName: ""

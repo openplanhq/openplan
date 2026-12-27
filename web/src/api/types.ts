@@ -65,10 +65,12 @@ export const problemTypes = {
   stackTemplateRevisionNotChangeable: `${problemBase}stack-template-revision-not-changeable`,
   revisionNotInstallable: `${problemBase}revision-not-installable`,
   templateInUse: `${problemBase}template-in-use`,
+  stackInUse: `${problemBase}stack-in-use`,
   duplicateSlug: `${problemBase}duplicate-slug`,
   duplicateStackTemplateKey: `${problemBase}duplicate-stack-template-key`,
   duplicateCredentialName: `${problemBase}duplicate-credential-name`,
   lastOwner: `${problemBase}last-owner`,
+  lastAdmin: `${problemBase}last-admin`,
   credentialEncryptionUnavailable: `${problemBase}credential-encryption-unavailable`,
   awsConnectionExists: `${problemBase}aws-connection-exists`,
   queueUnavailable: `${problemBase}queue-unavailable`
@@ -107,6 +109,17 @@ export interface ApiProblem {
   detail?: string;
   request_id?: string;
   errors?: ProblemFieldError[];
+  blockers?: StackBlocker[];
+}
+
+// One template that keeps its stack from being deleted, on stack-in-use.
+export interface StackBlocker {
+  stack_template_id: string;
+  key: string;
+  reason: "run_unfinished" | "destroy_failed" | "not_destroyed";
+  // The unfinished run's, when a run is the reason.
+  run_number?: number;
+  run_status?: TemplateRunStatus;
 }
 
 // A template's newest sync. completed_at is left out until it ends.
@@ -141,6 +154,11 @@ export interface Template {
   description: string;
   tags: string[];
   latest_template_revision_id: string;
+  // The latest revision's commit and its subject line: what a stack
+  // installing the template gets, even while a later sync fails. Both "" until
+  // a sync records a revision.
+  latest_commit_sha: string;
+  latest_commit_subject: string;
   // Null until a sync is requested.
   latest_sync: TemplateLatestSync | null;
   created_at: string;
@@ -162,6 +180,10 @@ export interface TemplateRevision {
   tags: string[];
   status: TemplateRevisionStatus;
   created_at: string;
+  /** Whether the template's latest commit contains this one. null, or missing
+      from an api older than the field, is not known: openplan asks only about
+      revisions from another ref than the template's own. */
+  in_latest_history?: boolean | null;
 }
 
 export interface TemplateVariable {
@@ -381,6 +403,11 @@ export interface TemplateRun {
   trigger_actor_display_name: string;
   created_at: string;
   completed_at?: string;
+  // Who discarded the run's plan, which ended the run, so completed_at is
+  // when; and their name, as trigger_actor_display_name is trigger_actor's.
+  // Both "" for a run that ended any other way.
+  discarded_by: string;
+  discarded_by_display_name: string;
   error_summary: string;
   // What the failed command printed, its errors from the first on: "" when the
   // run did not fail in a command. error_summary still wraps it.

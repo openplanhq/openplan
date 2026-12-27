@@ -11,8 +11,8 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useInlineStep } from "./useInlineStep";
 
-// Changing the ref a template follows, from Change ref on the name's line:
-// a step under the source line, drawn as InlineConfirm is (one border, canvas
+// Changing the ref a template follows, from Change ref at the right of the
+// page's header: a step at the top of the card, drawn as InlineConfirm is (one border, canvas
 // fill), holding the ref to follow from now on. It opens on the current ref,
 // selected, and changes nothing until the ref differs. Under the field, the
 // one thing the screen can't show: stacks stay on their revision (owner,

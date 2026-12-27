@@ -85,7 +85,7 @@ export default function VariableFields({
               structured && (
                 // Kept as the template wrote it: a multi-line object() type
                 // keeps its line breaks and indentation. No type means any.
-                <pre id={typeId} className="m-0 font-mono text-log whitespace-pre-wrap text-muted-foreground wrap-anywhere">
+                <pre id={typeId} className="m-0 font-mono text-meta whitespace-pre-wrap text-muted-foreground wrap-anywhere">
                   {typeExpression || "any"}
                 </pre>
               )
@@ -154,7 +154,7 @@ function SensitiveVariable({ variable, description, secrets }: { variable: Templ
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <p className="m-0 font-mono text-meta leading-label font-medium wrap-anywhere">
+        <p className="m-0 font-mono text-meta font-medium wrap-anywhere">
           {variable.name}
           {variable.required ? " *" : ""}
         </p>
@@ -165,7 +165,7 @@ function SensitiveVariable({ variable, description, secrets }: { variable: Templ
       <p className="text-meta text-muted-foreground wrap-anywhere">
         {lead} as the secret <code className="font-mono text-code-foreground">{`TF_VAR_${variable.name}`}</code> in {where}.
       </p>
-      {description && <p className="text-caption text-muted-foreground">{description}</p>}
+      {description && <p className="text-meta text-muted-foreground">{description}</p>}
     </div>
   );
 }

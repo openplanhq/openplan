@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"net/url"
 	"os"
 	"testing"
 
@@ -34,7 +35,32 @@ const DSNVariable = "OPENPLAN_POSTGRES_TEST_DSN"
 // schema is dropped when the test ends.
 func Config(t *testing.T) *pgx.ConnConfig {
 	t.Helper()
-	dsn := os.Getenv(DSNVariable)
+	dsn, schema := freshSchema(t)
+	config, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err, "parse %s", DSNVariable)
+	config.RuntimeParams["search_path"] = schema
+	return config
+}
+
+// URL is the address of a fresh, empty schema of the test's own, for code that
+// takes POSTGRES_URL. The public schema, where OpenFGA keeps its tables, is
+// behind it.
+func URL(t *testing.T) string {
+	t.Helper()
+	dsn, schema := freshSchema(t)
+	address, err := url.Parse(dsn)
+	require.NoError(t, err, "parse %s", DSNVariable)
+	query := address.Query()
+	query.Set("search_path", schema+",public")
+	address.RawQuery = query.Encode()
+	return address.String()
+}
+
+// freshSchema makes an empty schema in the test database, dropped when the
+// test ends, and returns the database's address and the schema's name.
+func freshSchema(t *testing.T) (dsn, schema string) {
+	t.Helper()
+	dsn = os.Getenv(DSNVariable)
 	if dsn == "" {
 		t.Skipf("needs Postgres: set %s (CI and `make check` do)", DSNVariable)
 	}
@@ -47,7 +73,7 @@ func Config(t *testing.T) *pgx.ConnConfig {
 	// Lower case: search_path folds an unquoted name to it, and a random
 	// name, unlike one built from the clock or the test's name, can't
 	// collide across parallel tests or packages sharing the database.
-	schema := "test_" + randomHex(t)
+	schema = "test_" + randomHex(t)
 	quoted := pgx.Identifier{schema}.Sanitize()
 	_, err = admin.Exec(ctx, "create schema "+quoted)
 	require.NoError(t, err, "create the test schema")
@@ -62,11 +88,7 @@ func Config(t *testing.T) *pgx.ConnConfig {
 			t.Errorf("drop test schema %s: %v", schema, err)
 		}
 	})
-
-	config, err := pgx.ParseConfig(dsn)
-	require.NoError(t, err, "parse %s", DSNVariable)
-	config.RuntimeParams["search_path"] = schema
-	return config
+	return dsn, schema
 }
 
 // Pool returns a pool on a fresh, empty schema of the test's own.

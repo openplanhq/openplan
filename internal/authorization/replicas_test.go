@@ -120,7 +120,7 @@ func receive(t *testing.T, done <-chan started) *authorization.Authorization {
 		t.Cleanup(result.auth.Close)
 		return result.auth
 	case <-time.After(patience):
-		t.Fatal("timed out waiting for a replica to start")
+		t.Fatal("timed out waiting for authorization to start")
 		return nil
 	}
 }

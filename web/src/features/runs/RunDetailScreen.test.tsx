@@ -28,6 +28,15 @@ const waitingApply = buildRun({
 });
 // A destroy plan waiting for approval, removing three resources.
 const waitingDestroy = buildRun({ operation: "destroy", status: "waiting_approval", plan_summary: { add: 0, change: 0, destroy: 3 } });
+// An apply's plan, started by Ada, that Grace discarded at 06:05.
+const discardedByGrace = buildRun({
+  operation: "apply",
+  status: "canceled",
+  completed_at: "2026-03-14T06:05:00Z",
+  discarded_by: "user-2",
+  discarded_by_display_name: "Grace",
+  plan_summary: { add: 1, change: 2, destroy: 0 }
+});
 const runningApply = buildRun({ operation: "apply", status: "running", step: "applying" });
 const runningPlan = buildRun({ operation: "plan", status: "running", step: "planning" });
 
@@ -215,6 +224,34 @@ describe("RunDetailScreen: the run", () => {
     renderRunPage();
 
     expect(await fact("Approved by")).toHaveTextContent("Grace · auto-approved · 14 Mar, 05:21");
+  });
+
+  it("names who discarded the run's plan, and when", async () => {
+    serveRun(discardedByGrace);
+
+    renderRunPage();
+
+    // discardedByGrace's 2026-03-14T06:05Z, in UTC.
+    expect(await fact("Discarded by")).toHaveTextContent("Grace · 14 Mar, 06:05");
+  });
+
+  it("shows when the plan was discarded, exactly, on hover", async () => {
+    serveRun(discardedByGrace);
+    renderRunPage();
+
+    await userEvent.hover(within((await fact("Discarded by")) as HTMLElement).getByText("14 Mar, 06:05"));
+
+    // 14 March 2026 was a Saturday.
+    expect(await screen.findByText("Discarded Saturday, 14 March 2026")).toBeInTheDocument();
+  });
+
+  it("names nobody as discarding a run that ended another way", async () => {
+    serveRun(buildRun({ operation: "apply", status: "failed", completed_at: "2026-03-14T06:05:00Z" }));
+
+    renderRunPage();
+
+    await fact("Finished");
+    expect(screen.queryByRole("definition", { name: "Discarded by" })).not.toBeInTheDocument();
   });
 
   it("names the ref and short commit the run ran", async () => {

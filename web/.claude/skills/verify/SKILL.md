@@ -23,12 +23,16 @@ computes no CSS, so layout, focus rings and truncation need a browser.
 
 ## Against the Compose stack
 
-1. Start the stack as README.md says (`docker compose up -d`, api on 8081),
+1. Start the stack as README.md says
+   (`OPENPLAN_PULL_POLICY=build docker compose up -d --wait`, api on 8081),
    then `npm run dev` in `web/`. It must be `localhost:5173`: the OIDC client
    registers only that redirect URI.
-2. Sign in as Dex's static `admin@openplan.local` (root). `member@openplan.local`
-   has no role, for trying grants on someone else. Their passwords are in
-   the comment above `staticPasswords` in `deploy/dex/config.yaml`.
+2. Sign in as Dex's static `admin@openplan.local`. On a new stack it has no
+   role yet; the page's line names another Compose project, so run this one:
+   `docker compose -p openplan-compose exec api openplan-api make-admin <id>`.
+   `member@openplan.local` has no role either, for trying grants on someone
+   else. Their passwords are in the comment above `staticPasswords` in
+   `deploy/dex/config.yaml`.
 3. Drive it with `scripts/drive-web.mjs`, which signs in through Dex in
    headless Chrome and then clicks, navigates, probes and screenshots. Its
    header lists the flags. `--respond <glob>=<json>` and

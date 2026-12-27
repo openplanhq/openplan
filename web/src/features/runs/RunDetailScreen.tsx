@@ -343,6 +343,14 @@ export default function RunDetailScreen() {
                 </Timestamp>
               </Detail>
             )}
+            {run.discarded_by && run.completed_at && (
+              <Detail term="Discarded by">
+                {run.discarded_by_display_name} ·{" "}
+                <Timestamp at={run.completed_at} event="Discarded">
+                  {formatDateTime(run.completed_at)}
+                </Timestamp>
+              </Detail>
+            )}
             <Detail term="Source" mono>
               {run.source_ref} @ {shortCommitSHA(run.resolved_commit_sha)}
             </Detail>

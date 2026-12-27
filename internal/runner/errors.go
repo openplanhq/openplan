@@ -32,6 +32,8 @@ const (
 	GitCommandFetch       GitCommand = "fetch"
 	GitCommandCheckout    GitCommand = "checkout"
 	GitCommandResolveHead GitCommand = "resolve_head"
+	GitCommandLsRemote    GitCommand = "ls_remote"
+	GitCommandHistory     GitCommand = "history"
 )
 
 // GitCommandError identifies which git operation failed. Callers can recover
@@ -64,8 +66,6 @@ func (e *GitCommandError) Unwrap() error {
 // so scrubbing here keeps that safe no matter which git flags a later change
 // introduces.
 func newGitCommandError(command GitCommand, output string, credential GitCredential, err error) *GitCommandError {
-	for _, secret := range credential.secrets() {
-		output = strings.ReplaceAll(output, secret, "******")
-	}
+	output = domain.Redact(output, credential.secrets())
 	return &GitCommandError{Command: command, Output: strings.TrimSpace(output), Err: err}
 }

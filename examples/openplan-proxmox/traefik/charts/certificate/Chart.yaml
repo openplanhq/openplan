@@ -1,0 +1,4 @@
+apiVersion: v2
+name: certificate
+description: One cert-manager Certificate for a name and every name under it.
+version: 0.1.0

@@ -2,6 +2,8 @@ $kind: http-request
 description: |-
   Newest first, a page at a time. A template shows from the moment it is
   registered, before any sync has recorded a revision of it.
+
+  Needs `catalog#can_view`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/templates?limit=50'
 queryParams:

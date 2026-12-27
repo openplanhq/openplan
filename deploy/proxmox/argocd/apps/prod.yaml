@@ -1,0 +1,60 @@
+# Prod: one openplan instance at live.openplan.run, following develop (owner,
+# 2026-12-19). The argocd template's root Application deploys this file from
+# develop, and Argo CD syncs prod to each new develop commit: the instance
+# chart (deploy/proxmox/instance) and the images publish.yml built from that
+# commit, sha-<commit>. The chart's images gate holds each sync until those
+# images exist, so prod keeps its running version while they build, and
+# after a failed build.
+#
+# To hold prod on one commit, set targetRevision to its 40-character sha: the
+# images follow it. deploy/proxmox/instance/test.sh checks the shape.
+#
+# No finalizer: deleting or pruning this Application leaves prod running, and
+# prod's data never depended on it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: openplan-prod
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/openplanhq/openplan.git
+    targetRevision: develop
+    path: deploy/proxmox/instance
+    helm:
+      parameters:
+        - name: openplan.image.tag
+          value: sha-$ARGOCD_APP_REVISION
+        - name: instance
+          value: prod
+        - name: openplan.ingress.host
+          value: live.openplan.run
+        - name: openplan.oidc.issuerURL
+          value: https://live.openplan.run/dex
+        - name: openplan.s3.bucket
+          value: openplan-prod
+        # None on prod: the agents' account is only a viewer there. Admins are
+        # made on Access, or with openplan-api make-admin.
+        - name: openplan.api.firstAdminIDs
+          value: ""
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: openplan-prod
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    # A failed sync is retried, every 3 minutes at most, until it succeeds:
+    # on a rebuilt cluster, prod's setup fails until postgres, minio and
+    # provisioning are applied, and a pinned revision brings no new commit to
+    # try again on.
+    # refresh: each retry takes develop's newest commit, so a commit whose
+    # build failed doesn't hold prod there for good.
+    retry:
+      limit: -1
+      refresh: true
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 3m

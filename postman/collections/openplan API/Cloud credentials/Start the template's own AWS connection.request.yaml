@@ -5,6 +5,8 @@ description: |-
   every value filled in; whoever holds the IAM rights creates the stack
   there, then the connection is confirmed. openplan never calls AWS.
   A connected connection is never edited: disconnect it first.
+
+  Needs `stack#can_manage_credentials`.
 method: PUT
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection'
 scripts:

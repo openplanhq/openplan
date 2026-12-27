@@ -30,6 +30,8 @@ type templateRunResponse struct {
 	TriggerActorDisplayName string                         `json:"trigger_actor_display_name"`
 	CreatedAt               time.Time                      `json:"created_at"`
 	CompletedAt             time.Time                      `json:"completed_at,omitzero"`
+	DiscardedBy             string                         `json:"discarded_by"`
+	DiscardedByDisplayName  string                         `json:"discarded_by_display_name"`
 	ErrorSummary            string                         `json:"error_summary"`
 	CommandError            string                         `json:"command_error"`
 	FailedCommand           string                         `json:"failed_command"`
@@ -52,7 +54,8 @@ type planChangesResponse struct {
 
 // planResourceChangeResponse is one resource a run's plan changes. before and
 // after are the resource's values with sensitive ones already replaced by
-// "(sensitive)" and unknown ones by "(known after apply)".
+// "(sensitive)", unknown ones by "(known after apply)", and the run's secrets
+// by "******" wherever they appear.
 type planResourceChangeResponse struct {
 	Address             string          `json:"address"`
 	PreviousAddress     string          `json:"previous_address"`
@@ -157,10 +160,10 @@ type templateRunLogResponse struct {
 	UploadedAt  time.Time `json:"uploaded_at,omitzero"`
 }
 
-// templateResponse is a registered source. Name, description and tags are
-// its latest revision's; before the first sync records one, the name is the
-// fallback the sync would use and the revision id is "". LatestSync is null
-// until a sync is requested.
+// templateResponse is a registered source. Name, description, tags, commit
+// and subject are its latest revision's; before the first sync records one,
+// the name is the fallback the sync would use and the revision id, commit and
+// subject are "". LatestSync is null until a sync is requested.
 type templateResponse struct {
 	ID                       string              `json:"id"`
 	TenantID                 string              `json:"tenant_id"`
@@ -172,6 +175,8 @@ type templateResponse struct {
 	Description              string              `json:"description"`
 	Tags                     []string            `json:"tags"`
 	LatestTemplateRevisionID string              `json:"latest_template_revision_id"`
+	LatestCommitSHA          string              `json:"latest_commit_sha"`
+	LatestCommitSubject      string              `json:"latest_commit_subject"`
 	LatestSync               *latestSyncResponse `json:"latest_sync"`
 	CreatedAt                time.Time           `json:"created_at"`
 }
@@ -205,6 +210,8 @@ type templateRevisionResponse struct {
 	Tags              []string  `json:"tags"`
 	Status            string    `json:"status"`
 	CreatedAt         time.Time `json:"created_at"`
+	// InLatestHistory is null when not known, never left out.
+	InLatestHistory *bool `json:"in_latest_history"`
 }
 
 func newTemplateRunResponse(run domain.TemplateRun) templateRunResponse {
@@ -222,6 +229,8 @@ func newTemplateRunResponse(run domain.TemplateRun) templateRunResponse {
 		TriggerActorDisplayName: run.TriggerActorDisplayName,
 		CreatedAt:               run.CreatedAt,
 		CompletedAt:             run.CompletedAt,
+		DiscardedBy:             string(run.DiscardedBy),
+		DiscardedByDisplayName:  run.DiscardedByDisplayName,
 		ErrorSummary:            run.ErrorSummary,
 		CommandError:            run.CommandError,
 		FailedCommand:           string(run.FailedCommand),
@@ -312,6 +321,8 @@ func newTemplateResponse(template domain.Template, now time.Time) templateRespon
 		Description:              template.Description,
 		Tags:                     tags,
 		LatestTemplateRevisionID: string(template.LatestTemplateRevisionID),
+		LatestCommitSHA:          template.LatestCommitSHA,
+		LatestCommitSubject:      template.LatestCommitSubject,
 		LatestSync:               newLatestSyncResponse(template.LatestSync, now),
 		CreatedAt:                template.CreatedAt,
 	}
@@ -354,5 +365,6 @@ func newTemplateRevisionResponse(revision domain.TemplateRevision) templateRevis
 		Tags:              tags,
 		Status:            string(revision.Status),
 		CreatedAt:         revision.CreatedAt,
+		InLatestHistory:   revision.InLatestHistory,
 	}
 }

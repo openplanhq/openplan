@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -63,9 +64,67 @@ func (r *terraformRun) plan(script func(request terraformRequest, output io.Writ
 func (r *terraformRun) planned(script func(request terraformRequest, output io.Writer) (json.RawMessage, error)) (domain.RunTerraformActivityOutput, error) {
 	r.sandbox.terraform = script
 	return r.executor.RunTerraform(context.Background(), domain.RunTerraformActivityInput{
-		TenantID: tenant, RunID: run, TerraformPath: r.prepared.WorkspacePath,
+		TenantID: tenant, RunID: run, TerraformPath: r.prepared.WorkspacePath, WorkspaceName: "default",
 		Command: domain.TerraformCommandPlan, LogName: "plan-1", SealedEnvironment: r.sealed,
 	})
+}
+
+// planShowing runs a plan command as plan-1 through the run-terraform body
+// itself, with tofu finding changes and showing the saved plan as show.
+func (r *terraformRun) planShowing(show string) error {
+	bodies := activities.NewBodies()
+	activities.SetTerraformExecutor(bodies, tofuShowing(show))
+	r.sandbox.handlers = bodies.Handlers()
+	return r.plan(nil)
+}
+
+// tofuShowing is tofu whose plan has changes, exit 2 under
+// -detailed-exitcode, and whose show prints the saved plan as the string.
+type tofuShowing string
+
+func (show tofuShowing) Run(_ context.Context, _ string, _ []string, stdout, _ io.Writer, _ string, args ...string) error {
+	switch args[0] {
+	case "plan":
+		return exitCode(2)
+	case "show":
+		_, err := io.WriteString(stdout, string(show))
+		return err
+	}
+	return nil
+}
+
+// exitCode is os/exec's error for a command that exited non-zero, reduced to
+// the ExitCode method the runner reads.
+type exitCode int
+
+func (code exitCode) Error() string { return "exit status " + strconv.Itoa(int(code)) }
+
+func (code exitCode) ExitCode() int { return int(code) }
+
+// creating is a saved plan's `show -json` that creates one database whose
+// after is after, with nothing in it marked sensitive.
+func creating(after string) string {
+	return `{"format_version":"1.2","resource_changes":[{"address":"aws_db_instance.main","mode":"managed",` +
+		`"type":"aws_db_instance","name":"main","change":{"actions":["create"],"before":null,"after":` + after +
+		`,"after_unknown":{},"before_sensitive":false,"after_sensitive":{}}}]}`
+}
+
+// uploadedChanges takes plan-1 through UploadLog and returns the change list
+// it put in the artifact store, the copy FinishPlan records and the API
+// serves.
+func (r *terraformRun) uploadedChanges() string {
+	r.t.Helper()
+	require.NoError(r.t, r.uploadLog("plan-1"))
+	body, err := r.store.GetPlanChanges(context.Background(), tenant, run)
+	require.NoError(r.t, err)
+	return string(body)
+}
+
+// uploadedAfter is the uploaded change list creating(after) gives, the after
+// value aside: the row as PlanResourceChange encodes it.
+func uploadedAfter(after string) string {
+	return `{"changes":[{"address":"aws_db_instance.main","mode":"managed","type":"aws_db_instance","name":"main",` +
+		`"provider_name":"","action":"create","after":` + after + `}],"total":1}`
 }
 
 // fullDisk puts plan-1's spool on a disk with no space left, /dev/full,
@@ -440,6 +499,42 @@ func TestRunTerraformDropsAnEarlierAttemptsChangesBeforeRunning(t *testing.T) {
 	changes := r.uploadAndFinish()
 
 	assert.Nil(t, changes)
+}
+
+// Change-list redaction (credentials, top tier): every viewer of the stack
+// reads the list, and tofu masks only what the template declares sensitive,
+// so the run's secrets are masked in it as they are in the log (#920).
+
+// The issue's case: a Secret TF_VAR_ for a variable the template doesn't
+// declare sensitive.
+func TestPlanChangesUploadMasksAnEnvironmentSecretTofuDoesNotMarkSensitive(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{"TF_VAR_db_password": "correct-horse-battery"}})
+	require.NoError(t, r.planShowing(creating(`{"password":"correct-horse-battery"}`)))
+
+	uploaded := r.uploadedChanges()
+
+	assert.JSONEq(t, uploadedAfter(`{"password":"******"}`), uploaded)
+}
+
+func TestPlanChangesUploadKeepsValuesWhoseNameIsMarkedPlain(t *testing.T) {
+	r := newTerraformRun(t, awsCredentials)
+	require.NoError(t, r.planShowing(creating(`{"region":"eu-west-1"}`)))
+
+	uploaded := r.uploadedChanges()
+
+	assert.JSONEq(t, uploadedAfter(`{"region":"eu-west-1"}`), uploaded)
+}
+
+func TestPlanChangesUploadMasksTheIdentityToken(t *testing.T) {
+	r := newTerraformRun(t, domain.RunCredentials{
+		Environment:   map[string]string{},
+		IdentityToken: &domain.IdentityToken{Value: "eyJ.token", FileVariable: "AWS_WEB_IDENTITY_TOKEN_FILE"},
+	})
+	require.NoError(t, r.planShowing(creating(`{"user_data":"token=eyJ.token"}`)))
+
+	uploaded := r.uploadedChanges()
+
+	assert.JSONEq(t, uploadedAfter(`{"user_data":"token=******"}`), uploaded)
 }
 
 // UploadLog: a log that cannot be uploaded on any attempt fails for good,

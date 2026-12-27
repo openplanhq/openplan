@@ -22,7 +22,7 @@ function LogSteps({ children }: { children: ReactNode }) {
 export function LogPhase({ title, detail, children }: { title: string; detail?: ReactNode; children: ReactNode }) {
   return (
     <div>
-      <h5 className="flex items-baseline gap-1.5 border-b border-divider bg-canvas px-4 py-2 text-caption font-normal text-muted-foreground">
+      <h5 className="flex items-baseline gap-1.5 border-b border-divider bg-canvas px-4 py-2 text-meta font-normal text-muted-foreground">
         <span className="font-medium text-foreground">{title}</span>
         {detail && <span>· {detail}</span>}
       </h5>
@@ -60,13 +60,13 @@ export function LogStep({ name, label, meta, open, onOpenChange, children }: Log
           aria-hidden="true"
         />
         {label || name}
-        {meta && <span className="ml-auto flex shrink-0 items-center gap-1.5 font-sans text-caption text-muted-foreground tabular-nums">{meta}</span>}
+        {meta && <span className="ml-auto flex shrink-0 items-center gap-1.5 font-sans text-meta text-muted-foreground tabular-nums">{meta}</span>}
       </CollapsibleTrigger>
       <CollapsibleContent render={<div />} className="border-t border-divider bg-canvas">
         <ScrollArea className="max-h-115">
           <ScrollAreaViewport className="max-h-115 overflow-auto">
             <ScrollAreaContent>
-              <pre className="m-0 py-3 pr-4 pl-9.5 font-mono text-log whitespace-pre-wrap wrap-anywhere text-code-foreground">{children}</pre>
+              <pre className="m-0 py-3 pr-4 pl-9.5 font-mono text-meta whitespace-pre-wrap wrap-anywhere text-code-foreground">{children}</pre>
             </ScrollAreaContent>
           </ScrollAreaViewport>
           <ScrollAreaScrollbar>

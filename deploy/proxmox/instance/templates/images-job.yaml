@@ -1,0 +1,37 @@
+{{- $i := include "instance.name" . }}
+# Before anything syncs (PreSync): waits until the api, executor and web
+# images at this instance's tag are published. Prod follows develop, and a
+# preview follows its PR, so Argo CD sees a commit minutes before CI has
+# built its images. The api is replaced in one step, so syncing then would
+# take it down until they exist; this way the running version stays until
+# they do. Past its 30 minutes the Job fails, and the sync's retry starts
+# another.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openplan-{{ $i }}-images
+  namespace: openplan-provisioning
+  labels:
+    {{- include "instance.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 0
+  # A minute past the script's own wait, so its message is what fails it.
+  activeDeadlineSeconds: 1860
+  template:
+    metadata:
+      labels:
+        {{- include "instance.labels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: wait
+          image: alpine/k8s:1.33.5
+          command: ["sh", "-c", {{ .Files.Get "files/images-wait.sh" | quote }}]
+          env:
+            - name: REGISTRY
+              value: {{ .Values.openplan.image.registry | quote }}
+            - name: TAG
+              value: {{ .Values.openplan.image.tag | quote }}

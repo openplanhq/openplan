@@ -1,0 +1,11 @@
+# One instance, ci, as Argo CD would pass it; nothing here is real.
+instance: ci
+openplan:
+  image:
+    tag: sha-ci
+  s3:
+    bucket: openplan-ci
+  oidc:
+    issuerURL: https://ci.live.openplan.run/dex
+  ingress:
+    host: ci.live.openplan.run

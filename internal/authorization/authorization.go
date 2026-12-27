@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"github.com/openfga/openfga/pkg/storage"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -17,8 +20,15 @@ import (
 // never have to know the number. The 13-stack case in #220 is what found it.
 const maxChecksPerBatch = 50
 
-// readPageSize is how many stored tuples one ListGrants page asks for.
+// readPageSize is how many stored tuples one eachTuple page asks for.
 const readPageSize = 100
+
+// checkTimeout is how long OpenFGA gets for one question or one batch, waiting
+// for connections included. It is far past the milliseconds either needs, so
+// that a busy or slow database makes a list slow rather than fail. A request has no deadline of its own, so
+// without one a check that can't finish waits, with what it holds, for as long
+// as its caller does.
+const checkTimeout = 30 * time.Second
 
 // Check is one question within CanAll: a relation on an object, for the subject
 // the batch is about.
@@ -32,9 +42,11 @@ type Check struct {
 // It answers only allowed or denied; every other outcome is an error, never a
 // decision, so a dependency failure can never read as a grant.
 //
-//	alice may view stack one → true, nil
-//	alice may not view it    → false, nil
-//	OpenFGA cannot answer    → false, error (never a decision)
+//	alice may view stack one  → true, nil
+//	alice may not view it     → false, nil
+//	OpenFGA cannot answer     → false, error (never a decision)
+//	no answer in checkTimeout → false, error
+//	ctx carries a transaction → false, error (refuseInTransaction)
 func (auth *Authorization) Can(ctx context.Context, subject string, relation Relation, object Object) (bool, error) {
 	subjectID, err := SubjectFromOIDCSub(subject)
 	if err != nil {
@@ -43,6 +55,11 @@ func (auth *Authorization) Can(ctx context.Context, subject string, relation Rel
 	if !relation.Valid() || !object.Valid() {
 		return false, fmt.Errorf("%w: invalid authorization check", ErrInvalidInput)
 	}
+	if err := refuseInTransaction(ctx); err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
 
 	response, err := auth.server.Check(ctx, &openfgav1.CheckRequest{
 		StoreId:              auth.storeID,
@@ -72,7 +89,7 @@ func (auth *Authorization) Can(ctx context.Context, subject string, relation Rel
 //	 12 checks → 1 request,  12 answers in input order
 //	 52 checks → 2 requests (50 + 2), 52 answers in input order  [#220]
 //	  0 checks → nil, nil
-//	OpenFGA cannot answer → nil, error
+//	OpenFGA cannot answer → nil, error, as for Can
 func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []Check) ([]bool, error) {
 	if len(checks) == 0 {
 		return nil, nil
@@ -80,6 +97,9 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 	subjectID, err := SubjectFromOIDCSub(subject)
 	if err != nil {
 		return nil, fmt.Errorf("%w: authorization subject: %w", ErrInvalidInput, err)
+	}
+	if err := refuseInTransaction(ctx); err != nil {
+		return nil, err
 	}
 
 	results := make([]bool, len(checks))
@@ -102,11 +122,13 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 			}
 		}
 
-		response, err := auth.server.BatchCheck(ctx, &openfgav1.BatchCheckRequest{
+		batchCtx, cancel := context.WithTimeout(ctx, checkTimeout)
+		response, err := auth.server.BatchCheck(batchCtx, &openfgav1.BatchCheckRequest{
 			StoreId:              auth.storeID,
 			AuthorizationModelId: auth.modelID,
 			Checks:               items,
 		})
+		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("batch check: %w", err)
 		}
@@ -129,6 +151,17 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 		}
 	}
 	return results, nil
+}
+
+// refuseInTransaction refuses a check under a ctx that carries a transaction:
+// check before opening one. A check's reads go to the pool, which that
+// transaction and others like it may have emptied, and they wouldn't see what
+// it has written: a role it just revoked would still count.
+func refuseInTransaction(ctx context.Context) error {
+	if _, inTx := TxFrom(ctx); inTx {
+		return errors.New("authorization: a permission can't be checked inside a transaction")
+	}
+	return nil
 }
 
 // ListGrants returns every direct role assignment on one object, sorted by
@@ -154,35 +187,24 @@ func (auth *Authorization) ListGrants(ctx context.Context, object Object) ([]Gra
 
 	var grants []Grant
 	seenGrants := map[string]struct{}{}
-	err := eachPage(fmt.Errorf("read grants on %s: repeated continuation token", object), func(token string) (string, error) {
-		response, err := auth.server.Read(ctx, &openfgav1.ReadRequest{
-			StoreId:           auth.storeID,
-			TupleKey:          &openfgav1.ReadRequestTupleKey{Object: object.String()},
-			PageSize:          wrapperspb.Int32(readPageSize),
-			ContinuationToken: token,
-		})
+	err := auth.eachTuple(ctx, &openfgav1.ReadRequestTupleKey{Object: object.String()}, func(key *openfgav1.TupleKey) error {
+		grant, err := grantFromTuple(key, object)
+		if errors.Is(err, errNotAGrant) {
+			return nil
+		}
 		if err != nil {
-			return "", fmt.Errorf("read grants on %s: %w", object, err)
+			return err
 		}
-		for _, stored := range response.GetTuples() {
-			grant, err := grantFromTuple(stored.GetKey(), object)
-			if errors.Is(err, errNotAGrant) {
-				continue
-			}
-			if err != nil {
-				return "", fmt.Errorf("read grants on %s: %w", object, err)
-			}
-			key := grant.Subject().String() + "\x00" + grant.Relation().String()
-			if _, duplicate := seenGrants[key]; duplicate {
-				return "", fmt.Errorf("read grants on %s: duplicate grant", object)
-			}
-			seenGrants[key] = struct{}{}
-			grants = append(grants, grant)
+		seen := grant.Subject().String() + "\x00" + grant.Relation().String()
+		if _, duplicate := seenGrants[seen]; duplicate {
+			return errors.New("duplicate grant")
 		}
-		return response.GetContinuationToken(), nil
+		seenGrants[seen] = struct{}{}
+		grants = append(grants, grant)
+		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read grants on %s: %w", object, err)
 	}
 
 	sort.Slice(grants, func(i, j int) bool {
@@ -192,6 +214,28 @@ func (auth *Authorization) ListGrants(ctx context.Context, object Object) ([]Gra
 		return grants[i].Relation().String() < grants[j].Relation().String()
 	})
 	return grants, nil
+}
+
+// eachTuple calls visit with every stored tuple filter matches, grants or not,
+// reading pages until OpenFGA stops returning a token.
+func (auth *Authorization) eachTuple(ctx context.Context, filter *openfgav1.ReadRequestTupleKey, visit func(*openfgav1.TupleKey) error) error {
+	return eachPage(errors.New("repeated continuation token"), func(token string) (string, error) {
+		response, err := auth.server.Read(ctx, &openfgav1.ReadRequest{
+			StoreId:           auth.storeID,
+			TupleKey:          filter,
+			PageSize:          wrapperspb.Int32(readPageSize),
+			ContinuationToken: token,
+		})
+		if err != nil {
+			return "", err
+		}
+		for _, stored := range response.GetTuples() {
+			if err := visit(stored.GetKey()); err != nil {
+				return "", err
+			}
+		}
+		return response.GetContinuationToken(), nil
+	})
 }
 
 // Grant adds direct role assignments.
@@ -218,6 +262,42 @@ func (auth *Authorization) Grant(ctx context.Context, grants ...Grant) error {
 	return nil
 }
 
+// ensureAttempts is how often Ensure tries one write: enough for ten replicas
+// that start at the same moment to each lose to every other.
+const ensureAttempts = 10
+
+// Ensure adds the grants that aren't there yet, however many there are. It is
+// for what must hold at start, so it takes several writes and is not all or
+// nothing: run again, it adds the rest.
+//
+//	Ensure(ctx, one)       → one is there
+//	Ensure(ctx, one, two)  → two is added beside it
+func (auth *Authorization) Ensure(ctx context.Context, grants ...Grant) error {
+	keys, err := writeKeys(grants)
+	if err != nil {
+		return err
+	}
+	for chunk := range slices.Chunk(keys, storage.DefaultMaxTuplesPerWrite) {
+		// OpenFGA skips the grants it finds, but not one that another replica,
+		// starting alongside, adds between its look and its write. That write
+		// fails, and the next look finds the grant.
+		for attempt := 1; ; attempt++ {
+			_, err := auth.server.Write(ctx, &openfgav1.WriteRequest{
+				StoreId:              auth.storeID,
+				AuthorizationModelId: auth.modelID,
+				Writes:               &openfgav1.WriteRequestWrites{TupleKeys: chunk, OnDuplicate: "ignore"},
+			})
+			if err == nil {
+				break
+			}
+			if attempt == ensureAttempts {
+				return fmt.Errorf("ensure: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 // Revoke removes direct role assignments, the mirror of Grant.
 func (auth *Authorization) Revoke(ctx context.Context, grants ...Grant) error {
 	keys, err := deleteKeys(grants)
@@ -230,6 +310,48 @@ func (auth *Authorization) Revoke(ctx context.Context, grants ...Grant) error {
 		Deletes:              &openfgav1.WriteRequestDeletes{TupleKeys: keys},
 	}); err != nil {
 		return fmt.Errorf("revoke: %w", err)
+	}
+	return nil
+}
+
+// RevokeAll removes every tuple stored against object: the grants on it, and
+// the structural edges Revoke can't name, such as the parent edge that lets
+// platform roles reach a stack. A stack's members lose what they were given as
+// a group, their place in the catalog. It is for an object that is going away,
+// so nobody can reach what is left of it, and belongs in the transaction that
+// removes the object. A tuple the model couldn't have stored goes too: here
+// there is no answer to get wrong by trusting it.
+//
+//	alice owns stack one, and it has its parent edge → neither is left
+//	the catalog names stack one's members            → it no longer does
+//	nothing is stored on it                          → nil
+func (auth *Authorization) RevokeAll(ctx context.Context, object Object) error {
+	if !object.Valid() {
+		return fmt.Errorf("%w: invalid object to revoke", ErrInvalidInput)
+	}
+	filters := []*openfgav1.ReadRequestTupleKey{{Object: object.String()}}
+	if members, err := StackMembers(object); err == nil {
+		filters = append(filters, &openfgav1.ReadRequestTupleKey{User: members.String(), Object: string(TypeCatalog) + ":"})
+	}
+	// Read to the end before the first delete: a page's token is a position
+	// among the tuples, which deleting some would move.
+	var keys []*openfgav1.TupleKeyWithoutCondition
+	for _, filter := range filters {
+		if err := auth.eachTuple(ctx, filter, func(key *openfgav1.TupleKey) error {
+			keys = append(keys, withoutCondition(key))
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read tuples on %s: %w", object, err)
+		}
+	}
+	for chunk := range slices.Chunk(keys, storage.DefaultMaxTuplesPerWrite) {
+		if _, err := auth.server.Write(ctx, &openfgav1.WriteRequest{
+			StoreId:              auth.storeID,
+			AuthorizationModelId: auth.modelID,
+			Deletes:              &openfgav1.WriteRequestDeletes{TupleKeys: chunk},
+		}); err != nil {
+			return fmt.Errorf("revoke everything on %s: %w", object, err)
+		}
 	}
 	return nil
 }
@@ -293,9 +415,9 @@ func deleteKeys(grants []Grant) ([]*openfgav1.TupleKeyWithoutCondition, error) {
 // become a Grant, because callers must treat them differently.
 var (
 	// errNotAGrant reports a tuple that legitimately exists and that the grant
-	// API neither writes nor lists: a structural edge, the stack's parent or
-	// the platform's root. "Who holds a role here" still has a correct and
-	// complete answer with one present, so a lister skips it.
+	// API neither writes nor lists: a structural edge, the stack's parent.
+	// "Who holds a role here" still has a correct and complete answer with one
+	// present, so a lister skips it.
 	errNotAGrant = errors.New("tuple is not a grant")
 	// errMalformedTuple reports a tuple that could not be trusted at all: no
 	// key, an object other than the one asked about, a subject that does not
@@ -311,8 +433,6 @@ var (
 //
 //	{user:alice, owner, stack:abc}, stack:abc         → Grant{…}, nil
 //	{platform:openplan, parent, stack:abc}, stack:abc → errNotAGrant       (structural edge)
-//	{user:alice, root, platform:openplan}, platform   → errNotAGrant       (seeded at boot)
-//	{user:alice, root, stack:abc}, stack:abc          → errMalformedTuple  (no root on a stack)
 //	{platform:openplan, owner, stack:abc}, stack:abc  → errMalformedTuple  (owner takes users)
 //	{user:alice, can_view, stack:abc}, stack:abc      → errMalformedTuple  (derived; unstorable)
 //	{user:alice, nonsense, stack:abc}, stack:abc      → errMalformedTuple  (unknown; unstorable)
@@ -371,8 +491,7 @@ func grantFromTuple(key *openfgav1.TupleKey, requestedObject Object) (Grant, err
 //
 //	storable(user, owner, stack)       → true
 //	storable(platform, parent, stack)  → true
-//	storable(user, root, platform)     → true
-//	storable(user, root, stack)        → false  (stack declares no root)
+//	storable(user, admin, stack)       → false  (stack declares no admin)
 //	storable(platform, owner, stack)   → false  (owner takes users only)
 //	storable(user, can_view, stack)    → false  (derived: no direct types)
 func storable(subjectType ObjectType, relation Relation, objectType ObjectType) bool {

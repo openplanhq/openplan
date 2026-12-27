@@ -28,6 +28,10 @@ const (
 	TemplatePlanWorkflowName  = "TemplatePlanWorkflow"
 	TemplateApplyWorkflowName = "TemplateApplyWorkflow"
 	TemplateSyncWorkflowName  = "TemplateSyncWorkflow"
+	// TemplatePollWorkflowName is one tick of the template poll, which the
+	// schedule TemplatePollScheduleID starts every interval.
+	TemplatePollWorkflowName = "TemplatePollWorkflow"
+	TemplatePollScheduleID   = "template-poll"
 
 	RecordTemplateRunStatusActivityName = "RecordTemplateRunStatus"
 	RecordTemplateRunLogActivityName    = "RecordTemplateRunLog"
@@ -53,6 +57,7 @@ const (
 	FinishPlanActivityName               = "FinishPlan"
 	BeginApplyActivityName               = "BeginApply"
 	RecordAutoApprovedPlanActivityName   = "RecordAutoApprovedPlan"
+	SyncMovedTemplatesActivityName       = "SyncMovedTemplates"
 )
 
 const (
@@ -68,20 +73,25 @@ const (
 	// honest work.
 	DefaultTerraformTimeout = 45 * time.Minute
 
-	// TerraformHeartbeatInterval is how often a running Terraform command
-	// reports liveness, and TerraformHeartbeatTimeout is how long Temporal
-	// waits for the next report before failing the activity.
+	// DefaultTemplatePollInterval is how often openplan asks GitHub whether a
+	// template's branch moved: soon enough that a merge reads as published,
+	// rare enough to cost GitHub one small request per repository.
+	DefaultTemplatePollInterval = 5 * time.Minute
+
+	// HeartbeatInterval is how often a long activity, a Terraform command or
+	// the template poll, reports liveness, and HeartbeatTimeout is how long
+	// Temporal waits for the next report before failing the activity.
 	//
-	// The pair is the only thing that makes a lost executor visible before the
-	// full Terraform timeout expires.
+	// The pair is the only thing that makes a lost worker visible before the
+	// activity's full timeout expires.
 	//
 	// The slack between them is deliberately wide -- six intervals. Terraform
 	// commands are not retried, so a heartbeat lost to a GC pause or a blip in
 	// the Temporal frontend would kill a run in the middle of an apply, which
 	// is far more expensive than noticing a dead executor two minutes later
 	// instead of forty seconds later.
-	TerraformHeartbeatInterval = 20 * time.Second
-	TerraformHeartbeatTimeout  = 6 * TerraformHeartbeatInterval
+	HeartbeatInterval = 20 * time.Second
+	HeartbeatTimeout  = 6 * HeartbeatInterval
 )
 
 // TemplateRunWorkflowInput starts one Terraform operation for one StackTemplate.

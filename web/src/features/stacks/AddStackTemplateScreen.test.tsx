@@ -5,7 +5,7 @@ import { useStackQuery } from "../../api/queries";
 import { describe, expect, it, vi } from "vitest";
 import type { Template, TemplateVariable } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
-import { buildRevision, buildStackTemplate, buildStackView, buildTemplate, buildVariable } from "../../test/builders";
+import { buildMe, buildRevision, buildStackTemplate, buildStackView, buildTemplate, buildVariable } from "../../test/builders";
 import { inTurn, invalidFields, json, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
 import { renderPage } from "../../test/render";
@@ -19,6 +19,9 @@ const TEMPLATES = "/v1/tenants/tenant-1/templates";
 const ADD = `${STACK}/templates`;
 const revisionsOf = (templateID: string) => `${TEMPLATES}/${templateID}/revisions`;
 const variablesOf = (revisionID: string) => `/v1/tenants/tenant-1/template-revisions/${revisionID}/variables`;
+
+/** Someone who can register templates; the rest of the tests' person, with only a role on the stack, can't. */
+const publisher = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: true, can_read_templates: true, can_manage_platform_access: false } });
 
 const page = <T,>(items: T[]) => json({ items, next_cursor: null });
 const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500);
@@ -77,14 +80,14 @@ function routesWith({
 
 // The form at /stacks/stack-1/templates/new, the page an added template opens
 // on, and the stack's page, which Cancel goes back to.
-function renderAddTemplate() {
+function renderAddTemplate(me = buildMe()) {
   return renderPage(
     <Routes>
       <Route path="/stacks/:stackId" element={<StackPage />} />
       <Route path="/stacks/:stackId/templates/new" element={<AddStackTemplateScreen />} />
       <Route path="/stacks/:stackId/templates/st-9/runs" element={<p>the new template's runs</p>} />
     </Routes>,
-    { url: "/stacks/stack-1/templates/new" }
+    { url: "/stacks/stack-1/templates/new", me }
   );
 }
 
@@ -199,9 +202,18 @@ describe("AddStackTemplateScreen", () => {
   it("offers to register a template when there is none to add", async () => {
     routesWith({ templates: page([]) });
 
-    renderAddTemplate();
+    renderAddTemplate(publisher);
 
     expect(await screen.findByRole("link", { name: "Register template" })).toHaveAttribute("href", "/templates/new");
+  });
+
+  it("says who adds the first template to someone who can't register one", async () => {
+    routesWith({ templates: page([]) });
+
+    renderAddTemplate();
+
+    expect(await screen.findByText("Templates appear here once someone who can publish registers one.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Register template" })).not.toBeInTheDocument();
   });
 
   it("counts the templates that can be added, and their repositories, under the search", async () => {
@@ -229,6 +241,25 @@ describe("AddStackTemplateScreen", () => {
     await search("zzz");
 
     expect(await screen.findByText("No templates match this search.")).toBeInTheDocument();
+  });
+
+  it("does not offer to register one, when none matches, to someone who can't", async () => {
+    routesWith();
+    renderAddTemplate();
+
+    await search("zzz");
+
+    await screen.findByText("No templates match this search.");
+    expect(screen.queryByRole("link", { name: "Register template" })).not.toBeInTheDocument();
+  });
+
+  it("offers to register a template when no template matches the search", async () => {
+    routesWith();
+    renderAddTemplate(publisher);
+
+    await search("zzz");
+
+    expect(await screen.findByRole("link", { name: "Register template" })).toHaveAttribute("href", "/templates/new");
   });
 
   it("opens the picked template's configuration", async () => {

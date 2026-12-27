@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 //     needed because the base class's outline-none sets the style to none.
 //
 // The section variant is the outline button in a preview panel's section nav:
-// 10px at both sides and 13px text. The icon variant is described below.
+// 10px at both sides and meta text. The icon variant is described below.
 const PADDING = "px-3 has-data-[icon=inline-start]:pl-2.5 has-data-[icon=inline-end]:pr-2.5";
 const FOCUS = "focus-visible:ring-0 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
@@ -53,7 +53,7 @@ const VARIANTS = {
 
 // The small size is openplan UI's control-sm, the top bar's 28px: for an
 // action that sits on a title's line without outgrowing it, such as a
-// template's Sync. 13px words, 8px on the icon's side and 10px on the
+// template's Sync. Meta words, 8px on the icon's side and 10px on the
 // other, 8px corners. Its icon is drawn 13px by the caller (size-3.25, at
 // stroke 2.42 so its line stays icon-sm's 1.31px).
 const SMALL = "h-7 gap-1.5 rounded-md px-2.5 text-meta has-data-[icon=inline-start]:pl-2 has-data-[icon=inline-end]:pr-2";

@@ -87,7 +87,8 @@ const (
 // PlanResourceChange is one resource a saved plan changes, as the run's
 // Changes view shows it. Before and After are the resource's values with every
 // sensitive leaf replaced by PlanValueSensitive and every unknown one shown as
-// PlanValueKnownAfter, so they are safe to store and show as they are.
+// PlanValueKnownAfter, and every field has the run's secrets replaced by
+// RedactedValue, so they are safe to store and show as they are.
 type PlanResourceChange struct {
 	// Position is the change's place in its run's reading order, set when
 	// it is read back from the database; the API pages by it.

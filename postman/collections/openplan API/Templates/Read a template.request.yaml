@@ -1,5 +1,8 @@
 $kind: http-request
-description: In a collection run this re-sends itself until the template's sync ends, and saves its newest revision.
+description: |-
+  Needs `catalog#can_view`.
+
+  In a collection run this re-sends itself until the template's sync ends, and saves its newest revision.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/templates/{{template_id}}'
 scripts:

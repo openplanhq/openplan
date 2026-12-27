@@ -31,9 +31,9 @@ Compose runs [Dex](https://dexidp.io) v2.45.1 at `http://dex.localhost:5556/dex`
 configured by `deploy/dex/config.yaml` and stored in its own `dex` database on
 the shared Postgres server. It registers the `openplan-api` client with the
 same `OIDC_CLIENT_SECRET` the API reads, and two static password users:
-`admin@openplan.local` / `admin-local-only`, who is root (see "Root" below),
-and `member@openplan.local` / `member-local-only`, who has no role, for trying
-access grants on someone other than yourself.
+`admin@openplan.local` / `admin-local-only` and `member@openplan.local` /
+`member-local-only`. Neither has a role: see "The first admin" below. The
+second is for trying access grants on someone other than yourself.
 Local users are Dex's password DB; add more to `staticPasswords` in the config,
 or through Dex's gRPC API, which takes a bcrypt hash and never plaintext.
 
@@ -67,35 +67,35 @@ Global roles are relationships on the OpenFGA `platform` singleton, not IdP
 claims. Nothing in an ID token grants authority; see "OpenFGA Stack
 Authorization" below.
 
-### Root
+### The first admin
 
-A fresh install has no administrator, and granting admin requires already
-being one. The API breaks that loop at every boot: before it serves, it writes
-the `{user:<OPENPLAN_ROOT_SUBJECT>, root, platform:openplan}` tuple if it is
-absent, and refuses to start if it cannot.
+openplan never comes with an admin, and giving someone the role takes already
+being one. Whoever runs the server starts it off:
 
-Root is an identity-provider user plus that tuple, nothing more. openplan holds
-no credential for it; whoever the provider signs in with that `sub` is root.
-It is keyed on `sub`, never on email: an upstream connector can assert any
-address, whereas Dex's `sub` includes the connector, so a GitHub user who
-shares an address with the static entry cannot claim root. On the local stack
-the value is the sub of `admin@openplan.local`, and
-`scripts/verify-auth-compose.mjs` derives it from `deploy/dex/config.yaml` so
-the two cannot drift.
+- **`openplan-api make-admin <id>`,** run in the api's container, makes someone
+  who has signed in an admin at once. This is the way for people. It is also
+  the way back in when no admin can help: see
+  [Make someone an admin](operations.md#make-someone-an-admin).
+- **`OPENPLAN_FIRST_ADMIN_IDS`** is for automation, such as previews. At a start
+  where nobody is an admin, everyone it names becomes one before the API
+  serves, all of them or none, with an audit event each. Where someone already
+  is, it changes nobody, so an admin removed on Access doesn't come back with a
+  restart. The log says what it did.
 
-Seeding is add-only. Changing `OPENPLAN_ROOT_SUBJECT` adds a root and leaves the
-previous one standing, and `root` is outside the grantable set, so the grant
-API cannot remove it either. Recovering a lost root password is a change to the
-provider's user, not to openplan's database.
+An id is Dex's `sub`, never an email: an upstream connector can assert any
+address, whereas the `sub` includes the connector, so a GitHub user who shares
+an address with someone else can't claim their role. An id Dex can't have
+issued, such as an email or two ids with a comma between them, stops the start.
+One that is well formed and wrong becomes an admin nobody can sign in as, and
+uses the setting up: `make-admin` gets you in, and Access removes the other.
 
-The API does not check with the provider that the subject exists. It does not
-talk to Dex's admin API, and a wrong subject shows up at once as a root who
-gets `403` everywhere.
+An admin is an identity-provider user plus a tuple, nothing more. openplan
+holds no password, so a lost one is reset at the provider.
 
-`OPENPLAN_ROOT_PASSWORD` and `OPENPLAN_ROOT_USERNAME` are retired along with the
-local accounts they seeded. Setting either is a startup error rather than being
-ignored: a root password left in an environment would be a secret that
-protects nothing while looking as if it does.
+Up to v0.5.0 there was a `root` role above admin, given to whoever
+`OPENPLAN_ROOT_SUBJECT` named. It is gone. The API refuses to start while that
+setting is there, and removes the role from everyone who still has it, at every
+start: see [Upgrading](operations.md#from-v050-or-earlier-root-is-gone).
 
 ## API Runtime Security Configuration
 
@@ -113,7 +113,7 @@ connects to Postgres or Temporal or starts its HTTP listener.
 | `OPENPLAN_WORKLOAD_IDENTITY_ISSUER` | No | Optional OIDC issuer named by the tokens template runs exchange for AWS credentials; defaults to `<OPENPLAN_PUBLIC_URL>/oidc`. Must be `https://` with no port, reachable by AWS, and chosen once: see [workload identity](workload-identity.md) |
 | `OPENPLAN_SESSION_ABSOLUTE_TTL` | No | Optional hard cap on a session from sign-in, never extended; defaults to `8h` |
 | `OPENPLAN_SESSION_IDLE_TTL` | No | Optional idle bound, sliding on activity; defaults to `1h`; must not exceed `OPENPLAN_SESSION_ABSOLUTE_TTL` |
-| `OPENPLAN_ROOT_SUBJECT` | No | Required OIDC `sub` of the bootstrap administrator; see "Root" above |
+| `OPENPLAN_FIRST_ADMIN_IDS` | No | Optional, for automation: the `sub` of each person who becomes an admin at a start where nobody is one, separated by spaces; see "The first admin" above |
 | `OPENFGA_STORE_NAME` | No | Optional name of the store the API adopts; defaults to `openplan` |
 
 The tenant is the authoritative security boundary. openplan is single-tenant:
@@ -205,16 +205,18 @@ A non-browser caller therefore wants a credential openplan issues and can revoke
 — personal access tokens, the device authorization flow, or service accounts —
 not a re-used ID token. None of those exist yet.
 
-The two health probes (`/healthz` and `/readyz`; see
-[operations.md](operations.md)), the four `/v1/auth/*` routes below and the workload identity
-issuer's two documents (`/oidc/.well-known/openid-configuration` and
-`/oidc/.well-known/jwks.json`, which a cloud fetches to check a run's token)
-remain public, and they are the only paths that do: every other path needs a session, inside `/v1` or not,
-so a route added under a new prefix is protected by default. A missing,
+The health probes (see [operations.md](operations.md)), the sign-in routes and
+the workload identity issuer's documents, which a cloud fetches to check a run's
+token, remain public. The [API reference](openapi.yaml) marks them with an empty
+`security`. Every other path needs a session, inside `/v1` or not, so a route
+added under a new prefix is protected by default. A missing,
 unknown, expired, or revoked cookie receives `401` as the API's RFC 9457
 problem document (`application/problem+json`, `"type": "about:blank"`,
-`"status": 401`); tokens,
-claims, and verifier details are never written to logs or responses. When
+`"status": 401`); no response carries a token, a claim or a verifier
+detail, and every failed sign-in gets the same page. The api's log line for a
+failed sign-in (`auth callback`) does say why: which check failed, the
+verifier's verdict, the IdP's error, or the token endpoint's error response.
+No log line holds a token. When
 the session can't be read at all, because Postgres is down or the lookup
 fails, the request gets `503` in the same shape instead. It still fails
 closed, but the browser shows a retryable error rather than sending every
@@ -230,20 +232,22 @@ feeds an access decision. Handlers and application services obtain it with
 ## Browser Session
 
 The browser never speaks OIDC. Three API routes run the entire
-authorization-code flow on its behalf, plus one more the IdP calls directly:
-
-| Route | Purpose |
-|---|---|
-| `GET /v1/auth/login` | Starts the OIDC flow: generates `state`, `nonce`, and a PKCE verifier, seals them into the transaction cookie, and redirects to the IdP |
-| `GET /v1/auth/callback` | Redeems the code on the back channel, verifies the resulting ID token, creates a session row, and hands the browser the session cookie |
-| `POST /v1/auth/logout` | Revokes the session row, clears the session cookie, and redirects to the IdP's RP-initiated logout where there is one |
-| `POST /v1/auth/backchannel-logout` | Unauthenticated; ends sessions on Dex's own instruction — see "Logout" below |
+authorization-code flow on its behalf (login, callback and logout), plus one
+more the IdP calls directly, to end sessions on its own instruction: see
+"Logout" below. What each does is in the [API reference](openapi.yaml), under
+Authentication.
 
 The sign-in screen itself is a client route, `/signin`, not a server-rendered
 page. It is one "Sign in" button that navigates to `GET /v1/auth/login`; every
 credential prompt is the provider's. It is a button rather than an automatic
 redirect so that a lost session lands on a page the user chooses to leave,
 instead of spending a trip to the provider on every bounce.
+
+Someone whose session is active doesn't get the button: the screen asks
+`GET /v1/me` when it opens, and again when its tab is come back to, and sends
+them to `return_to`. To sign in as someone else they log out first. The one
+exception is a session's last minute, when the app itself sends people here to
+sign in again: sending them back would only repeat it.
 
 `GET /v1/auth/login` takes a `return_to` query parameter, the one place the flow
 accepts untrusted input, and `authentication.SafeReturnTo` reduces it to a same-origin
@@ -328,7 +332,11 @@ a request and would slide the very bound it is checking, so the SPA only
 re-checks when it has made some *other* request since the snapshot. A tab
 nobody is using makes none, so it makes no noise at its expiry either and the
 idle bound is reached — the alternative is a browser that renews itself once an
-hour forever and an idle bound that can never fire.
+hour forever and an idle bound that can never fire. An open live-log stream is
+not activity either: opening it is a request like any other, but its checks
+every 20 seconds that the session is still live
+(`authentication.Reauthenticate`) never slide the bound, and the stream ends
+once the session does.
 `OPENPLAN_SESSION_IDLE_TTL` must not exceed `OPENPLAN_SESSION_ABSOLUTE_TTL` — the
 API refuses to start otherwise, since an unreachable idle bound is a
 configuration mistake, not a permissive setting. Revocation (`RevokedAt`) is
@@ -368,8 +376,14 @@ over a closed range is idempotent — so there is no leader election.
 
 Rotating `SESSION_ENCRYPTION_KEY` therefore invalidates every stored session,
 not only an in-flight login: `SessionByHash` decrypts the stored ID token on
-every lookup, so a session created under the old key fails that decrypt and
-is treated as unauthenticated, the same as if it had been revoked.
+every lookup, and a session created under the old key fails that decrypt. A
+row that won't open under the current key can never become valid again, so
+it is treated as no session: the request gets `401` and the browser goes to
+sign-in, and the row is deleted then rather than at its absolute bound. Only
+a store that can't be read at all is a `503`. Every replica has to change
+the key together: one still on the old key deletes the sessions the others
+create. See "Rotating secrets" in
+[operations.md](operations.md#rotating-secrets).
 
 There is still no refresh token — that part of the design is unchanged.
 Storing and rotating one was evaluated and rejected: correct handling needs a
@@ -385,6 +399,15 @@ openplan never contacts Dex after the callback — no refresh, no userinfo call
 — so nothing that happens at Dex ends an openplan session early unless Dex
 sends a back-channel logout, which v2.45.1 does not. This is the independence
 the app-owned session was built for.
+
+Signing in again in the same browser, as another account or the same one, ends
+the session that browser held. The callback revokes it once the new one is
+stored, so a copy of the old cookie stops working too. A sign-in that fails
+leaves it alone, and the person's sessions in other browsers stay. If the
+revoke fails, the sign-in still stands: the API logs the failure, and the old
+session ends at its own bounds. Open tabs share the cookie, so their next
+request carries the new session; an open live-log stream ends at its next check
+and reconnects with it.
 
 Re-authentication is **not** silent for Dex's own password users. Dex v2.45.1
 keeps no browser session, so when an openplan session expires the trip through
@@ -527,8 +550,9 @@ are grantable from then on.
 
 This is deliberate, and it has an ordering consequence worth knowing before you
 hit it: to give a colleague access, they must sign in first, and only then can
-you grant them a role. The same applies to bootstrapping the first
-administrator.
+you grant them a role. `openplan-api make-admin` holds to it too. Only
+`OPENPLAN_FIRST_ADMIN_IDS` doesn't: it can name someone who has never signed
+in, since a preview install has nobody to click for it.
 
 There is no pending-grant mechanism and no email-to-`sub` reconciliation, both
 of which would mean inventing an identity openplan has not been told about. SCIM
@@ -537,9 +561,11 @@ out of scope here and in the security architecture.
 
 ## OpenFGA Stack Authorization
 
-The model defines `user` and `stack` types. Only the four direct stack roles can
-be assigned to a user; the permission relations are derived and cannot be
-assigned directly.
+The model defines `user`, `platform`, `stack` and `catalog` types. On a stack, only the
+four direct stack roles can be assigned to a user; the permission relations
+are derived and cannot be assigned directly. The platform roles (`viewer`,
+`editor`, `admin`) are under "Platform roles" in the
+[security architecture](security-architecture.md#platform-roles).
 
 ### Role and Permission Matrix
 
@@ -553,11 +579,23 @@ assigned directly.
 The roles are a ladder, viewer < operator < approver < owner: each one holds
 every permission of the role below it. The derived relations are exactly:
 
-- `can_manage_access = owner`
+- `can_manage_access = owner or admin from parent`
 - `can_manage_credentials = can_manage_access` (Environment secrets and variables)
 - `can_approve = can_manage_access or approver`
 - `can_operate = can_approve or operator`
-- `can_view = can_operate or viewer`
+- `can_view = can_operate or viewer or can_view from parent`
+
+`parent` is the platform, so a platform `admin` holds every stack permission, and a platform `viewer` or `editor` can view every stack.
+
+Templates are in the tenant's `catalog`, whose `parent` is the platform too:
+
+- `can_manage = can_edit from parent`
+- `can_view = viewer or can_view from parent`
+
+Its `viewer`s are never people. They are each stack's
+`member = owner or operator or approver or viewer`, so holding any role on any
+stack reads the templates: see "Reading templates" in the
+[security architecture](security-architecture.md#reading-templates).
 
 `operator` always means the per-stack OpenFGA role in this repository. The
 person or pipeline that configures and deploys the services is the deployment
@@ -574,16 +612,24 @@ process at startup; see
 
 - Stack creation requires `can_create_stack` on the platform singleton. The
   stack row, the audit event, the `owner` relationship for the creator's
-  immutable subject, and the `parent` edge that lets platform administrators
-  reach the stack are all written in **one Postgres transaction**. A stack that
+  immutable subject, the `parent` edge that lets platform administrators
+  reach the stack, and the stack's place in the template catalog are all written
+  in **one Postgres transaction**. A stack that
   exists is therefore always one its creator can reach, and a failed grant
   leaves no stack behind. Creation is synchronous: the response describes a
   usable stack, and there is nothing to poll.
+- Deleting a stack removes every relationship stored on it, the `parent` edge
+  with the grants, and its place in the template catalog, in the transaction that marks it deleted and records the
+  audit event. Every route under a stack asks whether the caller can view it,
+  so from that commit it is `404` for everyone, platform administrators
+  included.
 - Role changes are the same shape. The current grants are read, the last-owner
-  guard is applied, and the converging writes are made — all inside the
-  transaction that records the audit event. Reading inside it is what closes
-  the window in which two concurrent demotions could each see two owners, each
-  pass the guard, and leave the stack with none.
+  or last-admin guard is applied, and the converging writes are made — all
+  inside the transaction that records the audit event. Platform role changes
+  also take turns, so the second of two at the same moment sees what the first
+  did. Stack role changes don't yet: two concurrent demotions of different
+  owners can each see two, pass the guard, and leave the stack with none
+  (#244).
 - The authorization queue kinds are retired. `grant_stack_owner`,
   `mark_stack_ready` and `reconcile_stack_grant` existed only because a tuple
   write could not commit with the domain write that caused it.
@@ -594,39 +640,19 @@ process at startup; see
   refuses to disclose existence). Anything else — a database failure, a timeout,
   a malformed request this code built — is an error, never a decision, and
   reaches the caller as `500`. A failure can never be rendered as a refusal:
-  callers reach `ErrForbidden` only when the check returned `(false, nil)`.
+  callers reach `ErrForbidden` only when the check returned `(false, nil)`, or
+  when a platform role change, in its turn, reads that its author is no longer
+  an admin.
 
-### Endpoint Permission Matrix
+### Endpoint permissions
+
+The permission each route needs is its `security` in the
+[API reference](openapi.yaml), and is written nowhere else.
+`internal/api/openapi_test.go` holds it to what the server does.
 
 The API enforces permissions in the application layer. Frontend button
-visibility is never an authorization boundary.
-
-| Route | Required permission |
-|---|---|
-| `POST /v1/tenants/{tenant_id}/templates` | Platform `can_manage_templates` |
-| `GET /v1/tenants/{tenant_id}/templates` | Platform `can_read_template` |
-| `GET /v1/tenants/{tenant_id}/templates/{template_id}` | Platform `can_read_template` |
-| `DELETE /v1/tenants/{tenant_id}/templates/{template_id}` | Platform `can_manage_templates` |
-| `POST /v1/tenants/{tenant_id}/templates/{template_id}/syncs` | Platform `can_manage_templates` |
-| `GET /v1/tenants/{tenant_id}/templates/{template_id}/revisions` | Platform `can_read_template` |
-| `GET /v1/tenants/{tenant_id}/template-revisions/{template_revision_id}/variables` | Platform `can_read_template` |
-| `POST /v1/tenants/{tenant_id}/stacks` | Global `platform-admin` or `stack-creator` |
-| `GET /v1/tenants/{tenant_id}/stacks` | Tenant stack scan with bounded OpenFGA `BatchCheck(can_view)` calls, stopping once the page is full; `platform-admin` bypasses the ordinary stack list check |
-| `GET /v1/tenants/{tenant_id}/stacks/{stack_id}` | `can_view` |
-| `POST /v1/tenants/{tenant_id}/stacks/{stack_id}/templates` | `can_operate` |
-| `PUT /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/config` | Owning stack `can_operate` |
-| `POST /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/change-revision` | Owning stack `can_operate` |
-| `POST /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs` | Owning stack `can_operate` |
-| `GET /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/stack-templates/{stack_template_id}/runs/{run_number}` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/template-runs/{run_id}` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/template-runs/{run_id}/logs` | Owning stack `can_view` |
-| `GET /v1/tenants/{tenant_id}/template-runs/{run_id}/logs/{name}` | Owning stack `can_view` |
-| `POST /v1/tenants/{tenant_id}/template-runs/{run_id}/approve` | Owning stack `can_approve` |
-| `POST /v1/tenants/{tenant_id}/template-runs/{run_id}/cancellation` | Owning stack `can_operate` |
-| `GET /v1/tenants/{tenant_id}/stacks/{stack_id}/grants` | `can_manage_access` |
-| `PUT /v1/tenants/{tenant_id}/stacks/{stack_id}/grants/{user_sub}` | `can_manage_access` |
-| `DELETE /v1/tenants/{tenant_id}/stacks/{stack_id}/grants/{user_sub}` | `can_manage_access` |
+visibility is never an authorization boundary. A stack template, run or
+Environment entry is authorized through the stack it belongs to.
 
 Stack templates, runs, logs, log artifacts, and credential identifiers returned
 with a stack inherit the owning stack decision. Non-administrator stack lists
@@ -639,9 +665,10 @@ discards the page and returns `500`; a short page is never returned in its
 place, because it would tell the caller they have access to less than they
 do.
 
-Missing and inaccessible inherited reads both return `404 not_found`. Missing
-and inaccessible inherited mutation targets both return `403 forbidden`, so
-stack-template and run identifiers cannot be enumerated by comparing statuses.
+A target that is missing, or on a stack the caller can't view, returns
+`404 not_found`, for a write as for a read, so stack, stack-template and run
+identifiers cannot be enumerated by comparing statuses. Only a caller who can
+view the stack, and may not do what they asked, gets `403 forbidden`.
 An authorization failure -- a database error, a timeout, or a missing runtime
 authorization -- fails closed as `500` and never produces an allowed operation
 or an unfiltered list. A denial stays distinct: it is `(false, nil)` at the
