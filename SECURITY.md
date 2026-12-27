@@ -19,8 +19,7 @@ What a production install relies on. The
   provisioners, `local-exec` and the `external` data source run anything.
   Every executor activity that touches a template runs in a gVisor sandbox of
   its own, with its own network namespace, memory, CPU and process limits, an
-  environment built from scratch, and only the run's own cloud credentials,
-  and each run's workspace has a size limit of its own;
+  environment built from scratch, and only the run's own cloud credentials;
   see "Runner Security" in
   [architecture](docs/architecture.md#runner-security). Only platform editors
   and up can register templates, which limits who can attack, not what an
@@ -74,6 +73,10 @@ What a production install relies on. The
   or in pieces gets past it, and so does a rotated credential's earlier value,
   which a plan shows where a resource still holds it. Everyone who can view
   the stack can read both (#444).
+- **Disk.** The runs on one executor share its disk, so one that fills it
+  fails the others, unless `EXECUTOR_WORKSPACE_MIB` gives each run's
+  workspace a size of its own. It is off by default, because it holds the
+  workspaces in memory.
 - **Escaping gVisor.** Code that escapes lands as root in the executor
   container, which runs with `SYS_ADMIN` and no seccomp or AppArmor profile,
   and reaches every stack's run output through the executor's S3 key and

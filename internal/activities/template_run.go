@@ -117,14 +117,14 @@ func (activities *TemplateRunActivities) WithLiveLogs(stream logsink.Stream) *Te
 // PrepareWorkspace lays out the run's directory and makes the run's sealing
 // key. Temporal's session pins every later activity of the run to this
 // process, so this key is the one that opens what the control plane seals.
-func (activities *TemplateRunActivities) PrepareWorkspace(_ context.Context, input domain.PrepareWorkspaceActivityInput) (domain.PrepareWorkspaceActivityOutput, error) {
-	workspace, err := activities.workspaces.Prepare(string(input.TenantID), string(input.RunID))
+func (activities *TemplateRunActivities) PrepareWorkspace(ctx context.Context, input domain.PrepareWorkspaceActivityInput) (domain.PrepareWorkspaceActivityOutput, error) {
+	workspace, err := activities.workspaces.Prepare(ctx, string(input.TenantID), string(input.RunID))
 	if err != nil {
 		return domain.PrepareWorkspaceActivityOutput{}, fmt.Errorf("prepare the run's workspace: %w", err)
 	}
 	publicKey, err := activities.keys.Generate(domain.RunKeyID(input.TenantID, input.RunID))
 	if err != nil {
-		return domain.PrepareWorkspaceActivityOutput{}, errors.Join(err, activities.workspaces.Remove(string(input.TenantID), string(input.RunID)))
+		return domain.PrepareWorkspaceActivityOutput{}, errors.Join(err, activities.workspaces.Remove(ctx, string(input.TenantID), string(input.RunID)))
 	}
 	return domain.PrepareWorkspaceActivityOutput{WorkspacePath: workspace, PublicKey: publicKey}, nil
 }
@@ -134,7 +134,7 @@ func (activities *TemplateRunActivities) PrepareWorkspace(_ context.Context, inp
 // input, so this only ever removes a run directory under the run root.
 func (activities *TemplateRunActivities) CleanupWorkspace(ctx context.Context, input domain.CleanupWorkspaceActivityInput) error {
 	var errs []error
-	if err := activities.workspaces.Remove(string(input.TenantID), string(input.RunID)); err != nil {
+	if err := activities.workspaces.Remove(ctx, string(input.TenantID), string(input.RunID)); err != nil {
 		errs = append(errs, fmt.Errorf("remove the run's workspace: %w", err))
 	}
 	if input.DeletePlan && activities.plans != nil {

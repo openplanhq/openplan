@@ -98,12 +98,17 @@ func defaultExecutorDependencies() executorDependencies {
 		newPlanStore:       activities.OpenPlanStore,
 		interruptCh:        temporalworker.InterruptCh,
 		newSandbox: func(cfg config.ExecutorConfig) (sandbox.Runner, error) {
-			memory, err := sandbox.MemoryMiB(cgroupFS)
-			if err != nil {
+			if err := (sandbox.Workspaces{Root: cfg.RunRoot}).Check(); err != nil {
 				return nil, err
 			}
-			if err := cfg.CheckWorkspacesFit(memory); err != nil {
-				return nil, err
+			if cfg.WorkspaceMiB > 0 {
+				memory, err := sandbox.MemoryMiB(cgroupFS)
+				if err != nil {
+					return nil, err
+				}
+				if err := cfg.CheckWorkspacesFit(memory); err != nil {
+					return nil, err
+				}
 			}
 			cgroups, err := sandbox.DelegateCgroups(cgroupFS)
 			if err != nil {

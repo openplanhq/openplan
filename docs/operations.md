@@ -192,44 +192,33 @@ If End run answers `503 workflows-unavailable`, openplan could not ask
 Temporal and changed nothing. Check that the api can reach Temporal
 (`TEMPORAL_ADDRESS`) and try again.
 
-## A run ran out of workspace space
+## One run filled the disk for the others
 
-The run failed, and its error says "the run's workspace ran out of space
-(limit 2048 MiB)". Its log shows what the template was writing when it hit
-the limit, usually "no space left on device", sometimes a bare "I/O error".
+The runs on an executor share its run root (8 GiB in Compose and the chart), so
+a template that fills it, by accident or on purpose, fails every run beside it
+with "no space left on device". On Kubernetes the kubelet may evict the
+executor instead.
 
-Each run's workspace, where its template, modules and providers are
-installed, is a tmpfs of its own, `EXECUTOR_WORKSPACE_MIB` in size (2048 by
-default). A run that fills it fails; the runs beside it on the same executor
-are unaffected. Installed, the AWS provider takes 777 MiB, azurerm 219 MiB and
-google 135 MiB, so a template with several large providers, or one that
-writes large files of its own, can outgrow the default.
+To contain that, set `EXECUTOR_WORKSPACE_MIB` on the executor (the chart's
+`executor.workspaceMiB`). Each run's workspace, where its template, modules and
+providers are installed, then has that much space and no more. It is off by
+default because the space is memory:
 
-- **A plan** that failed this way changed nothing. Raise the limit and plan
-  again.
-- **An apply** can have stopped halfway, as when it runs out of memory: some
-  resources may have changed, and the state may still be locked. Raise the
-  limit, then plan again and read what the plan says is real before applying
-  anything, as after a run you ended (above).
+- **Memory.** The executor refuses to start unless `EXECUTOR_MAX_SESSIONS`
+  workspaces fit in its memory: its container's limit, or the machine's without
+  one, as in Compose. With 2048 MiB workspaces, Compose's default of 20
+  sessions needs 40 GiB, so lower `EXECUTOR_MAX_SESSIONS` with it. The
+  executor's message names both settings.
+- **Size.** Installed, the AWS provider takes 777 MiB, azurerm 219 MiB and
+  google 135 MiB. What a run writes also counts against its sandbox's memory
+  (`EXECUTOR_SANDBOX_MEMORY_MIB`) while the command that wrote it runs.
 
-To raise it, set `EXECUTOR_WORKSPACE_MIB` on the executor (the chart's
-`executor.workspaceMiB`) and restart it. A workspace is memory, so give the
-executor the memory to match: it refuses to start unless
-`EXECUTOR_MAX_SESSIONS` workspaces of that size fit in its memory.
-
-## The executor refuses to start: its workspaces don't fit in memory
-
-The executor exits at startup with "EXECUTOR_MAX_SESSIONS (N) workspaces of
-EXECUTOR_WORKSPACE_MIB (M MiB) don't fit in the X MiB of memory this executor
-has". Every run's workspace is a tmpfs, held in memory, and the executor
-refuses a configuration in which the runs it takes at once could fill theirs
-and run it out of memory before any of them reached its limit. The memory it
-counts is its container's memory limit, or, with no limit, as Compose runs
-it, the machine's (or Docker Desktop's VM's).
-
-Lower `EXECUTOR_MAX_SESSIONS` or `EXECUTOR_WORKSPACE_MIB`, or give the
-executor more memory. For more runs at once without a bigger executor, run
-more executors: each takes one run at a time by default.
+A run that outgrows its workspace fails with "the run's workspace ran out of
+space (limit 2048 MiB)", and the runs beside it carry on. A plan that failed
+this way changed nothing: raise the limit and plan again. An apply can have
+stopped halfway, with the state still locked: raise the limit, then plan again
+and read what the plan says is real before applying anything, as after a run
+you ended (above).
 
 ## Templates sync themselves
 

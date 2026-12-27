@@ -22,21 +22,12 @@ const (
 	// saved plan before its apply.
 	DefaultExecutorRunRoot             = "/var/lib/openplan/runs"
 	DefaultArtifactStoreFilesystemRoot = "/var/lib/openplan/artifacts"
-	// DefaultExecutorMaxSessions is one run per executor, as the chart runs
-	// it: every session's workspace must fit in the executor's memory, and
-	// one at the default size fits any host that runs the stack. More runs at
-	// once come from more executors, or from raising it with the memory to
-	// match.
-	DefaultExecutorMaxSessions = 1
-	// DefaultExecutorWorkspaceMiB holds the largest provider measured,
-	// hashicorp/aws at 777 MiB installed, with room for the template's
-	// source, its modules and a few more providers (#505).
-	DefaultExecutorWorkspaceMiB     = 2048
-	DefaultExecutorSandboxRunsc     = "/usr/local/bin/runsc"
-	DefaultExecutorSandboxRoot      = "/var/lib/openplan/sandboxes"
-	DefaultExecutorSandboxMemoryMiB = 2048
-	DefaultExecutorSandboxCPUs      = 2
-	DefaultExecutorSandboxPids      = 1024
+	DefaultExecutorMaxSessions         = 20
+	DefaultExecutorSandboxRunsc        = "/usr/local/bin/runsc"
+	DefaultExecutorSandboxRoot         = "/var/lib/openplan/sandboxes"
+	DefaultExecutorSandboxMemoryMiB    = 2048
+	DefaultExecutorSandboxCPUs         = 2
+	DefaultExecutorSandboxPids         = 1024
 	// DefaultExecutorSandboxSubnet is private and small, to stay clear of
 	// the networks the executor itself reaches; EXECUTOR_SANDBOX_SUBNET
 	// moves it where it collides.
@@ -91,9 +82,11 @@ type ExecutorConfig struct {
 	TemporalNamespace string
 	// RunRoot is where each run's workspace is checked out.
 	RunRoot string
-	// WorkspaceMiB is the size of each run's workspace, a tmpfs of its own,
-	// so a run that fills it fails alone (#505). A tmpfs is memory, so every
-	// session's must fit in the executor's: see CheckWorkspacesFit.
+	// WorkspaceMiB, when set, is the size of each run's workspace, a tmpfs of
+	// its own, so a run that fills it fails alone (#505). A tmpfs is memory,
+	// so every session's must fit in the executor's: see CheckWorkspacesFit.
+	// That is why it is off, 0, unless an operator asks for it: the runs then
+	// share the run root's space.
 	WorkspaceMiB  int64
 	ArtifactStore ArtifactStoreConfig
 	// ValkeyURL is the Valkey, as a redis:// or rediss:// URL, that the
@@ -290,7 +283,6 @@ func LoadExecutorConfig(getenv func(string) string) (ExecutorConfig, error) {
 		TemporalAddress:   strings.TrimSpace(getenv("TEMPORAL_ADDRESS")),
 		TemporalNamespace: strings.TrimSpace(getenv("TEMPORAL_NAMESPACE")),
 		RunRoot:           optionalString(getenv, "EXECUTOR_RUN_ROOT", DefaultExecutorRunRoot),
-		WorkspaceMiB:      DefaultExecutorWorkspaceMiB,
 		ArtifactStore:     artifactStore,
 		ValkeyURL:         strings.TrimSpace(getenv("VALKEY_URL")),
 	}
@@ -320,10 +312,14 @@ func LoadExecutorConfig(getenv func(string) string) (ExecutorConfig, error) {
 		{"EXECUTOR_SANDBOX_MEMORY_MIB", &cfg.Sandbox.MemoryMiB},
 		{"EXECUTOR_SANDBOX_CPUS", &cfg.Sandbox.CPUs},
 		{"EXECUTOR_SANDBOX_PIDS", &cfg.Sandbox.Pids},
-		{"EXECUTOR_WORKSPACE_MIB", &cfg.WorkspaceMiB},
 	} {
 		if *setting.value, err = optionalPositiveInt(getenv, setting.name, *setting.value); err != nil {
 			return ExecutorConfig{}, err
+		}
+	}
+	if raw := strings.TrimSpace(getenv("EXECUTOR_WORKSPACE_MIB")); raw != "" {
+		if cfg.WorkspaceMiB, err = strconv.ParseInt(raw, 10, 64); err != nil || cfg.WorkspaceMiB < 0 {
+			return ExecutorConfig{}, configError("EXECUTOR_WORKSPACE_MIB must be 0 (off) or a positive integer, got %q", raw)
 		}
 	}
 	// Every running sandbox holds one of the subnet's addresses, and every

@@ -452,13 +452,12 @@ func TestLoadExecutorConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) 
 	assert.Equal(t, config.ExecutorConfig{
 		TemporalAddress: "localhost:7233",
 		RunRoot:         "/var/lib/openplan/runs",
-		WorkspaceMiB:    2048,
 		ArtifactStore: config.ArtifactStoreConfig{
 			Kind:           config.ArtifactStoreFilesystem,
 			FilesystemRoot: "/var/lib/openplan/artifacts",
 		},
 		ValkeyURL:   "redis://executor:executor-local-only@localhost:56379/0",
-		MaxSessions: 1,
+		MaxSessions: 20,
 		Sandbox: config.SandboxConfig{
 			Runsc:     "/usr/local/bin/runsc",
 			Root:      "/var/lib/openplan/sandboxes",
@@ -536,6 +535,26 @@ func TestLoadExecutorConfigReadsTheWorkspaceSize(t *testing.T) {
 	assert.Equal(t, int64(4096), cfg.WorkspaceMiB)
 }
 
+// Written out, 0 is what unset means: workspaces have no size of their own.
+func TestLoadExecutorConfigTakesAWorkspaceSizeOfZeroAsOff(t *testing.T) {
+	cfg, err := config.LoadExecutorConfig(executorEnv().with("EXECUTOR_WORKSPACE_MIB", "0").getenv)
+
+	require.NoError(t, err)
+	assert.Zero(t, cfg.WorkspaceMiB)
+}
+
+// Read as off, a mistyped size would leave an operator who asked for the
+// limit without one, and nothing saying so.
+func TestLoadExecutorConfigRefusesAWorkspaceSizeThatIsNoSize(t *testing.T) {
+	for _, value := range []string{"-1", "2Gi"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := config.LoadExecutorConfig(executorEnv().with("EXECUTOR_WORKSPACE_MIB", value).getenv)
+
+			assertRefused(t, err, `EXECUTOR_WORKSPACE_MIB must be 0 (off) or a positive integer, got "`+value+`"`)
+		})
+	}
+}
+
 // Each count must be a whole number of at least one; the refusal quotes the
 // value so the operator sees what was read.
 // The full set of values runs against one setting; each other count gets one
@@ -551,7 +570,6 @@ func TestLoadExecutorConfigRefusesACountThatIsNotAPositiveInteger(t *testing.T) 
 		{"EXECUTOR_SANDBOX_MEMORY_MIB", "0"},
 		{"EXECUTOR_SANDBOX_CPUS", "0"},
 		{"EXECUTOR_SANDBOX_PIDS", "0"},
-		{"EXECUTOR_WORKSPACE_MIB", "0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
@@ -611,6 +629,8 @@ func TestLoadExecutorConfigRefusesASubnetTooSmallForMaxSessions(t *testing.T) {
 	}{
 		{"10.237.0.0/29", "6", "EXECUTOR_SANDBOX_SUBNET 10.237.0.0/29 holds 5 sandbox addresses, fewer than EXECUTOR_MAX_SESSIONS (6)"},
 		{"10.237.0.0/24", "254", "EXECUTOR_SANDBOX_SUBNET 10.237.0.0/24 holds 253 sandbox addresses, fewer than EXECUTOR_MAX_SESSIONS (254)"},
+		// The default 20 sessions do not fit a /28 (16 - 3 = 13).
+		{"10.237.0.0/28", "", "EXECUTOR_SANDBOX_SUBNET 10.237.0.0/28 holds 13 sandbox addresses, fewer than EXECUTOR_MAX_SESSIONS (20)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.subnet+" for "+tc.maxSessions, func(t *testing.T) {

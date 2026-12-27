@@ -97,8 +97,8 @@ spec:
             - name: sandboxes
               mountPath: /var/lib/openplan/sandboxes
       # Both ephemeral, so a restarted executor starts with no runs and no
-      # sandboxes. The run root is disk-backed and holds the runs' logs; the
-      # executor mounts each run's workspace on a tmpfs of its own inside it.
+      # sandboxes. The run root is disk-backed and mounted exec: providers
+      # are programs in the run's workspace.
       volumes:
         - name: runs
           emptyDir:
