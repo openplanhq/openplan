@@ -243,6 +243,12 @@ credential prompt is the provider's. It is a button rather than an automatic
 redirect so that a lost session lands on a page the user chooses to leave,
 instead of spending a trip to the provider on every bounce.
 
+Someone whose session is active doesn't get the button: the screen asks
+`GET /v1/me` when it opens, and again when its tab is come back to, and sends
+them to `return_to`. To sign in as someone else they log out first. The one
+exception is a session's last minute, when the app itself sends people here to
+sign in again: sending them back would only repeat it.
+
 `GET /v1/auth/login` takes a `return_to` query parameter, the one place the flow
 accepts untrusted input, and `authentication.SafeReturnTo` reduces it to a same-origin
 path or `/`. Absolute, protocol-relative (`//host`, `/\host`),

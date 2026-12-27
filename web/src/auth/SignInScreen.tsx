@@ -1,9 +1,11 @@
-import { useSearchParams } from "react-router";
+import { Navigate, useSearchParams } from "react-router";
 import { LogIn } from "lucide-react";
 import { ssoLoginURL } from "../api/client";
 import { clearLoginAttempts, loginLoopDetected, recordLoginAttempt } from "./loginAttempts";
 import AuthCard, { AuthCardTitle } from "./AuthCard";
 import CookiesBlockedCard from "./CookiesBlockedCard";
+import { reauthAt } from "./reauthAt";
+import { useMeQuery } from "./useMeQuery";
 import { Button } from "@/components/ui/button";
 import { CardContent, CardHeader } from "@/components/ui/card";
 
@@ -60,7 +62,8 @@ function safeReturnTo(raw: string | null): string {
 /**
  * The sign-in screen: one button that hands the browser to the identity
  * provider. openplan asks for no credential itself, so there is nothing to
- * type here and nothing to ask the server before rendering.
+ * type here. Someone whose session is active never sees it: they go to the
+ * page they were headed for.
  *
  * It sits outside SessionProvider: everything under "/" needs a session to
  * render, and this is the screen you see because you do not have one. It is a
@@ -70,6 +73,8 @@ function safeReturnTo(raw: string | null): string {
 export default function SignInScreen() {
   const [searchParams] = useSearchParams();
   const returnTo = safeReturnTo(searchParams.get("return_to"));
+  // Asked again when its tab is come back to, since another may have signed in.
+  const { data: me, isFetched } = useMeQuery({ refetchOnWindowFocus: "always" });
 
   // Reached only after sign-ins that completed at the provider and that the
   // browser then failed to remember. A spent count means every trip came back
@@ -85,6 +90,14 @@ export default function SignInScreen() {
     clearLoginAttempts();
     globalThis.location.reload();
   };
+
+  if (!isFetched) return null;
+
+  // A session in its last minute was sent here to sign in again, so it stays.
+  const renewing = reauthAt(me) <= Date.now();
+  if (me && !renewing) {
+    return <Navigate to={returnTo} replace />;
+  }
 
   if (cookiesBlocked) {
     return (

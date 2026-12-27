@@ -4,6 +4,7 @@ import { useIsMutating } from "@tanstack/react-query";
 import { apiRequestsMade, goToSignIn, logout as postLogout } from "../api/client";
 import { AuthContext } from "./AuthContext";
 import { clearLoginAttempts, loginLoopDetected } from "./loginAttempts";
+import { REAUTH_LEAD_MS, reauthAt } from "./reauthAt";
 import { useMeQuery } from "./useMeQuery";
 import AuthCard from "./AuthCard";
 import CookiesBlockedCard from "./CookiesBlockedCard";
@@ -11,9 +12,6 @@ import { classifyQueryError } from "../api/problems";
 import { Button } from "@/components/ui/button";
 import { CardContent } from "@/components/ui/card";
 
-// How long before expiry to re-authenticate. Long enough that the round trip
-// completes with room to spare, short enough that it is rare.
-const REAUTH_LEAD_MS = 60_000;
 // How often to retry when re-authentication is deferred because work is in
 // flight. Deferral delays re-auth; it never skips it.
 const REAUTH_RETRY_MS = 5_000;
@@ -99,12 +97,10 @@ export default function SessionProvider() {
   // browser believes, so clock skew or a suspended laptop degrades to the 401
   // path rather than to unauthorised access.
   useEffect(() => {
-    if (!me?.session_expires_at) return;
-
-    const expiresAt = new Date(me.session_expires_at).getTime();
-    const fireAt = expiresAt - REAUTH_LEAD_MS;
+    const fireAt = reauthAt(me);
     if (Number.isNaN(fireAt)) return;
 
+    const expiresAt = fireAt + REAUTH_LEAD_MS;
     if (expiresAt <= Date.now()) {
       // The snapshot handed to us is already past its bound, which means this
       // tab was away — suspended, or holding a cached /v1/me across a long
@@ -171,9 +167,7 @@ export default function SessionProvider() {
       // IdP) away from a session that has not actually ended.
       const { data: refreshed } = await refetchMe();
       if (cancelled) return;
-      const nextFireAt = refreshed?.session_expires_at
-        ? new Date(refreshed.session_expires_at).getTime() - REAUTH_LEAD_MS
-        : NaN;
+      const nextFireAt = reauthAt(refreshed);
       if (!Number.isNaN(nextFireAt) && nextFireAt > Date.now()) {
         timer = setTimeout(attempt, nextFireAt - Date.now());
         return;
