@@ -160,6 +160,7 @@ func (tokens logoutTokens) VerifyLogoutToken(_ context.Context, raw string) (aut
 }
 
 type authHarness struct {
+	t        *testing.T
 	world    *apptest.World
 	idp      *idp
 	sealer   *encryption.Cipher
@@ -174,7 +175,7 @@ func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier, options ...a
 	require.NoError(t, err)
 	provider := &idp{subject: "uma", sid: "sid-1"}
 	store := &sessions{rows: map[string]authentication.Session{}}
-	server := api.NewAuthenticatedServer(world.Service, apptest.Tenant, append(options, fixedRequestID, api.WithVersion(runningVersion), api.WithAuth(api.AuthConfig{
+	server := api.NewAuthenticatedServer(world.Service, apptest.Tenant, append(options, fixedRequestID, api.WithVersion(runningVersion), withDependencies(minute, up, up, up), api.WithAuth(api.AuthConfig{
 		Flow:                provider,
 		Verifier:            provider,
 		Sealer:              sealer,
@@ -184,7 +185,7 @@ func newAuthHarness(t *testing.T, verifier api.LogoutTokenVerifier, options ...a
 		SessionIdleTTL:      time.Hour,
 		LogoutTokenVerifier: verifier,
 	}))...)
-	return &authHarness{world: world, idp: provider, sealer: sealer, sessions: store, server: server}
+	return &authHarness{t: t, world: world, idp: provider, sealer: sealer, sessions: store, server: server}
 }
 
 // givenSession stores a standing session that the cookie value cookie names,
@@ -202,7 +203,7 @@ func (h *authHarness) send(request *http.Request, cookies ...*http.Cookie) *http
 	for _, cookie := range cookies {
 		request.AddCookie(cookie)
 	}
-	return serve(h.server, anonymous, request)
+	return serve(h.t, h.server, anonymous, request)
 }
 
 // sessionCookie is the session cookie with value.

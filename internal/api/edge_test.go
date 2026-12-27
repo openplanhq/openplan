@@ -21,13 +21,13 @@ import (
 // session store: no request can authenticate against it.
 func authenticatedServer(t *testing.T) http.Handler {
 	t.Helper()
-	return api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, fixedRequestID)
+	return api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, fixedRequestID, withDependencies(minute, up, up, up))
 }
 
 func TestAuthenticatedServer_TenantRouteWithoutASessionIs401(t *testing.T) {
 	server := authenticatedServer(t)
 
-	response := serve(server, anonymous, newRequest(http.MethodGet, tenantRoot+"/stacks", ""))
+	response := serve(t, server, anonymous, newRequest(http.MethodGet, tenantRoot+"/stacks", ""))
 
 	assert.Equal(t, http.StatusUnauthorized, response.Code)
 	assert.Equal(t, "application/problem+json", response.Header().Get("Content-Type"))
@@ -39,7 +39,7 @@ func TestAuthenticatedServer_TenantRouteWithoutASessionIs401(t *testing.T) {
 func TestAuthenticatedServer_UnroutedPathWithoutASessionIs401(t *testing.T) {
 	server := authenticatedServer(t)
 
-	response := serve(server, anonymous, newRequest(http.MethodGet, "/v2/stacks", ""))
+	response := serve(t, server, anonymous, newRequest(http.MethodGet, "/v2/stacks", ""))
 
 	assert.JSONEq(t, unauthorizedBody, response.Body.String())
 }
@@ -47,21 +47,20 @@ func TestAuthenticatedServer_UnroutedPathWithoutASessionIs401(t *testing.T) {
 func TestAuthenticatedServer_HealthProbeNeedsNoSession(t *testing.T) {
 	server := authenticatedServer(t)
 
-	response := serve(server, anonymous, newRequest(http.MethodGet, "/healthz", ""))
+	response := serve(t, server, anonymous, newRequest(http.MethodGet, "/healthz", ""))
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"status":"ok"}`, response.Body.String())
 }
 
-// A kubelet or a load balancer probes without signing in. With no
-// dependencies to check, the api is ready.
+// A kubelet or a load balancer probes without signing in.
 func TestAuthenticatedServer_ReadinessProbeNeedsNoSession(t *testing.T) {
 	server := authenticatedServer(t)
 
-	response := serve(server, anonymous, newRequest(http.MethodGet, "/readyz", ""))
+	response := serve(t, server, anonymous, newRequest(http.MethodGet, "/readyz", ""))
 
 	assert.Equal(t, http.StatusOK, response.Code)
-	assert.JSONEq(t, `{"status":"ok","dependencies":{}}`, response.Body.String())
+	assert.JSONEq(t, `{"status":"ok","dependencies":{"postgres":"up","temporal":"up","valkey":"up"}}`, response.Body.String())
 }
 
 // internal/authentication writes the middleware's 401 itself; the handlers'
@@ -81,7 +80,7 @@ func TestMe_WithoutAPrincipalIsTheSame401AsTheMiddlewares(t *testing.T) {
 // ends the body with a newline the middleware's doesn't, which no client
 // parsing it can see.
 func TestUnauthorized_MiddlewaresBodyEqualsTheAPIs(t *testing.T) {
-	middlewares := serve(authenticatedServer(t), anonymous, newRequest(http.MethodGet, "/v1/me", ""))
+	middlewares := serve(t, authenticatedServer(t), anonymous, newRequest(http.MethodGet, "/v1/me", ""))
 
 	apis := newHarness(t).call(anonymous, http.MethodGet, "/v1/me", "")
 

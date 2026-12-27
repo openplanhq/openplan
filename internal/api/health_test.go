@@ -26,44 +26,45 @@ func down(context.Context) error { return errors.New("connection refused") }
 // check answers at once.
 const minute = time.Minute
 
+// withDependencies has /readyz check what the api checks in production, each
+// answering as given.
+func withDependencies(timeout time.Duration, postgres, temporal, valkey func(context.Context) error) api.ServerOption {
+	return api.WithReadiness(timeout,
+		api.Dependency{Name: "postgres", Check: postgres, Essential: true},
+		api.Dependency{Name: "temporal", Check: temporal},
+		api.Dependency{Name: "valkey", Check: valkey},
+	)
+}
+
 func TestReady_EveryDependencyUpIs200OK(t *testing.T) {
-	h := newHarness(t, api.WithReadiness(minute,
-		api.Dependency{Name: "postgres", Check: up, Essential: true},
-		api.Dependency{Name: "temporal", Check: up},
-	))
+	h := newHarness(t, withDependencies(minute, up, up, up))
 
 	response := h.call(anonymous, http.MethodGet, "/readyz", "")
 
 	assert.Equal(t, http.StatusOK, response.Code)
-	assert.JSONEq(t, `{"status":"ok","dependencies":{"postgres":"up","temporal":"up"}}`, response.Body.String())
+	assert.JSONEq(t, `{"status":"ok","dependencies":{"postgres":"up","temporal":"up","valkey":"up"}}`, response.Body.String())
 }
 
 // Without its essential dependency the api can serve nothing, so a load
 // balancer should stop sending it requests.
 func TestReady_EssentialDependencyDownIs503Unavailable(t *testing.T) {
-	h := newHarness(t, api.WithReadiness(minute,
-		api.Dependency{Name: "postgres", Check: down, Essential: true},
-		api.Dependency{Name: "temporal", Check: up},
-	))
+	h := newHarness(t, withDependencies(minute, down, up, up))
 
 	response := h.call(anonymous, http.MethodGet, "/readyz", "")
 
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
-	assert.JSONEq(t, `{"status":"unavailable","dependencies":{"postgres":"down","temporal":"up"}}`, response.Body.String())
+	assert.JSONEq(t, `{"status":"unavailable","dependencies":{"postgres":"down","temporal":"up","valkey":"up"}}`, response.Body.String())
 }
 
 // Runs stop without Temporal, but every page still loads: the api stays in
 // the load balancer and says what is down.
 func TestReady_OtherDependencyDownIs200Degraded(t *testing.T) {
-	h := newHarness(t, api.WithReadiness(minute,
-		api.Dependency{Name: "postgres", Check: up, Essential: true},
-		api.Dependency{Name: "temporal", Check: down},
-	))
+	h := newHarness(t, withDependencies(minute, up, down, up))
 
 	response := h.call(anonymous, http.MethodGet, "/readyz", "")
 
 	assert.Equal(t, http.StatusOK, response.Code)
-	assert.JSONEq(t, `{"status":"degraded","dependencies":{"postgres":"up","temporal":"down"}}`, response.Body.String())
+	assert.JSONEq(t, `{"status":"degraded","dependencies":{"postgres":"up","temporal":"down","valkey":"up"}}`, response.Body.String())
 }
 
 // A check that ignores its context and never returns must not hold the
@@ -73,14 +74,12 @@ func TestReady_CheckThatNeverAnswersIsDownOnceTheTimeoutPasses(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	hung := func(context.Context) error { <-release; return nil }
-	h := newHarness(t, api.WithReadiness(time.Millisecond,
-		api.Dependency{Name: "postgres", Check: hung, Essential: true},
-	))
+	h := newHarness(t, withDependencies(time.Millisecond, hung, up, up))
 
 	response := h.call(anonymous, http.MethodGet, "/readyz", "")
 
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
-	assert.JSONEq(t, `{"status":"unavailable","dependencies":{"postgres":"down"}}`, response.Body.String())
+	assert.JSONEq(t, `{"status":"unavailable","dependencies":{"postgres":"down","temporal":"up","valkey":"up"}}`, response.Body.String())
 }
 
 // The probe needs no session, so its body is for anyone who can reach it:
@@ -90,9 +89,7 @@ func TestReady_CheckErrorStaysOutOfTheBody(t *testing.T) {
 	leaky := func(context.Context) error {
 		return errors.New("dial postgres://openplan:hunter2@db.internal:5432: refused")
 	}
-	h := newHarness(t, api.WithReadiness(minute,
-		api.Dependency{Name: "postgres", Check: leaky, Essential: true},
-	))
+	h := newHarness(t, withDependencies(minute, leaky, up, up))
 
 	response := h.call(anonymous, http.MethodGet, "/readyz", "")
 
@@ -103,9 +100,7 @@ func TestReady_CheckErrorStaysOutOfTheBody(t *testing.T) {
 // Liveness restarts the pod when it fails, and a restart can't bring a
 // database back: /healthz must not depend on one.
 func TestHealth_Is200WhileAnEssentialDependencyIsDown(t *testing.T) {
-	h := newHarness(t, api.WithReadiness(minute,
-		api.Dependency{Name: "postgres", Check: down, Essential: true},
-	))
+	h := newHarness(t, withDependencies(minute, down, up, up))
 
 	response := h.call(anonymous, http.MethodGet, "/healthz", "")
 

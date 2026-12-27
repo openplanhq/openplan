@@ -14,6 +14,7 @@ import (
 	"github.com/vishu42/openplan/internal/api"
 	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/authorization"
+	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/workloadidentity"
 )
 
@@ -150,11 +151,15 @@ func onPlatform(role authorization.Relation) func(*apptest.World, string) {
 // it is let in. Who holds a permission is asked of the authorization model, so
 // this says nothing about roles. Two permissions the same people hold, as
 // can_manage_access and can_manage_credentials are today, look alike here.
+// Whoever is let in succeeds, so serve checks a success of every route.
 func TestSpec_ARouteLetsInExactlyWhoHoldsThePermissionItNames(t *testing.T) {
 	for _, operation := range specOperations(t) {
 		for _, way := range operation.ways {
 			t.Run(operation.String()+" "+way, func(t *testing.T) {
 				h := specHarness(t)
+				if status, moved := specRunStatuses[operation.String()]; moved {
+					h.world.GivenRunStatus(status)
+				}
 				call := func(sub string) (int, string) {
 					response := h.call(sub, operation.method, inFixture(operation, way), specBodies[operation.String()])
 					return response.Code, response.Body.String()
@@ -181,7 +186,7 @@ func TestSpec_ARouteLetsInExactlyWhoHoldsThePermissionItNames(t *testing.T) {
 				}
 				require.NotEmpty(t, letIn, "nobody holds %s", way)
 				code, body := call(letIn)
-				assert.NotContains(t, []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}, code, "%s: %s", letIn, body)
+				assert.Less(t, code, http.StatusBadRequest, "%s: %s", letIn, body)
 			})
 		}
 	}
@@ -209,7 +214,7 @@ func (h *harness) holds(t *testing.T, sub, way string) bool {
 // specHarness has something for every operation to find, and specPeople.
 func specHarness(t *testing.T) *harness {
 	t.Helper()
-	h := readHarness(t, api.WithWorkloadIdentity(workloadIssuer(t)))
+	h := readHarness(t, api.WithWorkloadIdentity(workloadIssuer(t)), quinnsQueue())
 	for _, person := range specPeople {
 		h.world.SignedIn(person.sub, person.sub)
 		person.grant(h.world, person.sub)
@@ -247,6 +252,16 @@ var fixtureIDs = strings.NewReplacer(
 	"{name}", "plan-1",
 	"{user_sub}", "pat",
 )
+
+// specRunStatuses are where run #7 has to be for the operations that a plan
+// waiting for approval would stop.
+var specRunStatuses = map[string]domain.TemplateRunStatus{
+	"POST /template-runs/{run_id}/end":                          domain.TemplateRunRunning,
+	"DELETE /stacks/{stack_id}":                                 domain.TemplateRunCanceled,
+	"PUT /stack-templates/{stack_template_id}/config":           domain.TemplateRunCanceled,
+	"POST /stack-templates/{stack_template_id}/change-revision": domain.TemplateRunCanceled,
+	"POST /stack-templates/{stack_template_id}/runs":            domain.TemplateRunCanceled,
+}
 
 // specBodies are the bodies of the operations that take one.
 var specBodies = map[string]string{

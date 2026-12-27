@@ -49,7 +49,7 @@ func issuingServer(t *testing.T, issuer *workloadidentity.Issuer) http.Handler {
 func TestDiscoveryNeedsNoSession(t *testing.T) {
 	server := issuingServer(t, workloadIssuer(t))
 
-	response := serve(server, anonymous, newRequest(http.MethodGet, discoveryPath, ""))
+	response := serve(t, server, anonymous, newRequest(http.MethodGet, discoveryPath, ""))
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.Equal(t, "application/json", response.Header().Get("Content-Type"))
@@ -63,7 +63,7 @@ func TestDiscoveryNeedsNoSession(t *testing.T) {
 func TestJWKSNeedsNoSession(t *testing.T) {
 	server := issuingServer(t, workloadIssuer(t))
 
-	response := serve(server, anonymous, newRequest(http.MethodGet, jwksPath, ""))
+	response := serve(t, server, anonymous, newRequest(http.MethodGet, jwksPath, ""))
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	set, err := jwk.Parse(response.Body.Bytes())
@@ -77,7 +77,7 @@ func TestTheOIDCDocumentsMayBeCachedForFiveMinutes(t *testing.T) {
 	server := issuingServer(t, workloadIssuer(t))
 
 	for _, path := range []string{discoveryPath, jwksPath} {
-		response := serve(server, anonymous, newRequest(http.MethodGet, path, ""))
+		response := serve(t, server, anonymous, newRequest(http.MethodGet, path, ""))
 
 		assert.Equal(t, "public, max-age=300", response.Header().Get("Cache-Control"), path)
 	}
@@ -89,7 +89,7 @@ func TestTheOIDCDocumentsAre404WithoutAnIssuer(t *testing.T) {
 	server := authenticatedServer(t)
 
 	for _, path := range []string{discoveryPath, jwksPath} {
-		response := serve(server, anonymous, newRequest(http.MethodGet, path, ""))
+		response := serve(t, server, anonymous, newRequest(http.MethodGet, path, ""))
 
 		assert.Equal(t, http.StatusNotFound, response.Code, path)
 	}
@@ -221,7 +221,7 @@ func TestANilIssuerIsNoIssuer(t *testing.T) {
 	var none *workloadidentity.Issuer
 	server := api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, api.WithWorkloadIdentity(none))
 
-	response := serve(server, anonymous, newRequest(http.MethodGet, discoveryPath, ""))
+	response := serve(t, server, anonymous, newRequest(http.MethodGet, discoveryPath, ""))
 
 	assert.Equal(t, http.StatusNotFound, response.Code)
 }
