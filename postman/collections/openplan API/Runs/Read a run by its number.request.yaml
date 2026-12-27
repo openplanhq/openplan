@@ -5,6 +5,8 @@ description: |-
   run's page is addressed by, so a run beyond the first page of the
   list can be opened directly. A number with no run, or one that isn't
   a positive integer, returns `404`.
+
+  Needs `stack#can_view`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/runs/{{run_number}}'
 scripts:

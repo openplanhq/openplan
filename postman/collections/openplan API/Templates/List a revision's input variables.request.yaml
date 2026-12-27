@@ -4,6 +4,8 @@ description: |-
   revision is immutable, so this answer never changes for a given id.
 
   This is the schema a stack template's `config` is validated against.
+
+  Needs `catalog#can_view`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/template-revisions/{{template_revision_id}}/variables'
 scripts:

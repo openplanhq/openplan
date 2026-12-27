@@ -3,6 +3,8 @@ description: |-
   `config` is validated against the revision's variables, so register the
   revision and read its variables first.
 
+  Needs `stack#can_operate`.
+
   The config is empty, which suits a template whose variables all have defaults, as the demo template does. Fill it in for one that has required variables.
 method: POST
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/templates'

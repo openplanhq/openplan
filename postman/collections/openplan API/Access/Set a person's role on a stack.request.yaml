@@ -18,6 +18,8 @@ description: |-
   request already performed. The role is written in the request's own
   transaction, so it is in effect when the response arrives.
 
+  Needs `stack#can_manage_access`.
+
   Grants a role to the person the search saved. Skipped until someone other than you has signed in once; on a local install, sign in once as member@openplan.local.
 method: PUT
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/grants/{{user_sub}}'

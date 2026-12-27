@@ -6,6 +6,8 @@ description: |-
 
   A sync still running ends without recording anything.
 
+  Needs `catalog#can_manage`.
+
   Skipped unless you set delete_template_id. `409` while a stack has an install of it that isn't destroyed.
 method: DELETE
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/templates/{{delete_template_id}}'

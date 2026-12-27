@@ -12,6 +12,8 @@ description: |-
   template's latest. Sending the template's current ref only syncs it
   again.
 
+  Needs `catalog#can_manage`.
+
   Sends the template's own ref, so it only syncs again; set another ref to move it.
 method: PATCH
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/templates/{{template_id}}'

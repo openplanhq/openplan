@@ -259,7 +259,7 @@
                 "templates"
               ]
             },
-            "description": "Points openplan at a Terraform source in a GitHub repository: an owner,\na repository, a ref and a root path. Returns `202` with the template,\nand queues a sync that resolves the ref to a commit, fetches the\nsource, and records a revision with its input variables.\n\nA template is a repository and root path, so registering one that is\nalready registered returns that template. On the template's own ref it\nsyncs it again; on another ref it syncs that ref into the template: the\ncommit becomes a revision with that `source_ref`, and never the\ntemplate's latest. The template keeps the ref it follows. The answer's\n`latest_sync` is the sync just queued; read the template while\n`latest_sync.status` is `syncing` to follow it."
+            "description": "Points openplan at a Terraform source in a GitHub repository: an owner,\na repository, a ref and a root path. Returns `202` with the template,\nand queues a sync that resolves the ref to a commit, fetches the\nsource, and records a revision with its input variables.\n\nA template is a repository and root path, so registering one that is\nalready registered returns that template. On the template's own ref it\nsyncs it again; on another ref it syncs that ref into the template: the\ncommit becomes a revision with that `source_ref`, and never the\ntemplate's latest. The template keeps the ref it follows. The answer's\n`latest_sync` is the sync just queued; read the template while\n`latest_sync.status` is `syncing` to follow it.\n\nNeeds `catalog#can_manage`."
           }
         },
         {
@@ -297,7 +297,7 @@
                 }
               ]
             },
-            "description": "Newest first, a page at a time. A template shows from the moment it is\nregistered, before any sync has recorded a revision of it."
+            "description": "Newest first, a page at a time. A template shows from the moment it is\nregistered, before any sync has recorded a revision of it.\n\nNeeds `catalog#can_view`."
           }
         },
         {
@@ -339,7 +339,7 @@
                 "{{template_id}}"
               ]
             },
-            "description": "In a collection run this re-sends itself until the template's sync ends, and saves its newest revision."
+            "description": "Needs `catalog#can_view`.\n\nIn a collection run this re-sends itself until the template's sync ends, and saves its newest revision."
           }
         },
         {
@@ -385,7 +385,7 @@
                 "{{template_id}}"
               ]
             },
-            "description": "Points the template at another ref of its repository: the branch a\nfeature merged into, or a newer tag. Only `source_ref` changes. The\ntemplate keeps its id, its revisions and every stack that installed\nit, and a sync from the new ref starts at once; the answer's\n`latest_sync` is that sync.\n\nStacks don't move on their own: each moves to a commit on the new\nref with change-revision, then a plan and an apply. A sync still\nrunning on the old ref records its revision but never becomes the\ntemplate's latest. Sending the template's current ref only syncs it\nagain.\n\nSends the template's own ref, so it only syncs again; set another ref to move it."
+            "description": "Points the template at another ref of its repository: the branch a\nfeature merged into, or a newer tag. Only `source_ref` changes. The\ntemplate keeps its id, its revisions and every stack that installed\nit, and a sync from the new ref starts at once; the answer's\n`latest_sync` is that sync.\n\nStacks don't move on their own: each moves to a commit on the new\nref with change-revision, then a plan and an apply. A sync still\nrunning on the old ref records its revision but never becomes the\ntemplate's latest. Sending the template's current ref only syncs it\nagain.\n\nNeeds `catalog#can_manage`.\n\nSends the template's own ref, so it only syncs again; set another ref to move it."
           }
         },
         {
@@ -426,7 +426,7 @@
                 "{{delete_template_id}}"
               ]
             },
-            "description": "Deletes the template with its revisions and syncs. Refused while any\nstack has an install of it that isn't destroyed. A destroyed install\nlets go of its template and keeps its run history.\n\nA sync still running ends without recording anything.\n\nSkipped unless you set delete_template_id. `409` while a stack has an install of it that isn't destroyed."
+            "description": "Deletes the template with its revisions and syncs. Refused while any\nstack has an install of it that isn't destroyed. A destroyed install\nlets go of its template and keeps its run history.\n\nA sync still running ends without recording anything.\n\nNeeds `catalog#can_manage`.\n\nSkipped unless you set delete_template_id. `409` while a stack has an install of it that isn't destroyed."
           }
         },
         {
@@ -473,7 +473,7 @@
                 "syncs"
               ]
             },
-            "description": "Queues a sync of the template's source, to pick up a new commit on its\nref or to retry a sync that failed.\n\nTakes no fields: send `{}` or no body at all. Returns `202` with the\ntemplate, whose `latest_sync` is the sync just queued; a sync has no\nread of its own, so read the template to follow it."
+            "description": "Queues a sync of the template's source, to pick up a new commit on its\nref or to retry a sync that failed.\n\nTakes no fields: send `{}` or no body at all. Returns `202` with the\ntemplate, whose `latest_sync` is the sync just queued; a sync has no\nread of its own, so read the template to follow it.\n\nNeeds `catalog#can_manage`."
           }
         },
         {
@@ -515,7 +515,7 @@
                 }
               ]
             },
-            "description": "Newest first, a page at a time. A template no sync has recorded a\nrevision of yet has an empty list; an unknown template is a `404`."
+            "description": "Newest first, a page at a time. A template no sync has recorded a\nrevision of yet has an empty list; an unknown template is a `404`.\n\nNeeds `catalog#can_view`."
           }
         },
         {
@@ -548,7 +548,7 @@
                 "variables"
               ]
             },
-            "description": "The variables inferred from the revision's Terraform root module. A\nrevision is immutable, so this answer never changes for a given id.\n\nThis is the schema a stack template's `config` is validated against."
+            "description": "The variables inferred from the revision's Terraform root module. A\nrevision is immutable, so this answer never changes for a given id.\n\nThis is the schema a stack template's `config` is validated against.\n\nNeeds `catalog#can_view`."
           }
         }
       ]
@@ -600,7 +600,7 @@
                 "stacks"
               ]
             },
-            "description": "Synchronous. The stack row, the audit event and the authorization edges\nthat make the stack reachable are written in one transaction, so a\n`201` response describes a stack that is already usable and a failure\nleaves no stack behind. There is nothing to poll."
+            "description": "Synchronous. The stack row, the audit event and the authorization edges\nthat make the stack reachable are written in one transaction, so a\n`201` response describes a stack that is already usable and a failure\nleaves no stack behind. There is nothing to poll.\n\nNeeds `platform#can_create_stack`."
           }
         },
         {
@@ -638,7 +638,7 @@
                 }
               ]
             },
-            "description": "Only the stacks the caller may view, newest first, a page at a time.\nEach carries its `effective_capabilities`, so a client renders the\ncontrols a person actually has rather than probing for them.\n\nA page holds `limit` stacks the caller can view, however sparse they\nare among the tenant's, unless it is the last."
+            "description": "Only the stacks the caller may view (`stack#can_view`), newest first,\na page at a time.\nEach carries its `effective_capabilities`, so a client renders the\ncontrols a person actually has rather than probing for them.\n\nA page holds `limit` stacks the caller can view, however sparse they\nare among the tenant's, unless it is the last."
           }
         },
         {
@@ -669,7 +669,7 @@
                 "attention"
               ]
             },
-            "description": "Plans waiting for approval and destroys that failed, on every stack\nthe caller may view: waiting plans first, then failed destroys, each\nnewest first. Viewing a stack is enough to see its items; approving\nis checked when someone approves."
+            "description": "Plans waiting for approval and destroys that failed, on every stack\nthe caller may view (`stack#can_view`): waiting plans first, then\nfailed destroys, each newest first. Viewing a stack is enough to see its items; approving\nis checked when someone approves."
           }
         },
         {
@@ -700,7 +700,8 @@
                 "stacks",
                 "{{stack_id}}"
               ]
-            }
+            },
+            "description": "Needs `stack#can_view`."
           }
         },
         {
@@ -741,7 +742,7 @@
                 "{{delete_stack_id}}"
               ]
             },
-            "description": "Deletes the stack for everyone, for a caller who manages its access:\nits owners and platform administrators. It can't be undone.\n\nRefused until every template in the stack is destroyed, and while a\nrun is unfinished. A template no apply ever started on isn't in the\nway, and goes with the stack; one whose only apply failed is. A\ndestroy is taken at its word, so one that found nothing to remove\ncounts.\n\nThe stack's Environment entries, AWS connections and role grants are\nerased, and so are its templates'. Afterwards the stack and\neverything under it is `404` to everyone, and a new stack can take\nits slug. openplan keeps its runs and their logs, out of the API's\nreach.\n\nSkipped unless you set delete_stack_id. `409` until every template applied in the stack is destroyed."
+            "description": "Deletes the stack for everyone. It can't be undone.\n\nRefused until every template in the stack is destroyed, and while a\nrun is unfinished. A template no apply ever started on isn't in the\nway, and goes with the stack; one whose only apply failed is. A\ndestroy is taken at its word, so one that found nothing to remove\ncounts.\n\nThe stack's Environment entries, AWS connections and role grants are\nerased, and so are its templates'. Afterwards the stack and\neverything under it is `404` to everyone, and a new stack can take\nits slug. openplan keeps its runs and their logs, out of the API's\nreach.\n\nNeeds `stack#can_manage_access`.\n\nSkipped unless you set delete_stack_id. `409` until every template applied in the stack is destroyed."
           }
         },
         {
@@ -789,7 +790,7 @@
                 "templates"
               ]
             },
-            "description": "`config` is validated against the revision's variables, so register the\nrevision and read its variables first.\n\nThe config is empty, which suits a template whose variables all have defaults, as the demo template does. Fill it in for one that has required variables."
+            "description": "`config` is validated against the revision's variables, so register the\nrevision and read its variables first.\n\nNeeds `stack#can_operate`.\n\nThe config is empty, which suits a template whose variables all have defaults, as the demo template does. Fill it in for one that has required variables."
           }
         },
         {
@@ -836,7 +837,7 @@
                 "config"
               ]
             },
-            "description": "Replaces the desired config wholesale — this is not a field-level\nmerge. The new config is validated against the desired revision's\nvariables.\n\nRefused with `409 run-in-flight` while the installed template has an unfinished\nrun, a plan waiting for approval included: a run snapshots the config\nwhen it starts, and the plan being reviewed has to stay a plan of what\nthe installed template says. Apply or discard the run first."
+            "description": "Replaces the desired config wholesale — this is not a field-level\nmerge. The new config is validated against the desired revision's\nvariables.\n\nRefused with `409 run-in-flight` while the installed template has an unfinished\nrun, a plan waiting for approval included: a run snapshots the config\nwhen it starts, and the plan being reviewed has to stay a plan of what\nthe installed template says. Apply or discard the run first.\n\nNeeds `stack#can_operate`."
           }
         },
         {
@@ -883,7 +884,7 @@
                 "change-revision"
               ]
             },
-            "description": "Moves the installed template's *desired* revision. Nothing is applied here —\nchanging revision is a deliberate, reviewable step, so the new revision takes\neffect only when a subsequent apply succeeds. Until then\n`desired_template_revision_id` and `last_applied_template_revision_id`\ndiffer and `live_state` reads `differs`.\n\nOmit `config` to carry the current one forward; supply it when the new\nrevision's variables changed."
+            "description": "Moves the installed template's *desired* revision. Nothing is applied here —\nchanging revision is a deliberate, reviewable step, so the new revision takes\neffect only when a subsequent apply succeeds. Until then\n`desired_template_revision_id` and `last_applied_template_revision_id`\ndiffer and `live_state` reads `differs`.\n\nOmit `config` to carry the current one forward; supply it when the new\nrevision's variables changed.\n\nNeeds `stack#can_operate`."
           }
         }
       ]
@@ -937,7 +938,7 @@
                 "credentials"
               ]
             },
-            "description": "The value is encrypted on the way in and injected into the process\nenvironment only while Terraform runs. A credential is sensitive unless\nthe request sets `sensitive` to `false`: a sensitive value is never\nreadable back through the API, and one that is not sensitive comes back\non this response and on every list. Sensitivity is set on create and\ncan't change. To change a value, delete it and create it again.\n\n`name` is the provider environment variable name, such as\n`AWS_SECRET_ACCESS_KEY`."
+            "description": "The value is encrypted on the way in and injected into the process\nenvironment only while Terraform runs. A credential is sensitive unless\nthe request sets `sensitive` to `false`: a sensitive value is never\nreadable back through the API, and one that is not sensitive comes back\non this response and on every list. Sensitivity is set on create and\ncan't change. To change a value, delete it and create it again.\n\n`name` is the provider environment variable name, such as\n`AWS_SECRET_ACCESS_KEY`.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -970,7 +971,7 @@
                 "credentials"
               ]
             },
-            "description": "Metadata for every credential, and the value of each one that is not\nsensitive, oldest first. Sensitive values are never returned."
+            "description": "Metadata for every credential, and the value of each one that is not\nsensitive, oldest first. Sensitive values are never returned.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1003,7 +1004,8 @@
                 "credentials",
                 "{{credential_id}}"
               ]
-            }
+            },
+            "description": "Needs `stack#can_manage_credentials`."
           }
         },
         {
@@ -1036,7 +1038,7 @@
                 "template-credentials"
               ]
             },
-            "description": "Every installed template's credentials in one list, each with its\n`stack_template_id`: the metadata, and the value of each one that is\nnot sensitive. By template, and oldest first within one. The stack's\nown credentials are not in it, and a destroyed template's are left\nout. Only who may manage the stack's credentials may read it, as for\none template's list. Sensitive values are never returned."
+            "description": "Every installed template's credentials in one list, each with its\n`stack_template_id`: the metadata, and the value of each one that is\nnot sensitive. By template, and oldest first within one. The stack's\nown credentials are not in it, and a destroyed template's are left\nout. Sensitive values are never returned.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1084,7 +1086,7 @@
                 "credentials"
               ]
             },
-            "description": "Same contract as a stack credential, sensitivity included, scoped to\none installed template. Use this to override a stack-wide credential\nfor a single installed template; the override's own `sensitive` decides whether\nits value is shown."
+            "description": "Same contract as a stack credential, sensitivity included, scoped to\none installed template. Use this to override a stack-wide credential\nfor a single installed template; the override's own `sensitive` decides whether\nits value is shown.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1117,7 +1119,7 @@
                 "credentials"
               ]
             },
-            "description": "Metadata for every credential, and the value of each one that is not\nsensitive, oldest first. Sensitive values are never returned."
+            "description": "Metadata for every credential, and the value of each one that is not\nsensitive, oldest first. Sensitive values are never returned.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1150,7 +1152,8 @@
                 "credentials",
                 "{{credential_id}}"
               ]
-            }
+            },
+            "description": "Needs `stack#can_manage_credentials`."
           }
         }
       ]
@@ -1189,7 +1192,7 @@
                 "aws-connection"
               ]
             },
-            "description": "The connection, waiting or connected. Anyone who can view the stack\ncan read it: account ids and role names are no secret."
+            "description": "The connection, waiting or connected. Account ids and role names are\nno secret.\n\nNeeds `stack#can_view`."
           }
         },
         {
@@ -1222,7 +1225,7 @@
                 "aws-connection"
               ]
             },
-            "description": "Starts a waiting connection, or replaces the waiting one. The answer\ncarries `quick_create_url`, which opens AWS's quick-create page with\nevery value filled in; whoever holds the IAM rights creates the stack\nthere, then the connection is confirmed. openplan never calls AWS.\nA connected connection is never edited: disconnect it first."
+            "description": "Starts a waiting connection, or replaces the waiting one. The answer\ncarries `quick_create_url`, which opens AWS's quick-create page with\nevery value filled in; whoever holds the IAM rights creates the stack\nthere, then the connection is confirmed. openplan never calls AWS.\nA connected connection is never edited: disconnect it first.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1255,7 +1258,7 @@
                 "aws-connection"
               ]
             },
-            "description": "Removes the connection, waiting or connected: runs stop signing in\nwith its roles. What it made in AWS stays there until its\nCloudFormation stack is deleted."
+            "description": "Removes the connection, waiting or connected: runs stop signing in\nwith its roles. What it made in AWS stays there until its\nCloudFormation stack is deleted.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1289,7 +1292,7 @@
                 "confirm"
               ]
             },
-            "description": "Records that the roles were created in AWS, by the caller, now. From\nthen on runs in the scope sign in with them, beneath anything set by\nhand in the Environment. openplan can't check it. Confirming again\nkeeps the first confirmation."
+            "description": "Records that the roles were created in AWS, by the caller, now. From\nthen on runs in the scope sign in with them, beneath anything set by\nhand in the Environment. openplan can't check it. Confirming again\nkeeps the first confirmation.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1330,7 +1333,7 @@
                 }
               ]
             },
-            "description": "Whether openplan knows the account holds its identity provider, as\nit does once a connection there was confirmed. A start there that\nleaves out `create_identity_provider` then doesn't register it, so\nthe Connect AWS form asks this to show what AWS will create before\nit starts. Only who may start the stack's connection may ask."
+            "description": "Whether openplan knows the account holds its identity provider, as\nit does once a connection there was confirmed. A start there that\nleaves out `create_identity_provider` then doesn't register it, so\nthe Connect AWS form asks this to show what AWS will create before\nit starts.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1363,7 +1366,7 @@
                 "template-aws-connections"
               ]
             },
-            "description": "Every installed template's own connection, waiting or connected, in\none list, so a page showing them all asks once rather than once a\ntemplate. Each item is what the template's own read answers, with\n`stack_template_id` saying whose it is; a template with none is not\nlisted. The stack's own connection is not in it, and a destroyed\ntemplate's is left out. Anyone who can view the stack can read it."
+            "description": "Every installed template's own connection, waiting or connected, in\none list, so a page showing them all asks once rather than once a\ntemplate. Each item is what the template's own read answers, with\n`stack_template_id` saying whose it is; a template with none is not\nlisted. The stack's own connection is not in it, and a destroyed\ntemplate's is left out.\n\nNeeds `stack#can_view`."
           }
         },
         {
@@ -1396,7 +1399,7 @@
                 "aws-connection"
               ]
             },
-            "description": "The connection, waiting or connected. Anyone who can view the stack\ncan read it: account ids and role names are no secret."
+            "description": "The connection, waiting or connected. Account ids and role names are\nno secret.\n\nNeeds `stack#can_view`."
           }
         },
         {
@@ -1429,7 +1432,7 @@
                 "aws-connection"
               ]
             },
-            "description": "Starts a waiting connection, or replaces the waiting one. The answer\ncarries `quick_create_url`, which opens AWS's quick-create page with\nevery value filled in; whoever holds the IAM rights creates the stack\nthere, then the connection is confirmed. openplan never calls AWS.\nA connected connection is never edited: disconnect it first."
+            "description": "Starts a waiting connection, or replaces the waiting one. The answer\ncarries `quick_create_url`, which opens AWS's quick-create page with\nevery value filled in; whoever holds the IAM rights creates the stack\nthere, then the connection is confirmed. openplan never calls AWS.\nA connected connection is never edited: disconnect it first.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1462,7 +1465,7 @@
                 "aws-connection"
               ]
             },
-            "description": "Removes the connection, waiting or connected: runs stop signing in\nwith its roles. What it made in AWS stays there until its\nCloudFormation stack is deleted."
+            "description": "Removes the connection, waiting or connected: runs stop signing in\nwith its roles. What it made in AWS stays there until its\nCloudFormation stack is deleted.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1496,7 +1499,7 @@
                 "confirm"
               ]
             },
-            "description": "Records that the roles were created in AWS, by the caller, now. From\nthen on runs in the scope sign in with them, beneath anything set by\nhand in the Environment. openplan can't check it. Confirming again\nkeeps the first confirmation."
+            "description": "Records that the roles were created in AWS, by the caller, now. From\nthen on runs in the scope sign in with them, beneath anything set by\nhand in the Environment. openplan can't check it. Confirming again\nkeeps the first confirmation.\n\nNeeds `stack#can_manage_credentials`."
           }
         },
         {
@@ -1537,7 +1540,7 @@
                 }
               ]
             },
-            "description": "Whether openplan knows the account holds its identity provider, as\nit does once a connection there was confirmed. A start there that\nleaves out `create_identity_provider` then doesn't register it, so\nthe Connect AWS form asks this to show what AWS will create before\nit starts. Only who may start the template's own connection may ask."
+            "description": "Whether openplan knows the account holds its identity provider, as\nit does once a connection there was confirmed. A start there that\nleaves out `create_identity_provider` then doesn't register it, so\nthe Connect AWS form asks this to show what AWS will create before\nit starts.\n\nNeeds `stack#can_manage_credentials`."
           }
         }
       ]
@@ -1592,7 +1595,7 @@
                 "runs"
               ]
             },
-            "description": "Runs are durably orchestrated: a plan or apply survives a process\nrestart rather than being lost halfway.\n\nOperations work the way the Terraform CLI's do. `plan` only plans the\ndesired config: the run records what would change and completes,\nkeeping no plan. `apply` plans the desired config and saves the plan;\n`destroy` plans the destruction of everything the installed template manages\nand saves that. For either, a plan with no changes completes the run,\nand a plan with changes waits in `waiting_approval`, where approving it\napplies exactly that saved plan (see the approval endpoint).\n\n`auto_approve` is allowed on `apply` only. The run then plans and\napplies that plan straight away, with nothing to approve: it records\nwhat the plan changes, as any plan with changes does, then the counts\nthe apply reports. It takes approve permission on the stack as well as\noperate permission.\n\nOne installed template runs one operation at a time, and a plan waiting for\napproval counts. Starting a second while one is in flight returns `409\nrun-in-flight` — the competing run is visible through the list\nendpoint, so a client can wait for it, or approve or discard it.\n\nAn apply, so that its plan waits for approval and the approval request has something to approve."
+            "description": "Runs are durably orchestrated: a plan or apply survives a process\nrestart rather than being lost halfway.\n\nOperations work the way the Terraform CLI's do. `plan` only plans the\ndesired config: the run records what would change and completes,\nkeeping no plan. `apply` plans the desired config and saves the plan;\n`destroy` plans the destruction of everything the installed template manages\nand saves that. For either, a plan with no changes completes the run,\nand a plan with changes waits in `waiting_approval`, where approving it\napplies exactly that saved plan (see the approval endpoint).\n\n`auto_approve` is allowed on `apply` only. The run then plans and\napplies that plan straight away, with nothing to approve: it records\nwhat the plan changes, as any plan with changes does, then the counts\nthe apply reports. It takes `stack#can_approve` too.\n\nOne installed template runs one operation at a time, and a plan waiting for\napproval counts. Starting a second while one is in flight returns `409\nrun-in-flight` — the competing run is visible through the list\nendpoint, so a client can wait for it, or approve or discard it.\n\nNeeds `stack#can_operate`.\n\nAn apply, so that its plan waits for approval and the approval request has something to approve."
           },
           "response": [
             {
@@ -1665,7 +1668,7 @@
                 }
               ]
             },
-            "description": "Most recent first, a page at a time."
+            "description": "Most recent first, a page at a time.\n\nNeeds `stack#can_view`."
           }
         },
         {
@@ -1699,7 +1702,7 @@
                 "{{run_number}}"
               ]
             },
-            "description": "The same run `GET /v1/tenants/{tenant_id}/template-runs/{run_id}`\nreturns, executions included, found by the number people see and a\nrun's page is addressed by, so a run beyond the first page of the\nlist can be opened directly. A number with no run, or one that isn't\na positive integer, returns `404`."
+            "description": "The same run `GET /v1/tenants/{tenant_id}/template-runs/{run_id}`\nreturns, executions included, found by the number people see and a\nrun's page is addressed by, so a run beyond the first page of the\nlist can be opened directly. A number with no run, or one that isn't\na positive integer, returns `404`.\n\nNeeds `stack#can_view`."
           }
         },
         {
@@ -1740,7 +1743,7 @@
                 "{{run_id}}"
               ]
             },
-            "description": "Poll this to follow a run. `status` moves through the `TemplateRunStatus` values.\n\nIn a collection run this re-sends itself until the plan has finished."
+            "description": "Poll this to follow a run. `status` moves through the `TemplateRunStatus` values.\n\nNeeds `stack#can_view`.\n\nIn a collection run this re-sends itself until the plan has finished."
           }
         },
         {
@@ -1780,7 +1783,7 @@
                 }
               ]
             },
-            "description": "One entry per resource the run's saved plan changes, in reading\norder: replacements, then destroys, updates, creates, then the rest\n(forgets, imports, moves, and any action this openplan doesn't name),\neach kind by address. Reads and no-ops are left out, as tofu's own\nsummary leaves them out.\n\nThe executor reads them from `tofu show -json` inside the plan's\nsandbox and replaces every sensitive value with `(sensitive)` there,\nand every credential value the run's log masks with `******`,\nwherever it appears; the plan JSON itself never leaves the executor.\nUnknown values read `(known after apply)`, and a value over 16 KiB\nreads `(too large to show)`.\n\nThe run's `plan_changes` says what this list is: `complete`,\n`truncated` (the first of `total`; the plan log has the rest) or\n`unavailable` (the plan had changes this openplan couldn't list, such\nas a plan format it doesn't read; the plan log has them). A run whose\nplan has not finished, or had no changes, answers an empty list."
+            "description": "One entry per resource the run's saved plan changes, in reading\norder: replacements, then destroys, updates, creates, then the rest\n(forgets, imports, moves, and any action this openplan doesn't name),\neach kind by address. Reads and no-ops are left out, as tofu's own\nsummary leaves them out.\n\nThe executor reads them from `tofu show -json` inside the plan's\nsandbox and replaces every sensitive value with `(sensitive)` there,\nand every credential value the run's log masks with `******`,\nwherever it appears; the plan JSON itself never leaves the executor.\nUnknown values read `(known after apply)`, and a value over 16 KiB\nreads `(too large to show)`.\n\nThe run's `plan_changes` says what this list is: `complete`,\n`truncated` (the first of `total`; the plan log has the rest) or\n`unavailable` (the plan had changes this openplan couldn't list, such\nas a plan format it doesn't read; the plan log has them). A run whose\nplan has not finished, or had no changes, answers an empty list.\n\nNeeds `stack#can_view`."
           }
         },
         {
@@ -1815,7 +1818,7 @@
                 "logs"
               ]
             },
-            "description": "Metadata for each Terraform command that has started, in the order\nthey ran: the plan's logs, then the apply's, each by `seq` — not the\noutput itself. Each entry's `state` says whether its body can be\nread yet. Fetch a `complete` log's body from the per-log endpoint by\nthe log's `name`.\n\nSaves the first log's name, which the log-body request reads by."
+            "description": "Metadata for each Terraform command that has started, in the order\nthey ran: the plan's logs, then the apply's, each by `seq` — not the\noutput itself. Each entry's `state` says whether its body can be\nread yet. Fetch a `complete` log's body from the per-log endpoint by\nthe log's `name`.\n\nNeeds `stack#can_view`.\n\nSaves the first log's name, which the log-body request reads by."
           }
         },
         {
@@ -1850,7 +1853,7 @@
                 "{{name}}"
               ]
             },
-            "description": "Returns the raw Terraform output as `text/plain`, not JSON. Only a\nlog whose `state` is `complete` has a body: a `live` one returns\n`409 log-live`, a `lost` one `404 log-lost`. A log that has not\nstarted yet, or a name that isn't a log name, returns `404`."
+            "description": "Returns the raw Terraform output as `text/plain`, not JSON. Only a\nlog whose `state` is `complete` has a body: a `live` one returns\n`409 log-live`, a `lost` one `404 log-lost`. A log that has not\nstarted yet, or a name that isn't a log name, returns `404`.\n\nNeeds `stack#can_view`."
           }
         },
         {
@@ -1886,7 +1889,7 @@
                 "events"
               ]
             },
-            "description": "Streams a running command's output as server-sent events\n(`text/event-stream`), for a browser's `EventSource`. The stream\nreplays the output so far, then follows it as the command writes,\nand ends with one `log_end` event. Three event types, each with a\nJSON `data` line:\n\n- `log`: the next bytes of output. `data` is\n  `{\"offset\": \u003cn\u003e, \"end\": \u003cm\u003e, \"data\": \"\u003ctext\u003e\"}`: `offset` is the\n  first byte's position in the log, `end` the position after the\n  last, counted on the raw bytes, and `text` is the bytes as UTF-8,\n  with any invalid sequence replaced by U+FFFD. Events follow one\n  another without gaps or overlaps, across reconnects too, so a\n  client appends each `text` as it arrives. The event's `id` is what\n  to send back as `Last-Event-ID`.\n- `log_truncated`: the output outgrew what is streamed live, and no\n  more `log` events follow. `data` is `{}`. Read the rest from the\n  log's body once it is `complete`.\n- `log_end`: the last event. `data` is `{\"state\": \"\u003cstate\u003e\"}`:\n  `complete` (read the whole body from the log's body endpoint),\n  `lost` (the output was not stored), or `live` (the command is still\n  running, but this stream stopped following it: reconnect with\n  `Last-Event-ID`). A stream that could not follow the log at all,\n  because the server's live log store failed or this server is\n  following as many logs as it can, sends `retry: 3000` before its\n  `log_end` `live`, so `EventSource` waits three seconds.\n\nA log that is not `live` when the request arrives gets its\n`log_end` straight away. While the command prints nothing, the\nstream carries no event, only a comment line every 20 seconds.\n\nEvery 20 seconds the stream also checks its viewer again. Once the\nsession has ended or the caller may no longer view the run, or when\nthe check can't be made at all, it ends with `log_end` `live`, and\nthe reconnect gets what any request would: `401`, `404`, `503`, or\nthe stream again.\n\nIn a collection run the plan has finished, so the stream is one `log_end` and closes."
+            "description": "Streams a running command's output as server-sent events\n(`text/event-stream`), for a browser's `EventSource`. The stream\nreplays the output so far, then follows it as the command writes,\nand ends with one `log_end` event. Three event types, each with a\nJSON `data` line:\n\n- `log`: the next bytes of output. `data` is\n  `{\"offset\": \u003cn\u003e, \"end\": \u003cm\u003e, \"data\": \"\u003ctext\u003e\"}`: `offset` is the\n  first byte's position in the log, `end` the position after the\n  last, counted on the raw bytes, and `text` is the bytes as UTF-8,\n  with any invalid sequence replaced by U+FFFD. Events follow one\n  another without gaps or overlaps, across reconnects too, so a\n  client appends each `text` as it arrives. The event's `id` is what\n  to send back as `Last-Event-ID`.\n- `log_truncated`: the output outgrew what is streamed live, and no\n  more `log` events follow. `data` is `{}`. Read the rest from the\n  log's body once it is `complete`.\n- `log_end`: the last event. `data` is `{\"state\": \"\u003cstate\u003e\"}`:\n  `complete` (read the whole body from the log's body endpoint),\n  `lost` (the output was not stored), or `live` (the command is still\n  running, but this stream stopped following it: reconnect with\n  `Last-Event-ID`). A stream that could not follow the log at all,\n  because the server's live log store failed or this server is\n  following as many logs as it can, sends `retry: 3000` before its\n  `log_end` `live`, so `EventSource` waits three seconds.\n\nA log that is not `live` when the request arrives gets its\n`log_end` straight away. While the command prints nothing, the\nstream carries no event, only a comment line every 20 seconds.\n\nEvery 20 seconds the stream also checks its viewer again. Once the\nsession has ended or the caller may no longer view the run, or when\nthe check can't be made at all, it ends with `log_end` `live`, and\nthe reconnect gets what any request would: `401`, `404`, `503`, or\nthe stream again.\n\nNeeds `stack#can_view`.\n\nIn a collection run the plan has finished, so the stream is one `log_end` and closes."
           },
           "response": [
             {
@@ -1954,7 +1957,7 @@
                 "approve"
               ]
             },
-            "description": "Valid only while the run's `status` is `waiting_approval`. Approving\nstarts the apply of the plan the run saved: the same file, applied\nwith `tofu apply` on whichever executor picks it up, so what was\nreviewed is exactly what runs. If the state has moved on since the\nplan was made, tofu refuses the plan and the run fails; plan again.\n\nRefused with `409 plan-stale` if the plan no longer describes the\ninstalled template's desired config and revision. Those cannot change while\nthe plan waits, so this is a backstop.\n\nTakes no fields: send `{}` or no body at all. Returns `202` with the\nrun, now `approved`, while its apply waits for an executor; poll the\nrun until its `status` is terminal.\n\n`409` when the plan had no changes, so there is nothing to approve."
+            "description": "Valid only while the run's `status` is `waiting_approval`. Approving\nstarts the apply of the plan the run saved: the same file, applied\nwith `tofu apply` on whichever executor picks it up, so what was\nreviewed is exactly what runs. If the state has moved on since the\nplan was made, tofu refuses the plan and the run fails; plan again.\n\nRefused with `409 plan-stale` if the plan no longer describes the\ninstalled template's desired config and revision. Those cannot change while\nthe plan waits, so this is a backstop.\n\nTakes no fields: send `{}` or no body at all. Returns `202` with the\nrun, now `approved`, while its apply waits for an executor; poll the\nrun until its `status` is terminal.\n\nNeeds `stack#can_approve`.\n\n`409` when the plan had no changes, so there is nothing to approve."
           }
         },
         {
@@ -2001,7 +2004,7 @@
                 "discard"
               ]
             },
-            "description": "Throws away a run's saved plan while it waits for approval (or is\napproved and not yet applying). The run ends `canceled` straight away\nand its plan can never be applied. A run that is planning or applying\ncannot be stopped.\n\nAnyone who can operate the stack may discard a plan, whoever started\nor approved it. The run says who did, as `discarded_by`, and the\ndiscard is recorded in the audit trail.\n\nThe body is optional: send no body to discard without a reason.\n\nDiscards the approved plan if its apply has not started yet; `409` once it has."
+            "description": "Throws away a run's saved plan while it waits for approval (or is\napproved and not yet applying). The run ends `canceled` straight away\nand its plan can never be applied. A run that is planning or applying\ncannot be stopped.\n\nIt doesn't matter who started or approved the plan. The run says who\ndiscarded it, as `discarded_by`, and the discard is recorded in the\naudit trail.\n\nThe body is optional: send no body to discard without a reason.\n\nNeeds `stack#can_operate`.\n\nDiscards the approved plan if its apply has not started yet; `409` once it has."
           }
         },
         {
@@ -2048,7 +2051,7 @@
                 "end"
               ]
             },
-            "description": "Ends a run that is `queued` or `running` but whose workflow Temporal\nno longer runs: it was lost (a crash that took Temporal's store, a\nrestore from before it started) or it closed without the run ever\nrecording that (a restore from before it finished). Such a run would\nstay in flight forever and block its installed template. Ending it\nmarks it `failed`, with an `error_summary` that says an operator ended\nit and what Temporal held of its workflow, and the installed template\ntakes a new run.\n\nTemporal is asked first. A workflow still running refuses the end\n(`run-workflow-running`): it will finish the run itself, or an\noperator terminates it in Temporal first. No answer from Temporal\nrefuses too (`workflows-unavailable`), since a gone workflow and an\nunreachable Temporal look the same and only one is safe to act on.\n\nEnding a run does not undo anything it did. If its apply had started,\nthe infrastructure may have changed: plan again before relying on\nthe installed template. Needs `can_operate` on the stack, as\ndiscarding does.\n\nThe body is optional: send no body to end without a reason."
+            "description": "Ends a run that is `queued` or `running` but whose workflow Temporal\nno longer runs: it was lost (a crash that took Temporal's store, a\nrestore from before it started) or it closed without the run ever\nrecording that (a restore from before it finished). Such a run would\nstay in flight forever and block its installed template. Ending it\nmarks it `failed`, with an `error_summary` that says an operator ended\nit and what Temporal held of its workflow, and the installed template\ntakes a new run.\n\nTemporal is asked first. A workflow still running refuses the end\n(`run-workflow-running`): it will finish the run itself, or an\noperator terminates it in Temporal first. No answer from Temporal\nrefuses too (`workflows-unavailable`), since a gone workflow and an\nunreachable Temporal look the same and only one is safe to act on.\n\nEnding a run does not undo anything it did. If its apply had started,\nthe infrastructure may have changed: plan again before relying on\nthe installed template.\n\nThe body is optional: send no body to end without a reason.\n\nNeeds `stack#can_operate`."
           }
         }
       ]
@@ -2165,7 +2168,7 @@
                 }
               ]
             },
-            "description": "Matches display name or email, case-insensitively.\n\nThis is not a directory lookup. It searches openplan's projection of\nidentities it has actually verified, so a person who has never signed\nin will not appear — and cannot be granted a role. That is the same\nlimitation `PUT .../grants/{user_sub}` enforces as `not_signed_in`.\n\nOrdered by display name, a page at a time. The cursor is a position in\nthat order, so one kept across a changed `q` resumes after the same\nname.\n\nWho may search: with `stack_id`, anyone with operator access or\nhigher on that stack (a stack the caller can't see is `404`, a viewer\nis `403`); without it, platform administrators only.\n\nSaves the first match who is not you, for the grant requests."
+            "description": "Matches display name or email, case-insensitively.\n\nThis is not a directory lookup. It searches openplan's projection of\nidentities it has actually verified, so a person who has never signed\nin will not appear — and cannot be granted a role. That is the same\nlimitation `PUT .../grants/{user_sub}` enforces as `not_signed_in`.\n\nOrdered by display name, a page at a time. The cursor is a position in\nthat order, so one kept across a changed `q` resumes after the same\nname.\n\nWith `stack_id` it takes `stack#can_operate` on that stack, and\nwithout it `platform#can_manage_platform_access`.\n\nNeeds `stack#can_operate` or `platform#can_manage_platform_access`.\n\nSaves the first match who is not you, for the grant requests."
           }
         }
       ]
@@ -2203,7 +2206,8 @@
                 "{{stack_id}}",
                 "grants"
               ]
-            }
+            },
+            "description": "Needs `stack#can_manage_access`."
           }
         },
         {
@@ -2260,7 +2264,7 @@
                 "{{user_sub}}"
               ]
             },
-            "description": "Creates the person's grant, or replaces whatever role they already\nheld — one person has at most one role on a stack. Answers `201` when\nthe person held no role before, and `200` when the call changed or\nkept the role they had. The person is named by the path only; a body\nthat also sends `user_sub` is refused as an unknown field (`400\nmalformed-body`).\n\nThe person must have signed in to openplan at least once. openplan is\nnot a directory: a person exists here only once a verified token has\nprojected them. Granting to a subject it has never seen returns `422\nvalidation-failed` with an `errors` entry on `#/user_sub` whose issue\nis `not_signed_in`. Use `GET /v1/tenants/{tenant_id}/users/search` to\nfind one.\n\nThe response is the grant, rendered from the identity lookup the\nrequest already performed. The role is written in the request's own\ntransaction, so it is in effect when the response arrives.\n\nGrants a role to the person the search saved. Skipped until someone other than you has signed in once; on a local install, sign in once as member@openplan.local."
+            "description": "Creates the person's grant, or replaces whatever role they already\nheld — one person has at most one role on a stack. Answers `201` when\nthe person held no role before, and `200` when the call changed or\nkept the role they had. The person is named by the path only; a body\nthat also sends `user_sub` is refused as an unknown field (`400\nmalformed-body`).\n\nThe person must have signed in to openplan at least once. openplan is\nnot a directory: a person exists here only once a verified token has\nprojected them. Granting to a subject it has never seen returns `422\nvalidation-failed` with an `errors` entry on `#/user_sub` whose issue\nis `not_signed_in`. Use `GET /v1/tenants/{tenant_id}/users/search` to\nfind one.\n\nThe response is the grant, rendered from the identity lookup the\nrequest already performed. The role is written in the request's own\ntransaction, so it is in effect when the response arrives.\n\nNeeds `stack#can_manage_access`.\n\nGrants a role to the person the search saved. Skipped until someone other than you has signed in once; on a local install, sign in once as member@openplan.local."
           }
         },
         {
@@ -2303,7 +2307,7 @@
                 "{{user_sub}}"
               ]
             },
-            "description": "Revokes the role the request before it granted; skipped with it."
+            "description": "Needs `stack#can_manage_access`.\n\nRevokes the role the request before it granted; skipped with it."
           }
         },
         {
@@ -2335,7 +2339,7 @@
                 "grants"
               ]
             },
-            "description": "Who holds a platform role. Needs `can_manage_platform_access`, which\nplatform administrators hold."
+            "description": "Who holds a platform role.\n\nNeeds `platform#can_manage_platform_access`."
           }
         },
         {
@@ -2391,7 +2395,7 @@
                 "{{platform_grant_sub}}"
               ]
             },
-            "description": "Creates the person's platform grant, or replaces whatever platform\nrole they already held: one person has at most one. Answers `201`\nwhen the person held no platform role before, and `200` when the call\nchanged or kept the role they had. The person is named by the path\nonly; a body that also sends `user_sub` is refused as an unknown\nfield (`400 malformed-body`).\n\nThe person must have signed in to openplan at least once, as for a\nstack grant (`422`, `#/user_sub`, `not_signed_in`). Their stack roles\nare untouched.\n\nThe last `admin` can't be demoted (`409`, `last-admin`): make someone\nelse an admin first. Platform role changes take turns, so two at the\nsame moment can't leave the platform without one, and a caller whose\nown admin role was taken while they waited is refused (`403`). The\nrole is written in the request's own transaction, so it is in effect\nwhen the response arrives.\n\nChanges a real person's platform role: skipped unless you set platform_grant_sub to the sub of someone it is safe to make a platform viewer."
+            "description": "Creates the person's platform grant, or replaces whatever platform\nrole they already held: one person has at most one. Answers `201`\nwhen the person held no platform role before, and `200` when the call\nchanged or kept the role they had. The person is named by the path\nonly; a body that also sends `user_sub` is refused as an unknown\nfield (`400 malformed-body`).\n\nThe person must have signed in to openplan at least once, as for a\nstack grant (`422`, `#/user_sub`, `not_signed_in`). Their stack roles\nare untouched.\n\nThe last `admin` can't be demoted (`409`, `last-admin`): make someone\nelse an admin first. Platform role changes take turns, so two at the\nsame moment can't leave the platform without one, and a caller whose\nown admin role was taken while they waited is refused (`403`). The\nrole is written in the request's own transaction, so it is in effect\nwhen the response arrives.\n\nNeeds `platform#can_manage_platform_access`.\n\nChanges a real person's platform role: skipped unless you set platform_grant_sub to the sub of someone it is safe to make a platform viewer."
           }
         },
         {
@@ -2433,7 +2437,7 @@
                 "{{platform_grant_sub}}"
               ]
             },
-            "description": "Removes the person's platform role, if they hold one; revoking what\nisn't held succeeds. Their stack roles are untouched. The last\n`admin` can't be removed, not even by themselves (`409`,\n`last-admin`). A caller whose own admin role was taken while they\nwaited their turn is refused (`403`).\n\nRemoves every platform role platform_grant_sub holds: skipped unless you set it."
+            "description": "Removes the person's platform role, if they hold one; revoking what\nisn't held succeeds. Their stack roles are untouched. The last\n`admin` can't be removed, not even by themselves (`409`,\n`last-admin`). A caller whose own admin role was taken while they\nwaited their turn is refused (`403`).\n\nNeeds `platform#can_manage_platform_access`.\n\nRemoves every platform role platform_grant_sub holds: skipped unless you set it."
           }
         }
       ]

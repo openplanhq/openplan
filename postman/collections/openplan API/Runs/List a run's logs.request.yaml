@@ -6,6 +6,8 @@ description: |-
   read yet. Fetch a `complete` log's body from the per-log endpoint by
   the log's `name`.
 
+  Needs `stack#can_view`.
+
   Saves the first log's name, which the log-body request reads by.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/template-runs/{{run_id}}/logs'

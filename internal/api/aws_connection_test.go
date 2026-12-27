@@ -152,17 +152,6 @@ func TestGetAWSConnection_AViewerSeesItConnectedWithoutALink(t *testing.T) {
 	assert.NotContains(t, body, "quick_create_url", "the roles exist: there is nothing left to open in AWS")
 }
 
-func TestDeleteAWSConnection_AnApproverIsForbidden(t *testing.T) {
-	h := connectHarness(t)
-	h.world.GrantStack("ada", authorization.RelationApprover)
-	require.Equal(t, http.StatusOK, h.call("olive", http.MethodPut, stackAWSConnection, startBody).Code)
-
-	response := h.call("ada", http.MethodDelete, stackAWSConnection, "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
-}
-
 func TestDeleteAWSConnection_AnOwnerDisconnects(t *testing.T) {
 	h := connectHarness(t)
 	require.Equal(t, http.StatusOK, h.call("olive", http.MethodPut, stackAWSConnection, startBody).Code)
@@ -232,15 +221,6 @@ func TestGetIdentityProvider_WithoutAnAccountIsABadQuery(t *testing.T) {
 	response := h.call("olive", http.MethodGet, stackAWSConnection+"/identity-provider", "")
 
 	assert.Equal(t, http.StatusBadRequest, response.Code)
-}
-
-func TestGetIdentityProvider_AViewerIsForbidden(t *testing.T) {
-	h := connectHarness(t)
-	h.world.GrantStack("vic", authorization.RelationViewer)
-
-	response := h.call("vic", http.MethodGet, stackAWSConnection+"/identity-provider?account_id=123456789012", "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
 }
 
 // startTemplateConnection has olive start st-1's own connection in

@@ -2,6 +2,8 @@ $kind: http-request
 description: |-
   Poll this to follow a run. `status` moves through the `TemplateRunStatus` values.
 
+  Needs `stack#can_view`.
+
   In a collection run this re-sends itself until the plan has finished.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/template-runs/{{run_id}}'

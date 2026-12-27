@@ -1,5 +1,8 @@
 $kind: http-request
-description: Revokes the role the request before it granted; skipped with it.
+description: |-
+  Needs `stack#can_manage_access`.
+
+  Revokes the role the request before it granted; skipped with it.
 method: DELETE
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/grants/{{user_sub}}'
 scripts:

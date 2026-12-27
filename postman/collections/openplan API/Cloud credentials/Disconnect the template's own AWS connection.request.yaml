@@ -3,6 +3,8 @@ description: |-
   Removes the connection, waiting or connected: runs stop signing in
   with its roles. What it made in AWS stays there until its
   CloudFormation stack is deleted.
+
+  Needs `stack#can_manage_credentials`.
 method: DELETE
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/aws-connection'
 scripts:

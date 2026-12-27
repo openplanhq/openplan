@@ -9,23 +9,24 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/vishu42/openplan/internal/api"
 	"github.com/vishu42/openplan/internal/app/apptest"
 	"github.com/vishu42/openplan/internal/authorization"
 	"github.com/vishu42/openplan/internal/domain"
 )
 
-// Every read route as a client sees it (docs/openapi.yaml): no session is a
-// 401; someone who can't see a stack gets the 404 a stack that doesn't exist
-// gets, on every route under it; a template or platform read refuses with a
-// 403 before it looks its target up; and the lowest role that may read gets a
-// 200 with the documented body.
+// Every read route as a client sees it (docs/openapi.yaml): a stack that
+// doesn't exist is the 404 someone who can't see it gets, on every route under
+// it; a template read refuses with a 403 before it looks its target up; and the
+// lowest role that may read gets a 200 with the documented body. Who is let in
+// is openapi_test.go's.
 
 // readHarness is run #7's world with something behind every read route:
 // a credential in each scope, run #7's stored plan-1 log and the one change
 // its plan makes, and pat, who has signed in, to search for.
-func readHarness(t *testing.T) *harness {
+func readHarness(t *testing.T, options ...api.ServerOption) *harness {
 	t.Helper()
-	h := newHarness(t)
+	h := newHarness(t, options...)
 	h.world.GivenPlanWaitingApproval()
 	h.world.GivenStackCredential(apptest.CredentialID, "AWS_REGION", "eu-west-1", false)
 	h.world.GivenStackTemplateCredential("cred-template", "TOKEN", "t0k3n", true)
@@ -87,19 +88,6 @@ func everyReadRoute() []string {
 	return append(paths, platformReadRoutes...)
 }
 
-func TestReadRoute_WithoutASessionIs401(t *testing.T) {
-	for _, path := range everyReadRoute() {
-		t.Run(path, func(t *testing.T) {
-			server := authenticatedServer(t)
-
-			response := serve(server, anonymous, newRequest(http.MethodGet, tenantRoot+path, ""))
-
-			assert.Equal(t, http.StatusUnauthorized, response.Code)
-			assert.JSONEq(t, unauthorizedBody, response.Body.String())
-		})
-	}
-}
-
 // Behind the session middleware, the service refuses an anonymous request
 // itself, so a route left off the middleware would still not answer.
 func TestReadRoute_WithoutAPrincipalIs401(t *testing.T) {
@@ -115,21 +103,8 @@ func TestReadRoute_WithoutAPrincipalIs401(t *testing.T) {
 	}
 }
 
-func TestStackReadRoute_StrangerIs404(t *testing.T) {
-	for _, route := range stackReadRoutes {
-		t.Run(route.path, func(t *testing.T) {
-			h := readHarness(t)
-
-			response := h.call("sam", http.MethodGet, tenantRoot+route.path, "")
-
-			assert.Equal(t, http.StatusNotFound, response.Code)
-			assert.JSONEq(t, notFoundBody, response.Body.String())
-		})
-	}
-}
-
-// The stranger's 404 above, byte for byte, for a target that doesn't exist,
-// asked by someone who could read anything that did.
+// The stranger's 404 (openapi_test.go), byte for byte, for a target that
+// doesn't exist, asked by someone who could read anything that did.
 func TestStackReadRoute_TargetThatDoesNotExistIsTheSame404(t *testing.T) {
 	for _, route := range stackReadRoutes {
 		t.Run(route.missing, func(t *testing.T) {
@@ -144,42 +119,15 @@ func TestStackReadRoute_TargetThatDoesNotExistIsTheSame404(t *testing.T) {
 	}
 }
 
-func TestTemplateReadRoute_StackViewerWithNoPlatformRoleIs200(t *testing.T) {
-	for _, path := range templateReadRoutes {
-		t.Run(path, func(t *testing.T) {
-			h := readHarness(t)
-			h.world.GrantStack("vic", authorization.RelationViewer)
-
-			response := h.call("vic", http.MethodGet, tenantRoot+path, "")
-
-			assert.Equal(t, http.StatusOK, response.Code)
-		})
-	}
-}
-
-// The 403 is the same whether the target exists or not.
-func TestTemplateReadRoute_SomeoneWithNoRoleIs403(t *testing.T) {
-	for _, path := range append([]string{"/templates/tpl-missing", "/template-revisions/rev-missing/variables"}, templateReadRoutes...) {
+// The stranger's 403 (openapi_test.go) for a target that doesn't exist, so a
+// refusal says nothing about whether it does.
+func TestTemplateReadRoute_TargetThatDoesNotExistIsTheSame403(t *testing.T) {
+	for _, path := range []string{"/templates/tpl-missing", "/template-revisions/rev-missing/variables"} {
 		t.Run(path, func(t *testing.T) {
 			h := readHarness(t)
 			h.world.GrantStack("olive", authorization.RelationOwner)
 
 			response := h.call("sam", http.MethodGet, tenantRoot+path, "")
-
-			assert.Equal(t, http.StatusForbidden, response.Code)
-			assert.JSONEq(t, forbiddenBody, response.Body.String())
-		})
-	}
-}
-
-// Owning a stack is no platform role.
-func TestPlatformReadRoute_StackOwnerWithNoPlatformRoleIs403(t *testing.T) {
-	for _, path := range platformReadRoutes {
-		t.Run(path, func(t *testing.T) {
-			h := readHarness(t)
-			h.world.GrantStack("olive", authorization.RelationOwner)
-
-			response := h.call("olive", http.MethodGet, tenantRoot+path, "")
 
 			assert.Equal(t, http.StatusForbidden, response.Code)
 			assert.JSONEq(t, forbiddenBody, response.Body.String())
@@ -347,16 +295,6 @@ func TestListStackTemplateCredentials_OwnerGetsThemWithoutSensitiveValues(t *tes
 		`"created_at":"2026-11-29T12:00:00Z"}],"next_cursor":null}`, response.Body.String())
 }
 
-func TestListStackTemplateCredentials_ApproverIsForbidden(t *testing.T) {
-	h := readHarness(t)
-	h.world.GrantStack("ann", authorization.RelationApprover)
-
-	response := h.call("ann", http.MethodGet, tenantRoot+"/stack-templates/st-1/credentials", "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
-}
-
 // A stack's list of every install's Environment is the per-install list's
 // answer, each carrying its install: the fixture's st-1 has one sensitive
 // credential, TOKEN, and the stack's own AWS_REGION is not listed.
@@ -371,26 +309,6 @@ func TestGetTemplateCredentials_OwnerGetsEveryInstallsWithoutSensitiveValues(t *
 		`"created_at":"2026-11-29T12:00:00Z"}],"next_cursor":null}`, response.Body.String())
 }
 
-func TestGetTemplateCredentials_ApproverIsForbidden(t *testing.T) {
-	h := readHarness(t)
-	h.world.GrantStack("ann", authorization.RelationApprover)
-
-	response := h.call("ann", http.MethodGet, tenantRoot+"/stacks/stack-1/template-credentials", "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
-}
-
-func TestListStackGrants_ApproverIsForbidden(t *testing.T) {
-	h := readHarness(t)
-	h.world.GrantStack("ann", authorization.RelationApprover)
-
-	response := h.call("ann", http.MethodGet, tenantRoot+"/stacks/stack-1/grants", "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
-}
-
 func TestListPlatformGrants_AdminGetsThePlatformsGrants(t *testing.T) {
 	// ada never signed in, so her sub labels her.
 	h := readHarness(t)
@@ -400,16 +318,6 @@ func TestListPlatformGrants_AdminGetsThePlatformsGrants(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"items":[{"user_sub":"ada","role":"admin","display_name":"ada","email":""}],"next_cursor":null}`, response.Body.String())
-}
-
-func TestListPlatformGrants_EditorIsForbidden(t *testing.T) {
-	h := readHarness(t)
-	h.world.GrantPlatform("ed", authorization.RelationEditor)
-
-	response := h.call("ed", http.MethodGet, tenantRoot+"/platform/grants", "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
 }
 
 const patFound = `{"items":[{"sub":"pat","display_name":"Pat","email":""}],"next_cursor":null}`
@@ -424,16 +332,6 @@ func TestSearchUsers_StackOperatorFindsPeople(t *testing.T) {
 	assert.JSONEq(t, patFound, response.Body.String())
 }
 
-func TestSearchUsers_StackViewerIsForbidden(t *testing.T) {
-	h := readHarness(t)
-	h.world.GrantStack("vic", authorization.RelationViewer)
-
-	response := h.call("vic", http.MethodGet, tenantRoot+"/users/search?q=pat&stack_id=stack-1", "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
-}
-
 func TestSearchUsers_PlatformAdminFindsPeopleWithoutAStack(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantPlatform("ada", authorization.RelationAdmin)
@@ -442,16 +340,6 @@ func TestSearchUsers_PlatformAdminFindsPeopleWithoutAStack(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, patFound, response.Body.String())
-}
-
-func TestSearchUsers_PlatformEditorIsForbiddenWithoutAStack(t *testing.T) {
-	h := readHarness(t)
-	h.world.GrantPlatform("ed", authorization.RelationEditor)
-
-	response := h.call("ed", http.MethodGet, tenantRoot+"/users/search?q=pat", "")
-
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.JSONEq(t, forbiddenBody, response.Body.String())
 }
 
 func TestListRuns_ViewerGetsTheTemplatesRuns(t *testing.T) {

@@ -205,12 +205,11 @@ A non-browser caller therefore wants a credential openplan issues and can revoke
 — personal access tokens, the device authorization flow, or service accounts —
 not a re-used ID token. None of those exist yet.
 
-The two health probes (`/healthz` and `/readyz`; see
-[operations.md](operations.md)), the four `/v1/auth/*` routes below and the workload identity
-issuer's two documents (`/oidc/.well-known/openid-configuration` and
-`/oidc/.well-known/jwks.json`, which a cloud fetches to check a run's token)
-remain public, and they are the only paths that do: every other path needs a session, inside `/v1` or not,
-so a route added under a new prefix is protected by default. A missing,
+The health probes (see [operations.md](operations.md)), the sign-in routes and
+the workload identity issuer's documents, which a cloud fetches to check a run's
+token, remain public. The [API reference](openapi.yaml) marks them with an empty
+`security`. Every other path needs a session, inside `/v1` or not, so a route
+added under a new prefix is protected by default. A missing,
 unknown, expired, or revoked cookie receives `401` as the API's RFC 9457
 problem document (`application/problem+json`, `"type": "about:blank"`,
 `"status": 401`); no response carries a token, a claim or a verifier
@@ -233,14 +232,10 @@ feeds an access decision. Handlers and application services obtain it with
 ## Browser Session
 
 The browser never speaks OIDC. Three API routes run the entire
-authorization-code flow on its behalf, plus one more the IdP calls directly:
-
-| Route | Purpose |
-|---|---|
-| `GET /v1/auth/login` | Starts the OIDC flow: generates `state`, `nonce`, and a PKCE verifier, seals them into the transaction cookie, and redirects to the IdP |
-| `GET /v1/auth/callback` | Redeems the code on the back channel, verifies the resulting ID token, creates a session row, hands the browser the session cookie, and ends the session the browser held before, if any |
-| `POST /v1/auth/logout` | Revokes the session row, clears the session cookie, and redirects to the IdP's RP-initiated logout where there is one |
-| `POST /v1/auth/backchannel-logout` | Unauthenticated; ends sessions on Dex's own instruction — see "Logout" below |
+authorization-code flow on its behalf (login, callback and logout), plus one
+more the IdP calls directly, to end sessions on its own instruction: see
+"Logout" below. What each does is in the [API reference](openapi.yaml), under
+Authentication.
 
 The sign-in screen itself is a client route, `/signin`, not a server-rendered
 page. It is one "Sign in" button that navigates to `GET /v1/auth/login`; every
@@ -643,52 +638,15 @@ process at startup; see
   when a platform role change, in its turn, reads that its author is no longer
   an admin.
 
-### Endpoint Permission Matrix
+### Endpoint permissions
+
+The permission each route needs is its `security` in the
+[API reference](openapi.yaml), and is written nowhere else.
+`internal/api/openapi_test.go` holds it to what the server does.
 
 The API enforces permissions in the application layer. Frontend button
-visibility is never an authorization boundary.
-
-Every path below is under `/v1/tenants/{tenant_id}`. `GET /v1/me` and
-`GET /v1/version` need only a session. A stack template, run or Environment entry is authorized through
-the stack it belongs to.
-
-| Route | Required permission |
-|---|---|
-| `POST /templates` | Catalog `can_manage` |
-| `GET /templates` | Catalog `can_view` |
-| `GET /templates/{template_id}` | Catalog `can_view` |
-| `PATCH /templates/{template_id}` | Catalog `can_manage` |
-| `DELETE /templates/{template_id}` | Catalog `can_manage` |
-| `POST /templates/{template_id}/syncs` | Catalog `can_manage` |
-| `GET /templates/{template_id}/revisions` | Catalog `can_view` |
-| `GET /template-revisions/{template_revision_id}/variables` | Catalog `can_view` |
-| `POST /stacks` | Platform `can_create_stack` |
-| `GET /stacks` | `can_view`, checked in `BatchCheck` batches until the page is full; a platform `admin` skips the per-stack check |
-| `GET /attention` | `can_view`: only the stacks the caller can view are read |
-| `GET /stacks/{stack_id}` | `can_view` |
-| `DELETE /stacks/{stack_id}` | `can_manage_access` |
-| `POST /stacks/{stack_id}/templates` | `can_operate` |
-| `POST`, `GET /stacks/{stack_id}/credentials`; `DELETE /stacks/{stack_id}/credentials/{credential_id}` | `can_manage_credentials` |
-| `GET /stacks/{stack_id}/template-credentials` | `can_manage_credentials` |
-| `GET /stacks/{stack_id}/aws-connection` | `can_view` |
-| `PUT`, `DELETE /stacks/{stack_id}/aws-connection`; `POST .../confirm`; `GET .../identity-provider` | `can_manage_credentials` |
-| `GET /stacks/{stack_id}/template-aws-connections` | `can_view` |
-| `GET /stacks/{stack_id}/grants` | `can_manage_access` |
-| `PUT`, `DELETE /stacks/{stack_id}/grants/{user_sub}` | `can_manage_access` |
-| `PUT /stack-templates/{stack_template_id}/config` | `can_operate` |
-| `POST /stack-templates/{stack_template_id}/change-revision` | `can_operate` |
-| `POST /stack-templates/{stack_template_id}/runs` | `can_operate`; `can_approve` too with `auto_approve` |
-| `GET /stack-templates/{stack_template_id}/runs`, `.../runs/{run_number}` | `can_view` |
-| `POST`, `GET /stack-templates/{stack_template_id}/credentials`; `DELETE .../credentials/{credential_id}` | `can_manage_credentials` |
-| `GET /stack-templates/{stack_template_id}/aws-connection` | `can_view` |
-| `PUT`, `DELETE /stack-templates/{stack_template_id}/aws-connection`; `POST .../confirm`; `GET .../identity-provider` | `can_manage_credentials` |
-| `GET /template-runs/{run_id}`, `.../changes`, `.../logs`, `.../logs/{name}`, `.../logs/{name}/events` | `can_view` |
-| `POST /template-runs/{run_id}/approve` | `can_approve` |
-| `POST /template-runs/{run_id}/discard` | `can_operate` |
-| `POST /template-runs/{run_id}/end` | `can_operate` |
-| `GET /users/search` | `can_operate` on the stack its `stack_id` names; without one, platform `can_manage_platform_access` |
-| `GET /queue` | A session: it lists the caller's own items |
-| `GET /platform/grants`; `PUT`, `DELETE /platform/grants/{user_sub}` | Platform `can_manage_platform_access` |
+visibility is never an authorization boundary. A stack template, run or
+Environment entry is authorized through the stack it belongs to.
 
 Stack templates, runs, logs, log artifacts, and credential identifiers returned
 with a stack inherit the owning stack decision. Non-administrator stack lists

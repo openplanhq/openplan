@@ -4,7 +4,9 @@ description: |-
   it does once a connection there was confirmed. A start there that
   leaves out `create_identity_provider` then doesn't register it, so
   the Connect AWS form asks this to show what AWS will create before
-  it starts. Only who may start the stack's connection may ask.
+  it starts.
+
+  Needs `stack#can_manage_credentials`.
 method: GET
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}/aws-connection/identity-provider?account_id={{account_id}}'
 queryParams:

@@ -8,6 +8,8 @@ description: |-
 
   Omit `config` to carry the current one forward; supply it when the new
   revision's variables changed.
+
+  Needs `stack#can_operate`.
 method: POST
 url: '{{base_url}}/v1/tenants/{{tenant_id}}/stack-templates/{{stack_template_id}}/change-revision'
 headers:

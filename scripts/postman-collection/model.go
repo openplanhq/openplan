@@ -166,6 +166,25 @@ func isMethod(method string) bool {
 	return false
 }
 
+// permissionNote says which permission the operation's security names, any one
+// of them where there are several. Postman has no field for it.
+func permissionNote(op *yaml.Node) string {
+	var names []string
+	if ways := get(op, "security"); ways != nil {
+		for _, way := range ways.Content {
+			for _, scheme := range pairs(way) {
+				for _, permission := range scheme[1].Content {
+					names = append(names, "`"+permission.Value+"`")
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "Needs " + strings.Join(names, " or ") + "."
+}
+
 func buildRequest(doc *specDoc, method, path string, pathParams *yaml.Node, op *yaml.Node, extra override) (request, error) {
 	req := request{
 		name:        str(get(op, "summary")),
@@ -180,8 +199,10 @@ func buildRequest(doc *specDoc, method, path string, pathParams *yaml.Node, op *
 	if req.name == "" {
 		return request{}, fmt.Errorf("%s %s has no summary", method, path)
 	}
-	if extra.note != "" {
-		req.description = strings.TrimSpace(req.description + "\n\n" + extra.note)
+	for _, addition := range []string{permissionNote(op), extra.note} {
+		if addition != "" {
+			req.description = strings.TrimSpace(req.description + "\n\n" + addition)
+		}
 	}
 
 	query, err := queryParams(doc, pathParams, get(op, "parameters"), extra.query)

@@ -9,9 +9,9 @@ tokens runs use for AWS in [workload identity](workload-identity.md).
 
 ## Invariants
 
-1. Every path needs a session except the health probes (`/healthz`,
-   `/readyz`), the four sign-in routes under `/v1/auth/`, and the workload
-   identity issuer's two documents under `/oidc/.well-known/`. These are
+1. Every path needs a session except the health probes, the sign-in routes
+   and the workload identity issuer's documents, which the
+   [API reference](openapi.yaml) marks with an empty `security`. These are
    exact paths, so a new route is protected without anyone listing it.
 2. The api knows a caller only by their session's subject, the `sub` the
    identity provider issued. Names and email addresses are for display.
@@ -218,20 +218,10 @@ gone.
 `member` holds direct roles only. Naming `can_view` instead would follow every
 stack's `parent` edge, a full check for each stack.
 
-### What each operation needs
+### What each route needs
 
-| Operation | Needs |
-|---|---|
-| Read templates, their revisions and variables | Catalog `can_view`: any role |
-| Register a template, re-point it, sync it or delete it | Catalog `can_manage`: platform editor and up |
-| Create a stack | Platform `can_create_stack`: editor and up |
-| List, grant and revoke platform roles; search everyone who has signed in | Platform `can_manage_platform_access`: admin |
-| Read a stack and what's in it: installed templates, runs, logs, plan changes, AWS connections; see what needs attention | `can_view` |
-| Install a template, edit its configuration, change its revision; start a run; discard a plan; end a run whose workflow is gone; search people to grant | `can_operate` |
-| Approve a plan; start a run with auto-approve | `can_approve` |
-| List, add and delete Environment entries; connect or disconnect AWS | `can_manage_credentials` |
-| List, grant and revoke stack roles; delete the stack | `can_manage_access` |
-| Read your own identity (`/v1/me`), openplan's version (`/v1/version`) and the work you queued | A session |
+The permission each route needs is its `security` in the
+[API reference](openapi.yaml), and is written nowhere else.
 
 A caller who can't view a stack is told it isn't there, `404`, for a write as
 for a read, so a refusal never confirms that a hidden stack exists. Only a
@@ -475,6 +465,8 @@ The guard tests cover what would otherwise fail silently, in production:
 - The model's permission matrix,
   `internal/authorization/authorization-model-tests.fga.yaml`, which
   `go test` runs.
+- The routes and the permission each needs, `docs/openapi.yaml` against the
+  server: `internal/api/openapi_test.go`.
 - The transaction-aware tuple write: `make differential-test`, against a real
   Postgres.
 - Platform role changes taking turns: two at the same moment, each on a
