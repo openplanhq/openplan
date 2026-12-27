@@ -47,14 +47,15 @@ export default function SearchPicker<Item>({ query, onQueryChange, onPick, input
         <Combobox.Input render={<InputGroupInput />} className="placeholder:text-subtle-foreground" {...input} />
       </InputGroup>
       {/* The vendored popup and list, as wide as the field and drawn like a
-          ChoiceRow group: a border, no shadow, choices a divider apart. */}
-      <ComboboxContent anchor={anchorRef} className="flex min-w-0 flex-col border bg-card shadow-none ring-0">
+          ChoiceRow group: a border, no shadow, choices a divider apart. The
+          key hints show only where they fit beside the count. */}
+      <ComboboxContent anchor={anchorRef} className="@container flex min-w-0 flex-col border bg-card shadow-none ring-0">
         <ComboboxEmpty className={cn("flex-col items-start justify-start px-4 py-3 text-left text-meta", emptyClassName)}>{empty}</ComboboxEmpty>
         <ComboboxList className="max-h-96 min-h-0 divide-y divide-divider p-0">{children}</ComboboxList>
         {root.items.length > 0 && (
           <div className="flex items-center justify-between gap-4 border-t border-divider bg-canvas px-4 py-2 text-meta text-muted-foreground">
             <span>{count}</span>
-            <span aria-hidden="true" className="whitespace-nowrap pointer-coarse:hidden">
+            <span aria-hidden="true" className="hidden whitespace-nowrap @sm:block pointer-coarse:hidden">
               ↑ ↓ to move · Enter to choose · Esc to close
             </span>
           </div>
