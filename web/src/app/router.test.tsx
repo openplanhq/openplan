@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { buildMe, buildStackTemplate, buildStackView, viewer } from "../test/builders";
-import { inTurn, json, noContent, stubRoutes } from "../test/fetch";
+import { inTurn, json, noContent, problem, stubRoutes } from "../test/fetch";
 import { testQueryClient } from "../test/render";
 import { router } from "./router";
 
@@ -46,11 +46,33 @@ describe("router", () => {
     expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
   });
 
-  it("shows sign-in without asking for a session", async () => {
-    const requests = await openApp("/signin");
+  it("shows sign-in to someone without a session", async () => {
+    await openApp("/signin", undefined, { "/v1/me": problem({ type: "about:blank", title: "Unauthorized", status: 401 }, 401) });
 
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
-    expect(requests).toEqual([]);
+  });
+
+  it("takes someone already signed in from sign-in to the stacks", async () => {
+    await openApp("/signin");
+
+    expect(await screen.findByRole("link", { name: "Stacks", current: "page" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
+  });
+
+  it("takes someone already signed in from sign-in to the page they were headed for", async () => {
+    await openApp("/signin?return_to=%2Ftemplates", viewer);
+
+    expect(await screen.findByRole("link", { name: "Templates", current: "page" })).toBeInTheDocument();
+  });
+
+  it("leaves no sign-in page to go back to", async () => {
+    await openApp("/nowhere");
+    await act(() => router.navigate("/signin"));
+    await screen.findByRole("link", { name: "Stacks", current: "page" });
+
+    await act(() => router.navigate(-1));
+
+    expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
   });
 
   it("refuses New stack to someone who may not create stacks", async () => {
