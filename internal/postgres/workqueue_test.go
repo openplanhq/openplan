@@ -208,6 +208,7 @@ func TestPruningDeletesOnlyItemsDeliveredLongerAgoThanTheRetention(t *testing.T)
 	assert.Equal(t, 2, f.count(`select count(*) from work_queue`))
 }
 
+// @openspec auth/visibility#what-someone-asked-openplan-to-do
 func TestListingByActorShowsOnlyTheActorsItemsInTheTenant(t *testing.T) {
 	t.Parallel()
 	f := queueStore(t)

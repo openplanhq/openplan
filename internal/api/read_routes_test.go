@@ -121,6 +121,7 @@ func TestStackReadRoute_TargetThatDoesNotExistIsTheSame404(t *testing.T) {
 
 // The stranger's 403 (openapi_test.go) for a target that doesn't exist, so a
 // refusal says nothing about whether it does.
+// @openspec auth/visibility#no-role
 func TestTemplateReadRoute_TargetThatDoesNotExistIsTheSame403(t *testing.T) {
 	for _, path := range []string{"/templates/tpl-missing", "/template-revisions/rev-missing/variables"} {
 		t.Run(path, func(t *testing.T) {
@@ -165,6 +166,7 @@ func TestListTemplates_PlatformViewerGetsTheTemplates(t *testing.T) {
 	assert.JSONEq(t, `{"items":[`+template1+`],"next_cursor":null}`, response.Body.String())
 }
 
+// @openspec auth/visibility#a-role-on-one-stack
 func TestGetTemplate_PlatformViewerGetsTheTemplate(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantPlatform("vera", authorization.RelationViewer)
@@ -202,6 +204,7 @@ func TestGetTemplate_AnInvalidLatestSyncGivesItsCodeAndItsReason(t *testing.T) {
 		`"requested_at":"2026-11-29T11:00:00Z","completed_at":"2026-11-29T11:01:00Z"}`, string(body.LatestSync))
 }
 
+// @openspec auth/visibility#a-role-on-one-stack
 func TestListTemplateRevisions_PlatformViewerGetsTheRevisions(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantPlatform("vera", authorization.RelationViewer)
@@ -230,6 +233,7 @@ func TestListTemplateRevisions_SaysWhetherTheLatestHasARevision(t *testing.T) {
 	}
 }
 
+// @openspec auth/visibility#a-role-on-one-stack
 func TestRevisionVariables_PlatformViewerGetsTheVariables(t *testing.T) {
 	// rev-2 declares one optional string, size.
 	h := readHarness(t)
@@ -244,6 +248,7 @@ func TestRevisionVariables_PlatformViewerGetsTheVariables(t *testing.T) {
 
 // stack-2 is in the tenant too, but vic can't see it, so it isn't listed;
 // stack-1 has st-1 installed, and stack-2's st-2 is not counted with it.
+// @openspec auth/visibility#stacks-and-what-needs-attention
 func TestListStacks_ViewerGetsOnlyTheStacksTheyCanView(t *testing.T) {
 	h := readHarness(t)
 	h.world.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
@@ -257,6 +262,7 @@ func TestListStacks_ViewerGetsOnlyTheStacksTheyCanView(t *testing.T) {
 }
 
 // @openspec auth/sign-in-and-sessions#someone-new
+// @openspec auth/roles#someone-with-no-role
 func TestListStacks_StrangerGetsAnEmptyList(t *testing.T) {
 	h := readHarness(t)
 
@@ -270,6 +276,8 @@ func TestListStacks_StrangerGetsAnEmptyList(t *testing.T) {
 // acme/infra at the repository root. Its
 // plan ran against exactly what is desired, so it matches; nothing has been
 // applied.
+// @openspec auth/roles#a-viewer
+// @openspec auth/visibility#a-variables-value
 func TestGetStack_ViewerGetsTheStackWithItsTemplates(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantStack("vic", authorization.RelationViewer)
@@ -310,6 +318,64 @@ func TestGetTemplateCredentials_OwnerGetsEveryInstallsWithoutSensitiveValues(t *
 		`"created_at":"2026-11-29T12:00:00Z"}],"next_cursor":null}`, response.Body.String())
 }
 
+// Whoever manages a stack's secrets is told which there are, never what they
+// hold: TOKEN is the template's and API_KEY the stack's.
+// @openspec environment/handling#a-secret
+func TestASecretsValue_ComesBackToNobodyWhoManagesIt(t *testing.T) {
+	answers := map[string]struct{ method, path, body, name string }{
+		"adding one to a stack":    {http.MethodPost, stackCredentials, `{"name":"NEW_ONE","value":"s3cr3t"}`, "NEW_ONE"},
+		"adding one to a template": {http.MethodPost, tenantRoot + "/stack-templates/st-1/credentials", `{"name":"NEW_ONE","value":"s3cr3t"}`, "NEW_ONE"},
+		"a stack's own":            {http.MethodGet, stackCredentials, "", "API_KEY"},
+		"a template's own":         {http.MethodGet, tenantRoot + "/stack-templates/st-1/credentials", "", "TOKEN"},
+		"every template's":         {http.MethodGet, tenantRoot + "/stacks/stack-1/template-credentials", "", "TOKEN"},
+	}
+	for name, asked := range answers {
+		for _, sub := range []string{"olive", "ada"} {
+			t.Run(name+" as "+sub, func(t *testing.T) {
+				h := readHarness(t)
+				h.world.GrantStack("olive", authorization.RelationOwner)
+				h.world.GrantPlatform("ada", authorization.RelationAdmin)
+				h.world.GivenStackCredential("cred-key", "API_KEY", "s3cr3t", true)
+
+				response := h.call(sub, asked.method, asked.path, asked.body)
+
+				assert.Contains(t, response.Body.String(), `"name":"`+asked.name+`"`)
+				assert.NotContains(t, response.Body.String(), "s3cr3t")
+				assert.NotContains(t, response.Body.String(), "t0k3n")
+			})
+		}
+	}
+}
+
+// A variable is there to be read back: REGION, the stack's and the template's.
+// @openspec environment/handling#a-variable
+func TestAVariablesValue_ComesBackToWhoManagesIt(t *testing.T) {
+	const added = `{"name":"NEW_ONE","value":"eu-west-1","sensitive":false}`
+	answers := map[string]struct{ method, path, body, name string }{
+		"adding one to a stack":    {http.MethodPost, stackCredentials, added, "NEW_ONE"},
+		"adding one to a template": {http.MethodPost, tenantRoot + "/stack-templates/st-1/credentials", added, "NEW_ONE"},
+		"a stack's own":            {http.MethodGet, stackCredentials, "", "REGION"},
+		"a template's own":         {http.MethodGet, tenantRoot + "/stack-templates/st-1/credentials", "", "REGION"},
+		"every template's":         {http.MethodGet, tenantRoot + "/stacks/stack-1/template-credentials", "", "REGION"},
+	}
+	for name, asked := range answers {
+		for _, sub := range []string{"olive", "ada"} {
+			t.Run(name+" as "+sub, func(t *testing.T) {
+				h := readHarness(t)
+				h.world.GrantStack("olive", authorization.RelationOwner)
+				h.world.GrantPlatform("ada", authorization.RelationAdmin)
+				h.world.GivenStackCredential("cred-stack-region", "REGION", "eu-west-1", false)
+				h.world.GivenStackTemplateCredential("cred-template-region", "REGION", "eu-west-1", false)
+
+				response := h.call(sub, asked.method, asked.path, asked.body)
+
+				assert.Contains(t, response.Body.String(), `"name":"`+asked.name+`"`)
+				assert.Contains(t, response.Body.String(), `"value":"eu-west-1"`)
+			})
+		}
+	}
+}
+
 func TestListPlatformGrants_AdminGetsThePlatformsGrants(t *testing.T) {
 	// ada never signed in, so her sub labels her.
 	h := readHarness(t)
@@ -333,6 +399,7 @@ func TestSearchUsers_StackOperatorFindsPeople(t *testing.T) {
 	assert.JSONEq(t, patFound, response.Body.String())
 }
 
+// @openspec auth/visibility#someone-with-no-role-yet
 func TestSearchUsers_PlatformAdminFindsPeopleWithoutAStack(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantPlatform("ada", authorization.RelationAdmin)
@@ -398,6 +465,8 @@ func TestListRunChanges_ViewerGetsThePlansChanges(t *testing.T) {
 		response.Body.String())
 }
 
+// @openspec auth/roles#someone-with-no-role
+// @openspec auth/visibility#stacks-and-what-needs-attention
 func TestListAttention_StrangerGetsAnEmptyList(t *testing.T) {
 	h := readHarness(t)
 

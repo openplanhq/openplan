@@ -79,6 +79,7 @@ func TestFinishPlanWithChangesMadeForDesiredReadsAsAMatchingPlan(t *testing.T) {
 	assert.Equal(t, domain.PlanMatches, f.seen(tenantA, webTemplate).PlanState())
 }
 
+// @openspec runs/approving#a-plan-that-no-longer-matches
 func TestFinishPlanWithChangesReadsAsStaleWhenDesiredMovedSinceTheRunStarted(t *testing.T) {
 	t.Parallel()
 	f := planning(t, domain.OperationApply, olderRevision, olderConfig)
@@ -89,15 +90,21 @@ func TestFinishPlanWithChangesReadsAsStaleWhenDesiredMovedSinceTheRunStarted(t *
 	assert.Equal(t, domain.PlanStale, f.seen(tenantA, webTemplate).PlanState())
 }
 
+// @openspec runs/approving#a-plan-with-changes
 func TestFinishPlanWithChangesMakesTheRunWaitForApproval(t *testing.T) {
 	t.Parallel()
-	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+	for _, operation := range []domain.OperationType{domain.OperationApply, domain.OperationDestroy} {
+		t.Run(string(operation), func(t *testing.T) {
+			t.Parallel()
+			f := planning(t, operation, desiredRevision, desiredConfig)
 
-	outcome, err := finishPlan(f, domain.OperationApply, true)
-	require.NoError(t, err)
+			outcome, err := finishPlan(f, operation, true)
+			require.NoError(t, err)
 
-	assert.Equal(t, domain.PlanOutcomeWaiting, outcome)
-	assert.Equal(t, "waiting_approval", f.runStatus(webRun))
+			assert.Equal(t, domain.PlanOutcomeWaiting, outcome)
+			assert.Equal(t, "waiting_approval", f.runStatus(webRun))
+		})
+	}
 }
 
 func TestFinishPlanWithChangesLeavesAnotherStackTemplateAlone(t *testing.T) {
@@ -110,6 +117,8 @@ func TestFinishPlanWithChangesLeavesAnotherStackTemplateAlone(t *testing.T) {
 	assert.Equal(t, snapshots{}, f.snapshots(dbTemplate))
 }
 
+// @openspec runs/approving#a-plan-with-no-changes
+// @openspec stacks/deleting#a-template-that-was-applied
 func TestFinishPlanWithoutChangesRecordsTheRunsOwnSnapshotAsLastApplied(t *testing.T) {
 	t.Parallel()
 	// Nothing to change means the run's snapshot is what is live already.
@@ -138,6 +147,7 @@ func TestFinishPlanWithoutChangesMadeForDesiredReadsAsLive(t *testing.T) {
 	assert.Equal(t, domain.LiveMatches, f.seen(tenantA, webTemplate).LiveState())
 }
 
+// @openspec runs/approving#a-plan-with-no-changes
 func TestFinishPlanWithoutChangesOnADestroyLeavesLastAppliedAlone(t *testing.T) {
 	t.Parallel()
 	// A destroy with nothing left to destroy puts nothing live.
@@ -445,6 +455,7 @@ func discard(f fixture, runID domain.TemplateRunID) (bool, error) {
 	return discarded, err
 }
 
+// @openspec runs/approving#a-plan-someone-else-started
 func TestDiscardingAPlanWaitingForApprovalCancelsTheRunAndClearsThePendingPlan(t *testing.T) {
 	t.Parallel()
 	f := awaitingApply(t)
@@ -457,6 +468,7 @@ func TestDiscardingAPlanWaitingForApprovalCancelsTheRunAndClearsThePendingPlan(t
 	assert.Equal(t, domain.PlanNone, f.seen(tenantA, dbTemplate).PlanState())
 }
 
+// @openspec runs/approving#a-plan-that-was-approved
 func TestDiscardingAnApprovedPlanItsApplyHasNotClaimedCancelsTheRunAndClearsThePendingPlan(t *testing.T) {
 	t.Parallel()
 	// The discard got there before the apply's claim.
@@ -471,6 +483,7 @@ func TestDiscardingAnApprovedPlanItsApplyHasNotClaimedCancelsTheRunAndClearsTheP
 	assert.Equal(t, domain.PlanNone, f.seen(tenantA, webTemplate).PlanState())
 }
 
+// @openspec runs/approving#an-apply-that-has-started
 func TestDiscardingARunWhoseApplyIsRunningChangesNothing(t *testing.T) {
 	t.Parallel()
 	// The apply claimed the run first; the discard lost the race.
@@ -484,6 +497,7 @@ func TestDiscardingARunWhoseApplyIsRunningChangesNothing(t *testing.T) {
 	assert.Equal(t, string(webRun), f.snapshots(webTemplate).pendingRunID)
 }
 
+// @openspec runs/approving#a-run-nothing-will-finish
 func TestEndingARunningRunFailsItAndClearsThePendingPlan(t *testing.T) {
 	t.Parallel()
 	f := awaitingApply(t)

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -351,6 +352,7 @@ const endedLive = "event: log_end\ndata: {\"state\":\"live\"}\n\n"
 // The tick is sent while the stream waits on its next entry; the comment it
 // writes after the check is what shows the stream went on, until it is
 // closed.
+// @openspec environment/handling#they-may-still-see-it
 func TestLogEvents_ViewerWhoMayStillViewIsStreamedPastACheck(t *testing.T) {
 	ticks := make(chan time.Time)
 	h := liveViewing(t, &liveStream{entries: []logsink.Entry{piece("1-0", 0, "hello\n")}, staysOpen: true}, ticks)
@@ -373,20 +375,45 @@ func TestLogEvents_ViewerWhoMayStillViewIsStreamedPastACheck(t *testing.T) {
 	assert.Equal(t, "\n:\n\n"+endedLive, string(rest))
 }
 
+// @openspec environment/handling#their-access-ends
 func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewersRoleIsRevoked(t *testing.T) {
 	stream := &liveStream{staysOpen: true}
 	h := liveViewing(t, stream, oneTick())
-	stream.whileFollowed = func() {
-		grant, err := authorization.NewGrant(apptest.SubjectOf(t, "uma"), apptest.StackObject(t), authorization.RelationViewer)
-		require.NoError(t, err)
-		require.NoError(t, h.world.Auth.Revoke(context.Background(), grant))
-	}
+	stream.whileFollowed = func() { h.umaLosesHerRole(t) }
 
 	response := h.followAsUma(t)
 
 	assert.Equal(t, endedLive, response.Body.String())
 }
 
+// umaLosesHerRole takes away the one role that lets uma see run #7.
+func (h *authHarness) umaLosesHerRole(t *testing.T) {
+	t.Helper()
+	grant, err := authorization.NewGrant(apptest.SubjectOf(t, "uma"), apptest.StackObject(t), authorization.RelationViewer)
+	require.NoError(t, err)
+	require.NoError(t, h.world.Auth.Revoke(context.Background(), grant))
+}
+
+// The other tests send the checks' ticks by hand. This one leaves them to the
+// server, on a clock of the test's own, and gives it a minute.
+// @openspec environment/handling#their-access-ends
+func TestLogEvents_AnOpenStreamChecksItsViewerByItself(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := &liveStream{staysOpen: true}
+		h := newAuthHarness(t, nil, api.WithLiveLogs(stream))
+		givenPlan1Log(h.world, "uma", domain.TemplateRunLogLive)
+		h.givenSession("cookie-1", "uma", "sid-1")
+		stream.whileFollowed = func() { h.umaLosesHerRole(t) }
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		response := h.send(newRequest(http.MethodGet, plan1Events, "").WithContext(ctx), sessionCookie("cookie-1"))
+
+		assert.Equal(t, endedLive, response.Body.String())
+	})
+}
+
+// @openspec environment/handling#their-session-ends
 func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewerLogsOut(t *testing.T) {
 	stream := &liveStream{staysOpen: true}
 	h := liveViewing(t, stream, oneTick())
@@ -401,6 +428,7 @@ func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewerLogsOut(t *testing.T) {
 
 // uma's session was last seen when the stream opened, and idles out after
 // an hour; an hour on, with no request since, it has.
+// @openspec environment/handling#their-session-ends
 func TestLogEvents_StreamEndsAtTheNextCheckOnceTheSessionIdlesOut(t *testing.T) {
 	stream := &liveStream{staysOpen: true}
 	h := liveViewing(t, stream, oneTick())
@@ -414,6 +442,7 @@ func TestLogEvents_StreamEndsAtTheNextCheckOnceTheSessionIdlesOut(t *testing.T) 
 // A check that can't be made is no answer, but the stream can't vouch for
 // its viewer either, so it ends; the reconnect meets 503 while the outage
 // lasts.
+// @openspec environment/handling#it-cant-be-checked
 func TestLogEvents_StreamEndsAtTheNextCheckWhenTheSessionCannotBeRead(t *testing.T) {
 	stream := &liveStream{staysOpen: true}
 	h := liveViewing(t, stream, oneTick())

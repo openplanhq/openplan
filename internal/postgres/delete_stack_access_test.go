@@ -123,6 +123,9 @@ func deleteAsOlive(ctx context.Context, service *app.Service) error {
 	return service.DeleteStack(as(ctx, "olive"), app.DeleteStackCommand{TenantID: tenantA, StackID: "stack-1"})
 }
 
+// @openspec stacks/deleting#the-stack-and-its-runs
+// @openspec stacks/deleting#the-list-of-stacks
+// @openspec stacks/deleting#its-runs-and-their-logs
 func TestADeletedStackIsNotThereForAnyone(t *testing.T) {
 	t.Parallel()
 	reads := map[string]func(context.Context, *app.Service) error{
@@ -140,9 +143,17 @@ func TestADeletedStackIsNotThereForAnyone(t *testing.T) {
 			_, err := service.GetTemplateRun(ctx, app.GetTemplateRunCommand{TenantID: tenantA, RunID: webRun})
 			return err
 		},
+		"its run's log": func(ctx context.Context, service *app.Service) error {
+			_, err := service.GetTemplateRunLogMetadata(ctx, app.GetTemplateRunLogCommand{TenantID: tenantA, RunID: webRun, Name: "plan-1"})
+			return err
+		},
 	}
 	a := withAccess(t)
+	require.NoError(t, a.store.RecordTemplateRunLog(t.Context(), domain.TemplateRunLog{
+		TenantID: tenantA, RunID: webRun, RunPhase: domain.RunPhasePlan, Seq: 1, Command: "plan", State: domain.TemplateRunLogLive,
+	}))
 	service := a.serviceOver(a.store)
+	service.TemplateRunLogMetadata = a.store
 	require.NoError(t, deleteAsOlive(t.Context(), service))
 
 	for _, sub := range []string{"olive", "vera", "ada"} {
@@ -159,6 +170,7 @@ func TestADeletedStackIsNotThereForAnyone(t *testing.T) {
 	}
 }
 
+// @openspec auth/visibility#their-last-role-goes
 func TestADeletedStacksPeopleLoseTheTemplates(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -176,6 +188,7 @@ func TestADeletedStacksPeopleLoseTheTemplates(t *testing.T) {
 	assert.Zero(t, a.catalogPlaces())
 }
 
+// @openspec stacks/deleting#a-part-that-cant-be-saved
 func TestADeleteThatCannotBeAuditedChangesNothing(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -192,6 +205,7 @@ func TestADeleteThatCannotBeAuditedChangesNothing(t *testing.T) {
 	assert.True(t, adminStillViews)
 }
 
+// @openspec stacks/deleting#a-change-at-the-same-moment
 func TestARoleGrantedAsTheStackIsDeletedIsNotFoundAndLeavesNoAccess(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -224,6 +238,8 @@ func TestARoleRevokedAsTheStackIsDeletedIsNotFound(t *testing.T) {
 	assert.ErrorIs(t, outcome(), app.ErrNotFound)
 }
 
+// @openspec stacks/deleting#a-change-at-the-same-moment
+// @openspec stacks/deleting#its-roles
 func TestADeleteWaitsForARoleBeingGrantedAndTakesItToo(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -241,4 +257,41 @@ func TestADeleteWaitsForARoleBeingGrantedAndTakesItToo(t *testing.T) {
 
 	require.NoError(t, outcome())
 	assert.Empty(t, a.roles())
+}
+
+// @openspec stacks/deleting#a-new-stack-with-the-same-name
+func TestANewStackWithADeletedOnesNameHasNothingOfIt(t *testing.T) {
+	t.Parallel()
+	// stack-1 is called web, holds st-web and its secret, and is olive's.
+	a := withAccess(t)
+	service := a.serviceOver(a.store)
+	service.StackIDs = stackTwo{}
+	require.NoError(t, deleteAsOlive(t.Context(), service))
+
+	_, err := service.CreateStack(as(t.Context(), "ada"), app.CreateStackCommand{TenantID: tenantA, Name: "web"})
+
+	require.NoError(t, err)
+	made, err := service.GetStack(as(t.Context(), "ada"), app.GetStackCommand{TenantID: tenantA, StackID: "stack-2"})
+	require.NoError(t, err)
+	assert.Equal(t, "web", made.Stack.Name)
+	assert.Empty(t, made.Templates)
+	assert.Equal(t, 0, a.count(`select count(*) from scoped_credentials`))
+	grants, err := a.auth.ListGrants(t.Context(), stackTwoObject(t))
+	require.NoError(t, err)
+	assert.Equal(t, []authorization.Grant{a.grant("ada", stackTwoObject(t), authorization.RelationOwner)}, grants)
+}
+
+// @openspec stacks/deleting#its-part-of-the-audit-trail
+func TestDeletingAStackKeepsWhatTheTrailSaysAboutIt(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	service := a.serviceOver(a.store)
+	require.NoError(t, service.RevokeStackRole(as(t.Context(), "olive"), app.RevokeStackRoleCommand{TenantID: tenantA, StackID: "stack-1", UserSub: "vera"}))
+
+	require.NoError(t, deleteAsOlive(t.Context(), service))
+
+	assert.Equal(t, []domain.SecurityAuditEvent{
+		{ActorSubject: "olive", Action: domain.AuditActionRevoke, TargetUser: "vera", TenantID: tenantA, StackID: "stack-1", OldRole: "viewer", Outcome: domain.AuditOutcomeSuccess},
+		{ActorSubject: "olive", Action: domain.AuditActionStackDeleted, TenantID: tenantA, StackID: "stack-1", Outcome: domain.AuditOutcomeSuccess},
+	}, a.recorded())
 }

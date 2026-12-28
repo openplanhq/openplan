@@ -110,6 +110,7 @@ func TestUpdateStackTemplateConfig_ReportsEveryBadVariableUnderItsOwnField(t *te
 	assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
 }
 
+// @openspec auth/visibility#a-value-for-a-sensitive-variable
 func TestUpdateStackTemplateConfig_SensitiveValueIsNeverStored(t *testing.T) {
 	// Config is stored in the clear and shown to every viewer of the stack.
 	w := apptest.NewWorld(t)
@@ -123,6 +124,39 @@ func TestUpdateStackTemplateConfig_SensitiveValueIsNeverStored(t *testing.T) {
 
 	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
 	assert.NotContains(t, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON), "hunter2")
+}
+
+// @openspec auth/visibility#a-value-for-a-sensitive-variable
+func TestAddTemplateToStack_SensitiveValueIsRefusedAndNothingInstalled(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.GivenRevision(apptest.RevisionID, domain.TemplateVariable{Name: "password", TypeExpression: "string", Sensitive: true})
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.AddTemplateToStack(apptest.As(operator), app.AddTemplateToStackCommand{
+		TenantID: apptest.Tenant, StackID: apptest.StackID, TemplateRevisionID: apptest.RevisionID, ConfigJSON: json.RawMessage(`{"password":"hunter2"}`),
+	})
+
+	assert.Equal(t, []fieldProblem{{Path: []string{"config", "password"}, Issue: app.IssueSensitive}}, fieldProblems(err))
+	assert.Empty(t, w.Store.StackTemplates)
+}
+
+// @openspec auth/visibility#a-value-for-a-sensitive-variable
+func TestChangeStackTemplateRevision_SensitiveValueIsRefusedAndTheRevisionStays(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision("rev-3", domain.TemplateVariable{Name: "password", TypeExpression: "string", Sensitive: true})
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.ChangeStackTemplateRevision(apptest.As(operator), app.ChangeStackTemplateRevisionCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: "rev-3",
+		ConfigJSON: json.RawMessage(`{"password":"hunter2"}`),
+	})
+
+	assert.Equal(t, []fieldProblem{{Path: []string{"config", "password"}, Issue: app.IssueSensitive}}, fieldProblems(err))
+	stored := w.Store.StackTemplates[apptest.StackTemplateID]
+	assert.Equal(t, apptest.RevisionID, stored.DesiredTemplateRevisionID)
+	assert.JSONEq(t, `{"size":"m"}`, string(stored.DesiredConfigJSON))
 }
 
 func TestUpdateStackTemplateConfig_WrongValueDeepInsideIsNamedByItsPath(t *testing.T) {
@@ -306,6 +340,7 @@ func TestUpdateStackTemplateConfig_MembersOfNestedObjectsAreCounted(t *testing.T
 	assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueTooLong}}, fieldProblems(err))
 }
 
+// @openspec auth/visibility#a-variable-that-becomes-sensitive
 func TestChangeStackTemplateRevision_CarriesOnlyValuesTheTargetStillTakesInTheClear(t *testing.T) {
 	// rev-3 keeps size, drops gone, and makes token sensitive: token's old
 	// plaintext must not survive into a config everyone can read.
@@ -327,6 +362,7 @@ func TestChangeStackTemplateRevision_CarriesOnlyValuesTheTargetStillTakesInTheCl
 	assert.JSONEq(t, `{"size":"m"}`, string(changed.DesiredConfigJSON))
 }
 
+// @openspec templates/catalogue#a-revision-of-another-template
 func TestChangeStackTemplateRevision_RevisionOfAnotherTemplateIsRefused(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()
@@ -342,6 +378,51 @@ func TestChangeStackTemplateRevision_RevisionOfAnotherTemplateIsRefused(t *testi
 
 	require.ErrorIs(t, err, app.ErrStackTemplateRevisionNotChangeable)
 	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
+}
+
+// A stack isn't tied to a template's latest revision, or to the branch the
+// template follows: rev-2 is the latest here, from main.
+// @openspec templates/catalogue#not-the-latest
+func TestAddTemplateToStack_AnyActiveRevisionCanBeInstalled(t *testing.T) {
+	refs := map[string]string{"an earlier one": apptest.SourceRef, "another branch's": "feat/x"}
+	for name, ref := range refs {
+		t.Run(name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			w.GivenIdleStackTemplate()
+			w.GivenRevision("rev-1", apptest.SizeVariable)
+			revision := w.Store.Revisions["rev-1"]
+			revision.SourceRef = ref
+			w.Store.Revisions["rev-1"] = revision
+			w.GrantStack(operator, authorization.RelationOperator)
+
+			installed, err := w.Service.AddTemplateToStack(apptest.As(operator), app.AddTemplateToStackCommand{
+				TenantID: apptest.Tenant, StackID: apptest.StackID, TemplateRevisionID: "rev-1", Key: "second", ConfigJSON: json.RawMessage(`{"size":"m"}`),
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, domain.TemplateRevisionID("rev-1"), w.Store.StackTemplates[installed.ID].DesiredTemplateRevisionID)
+		})
+	}
+}
+
+// @openspec templates/catalogue#someone-moves-a-stack
+func TestChangeStackTemplateRevision_StartsNothingAndTheNextRunIsOfTheNewOne(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision("rev-3", apptest.SizeVariable)
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.ChangeStackTemplateRevision(apptest.As(operator), app.ChangeStackTemplateRevisionCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, TargetTemplateRevisionID: "rev-3",
+	})
+	require.NoError(t, err)
+	assert.Empty(t, w.Store.Runs)
+	assert.Empty(t, w.Store.Enqueued)
+
+	started, err := startRun(w, domain.OperationPlan)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateRevisionID("rev-3"), w.Store.Runs[started.ID].TemplateRevisionID)
 }
 
 func TestStartTemplateRun_RunSnapshotsDesiredState(t *testing.T) {
@@ -373,6 +454,7 @@ func TestStartTemplateRun_QueuesThePlanOfTheNewRun(t *testing.T) {
 	assert.Equal(t, started.ID, decodeRunID(t, w.Store.Enqueued[0]))
 }
 
+// @openspec runs/approving#an-apply-that-skips-the-approval
 func TestStartTemplateRun_AutoApprovedApplyQueuesTheApplyWithNoPlan(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()
@@ -407,6 +489,7 @@ func TestStartTemplateRun_AutoApprovedApplyIsAuditedAsAnApproval(t *testing.T) {
 // reviewed.
 var notAutoApprovable = []domain.OperationType{domain.OperationDestroy, domain.OperationPlan}
 
+// @openspec runs/approving#anything-else-that-asks-to-skip-it
 func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyIsRefused(t *testing.T) {
 	for _, operation := range notAutoApprovable {
 		t.Run(string(operation), func(t *testing.T) {
@@ -422,6 +505,7 @@ func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyIsRefused(t *testing.T)
 	}
 }
 
+// @openspec runs/approving#anything-else-that-asks-to-skip-it
 func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyQueuesNothing(t *testing.T) {
 	for _, operation := range notAutoApprovable {
 		t.Run(string(operation), func(t *testing.T) {
@@ -438,6 +522,7 @@ func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyQueuesNothing(t *testin
 	}
 }
 
+// @openspec templates/catalogue#a-revision-that-isnt-active
 func TestChangeStackTemplateRevision_RevisionThatIsNotActiveIsRefused(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()
@@ -453,6 +538,7 @@ func TestChangeStackTemplateRevision_RevisionThatIsNotActiveIsRefused(t *testing
 	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
 }
 
+// @openspec templates/catalogue#a-revision-that-isnt-active
 func TestAddTemplateToStack_RevisionThatIsNotActiveIsRefused(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenStack()

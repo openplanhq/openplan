@@ -324,6 +324,7 @@ func TestAWriteInsideATransactionDoesNotWaitForACheckWaitingForItsConnection(t *
 // A check with no answer after 30 seconds is an error. It must not be read as
 // "not permitted" either: here the reads that find no role answer, and the one
 // that would find the platform's reach, the stack's parent, never does.
+// @openspec auth/roles#a-check-without-an-answer
 func TestACheckThatRunsOutOfTimeIsAnErrorNotADenial(t *testing.T) {
 	for name, check := range map[string]func(context.Context, *authorization.Authorization) (bool, error){
 		"Can": func(ctx context.Context, auth *authorization.Authorization) (bool, error) {

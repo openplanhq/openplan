@@ -72,6 +72,7 @@ func TestRedactionReplacesAValueSplitAcrossTwoWrites(t *testing.T) {
 	assert.Equal(t, "secret ******\n", log)
 }
 
+// @openspec environment/handling#in-its-log
 func TestRedactionReplacesAValueCutAtAnyPoint(t *testing.T) {
 	for name, writes := range splitsOf("key=wJalrXUtnFEMI-example;") {
 		t.Run(name, func(t *testing.T) {

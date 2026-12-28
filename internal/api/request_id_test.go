@@ -75,6 +75,7 @@ func TestRequestID_SuccessfulResponseCarriesOneToo(t *testing.T) {
 // that caused it, so it can be found from the response, or a log line, that
 // names it; the caller's own id is not it, or a search by it could find
 // another request's records.
+// @openspec audit/trail#an-entry-from-a-request
 func TestRequestID_AnAuditedWriteRecordsTheServersIDNotTheCallers(t *testing.T) {
 	h := grantHarness(t)
 	request := newRequest(http.MethodPut, patsStackGrant, `{"role":"viewer"}`)

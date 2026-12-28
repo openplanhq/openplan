@@ -75,11 +75,16 @@ func (i install) signedIn(sub, name, email string) {
 
 func (i install) give(sub string, role authorization.Relation) {
 	i.t.Helper()
+	require.NoError(i.t, i.auth.Grant(i.t.Context(), i.grant(sub, role)))
+}
+
+func (i install) grant(sub string, role authorization.Relation) authorization.Grant {
+	i.t.Helper()
 	subject, err := authorization.SubjectFromOIDCSub(sub)
 	require.NoError(i.t, err)
 	grant, err := authorization.NewGrant(subject, authorization.Platform, role)
 	require.NoError(i.t, err)
-	require.NoError(i.t, i.auth.Grant(i.t.Context(), grant))
+	return grant
 }
 
 // roles are the platform's roles, as "sub=role".
@@ -123,6 +128,7 @@ func runWith(ctx context.Context, env map[string]string, open openAdmins, words 
 	return ran{code, stdout.String(), stderr.String()}
 }
 
+// @openspec auth/first-admin#others-are-admins
 func TestMakeAdmin_SaysWhoIsAnAdminNow(t *testing.T) {
 	t.Parallel()
 	i := startedInstall(t)
@@ -133,6 +139,18 @@ func TestMakeAdmin_SaysWhoIsAnAdminNow(t *testing.T) {
 If openplan is open in their browser, they need to reload the page.
 `}, got)
 	assert.Equal(t, []string{"ada=admin", "pat=admin"}, i.roles())
+}
+
+// @openspec auth/first-admin#nobody-is-an-admin-yet
+func TestMakeAdmin_MakesTheFirstAdminOfAnInstall(t *testing.T) {
+	t.Parallel()
+	i := startedInstall(t)
+	require.NoError(t, i.auth.Revoke(t.Context(), i.grant("ada", authorization.RelationAdmin)))
+
+	got := i.run("make-admin", "pat")
+
+	assert.Equal(t, 0, got.code)
+	assert.Equal(t, []string{"pat=admin"}, i.roles())
 }
 
 func TestMakeAdmin_AgainSaysTheSame(t *testing.T) {
@@ -213,6 +231,7 @@ func TestShippedAccounts_AreTheOnesInDexsConfig(t *testing.T) {
 	}
 }
 
+// @openspec auth/first-admin#someone-who-has-never-signed-in
 func TestMakeAdmin_SomeoneWhoNeverSignedInChangesNothing(t *testing.T) {
 	t.Parallel()
 	typed := map[string]struct{ id, shown string }{
@@ -255,6 +274,7 @@ func TestMakeAdmin_SaysWhenAnIDCannotHoldARole(t *testing.T) {
 	assert.Contains(t, got.stderr, "make-admin didn't finish: openplan can't give a role to that id\n")
 }
 
+// @openspec auth/first-admin#there-are-other-admins
 func TestMakeOnlyAdmin_ListsWhoLostTheRole(t *testing.T) {
 	t.Parallel()
 	i := startedInstall(t)

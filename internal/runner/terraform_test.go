@@ -96,6 +96,8 @@ func TestSelectWorkspaceSelectsOrCreatesTheNamedWorkspaceInOneCommand(t *testing
 	}}, executor.calls)
 }
 
+// @openspec environment/handling#from-the-stack
+// @openspec environment/handling#from-the-template
 func TestCredentialsReachTofuAsEnvironmentEntriesSortedByName(t *testing.T) {
 	// Sorted so the same credentials always build the same command.
 	input := command(domain.TerraformCommandInit)

@@ -184,6 +184,7 @@ func TestListCredentials_ValueThatWontOpenFailsTheWholeList(t *testing.T) {
 	require.Error(t, err)
 }
 
+// @openspec auth/visibility#through-a-run-or-a-stack-they-can-see
 func TestDeleteCredential_CredentialOfAnotherScopeIsNotFoundAndKept(t *testing.T) {
 	// Managing one stack's credentials must not reach another owner's: the
 	// credential has to be found under the scope the caller is authorized on.
@@ -224,6 +225,7 @@ func TestDeleteCredential_RemovesTheScopesCredential(t *testing.T) {
 	assert.Empty(t, w.Store.Credentials)
 }
 
+// @openspec environment/handling#a-secret
 func TestListCredentials_SensitiveValueIsNeverDecrypted(t *testing.T) {
 	// The first of two layers: a sensitive row is not opened at all, so a
 	// list needs no key that could open it. The fake cipher refuses ciphertext
@@ -240,6 +242,7 @@ func TestListCredentials_SensitiveValueIsNeverDecrypted(t *testing.T) {
 	assert.Empty(t, listed[0].Value)
 }
 
+// @openspec environment/handling#a-variable
 func TestListCredentials_StackTemplateScopeListsOnlyThatTemplatesCredentials(t *testing.T) {
 	// The stack's own credential is a different scope and must not appear.
 	w := apptest.NewWorld(t)

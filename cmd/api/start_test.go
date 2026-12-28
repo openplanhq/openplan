@@ -30,6 +30,7 @@ import (
 // The install is from before the template catalog: vera views its one stack and
 // pat views the platform, and nothing says where templates are. By the time the
 // api would serve, after it dials Temporal, both have to be able to read them.
+// @openspec auth/visibility#a-stack-from-an-older-version
 func TestRun_TemplatesAreReadableOnceStarted(t *testing.T) {
 	auth, err := authorization.NewWithDatastore(t.Context(), memory.New(), "openplan")
 	require.NoError(t, err)
@@ -57,6 +58,9 @@ func TestRun_TemplatesAreReadableOnceStarted(t *testing.T) {
 }
 
 // Who is an admin is settled, and said in the log, before the api serves.
+// @openspec auth/first-admin#nobody-is-named
+// @openspec auth/first-admin#named-and-nobody-is-an-admin
+// @openspec auth/first-admin#someone-is-an-admin-already
 func TestRun_SaysWhoTheFirstAdminsAre(t *testing.T) {
 	cases := map[string]struct {
 		admins []string // already, when the api starts
@@ -103,6 +107,7 @@ func TestRun_SaysWhoTheFirstAdminsAre(t *testing.T) {
 	}
 }
 
+// @openspec auth/first-admin#it-cant-be-saved
 func TestRun_StopsWhenTheFirstAdminsCannotBeSaved(t *testing.T) {
 	auth, err := authorization.NewWithDatastore(t.Context(), memory.New(), "openplan")
 	require.NoError(t, err)
@@ -117,8 +122,19 @@ func TestRun_StopsWhenTheFirstAdminsCannotBeSaved(t *testing.T) {
 	assert.NotErrorIs(t, err, errFarEnough)
 }
 
+// @openspec auth/first-admin#something-that-cant-be-an-id
+func TestRun_StopsBeforeTheDatabaseWhereAFirstAdminCannotBeAnID(t *testing.T) {
+	deps := startOver(nil, oldInstall{Store: apptest.NewStore()})
+	deps.newPostgresPool = func(context.Context, string) (postgresPool, error) { return nil, errFarEnough }
+
+	err := runWithDependencies(t.Context(), developmentEnv.with("OPENPLAN_FIRST_ADMIN_IDS", "CiQ3YzRi ada@example.com"), "v9.8.7", deps)
+
+	require.ErrorContains(t, err, `OPENPLAN_FIRST_ADMIN_IDS has "ada@example.com"`)
+}
+
 // The upgrade stops before anything changes, so the version from before can
 // still run with root in charge.
+// @openspec auth/first-admin#the-setting-that-named-root
 func TestRun_StopsBeforeTheDatabaseWhereRootIsStillSet(t *testing.T) {
 	deps := startOver(nil, oldInstall{Store: apptest.NewStore()})
 	opened := false

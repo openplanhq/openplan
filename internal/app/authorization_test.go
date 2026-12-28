@@ -188,6 +188,36 @@ var guardedWrites = []struct {
 		},
 	},
 	{
+		name: "start aws connection takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationStartAWSConnection,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.StartAWSConnection(ctx, startStack("123456789012"))
+			return err
+		},
+	},
+	{
+		name: "confirm aws connection takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationConfirmAWSConnection,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.ConfirmAWSConnection(ctx, stackScope)
+			return err
+		},
+	},
+	{
+		name: "cancel aws connection takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationDisconnectAWS,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.CancelAWSConnection(ctx, stackScope)
+		},
+	},
+	{
+		name: "disconnect aws takes credential management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationDisconnectAWS,
+		write: func(ctx context.Context, s *app.Service) error {
+			return s.DisconnectAWS(ctx, stackScope)
+		},
+	},
+	{
 		name: "assign stack role takes access management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationAssignStackRole,
 		write: func(ctx context.Context, s *app.Service) error {
@@ -205,18 +235,22 @@ var guardedWrites = []struct {
 }
 
 // givenEveryTarget is a world in which each guarded write would succeed for
-// someone allowed to make it: a plan waiting approval, a credential, a
-// signed-in person to grant to, and an owner whose role could be revoked.
+// someone allowed to make it: a plan waiting approval, a credential, an AWS
+// connection waiting to be confirmed, a signed-in person to grant to, and an
+// owner whose role could be revoked.
 // Its credentials are one in each scope.
 func givenEveryTarget(w *apptest.World) {
 	w.GivenPlanWaitingApproval()
 	w.GivenStackCredential(apptest.CredentialID, "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
 	w.GivenStackTemplateCredential("cred-template", "TOKEN", "t0k3n", true)
+	w.Store.AWSConnections = []domain.AWSConnection{{ID: "conn-1", TenantID: apptest.Tenant, StackID: apptest.StackID, Status: domain.AWSConnectionWaiting}}
 	w.SignedIn("pat", "Pat")
 	w.GrantStack("olive", authorization.RelationOwner)
 	w.GrantStack("oscar", authorization.RelationOwner)
 }
 
+// @openspec auth/changing-access#someone-who-doesnt-manage-a-stacks-access
+// @openspec auth/changing-access#someone-who-doesnt-manage-the-platforms-access
 func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,6 +266,10 @@ func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
 	}
 }
 
+// @openspec auth/roles#what-a-higher-role-on-the-stack-adds
+// @openspec auth/roles#what-a-higher-role-on-the-platform-adds
+// @openspec auth/changing-access#someone-who-doesnt-manage-a-stacks-access
+// @openspec auth/changing-access#someone-who-doesnt-manage-the-platforms-access
 func TestGuardedWrite_RefusalChangesNothing(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,6 +289,7 @@ func TestGuardedWrite_RefusalChangesNothing(t *testing.T) {
 	}
 }
 
+// @openspec audit/trail#a-role-that-doesnt-allow-it
 func TestGuardedWrite_RefusalIsAuditedAsAFailedAccessAttempt(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,6 +312,7 @@ func TestGuardedWrite_RefusalIsAuditedAsAFailedAccessAttempt(t *testing.T) {
 	}
 }
 
+// @openspec audit/trail#an-entry-from-a-request
 func TestGuardedWrite_RefusalIsAuditedWithTheRequestsID(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,6 +342,7 @@ func TestGuardedWrite_NextRungUpIsAllowed(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// @openspec audit/trail#a-stack-they-cant-see
 func TestStackWrite_CallerWhoCannotSeeTheStackIsToldItIsNotThere(t *testing.T) {
 	// A refused write must not confirm that a stack the caller can't see
 	// exists, so it answers as for a stack that doesn't.

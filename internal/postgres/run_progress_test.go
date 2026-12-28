@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/postgres"
 )
@@ -136,4 +137,21 @@ func TestARunsLogsListThePlansBeforeTheApplysEachInCommandOrder(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"plan-1", "plan-2", "apply-1"}, keys(logs, func(log domain.TemplateRunLog) string { return log.Name }))
+}
+
+// @openspec auth/visibility#through-a-run-or-a-stack-they-can-see
+func TestALogIsFoundOnlyUnderTheRunItBelongsTo(t *testing.T) {
+	t.Parallel()
+	// run-other, of the same install, has an apply-1 that run-web doesn't.
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+	f.run(run{tenant: tenantA, id: "run-other", stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunCompleted, revision: desiredRevision, config: desiredConfig, number: 2})
+	f.exec(`insert into template_run_logs (tenant_id, run_id, run_phase, seq, command, state)
+		values ($1, 'run-other', 'apply', 1, 'apply', 'live')`, tenantA)
+
+	_, underItsRun := f.store.GetTemplateRunLog(t.Context(), tenantA, "run-other", "apply-1")
+	_, underAnother := f.store.GetTemplateRunLog(t.Context(), tenantA, webRun, "apply-1")
+
+	require.NoError(t, underItsRun)
+	assert.ErrorIs(t, underAnother, app.ErrNotFound)
 }
