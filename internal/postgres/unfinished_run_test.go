@@ -50,6 +50,7 @@ func (a access) assertWebIsAsItWas(t *testing.T) {
 
 // @openspec runs/approving#a-second-run
 // @openspec runs/approving#a-change-during-a-run
+// @openspec ui/change-revision#a-run-in-the-way
 func TestWhileARunIsUnfinishedNoOtherStartsAndItsSettingsStay(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)

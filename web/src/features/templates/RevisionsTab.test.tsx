@@ -2,8 +2,8 @@ import { screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TemplateRevision } from "../../api/types";
 import { buildRevision, buildTemplate } from "../../test/builders";
-import { stubRoutes } from "../../test/fetch";
-import { TEMPLATES, page, renderTemplatesPage, revisionsOf, variablesOf } from "./templatesPageTesting";
+import { inTurn, json, page, stubRoutes } from "../../test/fetch";
+import { TEMPLATES, renderTemplatesPage, revisionsOf, variablesOf } from "./templatesPageTesting";
 
 // A template's Revisions tab (RevisionsTab, with RevisionSubject): every
 // commit registered, from every branch synced into the template (#747),
@@ -63,6 +63,7 @@ afterEach(() => {
 });
 
 describe("RevisionsTab", () => {
+  // @openspec ui/registered-template#what-stacks-stay-on
   it("says the list holds every commit registered, naming no one ref", async () => {
     routesWith();
 
@@ -82,6 +83,7 @@ describe("RevisionsTab", () => {
     expect(screen.queryAllByRole("columnheader")).toHaveLength(0);
   });
 
+  // @openspec ui/registered-template#where-a-revision-came-from
   it("names the branch each revision was synced from", async () => {
     routesWith([feature, latest]);
     renderTemplatesPage("/templates/tpl-1/revisions");
@@ -92,6 +94,7 @@ describe("RevisionsTab", () => {
     expect(within(latestRow).getByTitle("main")).toHaveTextContent("main");
   });
 
+  // @openspec ui/registered-template#which-is-the-latest
   it("marks the template's latest, not a newer commit from another branch", async () => {
     routesWith([feature, latest]);
     renderTemplatesPage("/templates/tpl-1/revisions");
@@ -101,6 +104,7 @@ describe("RevisionsTab", () => {
     expect(rows.map((row) => within(row).queryByText("latest") !== null)).toEqual([false, true]);
   });
 
+  // @openspec ui/registered-template#the-order-of-the-list
   it("lists the revisions in the order the API gives them, by their commit subjects", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/revisions");
@@ -114,6 +118,23 @@ describe("RevisionsTab", () => {
     ]);
   });
 
+  // The API gives at most 100 at a time, and says where the next ones start.
+  // @openspec ui/registered-template#hundreds-of-revisions
+  it("lists the revisions past the API's first page", async () => {
+    stubRoutes({
+      [TEMPLATES]: page([vpc]),
+      [revisionsOf("tpl-1")]: inTurn(json({ items: [newest, latest], next_cursor: "after-rev-2" }), page([oldest])),
+      [variablesOf("rev-2")]: page([])
+    });
+    renderTemplatesPage("/templates/tpl-1/revisions");
+
+    const rows = await revisionRows();
+
+    expect(rows).toHaveLength(3);
+    expect(rows[2]).toHaveTextContent(/^First cut/);
+  });
+
+  // @openspec ui/registered-template#where-a-revision-came-from
   it("links each revision's commit, short, to GitHub", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/revisions");
@@ -132,6 +153,7 @@ describe("RevisionsTab", () => {
     expect(rows.map((row) => within(row).queryByText("latest") !== null)).toEqual([false, true, false]);
   });
 
+  // @openspec ui/registered-template#where-a-revision-came-from
   it("says how long ago each revision was registered", async () => {
     // Registered 2026-03-14T05:21Z, seen four days on. Only Date is fake.
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -186,6 +208,7 @@ describe("RevisionsTab", () => {
     expect(row).toHaveTextContent("failed validation");
   });
 
+  // @openspec ui/registered-template#a-commit-with-no-subject-line
   it("shows a revision whose commit has no subject by its commit alone", async () => {
     routesWith([newest, { ...latest, commit_subject: "" }]);
     renderTemplatesPage("/templates/tpl-1/revisions");

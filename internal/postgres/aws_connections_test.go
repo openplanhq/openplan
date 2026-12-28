@@ -59,6 +59,7 @@ func TestAStartReplacesAWaitingConnection(t *testing.T) {
 	assert.Equal(t, 1, f.connections())
 }
 
+// @openspec ui/cloud-credentials#someone-connected-it-before-you
 func TestAStartBesideAConnectedConnectionIsRefused(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -101,6 +102,7 @@ func TestConfirmingTwiceKeepsTheFirstConfirmation(t *testing.T) {
 	assert.True(t, connectedAt.Equal(got.ConnectedAt), "connected at %v", got.ConnectedAt)
 }
 
+// @openspec ui/cloud-credentials#someone-cancelled-it-before-you-confirmed
 func TestConfirmingWithNothingStartedIsNotFound(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -157,6 +159,7 @@ func TestDeletingAnInstallDeletesItsConnection(t *testing.T) {
 	assert.Equal(t, 0, f.connections())
 }
 
+// @openspec ui/cloud-credentials#runs-in-the-meantime
 func TestARunSeesOnlyConnectedConnections(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -218,6 +221,7 @@ func TestAWaitingConnectionDoesNotMeanTheAccountHasTheProvider(t *testing.T) {
 	assert.False(t, has, "its CloudFormation stack may never have been created")
 }
 
+// @openspec ui/cloud-credentials#an-account-that-was-connected-before
 func TestAConfirmedConnectionMeansTheAccountHasTheProvider(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -235,6 +239,7 @@ func TestAConfirmedConnectionMeansTheAccountHasTheProvider(t *testing.T) {
 // The provider is kept in AWS when a connection's stack is deleted
 // (DeletionPolicy Retain), so connecting again after a disconnect must not
 // try to create it a second time.
+// @openspec ui/cloud-credentials#an-account-that-was-connected-before
 func TestAnAccountKeepsItsProviderAfterDisconnecting(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -362,6 +367,7 @@ func TestCancellingAWaitingConnectionRemovesIt(t *testing.T) {
 	assert.Equal(t, 0, f.connections())
 }
 
+// @openspec ui/cloud-credentials#someone-confirmed-it-before-you-cancelled
 func TestCancellingAConnectedConnectionIsRefusedAndKeepsIt(t *testing.T) {
 	t.Parallel()
 	f := installable(t)

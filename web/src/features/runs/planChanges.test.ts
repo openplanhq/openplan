@@ -31,6 +31,7 @@ describe("actionLook", () => {
 });
 
 describe("isApplied", () => {
+  // @openspec ui/run#once-it-is-applied
   it.each(["apply", "destroy"] as const)("is true for a completed %s run", (operation) => {
     expect(isApplied(buildRun({ operation, status: "completed" }))).toBe(true);
   });
@@ -39,6 +40,7 @@ describe("isApplied", () => {
     expect(isApplied(buildRun({ operation: "plan", status: "completed" }))).toBe(false);
   });
 
+  // @openspec ui/run#an-apply-that-didnt-finish
   it.each(["failed", "canceled", "waiting_approval"] as const)("is false for a %s apply run", (status) => {
     expect(isApplied(buildRun({ operation: "apply", status }))).toBe(false);
   });
@@ -59,14 +61,17 @@ describe("defaultRunView", () => {
     expect(defaultRunView(buildRun({ operation: "apply", status: "waiting_approval", plan_changes: complete }))).toBe("changes");
   });
 
+  // @openspec ui/run#changes-to-read
   it("opens a finished run with a truncated list on its changes", () => {
     expect(defaultRunView(buildRun({ status: "completed", plan_changes: { state: "truncated", total: 5000 } }))).toBe("changes");
   });
 
+  // @openspec ui/run#no-changes-to-read
   it("opens a run whose list is unavailable on its logs", () => {
     expect(defaultRunView(buildRun({ status: "completed", plan_changes: { state: "unavailable", total: null } }))).toBe("logs");
   });
 
+  // @openspec ui/run#no-changes-to-read
   it("opens a run with nothing to change on its logs", () => {
     expect(defaultRunView(buildRun({ status: "completed", plan_changes: null }))).toBe("logs");
   });
@@ -87,6 +92,7 @@ describe("changesNote", () => {
     expect(changesNote(buildRun({ operation: "apply", auto_approve: true, status: "completed", plan_changes: { state: "complete", total: 1 } }))).toBeNull();
   });
 
+  // @openspec ui/run#a-run-with-auto-apply-that-is-still-at-work
   it("says an auto-approved apply's list comes if its plan has changes, while it runs", () => {
     // Planning, or applying a plan with nothing to change: both have no list.
     const run = buildRun({ operation: "apply", auto_approve: true, status: "running" });
@@ -94,6 +100,7 @@ describe("changesNote", () => {
     expect(changesNote(run)).toBe("Changes appear here if this run's plan has any.");
   });
 
+  // @openspec ui/run#a-run-with-auto-apply-that-failed-early
   it("points a failed auto-approved apply with no list to its log", () => {
     const run = buildRun({ operation: "apply", auto_approve: true, status: "failed" });
 
@@ -107,6 +114,7 @@ describe("changesNote", () => {
     expect(changesNote(run)).toBe("This run was canceled before it listed any changes; its log says what happened.");
   });
 
+  // @openspec ui/run#a-plan-with-nothing-to-change
   it("says an auto-approved apply with no list and no counts changed nothing", () => {
     const run = buildRun({ operation: "apply", auto_approve: true, status: "completed", plan_summary: { add: 0, change: 0, destroy: 0 } });
 
@@ -129,12 +137,14 @@ describe("changesNote", () => {
     expect(changesNote(buildRun({ status: "running" }))).toBe("Changes appear here when the plan finishes.");
   });
 
+  // @openspec ui/run#a-plan-with-nothing-to-change
   it("says a finished plan without a list changes nothing", () => {
     expect(changesNote(buildRun({ status: "completed" }))).toBe("This plan changes nothing.");
   });
 });
 
 describe("changeReason", () => {
+  // @openspec ui/run#what-happens-to-one-resource
   it("names the one attribute forcing a replace", () => {
     expect(changeReason(buildPlanChange({ action: "replace", replace_paths: [["ami"]] }))).toBe("ami forces replacement");
   });
@@ -159,6 +169,7 @@ describe("changeReason", () => {
     expect(changeReason(buildPlanChange({ before: { count: 1 }, after: { count: 2 } }))).toBe("count 1 → 2");
   });
 
+  // @openspec ui/run#a-sensitive-value
   it("shows masks as words, not quoted strings", () => {
     const change = buildPlanChange({ before: { password: "(sensitive)" }, after: { password: "(known after apply)" } });
 
@@ -180,12 +191,14 @@ describe("changeReason", () => {
     expect(changeReason(buildPlanChange({ before: { b: 1, a: 1 }, after: { b: 2, a: 2 } }))).toBe("a, b");
   });
 
+  // @openspec ui/run#what-happens-to-one-resource
   it("names three changed attributes and counts the rest", () => {
     const change = buildPlanChange({ before: { a: 1, b: 1, c: 1, d: 1, e: 1 }, after: { a: 2, b: 2, c: 2, d: 2, e: 2 } });
 
     expect(changeReason(change)).toBe("a, b, c and 2 more");
   });
 
+  // @openspec ui/run#what-happens-to-one-resource
   it("explains a destroy by its reason", () => {
     const change = buildPlanChange({ action: "destroy", action_reason: "delete_because_no_resource_config" });
 
@@ -200,10 +213,12 @@ describe("changeReason", () => {
     expect(changeReason(buildPlanChange({ action: "create", action_reason: "replace_because_tainted" }))).toBe("");
   });
 
+  // @openspec ui/run#a-resource-the-plan-stops-managing
   it("says a forget leaves the resource running", () => {
     expect(changeReason(buildPlanChange({ action: "forget" }))).toBe("left running, dropped from the state");
   });
 
+  // @openspec ui/run#a-resource-that-is-moved-or-imported
   it("says where a moved resource came from", () => {
     const change = buildPlanChange({ action: "move", address: "aws_instance.new", previous_address: "aws_instance.old" });
 
@@ -214,6 +229,7 @@ describe("changeReason", () => {
     expect(changeReason(buildPlanChange({ action: "move", previous_address: "aws_instance.web" }))).toBe("");
   });
 
+  // @openspec ui/run#a-resource-that-is-moved-or-imported
   it("says what an import imports", () => {
     expect(changeReason(buildPlanChange({ action: "import", importing_id: "i-0abc" }))).toBe("imported (i-0abc)");
   });

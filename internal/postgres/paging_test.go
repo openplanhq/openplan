@@ -37,6 +37,7 @@ func keys[Row, Key any](rows []Row, key func(Row) Key) []Key {
 	return listed
 }
 
+// @openspec ui/templates#the-order-of-the-list
 func TestATemplatesPageStartsRightAfterItsCursor(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -51,6 +52,9 @@ func TestATemplatesPageStartsRightAfterItsCursor(t *testing.T) {
 	assert.Equal(t, []domain.TemplateID{"tmpl-2", "tmpl-1"}, keys(page, func(template domain.Template) domain.TemplateID { return template.ID }))
 }
 
+// @openspec ui/add-template#another-revision
+// @openspec ui/change-revision#what-you-can-choose-from
+// @openspec ui/registered-template#the-order-of-the-list
 func TestATemplatesRevisionsPageStartsRightAfterItsCursor(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -84,6 +88,23 @@ func TestAStacksPageStartsRightAfterItsCursor(t *testing.T) {
 	assert.Equal(t, []domain.StackID{"stack-2", "stack-1"}, keys(page, func(stack domain.Stack) domain.StackID { return stack.ID }))
 }
 
+// No cursor here: the newest stack doesn't match, and the page holds two, so a
+// filter put on the page instead of on every stack would miss the oldest.
+// @openspec ui/stacks#filter-by-name
+func TestSearchingStacksFindsPartOfANameOrASlugWhateverTheCase(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.exec(`insert into stacks (id, tenant_id, name, slug, created_by, created_at)
+		values ('stack-1', $1, 'Payments', 'payments', 'user-1', $2),
+			('stack-2', $1, 'Billing', 'pay-eu', 'user-1', $3),
+			('stack-3', $1, 'Search', 'search', 'user-1', $3)`, tenantA, createdEarlier, createdLater)
+
+	found, err := f.store.ListStacksPage(t.Context(), tenantA, nil, 2, "PAY")
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.StackID{"stack-2", "stack-1"}, keys(found, func(stack domain.Stack) domain.StackID { return stack.ID }))
+}
+
 func TestAnActorsQueuedWorkPageStartsRightAfterItsCursor(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -113,6 +134,7 @@ func TestAUserSearchPageStartsRightAfterItsCursor(t *testing.T) {
 	assert.Equal(t, []string{"ann-2", "bob"}, keys(page, func(user app.UserProfile) string { return user.Sub }))
 }
 
+// @openspec ui/runs#the-order-of-the-list
 func TestARunsPageStartsRightBelowItsRunNumber(t *testing.T) {
 	t.Parallel()
 	// Newest first by run number, which is unique per stack template.

@@ -38,6 +38,7 @@ describe("CopyButton", () => {
     expect(screen.getByRole("button", { name: "Copy repository" })).toHaveFocus();
   });
 
+  // @openspec ui/every-page#a-browser-that-cant-copy
   it("isn't there at all where the browser has no clipboard (plain http)", () => {
     vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
 

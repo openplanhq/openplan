@@ -43,6 +43,7 @@ func TestAReferenceToARowThatDoesNotExistIsRefused(t *testing.T) {
 	}
 }
 
+// @openspec ui/registered-template#every-stack-destroyed-it
 func TestDeletingATemplateOnlyDestroyedInstallsUsedLeavesTheirRunsWithoutItsRevision(t *testing.T) {
 	t.Parallel()
 	// A destroyed install lets go of its template (0048), so the template can

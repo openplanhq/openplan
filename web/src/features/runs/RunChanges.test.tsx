@@ -2,8 +2,8 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { PlanResourceChange, TemplateRun } from "../../api/types";
 import { buildPlanChange, buildRun } from "../../test/builders";
-import { inTurn, problem } from "../../test/fetch";
-import { page, renderRunPage, runPath, serveRun } from "../../test/runPage";
+import { inTurn, json, page, problem } from "../../test/fetch";
+import { renderRunPage, runPath, serveRun } from "../../test/runPage";
 
 // A run's Changes view, on the run's page: every resource its plan changes,
 // filtered by action, each row opening on what changes in it; or, with no
@@ -62,42 +62,72 @@ async function openChanges() {
 }
 
 describe("RunChanges: the list", () => {
+  // @openspec ui/run#the-list-of-changes
   it("lists each resource the plan changes", async () => {
     renderChanges([web]);
 
     expect(await resource("aws_instance.web")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#the-list-of-changes
+  // @openspec ui/run#the-order-of-the-changes
+  it("lists every resource of a plan whose changes come in several answers", async () => {
+    serveRun(waitingWith(2), { changes: inTurn(json({ items: [web], next_cursor: "more" }), page([db])) });
+
+    renderRunPage();
+
+    await resource("aws_instance.db");
+    expect(addresses()).toEqual(["aws_instance.web", "aws_instance.db"]);
+  });
+
+  // @openspec ui/run#what-happens-to-one-resource
   it("says what a plan waiting for approval would do to each resource", async () => {
     renderChanges([oldBucket]);
 
-    expect(await screen.findByRole("row", { name: /aws_s3_bucket\.old/ })).toHaveTextContent(/^−destroy/);
+    expect(await screen.findByRole("row", { name: /aws_s3_bucket\.old/ })).toHaveTextContent(/^−destroy(?!ed)/);
   });
 
+  // @openspec ui/run#once-it-is-applied
   it("says what an applied plan did to each resource", async () => {
     renderChanges([oldBucket], appliedWith(1));
 
     expect(await screen.findByRole("row", { name: /aws_s3_bucket\.old/ })).toHaveTextContent(/^−destroyed/);
   });
 
+  // @openspec ui/run#once-it-is-applied
   it("says what an auto-approved apply did to each resource", async () => {
     renderChanges([web], buildRun({ ...appliedWith(1), auto_approve: true }));
 
     expect(await screen.findByRole("row", { name: /aws_instance\.web/ })).toHaveTextContent(/^\+created/);
   });
 
+  // @openspec ui/run#an-apply-that-didnt-finish
+  it("still says what the plan would do to each resource once the run fails", async () => {
+    serveRun(buildRun({ operation: "destroy", status: "failed", plan_summary: { add: 0, change: 0, destroy: 1 }, plan_changes: { state: "complete", total: 1 } }), {
+      changes: page([oldBucket])
+    });
+    renderRunPage();
+
+    await openChanges();
+
+    expect(await screen.findByRole("row", { name: /aws_s3_bucket\.old/ })).toHaveTextContent(/^−destroy(?!ed)/);
+  });
+
+  // @openspec ui/run#what-happens-to-one-resource
   it("says why a resource changes", async () => {
     renderChanges([oldBucket]);
 
     expect(await screen.findByRole("row", { name: /aws_s3_bucket\.old/ })).toHaveTextContent("no longer in the configuration");
   });
 
+  // @openspec ui/run#a-plan-that-changes-only-outputs
   it("says when the plan changes no resource, only its outputs", async () => {
     renderChanges([], waitingWith(0));
 
     expect(await screen.findByText("This plan changes no resources.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#more-changes-than-openplan-lists
   it("says the list is the first part of a longer plan", async () => {
     serveRun(buildRun({ ...waitingWith(1200), plan_changes: { state: "truncated", total: 1200 } }), { changes: page([web, db]) });
 
@@ -106,6 +136,7 @@ describe("RunChanges: the list", () => {
     expect(await screen.findByText("Showing the first 2 of 1200 changes; the plan log has them all.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#more-than-50-changes
   it("shows the first 50 changes", async () => {
     renderChanges(creates(51));
 
@@ -120,6 +151,7 @@ describe("RunChanges: the list", () => {
     expect(await screen.findByRole("button", { name: "Show 1 more" })).toBeInTheDocument();
   });
 
+  // @openspec ui/run#more-than-50-changes
   it("shows the rest on Show more", async () => {
     renderChanges(creates(51));
 
@@ -130,6 +162,7 @@ describe("RunChanges: the list", () => {
 });
 
 describe("RunChanges: no list", () => {
+  // @openspec ui/run#still-loading
   it("says it is loading the changes until they arrive", async () => {
     serveRun(waitingWith(1), { changes: () => new Promise<Response>(() => {}) });
 
@@ -138,6 +171,7 @@ describe("RunChanges: no list", () => {
     expect(await screen.findByText("Loading changes…")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#the-changes-cant-be-loaded
   it("says when the changes fail to load", async () => {
     serveRun(waitingWith(1), { changes: serverError() });
 
@@ -146,6 +180,7 @@ describe("RunChanges: no list", () => {
     expect(await screen.findByText("Something went wrong while loading this plan's changes.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#the-changes-cant-be-loaded
   it("loads the changes again on Retry", async () => {
     serveRun(waitingWith(1), { changes: inTurn(serverError(), page([web])) });
     renderRunPage();
@@ -155,6 +190,7 @@ describe("RunChanges: no list", () => {
     expect(await resource("aws_instance.web")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#changes-openplan-cant-list
   it("points to the plan log when openplan can't list the changes", async () => {
     serveRun(buildRun({ ...waitingWith(3), plan_changes: { state: "unavailable", total: null } }));
     renderRunPage();
@@ -183,6 +219,7 @@ describe("RunChanges: no list", () => {
     expect(await screen.findByText("This run applied before openplan listed an auto-approved apply's changes; its log says what it changed.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#a-plan-that-isnt-finished
   it("says the changes come once a plan in flight finishes", async () => {
     serveRun(buildRun({ status: "running", step: "planning" }));
     renderRunPage();
@@ -192,6 +229,7 @@ describe("RunChanges: no list", () => {
     expect(await screen.findByText("Changes appear here when the plan finishes.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#a-plan-that-failed
   it("says a failed plan changes nothing", async () => {
     serveRun(buildRun({ status: "failed" }));
     renderRunPage();
@@ -203,6 +241,7 @@ describe("RunChanges: no list", () => {
 });
 
 describe("RunChanges: filter", () => {
+  // @openspec ui/run#one-kind-of-change-at-a-time
   it("offers each kind of action, removals first, named with its count", async () => {
     renderChanges([oldBucket, web, db]);
 
@@ -223,6 +262,7 @@ describe("RunChanges: filter", () => {
     expect(within(group).getByRole("button", { name: "All, 3" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  // @openspec ui/run#one-kind-of-change-at-a-time
   it("shows only the changes of the action chosen", async () => {
     renderChanges([oldBucket, web, db]);
 
@@ -248,6 +288,7 @@ describe("RunChanges: filter", () => {
     expect(addresses()).toEqual(["aws_s3_bucket.old", "aws_instance.web", "aws_instance.db"]);
   });
 
+  // @openspec ui/run#once-it-is-applied
   it("names an applied plan's actions in the past", async () => {
     renderChanges([oldBucket, web, db], appliedWith(3));
 
@@ -264,6 +305,7 @@ describe("RunChanges: filter", () => {
     expect(await screen.findByRole("button", { name: "Show 1 more" })).toBeInTheDocument();
   });
 
+  // @openspec ui/run#only-one-kind-of-change
   it("offers no filter when every change is one kind", async () => {
     renderChanges([web, db]);
 
@@ -274,6 +316,7 @@ describe("RunChanges: filter", () => {
 });
 
 describe("RunChanges: a change opened", () => {
+  // @openspec ui/run#opening-a-resource
   it("opens a row onto what changes in it", async () => {
     renderChanges([resized]);
 
@@ -307,6 +350,7 @@ describe("RunChanges: a change opened", () => {
     expect(screen.queryByText('size = "small" -> "large"')).not.toBeInTheDocument();
   });
 
+  // @openspec ui/run#opening-a-resource
   it("counts the attributes that do not change", async () => {
     // ami and zone are the same on both sides.
     renderChanges([resized]);
@@ -316,6 +360,7 @@ describe("RunChanges: a change opened", () => {
     expect(screen.getByText("# (2 unchanged attributes hidden)")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#opening-a-resource
   it("marks the attribute that forces a replacement", async () => {
     const replaced = buildPlanChange({ address: "aws_instance.web", action: "replace", before: { ami: "ami-1" }, after: { ami: "ami-2" }, replace_paths: [["ami"]] });
     renderChanges([replaced]);
@@ -323,6 +368,16 @@ describe("RunChanges: a change opened", () => {
     fireEvent.click(await resource("aws_instance.web"));
 
     expect(screen.getByText("# forces replacement")).toBeInTheDocument();
+  });
+
+  // @openspec ui/run#a-sensitive-value
+  it("says (sensitive) where a sensitive value would be", async () => {
+    // The list carries "(sensitive)" itself: the value never leaves the executor.
+    renderChanges([buildPlanChange({ address: "aws_db_instance.main", action: "create", before: null, after: { password: "(sensitive)" } })]);
+
+    fireEvent.click(await resource("aws_db_instance.main"));
+
+    expect(screen.getByText("password = (sensitive)")).toBeInTheDocument();
   });
 
   it("says when a resource has no attributes to show", async () => {

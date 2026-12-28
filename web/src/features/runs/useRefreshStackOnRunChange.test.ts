@@ -30,6 +30,7 @@ describe("useRefreshStackOnRunChange", () => {
     await waitFor(() => expect(refreshed(queryClient)).toEqual([true, true]));
   });
 
+  // @openspec ui/installed-template#a-plan-starts-to-wait-while-you-look
   it("refreshes the stack and attention once the newest run waits for approval", async () => {
     const queryClient = await withNewestRun("waiting_approval");
 

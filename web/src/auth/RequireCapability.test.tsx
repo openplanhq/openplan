@@ -113,6 +113,7 @@ describe("RequireCapability as a route guard", () => {
     expect(await screen.findByText("from the layout")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-stack-you-cant-see
   it("says not found to someone who may not view the stack, so it never says the stack exists", async () => {
     stubFetch(json(buildStackView({ can_view: false })));
 
@@ -121,6 +122,7 @@ describe("RequireCapability as a route guard", () => {
     expect(await screen.findByText("Page not found")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-page-your-role-doesnt-open
   it("says not permitted to a viewer on an operator's page", async () => {
     stubFetch(json(buildStackView({ can_view: true, can_operate: false })));
 
@@ -129,6 +131,7 @@ describe("RequireCapability as a route guard", () => {
     expect(await screen.findByText("Not permitted")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-stack-you-cant-see
   it.each([403, 404])("says not found when the stack answers %i", async (status) => {
     stubFetch(problem({ type: "about:blank", title: "No", status }, status));
 
@@ -147,6 +150,7 @@ describe("RequireCapability as a route guard", () => {
     expect(await screen.findByText("Page not found")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-stack-you-cant-see
   it("says not found on the first 404, without waiting out the retries", async () => {
     stubRoutes({ "/v1/tenants/tenant-1/stacks/stack-1": problem({ type: "about:blank", title: "Not Found", status: 404 }, 404) });
     const queryClient = createQueryClient();
@@ -155,6 +159,15 @@ describe("RequireCapability as a route guard", () => {
     renderPage(<GuardedRoute capability="can_view" />, { url: "/stacks/stack-1", queryClient });
 
     expect(await screen.findByText("Page not found")).toBeInTheDocument();
+  });
+
+  // @openspec ui/every-page#a-stack-that-hasnt-loaded
+  it("shows nothing until the stack has loaded, rather than a refusal", () => {
+    stubFetch(() => new Promise<Response>(() => {}));
+
+    const { container } = renderPage(<GuardedRoute capability="can_operate" />, { url: "/stacks/stack-1" });
+
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("offers Retry when the stack fails to load", async () => {
@@ -166,6 +179,7 @@ describe("RequireCapability as a route guard", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#openplan-cant-answer-for-now
   it("says the service is unavailable when the stack answers 503", async () => {
     stubFetch(problem({ type: "about:blank", title: "Service Unavailable", status: 503 }, 503));
 

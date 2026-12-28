@@ -102,7 +102,7 @@ The system MUST refuse to end a run by hand unless it finds nothing that would f
 
 #### Scenario: An apply that was ended
 
-- **WHEN** the run that was ended this way is an apply
+- **WHEN** the run that was ended this way is an apply or a destroy
 - **THEN** it says that the infrastructure may have changed if its apply had started, and to plan again
 
 #### Scenario: A run still at work

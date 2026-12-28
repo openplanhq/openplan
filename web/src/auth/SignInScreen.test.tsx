@@ -37,6 +37,8 @@ beforeEach(() => {
 });
 
 describe("SignInScreen", () => {
+  // @openspec ui/sign-in#choosing-sign-in
+  // @openspec ui/sign-in#a-page-opened-without-a-session
   it("sends the browser to the identity provider, returning to the page asked for", async () => {
     expect(await signInReturningTo("/stacks/payments?tab=runs")).toBe("/v1/auth/login?return_to=%2Fstacks%2Fpayments%3Ftab%3Druns");
   });
@@ -46,6 +48,7 @@ describe("SignInScreen", () => {
     expect(await signInReturningTo("/stacks/a%20b")).toBe("/v1/auth/login?return_to=%2Fstacks%2Fa%2520b");
   });
 
+  // @openspec ui/sign-in#no-page-asked-for
   it("returns to the app's root when no page was asked for", async () => {
     expect(await signInReturningTo(null)).toBe("/v1/auth/login?return_to=%2F");
   });
@@ -68,6 +71,7 @@ describe("SignInScreen", () => {
 
   // return_to decides where a fresh session lands, so anything that would
   // leave the app, or restart sign-in, returns to the root instead.
+  // @openspec ui/sign-in#a-way-back-that-isnt-a-page
   it.each([
     ["another site", "https://evil.example/"],
     ["a protocol-relative host", "//evil.example/"],
@@ -89,6 +93,29 @@ describe("SignInScreen", () => {
     expect(await signInReturningTo(returnTo)).toBe("/v1/auth/login?return_to=%2F");
   });
 
+  // @openspec ui/sign-in#what-it-asks-for
+  it("asks for nothing to be typed", async () => {
+    stubLocation();
+    stubFetch(signedOut());
+
+    const { container } = renderPage(<SignInScreen />, { url: "/signin", me: null });
+    await signInButton();
+
+    expect(container.querySelector("input")).toBeNull();
+  });
+
+  // @openspec ui/sign-in#landing-on-the-page
+  it("doesn't go to the identity provider until Sign in is pressed", async () => {
+    const location = stubLocation();
+    stubFetch(signedOut());
+
+    renderPage(<SignInScreen />, { url: "/signin", me: null });
+    await signInButton();
+
+    expect(location.assign).not.toHaveBeenCalled();
+  });
+
+  // @openspec ui/sign-in#three-sign-ins-that-didnt-last
   it("explains blocked cookies once sign-in has looped", async () => {
     stubLocation();
     stubFetch(signedOut());
@@ -99,6 +126,18 @@ describe("SignInScreen", () => {
     expect(await screen.findByText("We could not keep you signed in")).toBeInTheDocument();
   });
 
+  // @openspec ui/sign-in#three-sign-ins-that-didnt-last
+  it("says to allow cookies once sign-in has looped", async () => {
+    stubLocation();
+    stubFetch(signedOut());
+    sessionStorage.setItem(ATTEMPTS_KEY, "3");
+
+    renderPage(<SignInScreen />, { url: "/signin", me: null });
+
+    expect(await screen.findByText(/Allow cookies for this site and try again/)).toBeInTheDocument();
+  });
+
+  // @openspec ui/sign-in#trying-again-after-that
   it("starts over from the blocked-cookies card, with the count cleared", async () => {
     const location = stubLocation();
     stubFetch(signedOut());
@@ -110,6 +149,7 @@ describe("SignInScreen", () => {
     expect([sessionStorage.getItem(ATTEMPTS_KEY), location.reload.mock.calls.length]).toEqual([null, 1]);
   });
 
+  // @openspec ui/sign-in#still-finding-out
   it("shows nothing until the server says whether there is a session", () => {
     stubLocation();
     stubFetch(() => new Promise<Response>(() => {}));
@@ -119,6 +159,7 @@ describe("SignInScreen", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  // @openspec ui/sign-in#openplan-cant-say
   it("offers to sign in when the server can't say", async () => {
     stubLocation();
     stubFetch(problem({ type: "about:blank", title: "Service Unavailable", status: 503 }, 503));
@@ -130,6 +171,7 @@ describe("SignInScreen", () => {
 
   // The app sends people here a minute before their session ends. Sending
   // them back would only have it send them here again.
+  // @openspec ui/sign-in#a-session-in-its-last-minute
   it("offers to sign in during a session's last minute", async () => {
     stubLocation();
     stubFetch(sessionFor(59));
@@ -151,6 +193,7 @@ describe("SignInScreen", () => {
         await new Promise((drawn) => setTimeout(drawn, 0));
       });
 
+    // @openspec ui/sign-in#signed-in-from-another-tab
     it("goes in when a session was started in another", async () => {
       stubLocation();
       stubFetch(signedOut(), sessionFor(3600));

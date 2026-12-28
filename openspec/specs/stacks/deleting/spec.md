@@ -39,6 +39,11 @@ The system MUST delete a stack, when someone who may asks for it, once none of i
 - **WHEN** a template on the stack was applied, a destroy of it has succeeded since, and it has no unfinished run
 - **THEN** it isn't in the way
 
+#### Scenario: A destroy with nothing to remove
+
+- **WHEN** a template was applied, and the plan of a destroy since found nothing to remove
+- **THEN** it counts as destroyed, and isn't in the way
+
 #### Scenario: A template that was never applied
 
 - **WHEN** a template was never run, or every run of it is over and openplan's record of them shows that none began to apply its plan or made a plan with no changes

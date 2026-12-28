@@ -5,7 +5,7 @@ import { AuthContext } from "../../auth/AuthContext";
 import RequireCapability from "../../auth/RequireCapability";
 import type { Me } from "../../auth/types";
 import { buildMe, viewer } from "../../test/builders";
-import { json, problem } from "../../test/fetch";
+import { problem } from "../../test/fetch";
 import { testQueryClient } from "../../test/render";
 import RevisionsTab from "./RevisionsTab";
 import TemplateScreen, { RegisterTemplateScreen } from "./TemplateScreen";
@@ -23,7 +23,6 @@ export const revisionsOf = (templateID: string) => `${TEMPLATES}/${templateID}/r
 export const syncsOf = (templateID: string) => `${TEMPLATES}/${templateID}/syncs`;
 export const variablesOf = (revisionID: string) => `/v1/tenants/tenant-1/template-revisions/${revisionID}/variables`;
 
-export const page = <T,>(items: T[]) => json({ items, next_cursor: null });
 export const never = () => new Promise<Response>(() => {});
 export const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500);
 

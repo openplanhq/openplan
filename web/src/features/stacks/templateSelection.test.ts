@@ -7,6 +7,7 @@ describe("defaultStackTemplate", () => {
     expect(defaultStackTemplate([])).toBeNull();
   });
 
+  // @openspec ui/stack-page#a-plan-to-approve
   it("is the first with a plan waiting for approval", () => {
     const templates = [
       buildStackTemplate({ id: "a", lifecycle: "failed" }),
@@ -17,12 +18,14 @@ describe("defaultStackTemplate", () => {
     expect(defaultStackTemplate(templates)?.id).toBe("b");
   });
 
+  // @openspec ui/stack-page#a-destroy-that-failed
   it("is the first whose destroy failed when none has a plan waiting", () => {
     const templates = [buildStackTemplate({ id: "a" }), buildStackTemplate({ id: "b", lifecycle: "failed" })];
 
     expect(defaultStackTemplate(templates)?.id).toBe("b");
   });
 
+  // @openspec ui/stack-page#nothing-needs-a-person
   it("is the first when none needs a person", () => {
     expect(defaultStackTemplate([buildStackTemplate({ id: "a" }), buildStackTemplate({ id: "b" })])?.id).toBe("a");
   });

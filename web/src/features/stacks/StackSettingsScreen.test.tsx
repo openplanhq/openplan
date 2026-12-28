@@ -91,6 +91,8 @@ describe("StackSettingsScreen", () => {
     expect(await screen.findByRole("heading", { level: 2 })).toHaveTextContent("Settings");
   });
 
+  // @openspec ui/every-page#before-it-does-it
+  // @openspec ui/stack-settings#pressing-delete
   it("asks before it deletes, naming the stack", async () => {
     routesWith(noContent());
     renderSettings();
@@ -98,22 +100,18 @@ describe("StackSettingsScreen", () => {
     expect(await askToDelete()).toHaveTextContent("Delete Payments?");
   });
 
-  it("says a delete can't be undone", async () => {
+  // @openspec ui/stack-settings#what-the-question-says
+  it("says what a delete takes for good, and what it leaves in AWS", async () => {
     routesWith(noContent());
     renderSettings();
 
-    expect(await askToDelete()).toHaveTextContent("This can't be undone.");
+    expect(await askToDelete()).toHaveTextContent(
+      "Nobody will be able to open it or its runs again, and its Environment and AWS connections are erased. This can't be undone. " +
+        "Any roles made for it in AWS stay there until you delete their CloudFormation stacks (openplan-…)."
+    );
   });
 
-  it("sends nothing until the delete is confirmed", async () => {
-    const requests = routesWith(noContent());
-    renderSettings();
-
-    await askToDelete();
-
-    expect(deletes(requests)).toBe(0);
-  });
-
+  // @openspec ui/stack-settings#changing-your-mind
   it("closes the question on Cancel, and returns focus to Delete", async () => {
     routesWith(noContent());
     renderSettings();
@@ -123,6 +121,19 @@ describe("StackSettingsScreen", () => {
 
     expect(screen.queryByRole("group", { name: "Confirm" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+  });
+
+  // @openspec ui/stack-settings#changing-your-mind
+  it("deletes nothing on Cancel", async () => {
+    const requests = routesWith(noContent());
+    renderSettings();
+    const question = await askToDelete();
+
+    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+    // Whatever closing the question asked for is sent by now.
+    await act(async () => {});
+
+    expect(deletes(requests)).toBe(0);
   });
 
   it("deletes the stack once confirmed, and goes to the stacks", async () => {
@@ -144,7 +155,8 @@ describe("StackSettingsScreen", () => {
     expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
   });
 
-  it("doesn't come back to the deleted stack on Back", async () => {
+  // @openspec ui/stack-settings#going-back
+  it("doesn't come back to the deleted stack's Settings on Back", async () => {
     routesWith(noContent());
     renderSettings("/templates");
     fireEvent.click(screen.getByRole("link", { name: "Settings of Payments" }));
@@ -179,6 +191,7 @@ describe("StackSettingsScreen", () => {
     expect(await screen.findByText("Deleted Payments.")).toBeInTheDocument();
   });
 
+  // @openspec ui/stack-settings#you-left-while-it-was-being-deleted
   it("moves nobody who left the page before the answer", async () => {
     const { answer, release } = held(noContent());
     const requests = routesWith(answer);
@@ -194,6 +207,7 @@ describe("StackSettingsScreen", () => {
 
   // Someone else deleted it first, or the person's access to it ended: the
   // server answers both the same.
+  // @openspec ui/stack-settings#it-was-already-gone
   it("says the stack is no longer there for them, not that it was deleted, when the delete finds none", async () => {
     routesWith(notFound());
     renderSettings();
@@ -205,6 +219,7 @@ describe("StackSettingsScreen", () => {
   });
 
   describe("refused because something may still be running", () => {
+    // @openspec ui/stack-settings#a-template-in-the-way
     it("says the stack can't be deleted yet", async () => {
       routesWith(inUse({ stack_template_id: "st-1", key: "st-1", reason: "not_destroyed" }), [vpc]);
       renderSettings();
@@ -214,6 +229,7 @@ describe("StackSettingsScreen", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Can't delete Payments yet");
     });
 
+    // @openspec ui/stack-settings#what-to-do-about-each
     it.each<[string, Partial<StackBlocker>, string, string]>([
       ["not destroyed", { reason: "not_destroyed" }, "Destroy vpc", "/stacks/stack-1/templates/st-1/settings"],
       ["whose destroy failed", { reason: "destroy_failed" }, "Destroy vpc again", "/stacks/stack-1/templates/st-1/settings"],
@@ -233,6 +249,7 @@ describe("StackSettingsScreen", () => {
       expect(await screen.findByRole("link", { name: step })).toHaveAttribute("href", href);
     });
 
+    // @openspec ui/stack-settings#several-templates-in-the-way
     it("lists every template in the way", async () => {
       routesWith(
         inUse({ stack_template_id: "st-1", key: "st-1", reason: "not_destroyed" }, { stack_template_id: "st-2", key: "st-2", reason: "destroy_failed" }),
@@ -255,6 +272,7 @@ describe("StackSettingsScreen", () => {
       expect(await screen.findByRole("link", { name: "Destroy cache" })).toBeInTheDocument();
     });
 
+    // @openspec ui/stack-settings#a-template-added-since-the-page-was-opened
     it("reads the stack again, and names that template as the page then does", async () => {
       const cache = buildStackTemplate({ id: "st-9", key: "st-9", display_name: "redis" });
       routesWith(inUse({ stack_template_id: "st-9", key: "st-9", reason: "not_destroyed" }), [], {
@@ -290,6 +308,7 @@ describe("StackSettingsScreen", () => {
     });
   });
 
+  // @openspec ui/stack-settings#the-delete-fails
   it("says why when the delete fails for any other reason", async () => {
     routesWith(problem({ type: "about:blank", title: "Internal Server Error", status: 500, detail: "Something went wrong on the server.", request_id: "req-9" }, 500));
     renderSettings();
@@ -297,6 +316,7 @@ describe("StackSettingsScreen", () => {
     await confirmDelete();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not delete Payments");
+    expect(screen.getByRole("alert")).toHaveTextContent("Something went wrong on the server.");
     expect(screen.getByRole("alert")).toHaveTextContent("Request ID: req-9.");
   });
 });

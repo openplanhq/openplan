@@ -101,6 +101,7 @@ describe("polling", () => {
     await act(() => vi.advanceTimersByTimeAsync(ms));
   }
 
+  // @openspec ui/every-page#a-template-that-is-syncing
   it("follows a template's sync every 1.5s until it settles", async () => {
     const requests = stubFetch(json(syncing("syncing")), json(syncing("syncing")), json(syncing("synced")));
     hook(() => useTemplateQuery(T, "tpl-1"));
@@ -132,6 +133,7 @@ describe("polling", () => {
     expect(requests.length).toBe(2);
   });
 
+  // @openspec ui/every-page#a-run-under-way
   it("follows a run every 1.5s until it ends", async () => {
     const requests = stubFetch(json(buildRun({ status: "running" })), json(buildRun({ status: "completed" })));
     hook(() => useTemplateRunQuery(T, "run-1", { poll: true }));
@@ -152,6 +154,10 @@ describe("polling", () => {
     expect(requests.length).toBe(1);
   });
 
+  // @openspec ui/every-page#a-run-under-way
+  // @openspec ui/stack-page#the-open-template-is-applied
+  // @openspec ui/installed-template#a-plan-starts-to-wait-while-you-look
+  // @openspec ui/installed-template#an-apply-ends-while-you-look
   it("polls a runs list every 1.5s while a run in it moves", async () => {
     const moving = page([buildRun({ status: "running" })]);
     const requests = stubFetch(moving, page([buildRun({ status: "running" })]), page([buildRun({ status: "running" })]));
@@ -163,6 +169,7 @@ describe("polling", () => {
     expect(requests.length).toBe(3);
   });
 
+  // @openspec ui/every-page#a-run-someone-else-starts
   it("polls a settled runs list only every 30s", async () => {
     const requests = stubFetch(page([buildRun({ status: "completed" })]), page([buildRun({ status: "completed" })]));
     hook(() => useTemplateRunsQuery(T, "st-1"));

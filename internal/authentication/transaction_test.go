@@ -163,6 +163,7 @@ func TestSafeReturnToKeepsASameOriginPath(t *testing.T) {
 	}
 }
 
+// @openspec ui/sign-in#a-way-back-that-isnt-a-page
 func TestSafeReturnToReplacesAnythingOffSiteOrUnsafeWithTheRoot(t *testing.T) {
 	// The open-redirect guard on /v1/auth/login. Each row is a shape
 	// docs/authentication.md names as refused, or one that reaches another

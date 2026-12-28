@@ -134,22 +134,27 @@ afterEach(() => {
 
 describe("PlatformAccessScreen", () => {
   describe("the list", () => {
-    it("says it is loading who has access until the grants arrive", () => {
+    // @openspec ui/every-page#still-loading
+    it("says it is loading who has access, rather than that no one has, until the grants arrive", () => {
       routesWith(never);
 
       renderAccess();
 
       expect(screen.getByText("Loading who has access…")).toBeInTheDocument();
+      expect(screen.queryByText(/^No one has/)).not.toBeInTheDocument();
     });
 
-    it("says when who has platform access fails to load", async () => {
+    // @openspec ui/every-page#a-list-that-cant-be-loaded
+    it("says when who has platform access fails to load, rather than that no one has it", async () => {
       routesWith(serverError());
 
       renderAccess();
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong while loading who has platform access.");
+      expect(screen.queryByText(/^No one has/)).not.toBeInTheDocument();
     });
 
+    // @openspec ui/every-page#a-list-that-cant-be-loaded
     it("loads who has access again on Retry", async () => {
       routesWith(inTurn(serverError(), page([adaAdmin])));
       renderAccess();
@@ -167,6 +172,8 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
     });
 
+    // @openspec ui/access#on-the-platform
+    // @openspec ui/access#the-order-of-the-list
     it("lists exactly the people the server names, by role, highest first, then by name", async () => {
       routesWith(page([linusViewer, zoeAdmin, graceEditor, adaAdmin]));
 
@@ -180,6 +187,7 @@ describe("PlatformAccessScreen", () => {
       ]);
     });
 
+    // @openspec ui/access#someone-whose-email-is-known
     it("shows a person's email under their name", async () => {
       routesWith(page([adaAdmin, graceEditor]));
 
@@ -188,6 +196,7 @@ describe("PlatformAccessScreen", () => {
       expect(await rowOf("Grace")).toHaveTextContent("Gracegrace@example.com");
     });
 
+    // @openspec ui/access#someone-openplan-has-no-record-of
     it("names someone openplan has no record of as an unknown person, with their subject", async () => {
       routesWith(page([adaAdmin, grant("user-9", "user-9", "viewer")]));
 
@@ -196,6 +205,7 @@ describe("PlatformAccessScreen", () => {
       expect(await rowOf("Unknown person")).toHaveTextContent("Unknown personuser-9");
     });
 
+    // @openspec ui/access#someone-openplan-has-no-record-of
     it("lists an unknown person after the named people in their role", async () => {
       // The unknown person's "name" is their subject, 00u1 (an Okta subject),
       // and digits sort before letters, so by name they would come before Linus.
@@ -206,6 +216,7 @@ describe("PlatformAccessScreen", () => {
       expect((await rowTexts()).slice(1)).toEqual([expect.stringMatching(/^Linus/), expect.stringMatching(/^Unknown person/)]);
     });
 
+    // @openspec ui/access#on-the-platform
     it("shows each person's role on their row", async () => {
       routesWith(page([adaAdmin, graceEditor]));
       renderAccess();
@@ -226,6 +237,7 @@ describe("PlatformAccessScreen", () => {
   });
 
   describe("the filter", () => {
+    // @openspec ui/access#more-than-ten-people
     it("is offered once more than ten people hold a role", async () => {
       // Ada and ten viewers: eleven people.
       routesWith(page([adaAdmin, ...viewers(10)]));
@@ -235,6 +247,7 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("searchbox", { name: "Filter people" })).toBeInTheDocument();
     });
 
+    // @openspec ui/access#more-than-ten-people
     it("is not offered to ten people or fewer", async () => {
       // Ada and nine viewers: ten people.
       routesWith(page([adaAdmin, ...viewers(9)]));
@@ -245,6 +258,7 @@ describe("PlatformAccessScreen", () => {
       expect(screen.queryByRole("searchbox", { name: "Filter people" })).not.toBeInTheDocument();
     });
 
+    // @openspec ui/access#more-than-ten-people
     it("narrows the list to the people whose name matches, ignoring case", async () => {
       routesWith(page([adaAdmin, ...viewers(10)]));
       renderAccess();
@@ -255,6 +269,7 @@ describe("PlatformAccessScreen", () => {
       expect(await rowTexts()).toEqual([expect.stringMatching(/^Person 10/)]);
     });
 
+    // @openspec ui/access#more-than-ten-people
     it("narrows the list to the people whose email matches", async () => {
       routesWith(page([adaAdmin, graceEditor, ...viewers(9)]));
       renderAccess();
@@ -264,6 +279,7 @@ describe("PlatformAccessScreen", () => {
       expect(await rowTexts()).toEqual([expect.stringMatching(/^Grace/)]);
     });
 
+    // @openspec ui/access#nobody-the-filter-matches
     it("says when no one matches the filter", async () => {
       routesWith(page([adaAdmin, ...viewers(10)]));
       renderAccess();
@@ -284,6 +300,7 @@ describe("PlatformAccessScreen", () => {
       await waitFor(() => expect(requests.map((request) => request.url)).toContain(`${SEARCH}?q=li&limit=20`));
     });
 
+    // @openspec ui/access#one-letter
     it("does not search on one character", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const requests = routesWith(page([adaAdmin]), { [SEARCH]: page([]) });
@@ -296,6 +313,7 @@ describe("PlatformAccessScreen", () => {
       expect(requests.filter((request) => request.url.startsWith(SEARCH))).toEqual([]);
     });
 
+    // @openspec ui/access#one-letter
     it("opens no list of people on one character", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       routesWith(page([adaAdmin]), { [SEARCH]: page([]) });
@@ -307,6 +325,17 @@ describe("PlatformAccessScreen", () => {
       expect(screen.queryByText("Searching…")).not.toBeInTheDocument();
     });
 
+    // @openspec ui/access#someone-whose-email-is-known
+    it("shows the email of each person found under their name", async () => {
+      routesWith(page([adaAdmin]), { [SEARCH]: page([linus]) });
+      renderAccess();
+
+      await search("li");
+
+      expect(await screen.findByRole("option", { name: /^Linus/ })).toHaveTextContent("Linuslinus@example.com");
+    });
+
+    // @openspec ui/access#finding-someone
     it("lists the people the search finds", async () => {
       routesWith(page([adaAdmin]), { [SEARCH]: page([linus, person("user-4", "Lisa")]) });
       renderAccess();
@@ -316,6 +345,7 @@ describe("PlatformAccessScreen", () => {
       await waitFor(() => expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([expect.stringMatching(/^Linus/), expect.stringMatching(/^Lisa/)]));
     });
 
+    // @openspec ui/access#finding-someone
     it("shows at most six of the people found, and says how many there were", async () => {
       const found = ["Lia", "Lib", "Lic", "Lid", "Lie", "Lif", "Lig"].map((name, i) => person(`user-l${i}`, name));
       routesWith(page([adaAdmin]), { [SEARCH]: page(found) });
@@ -326,6 +356,7 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByText("6 of 7 matches · keep typing to narrow")).toBeInTheDocument();
     });
 
+    // @openspec ui/access#nobody-found
     it("says no one matches, and that people appear once they have signed in", async () => {
       routesWith(page([adaAdmin]), { [SEARCH]: page([]) });
       renderAccess();
@@ -333,8 +364,10 @@ describe("PlatformAccessScreen", () => {
       await search("zz");
 
       expect(await screen.findByText("No one matches “zz”.")).toBeInTheDocument();
+      expect(screen.getByText("People appear here once they have signed in to openplan. Ask them to sign in, then search again.")).toBeInTheDocument();
     });
 
+    // @openspec ui/access#someone-who-has-a-role-already
     it("lists someone who already holds a role as not to be picked, with their role", async () => {
       routesWith(page([adaAdmin, graceEditor]), { [SEARCH]: page([person("user-2", "Grace")]) });
       renderAccess();
@@ -344,6 +377,7 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("option", { name: /^Grace/ })).toHaveAttribute("aria-disabled", "true");
     });
 
+    // @openspec ui/access#someone-who-has-a-role-already
     it("says which role someone found already holds", async () => {
       routesWith(page([adaAdmin, graceEditor]), { [SEARCH]: page([person("user-2", "Grace")]) });
       renderAccess();
@@ -353,6 +387,7 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("option", { name: /^Grace/ })).toHaveTextContent("already editor");
     });
 
+    // @openspec ui/access#which-one-is-you
     it("marks you among the people found", async () => {
       routesWith(page([adaAdmin]), { [SEARCH]: page([person("user-1", "Ada")]) });
       renderAccess();
@@ -362,6 +397,7 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("option", { name: /^Ada/ })).toHaveTextContent("Ada (you)");
     });
 
+    // @openspec ui/access#nobody-is-picked
     it("cannot grant access before someone is picked", async () => {
       routesWith(page([adaAdmin]));
       renderAccess();
@@ -390,6 +426,7 @@ describe("PlatformAccessScreen", () => {
       expect(searchBox()).toHaveFocus();
     });
 
+    // @openspec ui/access#giving-someone-a-role
     it("grants the picked person the lowest platform role unless another is chosen", async () => {
       const requests = routesWith(page([adaAdmin]), { [SEARCH]: page([linus]), [`${GRANTS}/user-3`]: json(linusViewer) });
       renderAccess();
@@ -401,6 +438,7 @@ describe("PlatformAccessScreen", () => {
       expect(await sent(requests, "PUT")).toMatchObject({ url: `${GRANTS}/user-3`, body: { role: "viewer" } });
     });
 
+    // @openspec ui/access#giving-someone-a-role
     it("grants the role chosen for the new person", async () => {
       const requests = routesWith(page([adaAdmin]), { [SEARCH]: page([linus]), [`${GRANTS}/user-3`]: json(linusViewer) });
       renderAccess();
@@ -412,6 +450,7 @@ describe("PlatformAccessScreen", () => {
       expect((await sent(requests, "PUT")).body).toEqual({ role: "editor" });
     });
 
+    // @openspec ui/access#giving-someone-a-role
     it("lists the person once they are granted", async () => {
       routesWith(inTurn(page([adaAdmin]), page([adaAdmin, linusViewer])), { [SEARCH]: page([linus]), [`${GRANTS}/user-3`]: json(linusViewer) });
       renderAccess();
@@ -442,6 +481,7 @@ describe("PlatformAccessScreen", () => {
       await waitFor(() => expect(searchBox()).toHaveFocus());
     });
 
+    // @openspec ui/every-page#pressing-it-again
     it("cannot grant twice while a grant is out", async () => {
       routesWith(page([adaAdmin]), { [SEARCH]: page([linus]), [`${GRANTS}/user-3`]: never });
       renderAccess();
@@ -452,6 +492,7 @@ describe("PlatformAccessScreen", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Grant access" })).toBeDisabled());
     });
 
+    // @openspec ui/access#giving-someone-a-role-is-refused
     it("says why the server refused the grant", async () => {
       routesWith(page([adaAdmin]), { [SEARCH]: page([linus]), [`${GRANTS}/user-3`]: refusal("Linus is not in this tenant.") });
       renderAccess();
@@ -462,6 +503,8 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Linus is not in this tenant.");
     });
 
+    // @openspec ui/every-page#a-form-that-is-refused
+    // @openspec ui/access#giving-someone-a-role-is-refused
     it("keeps the person picked when the grant is refused, to try again", async () => {
       routesWith(page([adaAdmin]), { [SEARCH]: page([linus]), [`${GRANTS}/user-3`]: refusal("Linus is not in this tenant.") });
       renderAccess();
@@ -474,7 +517,26 @@ describe("PlatformAccessScreen", () => {
     });
   });
 
+  describe("the roles to choose from", () => {
+    // @openspec ui/access#a-role-on-the-platform
+    it("are the platform's, highest first, each with what it adds to the one below", async () => {
+      const user = userEvent.setup();
+      routesWith(page([adaAdmin, linusViewer]));
+      renderAccess();
+
+      await user.click(await screen.findByRole("combobox", { name: "Linus’s role: viewer" }));
+
+      expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+        "adminManages platform access and every stack’s access, and does what an editor does.",
+        "editorCreates stacks and publishes templates, and sees what a viewer sees.",
+        "viewerSees every stack and template."
+      ]);
+    });
+  });
+
   describe("changing a role", () => {
+    // @openspec ui/every-page#changing-or-removing-access
+    // @openspec ui/access#changing-someones-role
     it("sends the role chosen on a person's row", async () => {
       const requests = routesWith(page([adaAdmin, linusViewer]), { [`${GRANTS}/user-3`]: json({ ...linusViewer, role: "editor" }) });
       renderAccess();
@@ -484,6 +546,7 @@ describe("PlatformAccessScreen", () => {
       expect(await sent(requests, "PUT")).toMatchObject({ url: `${GRANTS}/user-3`, body: { role: "editor" } });
     });
 
+    // @openspec ui/access#changing-someones-role
     it("shows the new role while the list is read again", async () => {
       routesWith(thenAnswer(page([adaAdmin, linusViewer]), never), { [`${GRANTS}/user-3`]: json({ ...linusViewer, role: "editor" }) });
       renderAccess();
@@ -493,6 +556,7 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("combobox", { name: "Linus’s role: editor" })).toBeInTheDocument();
     });
 
+    // @openspec ui/access#someone-whose-role-you-just-changed
     it("keeps a person's place in the list when their role goes up", async () => {
       // Read afresh, Linus as an admin would sort above Zoe.
       routesWith(inTurn(page([adaAdmin, zoeAdmin, linusViewer]), page([adaAdmin, zoeAdmin, { ...linusViewer, role: "admin" }])), {
@@ -515,6 +579,7 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByText("Linus is now editor.")).toHaveAttribute("role", "status");
     });
 
+    // @openspec ui/access#a-change-that-is-refused
     it("says on the person's row why the server refused the change", async () => {
       routesWith(page([adaAdmin, graceEditor, linusViewer]), { [`${GRANTS}/user-3`]: refusal("Linus cannot hold that role.") });
       renderAccess();
@@ -524,6 +589,7 @@ describe("PlatformAccessScreen", () => {
       expect(await within(await rowOf("Linus")).findByRole("alert")).toHaveTextContent("Linus cannot hold that role.");
     });
 
+    // @openspec ui/access#a-change-that-is-refused
     it("puts the old role back when the change is refused", async () => {
       routesWith(page([adaAdmin, linusViewer]), { [`${GRANTS}/user-3`]: refusal("Linus cannot hold that role.") });
       renderAccess();
@@ -547,6 +613,7 @@ describe("PlatformAccessScreen", () => {
   });
 
   describe("removing access", () => {
+    // @openspec ui/every-page#changing-or-removing-access
     it("removes a person's platform role at once, with nothing to confirm", async () => {
       const requests = routesWith(page([adaAdmin, linusViewer]), { [`${GRANTS}/user-3`]: noContent() });
       renderAccess();
@@ -556,6 +623,7 @@ describe("PlatformAccessScreen", () => {
       expect(await sent(requests, "DELETE")).toMatchObject({ url: `${GRANTS}/user-3` });
     });
 
+    // @openspec ui/access#taking-someones-role-away
     it("takes the person off the list without waiting for it to be read again", async () => {
       routesWith(thenAnswer(page([adaAdmin, linusViewer]), never), { [`${GRANTS}/user-3`]: noContent() });
       renderAccess();
@@ -592,6 +660,7 @@ describe("PlatformAccessScreen", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Remove Grace’s access" })).toHaveFocus());
     });
 
+    // @openspec ui/every-page#pressing-it-again
     it("sends one removal however often Remove is pressed while it runs", async () => {
       const requests = routesWith(page([adaAdmin, graceEditor, linusViewer]), { [`${GRANTS}/user-3`]: never, [`${GRANTS}/user-2`]: never });
       renderAccess();
@@ -606,6 +675,7 @@ describe("PlatformAccessScreen", () => {
       await waitFor(() => expect(requests.filter((request) => request.method === "DELETE").map((request) => request.url)).toEqual([`${GRANTS}/user-3`, `${GRANTS}/user-2`]));
     });
 
+    // @openspec ui/access#a-change-that-is-refused
     it("says on the person's row why the server refused the removal", async () => {
       routesWith(page([adaAdmin, graceEditor, linusViewer]), { [`${GRANTS}/user-3`]: refusal("Linus cannot be removed now.") });
       renderAccess();
@@ -615,6 +685,7 @@ describe("PlatformAccessScreen", () => {
       expect(await within(await rowOf("Linus")).findByRole("alert")).toHaveTextContent("Linus cannot be removed now.");
     });
 
+    // @openspec ui/access#a-change-that-is-refused
     it("keeps the person listed when the removal is refused", async () => {
       routesWith(page([adaAdmin, linusViewer]), { [`${GRANTS}/user-3`]: refusal("Linus cannot be removed now.") });
       renderAccess();
@@ -629,6 +700,7 @@ describe("PlatformAccessScreen", () => {
   // openplan always keeps an admin: the server refuses to take the last one's
   // role, so the page doesn't offer to.
   describe("the last admin", () => {
+    // @openspec ui/access#the-only-owner-or-the-only-admin
     it("does not offer to remove the only admin", async () => {
       routesWith(page([adaAdmin, linusViewer]));
       renderAccess();
@@ -638,6 +710,7 @@ describe("PlatformAccessScreen", () => {
       expect(screen.getByRole("button", { name: "Remove your access" })).toBeDisabled();
     });
 
+    // @openspec ui/access#the-only-owner-or-the-only-admin
     it("does not offer to change the only admin's role", async () => {
       routesWith(page([adaAdmin, linusViewer]));
       renderAccess();
@@ -656,6 +729,7 @@ describe("PlatformAccessScreen", () => {
       expect(screen.getByRole("button", { name: "Remove Unknown person’s access" })).toBeDisabled();
     });
 
+    // @openspec ui/access#more-than-one-owner-or-admin
     it("offers to remove an admin when there is another", async () => {
       routesWith(page([adaAdmin, zoeAdmin]));
       renderAccess();
@@ -666,6 +740,7 @@ describe("PlatformAccessScreen", () => {
       expect(screen.getByRole("button", { name: "Remove Zoe’s access" })).toBeEnabled();
     });
 
+    // @openspec ui/access#down-to-the-last-one
     it("stops offering to remove the remaining admin once the other is removed", async () => {
       routesWith(inTurn(page([adaAdmin, zoeAdmin]), page([adaAdmin])), { [`${GRANTS}/user-5`]: noContent() });
       renderAccess();
@@ -675,6 +750,7 @@ describe("PlatformAccessScreen", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Remove your access" })).toBeDisabled());
     });
 
+    // @openspec ui/access#someone-else-was-quicker
     it("says on the admin's row why the server would not remove the last one", async () => {
       // Two admins on screen, but the server knows of only one: someone removed the other meanwhile.
       routesWith(page([adaAdmin, zoeAdmin]), { [`${GRANTS}/user-1`]: lastAdmin() });
@@ -685,6 +761,7 @@ describe("PlatformAccessScreen", () => {
       expect(await within(await rowOf("Ada")).findByRole("alert")).toHaveTextContent("This is the last admin. Make someone else an admin first.");
     });
 
+    // @openspec ui/access#someone-else-was-quicker
     it("reads the list again after that refusal, so it no longer shows the other admin", async () => {
       routesWith(inTurn(page([adaAdmin, zoeAdmin]), page([adaAdmin])), { [`${GRANTS}/user-1`]: lastAdmin() });
       renderAccess();
@@ -742,6 +819,7 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
     });
 
+    // @openspec ui/access#giving-up-managing-access
     it("turns into its refusal once you give up your own admin role", async () => {
       routesWith(page([adaAdmin, zoeAdmin]), { [ME]: inTurn(json(admin()), json(adaEditor)), [`${GRANTS}/user-1`]: json({ ...adaAdmin, role: "editor" }) });
       renderAccessRoute();
@@ -751,6 +829,7 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
     });
 
+    // @openspec ui/access#giving-up-managing-access
     it("turns into its refusal once you remove your own access", async () => {
       routesWith(page([adaAdmin, zoeAdmin]), { [ME]: inTurn(json(admin()), json(adaEditor)), [`${GRANTS}/user-1`]: noContent() });
       renderAccessRoute();

@@ -219,3 +219,46 @@ func TestAVariableThatBecomesSensitiveKeepsNoValue(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{}`, shown())
 }
+
+// @openspec ui/environment#adding-to-a-template
+func TestAStacksOwnCredentialsLeaveOutItsTemplates(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, "st-web")
+	f.templateCredential("cred-1", "st-web", "DB_PASSWORD", 0)
+	f.exec(`insert into scoped_credentials (id, tenant_id, stack_id, name, ciphertext, created_at)
+		values ('cred-2', $1, 'stack-1', 'AWS_REGION', 'sealed', now())`, tenantA)
+
+	credentials, err := f.store.ListCredentials(t.Context(), tenantA, domain.CredentialScopeStack, "stack-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, [][2]string{{"", "AWS_REGION"}}, namesByInstall(credentials))
+}
+
+// @openspec ui/environment#the-order-of-the-list
+func TestCredentialsAreInTheOrderAdded(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, "st-web")
+	// Neither their IDs nor their names are in the order they were added.
+	f.templateCredential("cred-3", "st-web", "ZONE", 0)
+	f.templateCredential("cred-1", "st-web", "REGION", 1)
+	f.templateCredential("cred-2", "st-web", "ACCOUNT", 2)
+
+	credentials, err := f.store.ListCredentials(t.Context(), tenantA, domain.CredentialScopeStackTemplate, "st-web")
+
+	require.NoError(t, err)
+	assert.Equal(t, [][2]string{{"st-web", "ZONE"}, {"st-web", "REGION"}, {"st-web", "ACCOUNT"}}, namesByInstall(credentials))
+}
+
+// @openspec ui/environment#a-name-that-is-taken
+func TestAddingACredentialWithANameTheTemplateHasIsADuplicate(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.stackTemplate(tenantA, "st-web")
+	f.templateCredential("cred-1", "st-web", "AWS_KEY", 0)
+
+	err := f.store.CreateCredential(t.Context(), domain.Credential{ID: "cred-2", TenantID: tenantA, StackTemplateID: "st-web", Name: "AWS_KEY", Ciphertext: "sealed", CreatedAt: startedAt})
+
+	assert.ErrorIs(t, err, app.ErrDuplicateCredentialName)
+}

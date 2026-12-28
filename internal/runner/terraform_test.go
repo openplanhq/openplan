@@ -275,6 +275,7 @@ func TestPlanHandsTheConfigToTofuAsAVarFile(t *testing.T) {
 	assert.Equal(t, []string{"plan", "-input=false", "-no-color", "-detailed-exitcode", "-out=tfplan", "-var-file=" + seen.path}, calls[0].Args)
 }
 
+// @openspec ui/variables#a-box-left-empty
 func TestVarFileHoldsTheConfigByteForByte(t *testing.T) {
 	// A JSON var file takes "${team}" as a literal string, where a TF_VAR_
 	// would read it as HCL; the spacing shows nothing re-encoded it.

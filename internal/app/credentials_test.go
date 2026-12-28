@@ -86,6 +86,7 @@ func TestCreateCredential_WithoutACipherStoresNothing(t *testing.T) {
 	assert.Empty(t, w.Store.Credentials)
 }
 
+// @openspec ui/environment#a-name-openplan-doesnt-take
 func TestCreateCredential_NameThatIsNotAnEnvironmentVariableIsRefused(t *testing.T) {
 	w := credentialWorld(t)
 
@@ -102,6 +103,7 @@ func TestCreateCredential_NameThatIsNotAnEnvironmentVariableIsRefused(t *testing
 // debug log (which writes values redaction can't catch), adds arguments to
 // the commands openplan runs, or overrides a variable openplan sets itself is
 // refused at its field, naming the rule.
+// @openspec ui/environment#a-name-openplan-doesnt-take
 func TestCreateCredential_ReservedNameIsRefusedAtItsField(t *testing.T) {
 	for _, name := range []string{
 		"TF_LOG", "TF_LOG_PROVIDER", "TF_CLI_ARGS", "TF_CLI_ARGS_plan", "TF_CLI_ARGS_apply",
@@ -145,6 +147,7 @@ func TestCreateCredential_NameBesideAReservedOneIsStored(t *testing.T) {
 	}
 }
 
+// @openspec ui/environment#a-saved-secret
 func TestListCredentials_SensitiveValueIsNeverInTheAnswer(t *testing.T) {
 	// Checked on the encoded answer, which is what reaches a client: the
 	// value must be absent, not merely in a field the client ignores.
@@ -243,6 +246,7 @@ func TestListCredentials_SensitiveValueIsNeverDecrypted(t *testing.T) {
 }
 
 // @openspec environment/handling#a-variable
+// @openspec ui/environment#adding-to-a-template
 func TestListCredentials_StackTemplateScopeListsOnlyThatTemplatesCredentials(t *testing.T) {
 	// The stack's own credential is a different scope and must not appear.
 	w := apptest.NewWorld(t)
@@ -258,4 +262,20 @@ func TestListCredentials_StackTemplateScopeListsOnlyThatTemplatesCredentials(t *
 		ID: "cred-template", Name: "REGION", Scope: domain.CredentialScopeStackTemplate, StackTemplateID: apptest.StackTemplateID,
 		Sensitive: false, Value: "eu-west-1", CreatedAt: apptest.Now,
 	}}, listed)
+}
+
+// @openspec ui/environment#adding-to-a-template
+func TestCreateCredential_OnATemplateIsThatTemplatesAndNotTheStacks(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(owner, authorization.RelationOwner)
+
+	_, err := w.Service.CreateCredential(apptest.As(owner), app.CreateCredentialCommand{
+		TenantID: apptest.Tenant, Scope: domain.CredentialScopeStackTemplate, StackTemplateID: apptest.StackTemplateID, Name: "DB_PASSWORD", Value: "s3cr3t",
+	})
+
+	require.NoError(t, err)
+	require.Len(t, w.Store.Credentials, 1)
+	assert.Equal(t, apptest.StackTemplateID, w.Store.Credentials[0].StackTemplateID)
+	assert.Empty(t, w.Store.Credentials[0].StackID)
 }

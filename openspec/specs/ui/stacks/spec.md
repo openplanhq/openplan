@@ -37,7 +37,7 @@ The page MUST list every stack you can see, newest first, a page at a time.
 
 #### Scenario: A stack with a slug of its own
 
-- **WHEN** a stack's slug isn't the one its name gives
+- **WHEN** a stack's slug isn't the one its name gives (a slug is a stack's short name, in small letters, digits and hyphens, which openplan makes from its name unless someone gives it another)
 - **THEN** its row shows the slug beside the name
 
 ### Requirement: Make trouble hard to miss
@@ -129,7 +129,7 @@ The page MUST show the selected stack's templates, each with where its code is a
 #### Scenario: Where a template's code is
 
 - **WHEN** a template is shown
-- **THEN** its repository and folder are under its name, and link to that folder on GitHub at the ref of the revision it is set to
+- **THEN** its repository and folder are under its name, and link to that folder on GitHub at the branch or tag that the revision it is set to came from
 
 #### Scenario: When it was applied
 
@@ -198,6 +198,21 @@ The page MUST say what to do next, or whom to ask, when there is nothing to list
 
 - **WHEN** you have no role anywhere
 - **THEN** the page says you have no access and whom to ask for it, rather than that there are no stacks
+
+#### Scenario: Whoever runs the server
+
+- **WHEN** you have no role anywhere, and open "I run the server openplan is on"
+- **THEN** the page shows the line to run on the server that makes you an admin, for Docker Compose and for Kubernetes
+
+#### Scenario: Someone given their first role
+
+- **WHEN** the page says you have no access, someone gives you a role, and you leave Stacks and come back
+- **THEN** it no longer says so, without a reload
+
+#### Scenario: Someone who loses their last role
+
+- **WHEN** you lose your last role while openplan is open, and then open Stacks
+- **THEN** the page says you have no access, without a reload
 
 ## Why These Decisions
 

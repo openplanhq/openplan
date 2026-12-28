@@ -10,6 +10,7 @@ describe("createQueryClient", () => {
     vi.useRealTimers();
   });
 
+  // @openspec ui/every-page#a-page-that-fails-to-load
   it("retries a failed read three times, backing off as polling does, before failing it", async () => {
     const queryFn = vi.fn().mockRejectedValue(new Error("offline"));
     const settled = createQueryClient().fetchQuery({ queryKey: ["k"], queryFn }).catch((error: Error) => error.message);
@@ -21,6 +22,7 @@ describe("createQueryClient", () => {
     expect([queryFn.mock.calls.length, await settled]).toEqual([4, "offline"]);
   });
 
+  // @openspec ui/every-page#a-page-that-fails-to-load
   it("has not made its last retry before the back-off has run", async () => {
     const queryFn = vi.fn().mockRejectedValue(new Error("offline"));
     void createQueryClient().fetchQuery({ queryKey: ["k"], queryFn }).catch(() => undefined);

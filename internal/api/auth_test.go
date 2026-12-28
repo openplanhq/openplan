@@ -222,6 +222,7 @@ func (h *authHarness) meWithSession(cookie string) *httptest.ResponseRecorder {
 	return h.send(newRequest(http.MethodGet, "/v1/me", ""), sessionCookie(cookie))
 }
 
+// @openspec ui/every-page#someone-with-no-role
 func TestSession_LiveCookieReachesTheRouteAsItsSubject(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.givenSession("cookie-1", "uma", "sid-1")
@@ -423,6 +424,9 @@ func sessionCookieFrom(response *httptest.ResponseRecorder) string {
 	return ""
 }
 
+// @openspec ui/sign-in#choosing-sign-in
+// @openspec ui/sign-in#a-page-opened-without-a-session
+// @openspec ui/sign-in#a-session-that-ended
 func TestCallback_RedirectsToTheLoginsReturnTo(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	transaction, state := h.login(t, "/stacks/stack-1")
@@ -446,6 +450,7 @@ func TestLogin_SealsReturnToAnotherOriginAsTheRoot(t *testing.T) {
 	assert.Equal(t, "/", sealed.ReturnTo)
 }
 
+// @openspec ui/sign-in#a-way-back-that-isnt-a-page
 func TestCallback_SealedReturnToAnotherOriginLandsOnTheRoot(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.idp.nonce = "nonce-1"
@@ -515,6 +520,7 @@ func TestCallback_ProjectsTheSignedInUser(t *testing.T) {
 	assert.Equal(t, "Uma", h.world.Store.Users["uma"].DisplayName)
 }
 
+// @openspec ui/sign-in#a-sign-in-the-identity-provider-doesnt-complete
 func TestCallback_StateThatIsNotTheLoginsIsTheSignInFailedPage(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	transaction, _ := h.login(t, "/")
@@ -562,6 +568,7 @@ func sealedTransaction(t *testing.T, sealer *encryption.Cipher, issuedAt int64, 
 
 // A login is resumable for 600 seconds; one stamped at the Unix epoch is
 // long past that. Its state and nonce match, so expiry alone refuses it.
+// @openspec ui/sign-in#a-sign-in-the-identity-provider-doesnt-complete
 func TestCallback_ExpiredTransactionIsTheSignInFailedPage(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.idp.nonce = "nonce-1"
@@ -608,6 +615,7 @@ func TestCallback_TokenWithAnotherNonceIsTheSignInFailedPage(t *testing.T) {
 	assert.Empty(t, h.sessions.rows)
 }
 
+// @openspec ui/sign-in#a-sign-in-the-identity-provider-doesnt-complete
 func TestCallback_WithoutTheTransactionCookieIsTheSignInFailedPage(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	_, state := h.login(t, "/")
@@ -617,6 +625,7 @@ func TestCallback_WithoutTheTransactionCookieIsTheSignInFailedPage(t *testing.T)
 	assert.Equal(t, signInFailedPage, response.Body.String())
 }
 
+// @openspec ui/sign-in#a-sign-in-the-identity-provider-doesnt-complete
 func TestCallback_IdPErrorIsTheSignInFailedPage(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	transaction, _ := h.login(t, "/")
@@ -735,6 +744,7 @@ func TestCallback_HeldSessionThatCannotBeEndedIsLogged(t *testing.T) {
 }
 
 // @openspec auth/sign-in-and-sessions#a-copied-cookie
+// @openspec ui/every-page#logging-out
 func TestLogout_EndsTheSession(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.givenSession("cookie-1", "uma", "sid-1")

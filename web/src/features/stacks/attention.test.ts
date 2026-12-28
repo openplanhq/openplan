@@ -16,6 +16,7 @@ const failedApply = buildRun({ operation: "apply", status: "failed", plan_summar
 const failedPlan = buildRun({ operation: "apply", status: "failed" });
 
 describe("failedOperation", () => {
+  // @openspec ui/needs-attention#an-apply-that-failed
   it("is apply when the failed run had a plan to apply", () => {
     expect(failedOperation(buildAttention("run_failed", { run: failedApply }))).toBe("apply");
   });
@@ -56,6 +57,7 @@ describe("attentionByStackTemplate", () => {
     expect(attentionByStackTemplate([item]).get("st-9")).toBe(item);
   });
 
+  // @openspec ui/installed-template#a-failed-destroy-about-to-be-tried-again
   it("is the waiting plan of a template whose destroy failed and is being destroyed again", () => {
     // In the server's order: waiting plans first, then failures.
     const waiting = buildAttention("waiting_approval");
@@ -156,6 +158,7 @@ describe("groupAttentionByStack", () => {
     expect(ids(groups[0].items)).toEqual(["st-2", "st-3"]);
   });
 
+  // @openspec ui/needs-attention#several-stacks-in-one-group
   it("orders stacks by their worst item", () => {
     const groups = groupAttentionByStack([
       buildAttention("run_failed", { stack: payments, run: failedPlan }),
@@ -165,6 +168,8 @@ describe("groupAttentionByStack", () => {
     expect(groups.map((group) => group.stack.id)).toEqual(["stack-2", "stack-1"]);
   });
 
+  // @openspec ui/needs-attention#several-things-on-one-stack
+  // @openspec ui/needs-attention#several-stacks-in-one-group
   it("keeps the server's order among equals", () => {
     const groups = groupAttentionByStack([
       buildAttention("waiting_approval", { stack: search, stack_template: on("st-1") }),

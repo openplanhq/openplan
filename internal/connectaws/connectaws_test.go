@@ -133,6 +133,7 @@ func TestTheIssuerIsAnHTTPSURLWithoutATrailingSlash(t *testing.T) {
 // The provider serves every connection in the account, so deleting one
 // connection's stack keeps it; but a first stack that fails to create takes
 // it with the rollback, or the retry would find it already there.
+// @openspec ui/cloud-credentials#disconnecting-a-stack
 func TestTheProviderOutlivesItsStackButNotAFailedCreate(t *testing.T) {
 	provider := decodedTemplate(t).Resources["IdentityProvider"]
 
@@ -190,6 +191,7 @@ func TestTheLinkSendsEveryParameterButTheBoundary(t *testing.T) {
 	}, sent)
 }
 
+// @openspec ui/cloud-credentials#opening-aws
 func TestTheLinkCarriesTheConnectionsValues(t *testing.T) {
 	query := linkQuery(t, connectaws.QuickCreateURL(stackLink))
 	query.Del("templateURL")

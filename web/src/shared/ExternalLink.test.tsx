@@ -3,6 +3,17 @@ import { describe, expect, it } from "vitest";
 import ExternalLink from "./ExternalLink";
 
 describe("ExternalLink", () => {
+  // @openspec ui/every-page#a-link-to-github-or-aws
+  it("opens in a new tab, and says so", () => {
+    render(
+      <ExternalLink href="https://github.com/acme/infra" site="GitHub">
+        acme/infra
+      </ExternalLink>
+    );
+
+    expect(screen.getByRole("link", { name: "acme/infra, on GitHub (opens in a new tab)" })).toHaveAttribute("target", "_blank");
+  });
+
   it("says where it goes without its arrow", () => {
     render(
       <ExternalLink href="https://github.com/acme/infra/tree/main/modules/eks" site="GitHub" term="Path" arrow={false}>

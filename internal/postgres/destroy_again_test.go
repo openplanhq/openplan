@@ -140,6 +140,7 @@ func (d destroyAgain) templateID() string {
 	return id
 }
 
+// @openspec ui/registered-template#every-stack-destroyed-it
 func TestASecondDestroyThatSucceedsLeavesItsStackTemplateAsAFirstDestroyDoes(t *testing.T) {
 	t.Parallel()
 	// Destroyed, and let go of its template so the template can be deleted.
@@ -153,6 +154,7 @@ func TestASecondDestroyThatSucceedsLeavesItsStackTemplateAsAFirstDestroyDoes(t *
 	assert.Empty(t, d.templateID())
 }
 
+// @openspec ui/template-settings#a-destroy-with-something-to-remove
 func TestASecondDestroyThatSucceedsTakesItsStackTemplateOffTheStack(t *testing.T) {
 	t.Parallel()
 	d := afterFailedDestroy(t)
@@ -166,6 +168,7 @@ func TestASecondDestroyThatSucceedsTakesItsStackTemplateOffTheStack(t *testing.T
 	assert.Empty(t, stack.Templates)
 }
 
+// @openspec ui/template-settings#a-destroy-with-nothing-to-remove
 func TestASecondDestroyThatFindsNothingLeftLeavesItsStackTemplateDestroyed(t *testing.T) {
 	t.Parallel()
 	// The first destroy got everything before it failed: the plan is empty,

@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { StackTemplate, TemplateRun, TemplateVariable } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
@@ -27,6 +28,9 @@ const dbPassword = buildVariable("db_password", { sensitive: true });
 // JSON.parse would read it as 9007199254740992.
 const INSTALLED = '{"region":"eu-west-1","ids":[9007199254740993]}';
 
+// The types a value is typed for as it is, not as JSON.
+const plainTypes = ["string", "number", "bool"];
+
 const operator: Partial<StackCapabilities> = { can_operate: true };
 
 /** The stack with network (st-1) installed under configText, sent as that
@@ -54,6 +58,34 @@ function routesWith({ stack = stackRead(INSTALLED), variables = page([region, id
     [RUNS]: page(runs),
     [VARIABLES]: variables,
     [CONFIG]: save
+  });
+}
+
+const runThree = (overrides: Partial<TemplateRun>): Server => ({ runs: [buildRun({ run_number: 3, ...overrides })] });
+const WAIT_FOR_IT = "Wait for run #3 before changing the config.";
+const DECIDE_IT = "Apply or discard run #3 before changing the config.";
+
+/** Everything that locks the page for an operator, and the reason it shows. */
+const locks: [string, Server, string][] = [
+  ["a run hasn't started yet", runThree({ status: "queued" }), WAIT_FOR_IT],
+  ["a run is in flight", runThree({ status: "running" }), WAIT_FOR_IT],
+  ["an approved apply is about to start", runThree({ status: "approved" }), WAIT_FOR_IT],
+  ["a plan waits for approval", runThree({ status: "waiting_approval" }), DECIDE_IT],
+  ["a destroy is being planned", runThree({ operation: "destroy", status: "running" }), WAIT_FOR_IT],
+  ["the plan of a destroy waits for approval", runThree({ operation: "destroy", status: "waiting_approval" }), DECIDE_IT],
+  ["the template is being destroyed", { stack: stackRead(INSTALLED, operator, { lifecycle: "destroying" }) }, "Destroy in progress."],
+  ["its destroy has failed", { stack: stackRead(INSTALLED, operator, { lifecycle: "failed" }) }, "A template whose destroy failed cannot change its config."]
+];
+
+/** The template as its last apply left it, until a save moves it on. */
+function appliedUntilSaved() {
+  let live_state: StackTemplate["live_state"] = "matches";
+  return routesWith({
+    stack: () => stackRead(INSTALLED, operator, { live_state }),
+    save: () => {
+      live_state = "differs";
+      return json(buildStackTemplate());
+    }
   });
 }
 
@@ -87,6 +119,7 @@ function secretNote() {
 }
 
 describe("TemplateVariablesTab", () => {
+  // @openspec ui/every-page#still-loading
   it("says it is loading the variables until they arrive", async () => {
     routesWith({ variables: () => new Promise<Response>(() => {}) });
 
@@ -95,6 +128,7 @@ describe("TemplateVariablesTab", () => {
     expect(await screen.findByText("Loading variables…")).toBeInTheDocument();
   });
 
+  // @openspec ui/variables#the-values-it-has
   it("edits the variables of the revision the template is set to", async () => {
     // Only rev-2's variables are answered; asking for another revision's would fail the read.
     stubRoutes({
@@ -109,6 +143,8 @@ describe("TemplateVariablesTab", () => {
     expect(await field("zone")).toBeInTheDocument();
   });
 
+  // @openspec ui/variables#the-values-it-has
+  // @openspec ui/variables#a-required-variable
   it("fills a field with the installed value", async () => {
     routesWith();
 
@@ -117,6 +153,8 @@ describe("TemplateVariablesTab", () => {
     expect(await field("region *")).toHaveValue("eu-west-1");
   });
 
+  // @openspec ui/variables#the-values-it-has
+  // @openspec ui/variables#a-long-number
   it("shows a structured variable's installed value as JSON, its numbers exact", async () => {
     routesWith();
 
@@ -125,6 +163,56 @@ describe("TemplateVariablesTab", () => {
     expect(await field("ids")).toHaveValue("[\n  9007199254740993\n]");
   });
 
+  // @openspec ui/variables#the-values-it-has
+  it("lists the variables in the order the server gives them", async () => {
+    // Not by name, so an order of the page's own would show.
+    routesWith({ variables: page([region, ids]) });
+    renderVariablesTab();
+
+    await field("region *");
+
+    expect(screen.getAllByRole("textbox")).toEqual([screen.getByRole("textbox", { name: "region *" }), screen.getByRole("textbox", { name: "ids" })]);
+  });
+
+  // @openspec ui/variables#a-required-variable
+  it("marks a required variable that is sensitive too", async () => {
+    routesWith({ variables: page([buildVariable("db_password", { sensitive: true, required: true })]) });
+
+    renderVariablesTab();
+
+    expect(await screen.findByText("db_password *")).toBeInTheDocument();
+  });
+
+  // @openspec ui/variables#what-a-variable-is-for
+  it("says what a sensitive variable is for", async () => {
+    routesWith({ variables: page([buildVariable("db_password", { sensitive: true, description: "Signs in to the database." })]) });
+
+    renderVariablesTab();
+
+    expect(await screen.findByText("Signs in to the database.")).toBeInTheDocument();
+  });
+
+  // @openspec ui/variables#text-a-number-or-a-boolean
+  it.each(plainTypes)("shows the type of a %s in its box while it is empty", async (type) => {
+    routesWith({ variables: page([buildVariable("size", { type_expression: type })]) });
+
+    renderVariablesTab();
+
+    expect(await field("size")).toHaveAttribute("placeholder", type);
+  });
+
+  // @openspec ui/variables#text-a-number-or-a-boolean
+  it.each(plainTypes)("takes a %s on one line", async (type) => {
+    routesWith({ variables: page([buildVariable("size", { type_expression: type })]) });
+    const user = userEvent.setup();
+    renderVariablesTab();
+
+    await user.type(await field("size"), "1{Enter}2");
+
+    expect(await field("size")).toHaveValue("12");
+  });
+
+  // @openspec ui/variables#any-other-type
   it("names a structured variable's type over its box", async () => {
     routesWith();
 
@@ -133,6 +221,7 @@ describe("TemplateVariablesTab", () => {
     expect(await field("ids")).toHaveAccessibleDescription("list(number)");
   });
 
+  // @openspec ui/variables#any-other-type
   it("names the type of a variable declared without one as any", async () => {
     routesWith({ variables: page([buildVariable("tags", { type_expression: "" })]) });
 
@@ -141,6 +230,7 @@ describe("TemplateVariablesTab", () => {
     expect(await field("tags")).toHaveAccessibleDescription("any");
   });
 
+  // @openspec ui/variables#what-a-variable-is-for
   it("puts a variable's description under its box", async () => {
     routesWith();
 
@@ -149,6 +239,19 @@ describe("TemplateVariablesTab", () => {
     expect(await field("region *")).toHaveAccessibleDescription("Where the network lives.");
   });
 
+  // @openspec ui/variables#what-a-variable-is-for
+  // @openspec ui/variables#any-other-type
+  it("puts a structured variable's type above its box and its description under it", async () => {
+    routesWith({ variables: page([buildVariable("ids", { type_expression: "list(number)", description: "Which ones." })]) });
+    renderVariablesTab();
+
+    const box = await field("ids");
+
+    expect(box.compareDocumentPosition(screen.getByText("list(number)"))).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+    expect(box.compareDocumentPosition(screen.getByText("Which ones."))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  // @openspec ui/variables#a-template-that-takes-nothing
   it("says when the template declares no variables", async () => {
     routesWith({ variables: page([]) });
 
@@ -157,6 +260,7 @@ describe("TemplateVariablesTab", () => {
     expect(await screen.findByText("This template declares no variables.")).toBeInTheDocument();
   });
 
+  // @openspec ui/variables#nothing-changed
   it("cannot be saved until a value changes", async () => {
     routesWith();
     renderVariablesTab();
@@ -166,6 +270,7 @@ describe("TemplateVariablesTab", () => {
     expect(screen.getByRole("button", { name: "Save variables" })).toBeDisabled();
   });
 
+  // @openspec ui/variables#only-the-spacing-of-json-changed
   it("cannot be saved after a structured value is only re-spaced", async () => {
     routesWith();
     renderVariablesTab();
@@ -175,6 +280,7 @@ describe("TemplateVariablesTab", () => {
     expect(screen.getByRole("button", { name: "Save variables" })).toBeDisabled();
   });
 
+  // @openspec ui/variables#a-value-you-change
   it("saves the config with the edit, a big installed number kept exact", async () => {
     const requests = routesWith();
     renderVariablesTab();
@@ -186,6 +292,7 @@ describe("TemplateVariablesTab", () => {
     expect(await saveRequest(requests)).toMatchObject({ url: CONFIG, rawBody: '{"config":{"region":"us-east-1","ids":[9007199254740993]}}' });
   });
 
+  // @openspec ui/variables#a-long-number
   it("saves numbers typed into a structured variable as written", async () => {
     const requests = routesWith();
     renderVariablesTab();
@@ -197,6 +304,7 @@ describe("TemplateVariablesTab", () => {
     expect((await saveRequest(requests)).rawBody).toBe('{"config":{"region":"eu-west-1","ids":[9007199254740995,1.50]}}');
   });
 
+  // @openspec ui/variables#a-required-value-left-empty
   it("leaves a cleared variable out of the config, so its default applies", async () => {
     const requests = routesWith();
     renderVariablesTab();
@@ -217,6 +325,9 @@ describe("TemplateVariablesTab", () => {
     expect((await saveRequest(requests)).rawBody).toBe('{"config":{"region":"us-east-1"}}');
   });
 
+  // @openspec ui/add-template#what-it-asks-for
+  // @openspec ui/variables#someone-who-manages-the-stacks-access
+  // @openspec ui/variables#someone-who-may-not-add-secrets
   it("offers no box for a sensitive variable", async () => {
     routesWith({ variables: page([region, dbPassword]) });
     renderVariablesTab();
@@ -226,6 +337,7 @@ describe("TemplateVariablesTab", () => {
     expect(screen.queryByRole("textbox", { name: "db_password" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/variables#someone-who-manages-the-stacks-access
   it("tells someone who manages access to set a sensitive variable as a secret in the template's Environment", async () => {
     routesWith({ stack: stackRead(INSTALLED, { can_operate: true, can_manage_access: true }), variables: page([dbPassword]) });
 
@@ -234,6 +346,7 @@ describe("TemplateVariablesTab", () => {
     expect(await secretNote()).toHaveTextContent("Set it as the secret TF_VAR_db_password in Environment.");
   });
 
+  // @openspec ui/variables#someone-who-manages-the-stacks-access
   it("links a sensitive variable to the template's Environment for someone who manages access", async () => {
     routesWith({ stack: stackRead(INSTALLED, { can_operate: true, can_manage_access: true }), variables: page([dbPassword]) });
     renderVariablesTab();
@@ -243,6 +356,7 @@ describe("TemplateVariablesTab", () => {
     expect(within(note).getByRole("link", { name: "Environment" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/environment");
   });
 
+  // @openspec ui/variables#someone-who-may-not-add-secrets
   it("tells everyone else an owner sets a sensitive variable, with no link", async () => {
     routesWith({ variables: page([dbPassword]) });
     renderVariablesTab();
@@ -252,6 +366,8 @@ describe("TemplateVariablesTab", () => {
     expect([note.textContent, within(note).queryByRole("link")]).toEqual(["An owner sets it as the secret TF_VAR_db_password in Environment.", null]);
   });
 
+  // @openspec ui/variables#any-other-type
+  // @openspec ui/variables#text-that-isnt-json
   it("refuses a structured value that isn't JSON under its field", async () => {
     routesWith();
     renderVariablesTab();
@@ -262,6 +378,7 @@ describe("TemplateVariablesTab", () => {
     expect(await screen.findByRole("textbox", { name: "ids", description: "ids is not valid JSON list(number)" })).toBeInvalid();
   });
 
+  // @openspec ui/variables#text-that-isnt-json
   it("sends nothing while a structured value isn't JSON", async () => {
     const requests = routesWith();
     renderVariablesTab();
@@ -273,6 +390,8 @@ describe("TemplateVariablesTab", () => {
     expect(requests.filter((request) => request.method === "PUT")).toEqual([]);
   });
 
+  // @openspec ui/variables#a-value-of-the-wrong-type
+  // @openspec ui/variables#a-required-value-left-empty
   it("puts the server's reason on the variable it refused", async () => {
     routesWith({ save: invalidFields({ pointer: "#/config/region", detail: "region must be a known AWS region" }) });
     renderVariablesTab();
@@ -317,6 +436,7 @@ describe("TemplateVariablesTab", () => {
     expect(screen.queryByText("region must be a known AWS region")).not.toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-request-to-quote
   it("quotes the request ID when the server fails the save", async () => {
     routesWith({ save: problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500) });
     renderVariablesTab();
@@ -327,6 +447,7 @@ describe("TemplateVariablesTab", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
   });
 
+  // @openspec ui/every-page#a-form-that-is-refused
   it("keeps the edit after a refused save, so it can be fixed and sent again", async () => {
     routesWith({ save: invalidFields({ pointer: "#/config/region", detail: "region must be a known AWS region" }) });
     renderVariablesTab();
@@ -338,6 +459,7 @@ describe("TemplateVariablesTab", () => {
     expect(screen.getByRole("textbox", { name: /^region/ })).toHaveValue("mars-1");
   });
 
+  // @openspec ui/every-page#pressing-it-again
   it("cannot be saved twice while a save is out", async () => {
     routesWith({ save: () => new Promise<Response>(() => {}) });
     renderVariablesTab();
@@ -348,17 +470,31 @@ describe("TemplateVariablesTab", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Save variables" })).toBeDisabled());
   });
 
-  it("reads the stack back after a save, so the panel shows what was stored", async () => {
-    const requests = routesWith();
+  // @openspec ui/variables#the-state-after-a-save
+  it("says the template changed once another value than the applied one is saved", async () => {
+    appliedUntilSaved();
+    renderVariablesTab();
+    type(await field("region *"), "us-east-1");
+    screen.getByText("applied");
+
+    save();
+
+    expect(await screen.findByText("changed")).toBeInTheDocument();
+  });
+
+  // @openspec ui/variables#after-a-save
+  it("starts no run when it saves", async () => {
+    const requests = appliedUntilSaved();
     renderVariablesTab();
     type(await field("region *"), "us-east-1");
 
     save();
 
-    // Once to draw the panel, once more after the save.
-    await waitFor(() => expect(requests.filter((request) => request.url === STACK)).toHaveLength(2));
+    await screen.findByText("changed");
+    expect(requests.filter((request) => request.method !== "GET").map((request) => request.url)).toEqual([CONFIG]);
   });
 
+  // @openspec ui/variables#someone-who-may-only-look
   it("says editing needs operator access to someone who may only view the stack", async () => {
     routesWith({ stack: stackRead(INSTALLED, {}) });
 
@@ -367,6 +503,7 @@ describe("TemplateVariablesTab", () => {
     expect(await screen.findByText("Editing requires operator access.")).toBeInTheDocument();
   });
 
+  // @openspec ui/variables#someone-who-may-only-look
   it("locks the fields for someone who may only view the stack", async () => {
     routesWith({ stack: stackRead(INSTALLED, {}) });
 
@@ -375,6 +512,7 @@ describe("TemplateVariablesTab", () => {
     expect(await field("region *")).toBeDisabled();
   });
 
+  // @openspec ui/variables#someone-who-may-only-look
   it("locks Save for someone who may only view the stack, even after an edit", async () => {
     routesWith({ stack: stackRead(INSTALLED, {}) });
     renderVariablesTab();
@@ -385,39 +523,37 @@ describe("TemplateVariablesTab", () => {
     expect(screen.getByRole("button", { name: "Save variables" })).toBeDisabled();
   });
 
-  it("says why the config cannot change while the template is being destroyed", async () => {
-    routesWith({ stack: stackRead(INSTALLED, operator, { lifecycle: "destroying" }) });
-
+  // @openspec ui/variables#a-run-is-going
+  // @openspec ui/variables#a-plan-waits
+  // @openspec ui/variables#the-plan-of-a-destroy
+  // @openspec ui/variables#a-destroy-is-under-way
+  // @openspec ui/variables#a-destroy-that-stopped-partway
+  it.each(locks)("locks the fields while %s, and says why", async (_, server, reason) => {
+    routesWith(server);
     renderVariablesTab();
 
-    expect(await screen.findByText("Destroy in progress.")).toBeInTheDocument();
-  });
-
-  it("says to wait for a run in flight before changing the config", async () => {
-    routesWith({ runs: [buildRun({ status: "running", run_number: 3 })] });
-
-    renderVariablesTab();
-
-    expect(await screen.findByText("Wait for run #3 before changing the config.")).toBeInTheDocument();
-  });
-
-  it("says to apply or discard a plan waiting for approval before changing the config", async () => {
-    routesWith({ runs: [buildRun({ status: "waiting_approval", run_number: 3 })] });
-
-    renderVariablesTab();
-
-    expect(await screen.findByText("Apply or discard run #3 before changing the config.")).toBeInTheDocument();
-  });
-
-  it("locks the fields while a run is in flight", async () => {
-    routesWith({ runs: [buildRun({ status: "running", run_number: 3 })] });
-    renderVariablesTab();
-
-    await screen.findByText("Wait for run #3 before changing the config.");
+    await screen.findByText(reason);
 
     expect(screen.getByRole("textbox", { name: "region *" })).toBeDisabled();
   });
 
+  // @openspec ui/variables#a-run-is-going
+  // @openspec ui/variables#a-plan-waits
+  // @openspec ui/variables#the-plan-of-a-destroy
+  // @openspec ui/variables#a-destroy-is-under-way
+  // @openspec ui/variables#a-destroy-that-stopped-partway
+  it.each(locks)("locks Save while %s, even after an edit", async (_, server, reason) => {
+    routesWith(server);
+    renderVariablesTab();
+    await screen.findByText(reason);
+
+    // A disabled box takes no typing; a change event stands in for an edit made before the lock.
+    type(await field("region *"), "us-east-1");
+
+    expect(screen.getByRole("button", { name: "Save variables" })).toBeDisabled();
+  });
+
+  // @openspec ui/every-page#a-list-that-cant-be-loaded
   it("says when the variables fail to load, rather than that there are none", async () => {
     routesWith({ variables: problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500) });
 
@@ -426,6 +562,7 @@ describe("TemplateVariablesTab", () => {
     expect(await screen.findByText("Something went wrong while loading the template's variables.")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-list-that-cant-be-loaded
   it("loads the variables again on Retry", async () => {
     routesWith({ variables: inTurn(problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500), page([region])) });
     renderVariablesTab();

@@ -102,6 +102,7 @@ describe("classifyQueryError", () => {
     expect(classifyQueryError(buildProblem({ status }))).toBe(status);
   });
 
+  // @openspec ui/every-page#openplan-cant-answer-for-now
   it.each([502, 504])("classifies a proxy's %i, with no api behind it, as the api being unavailable", (status) => {
     expect(classifyQueryError(buildProblem({ status }))).toBe(503);
   });
@@ -128,6 +129,7 @@ describe("apiErrorMessage", () => {
     expect(apiErrorMessage(buildProblem({ title: "" }), "Request failed")).toBe("Request failed");
   });
 
+  // @openspec ui/every-page#a-request-to-quote
   it("quotes the request id of a server fault", () => {
     const error = buildProblem({ status: 500, detail: "Something went wrong.", request_id: "req-1" });
 

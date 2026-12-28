@@ -2,8 +2,8 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { TemplateVariable } from "../../api/types";
 import { buildRevision, buildTemplate, buildVariable } from "../../test/builders";
-import { inTurn, problem, stubRoutes } from "../../test/fetch";
-import { TEMPLATES, never, page, renderTemplatesPage, revisionsOf, serverError, variablesOf } from "./templatesPageTesting";
+import { inTurn, page, problem, stubRoutes } from "../../test/fetch";
+import { TEMPLATES, never, renderTemplatesPage, revisionsOf, serverError, variablesOf } from "./templatesPageTesting";
 
 // A template's Variables tab (VariablesTab): what the template's latest
 // revision asks for.
@@ -35,6 +35,7 @@ async function variableRow(name: string) {
 }
 
 describe("VariablesTab", () => {
+  // @openspec ui/every-page#still-loading
   it("says it is loading the variables until they arrive", async () => {
     routesWith(never);
 
@@ -43,6 +44,7 @@ describe("VariablesTab", () => {
     expect(await screen.findByText("Loading variables…")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-list-that-cant-be-loaded
   it("says the variables could not load when the request fails", async () => {
     routesWith(serverError());
 
@@ -51,6 +53,7 @@ describe("VariablesTab", () => {
     expect(await screen.findByText("Something went wrong while loading the template's variables.")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-list-that-cant-be-loaded
   it("loads the variables again on Retry", async () => {
     routesWith(inTurn(serverError(), page([region])));
     renderTemplatesPage("/templates/tpl-1/variables");
@@ -68,6 +71,7 @@ describe("VariablesTab", () => {
     expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
   });
 
+  // @openspec ui/registered-template#a-template-that-takes-nothing
   it("says a template that takes no variables takes none", async () => {
     routesWith(page([]));
 
@@ -76,6 +80,8 @@ describe("VariablesTab", () => {
     expect(await screen.findByText("This template takes no variables.")).toBeInTheDocument();
   });
 
+  // @openspec ui/registered-template#what-it-takes
+  // @openspec ui/registered-template#another-branch-has-a-newer-revision
   it("lists the variables of the template's latest revision, not the newest listed", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/variables");
@@ -90,6 +96,7 @@ describe("VariablesTab", () => {
     ]);
   });
 
+  // @openspec ui/registered-template#what-it-takes
   it("shows a variable's type", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/variables");
@@ -99,6 +106,7 @@ describe("VariablesTab", () => {
     expect(row).toHaveTextContent("list(string)");
   });
 
+  // @openspec ui/registered-template#a-variable-with-no-type
   it("gives a variable declared without a type as any", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/variables");
@@ -108,6 +116,7 @@ describe("VariablesTab", () => {
     expect(row).toHaveTextContent("extraanyoptional");
   });
 
+  // @openspec ui/registered-template#what-it-takes
   it("says a variable without a default is required", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/variables");
@@ -117,6 +126,7 @@ describe("VariablesTab", () => {
     expect(row).toHaveTextContent("required");
   });
 
+  // @openspec ui/registered-template#what-it-takes
   it("says a variable with a default is optional", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/variables");
@@ -126,6 +136,7 @@ describe("VariablesTab", () => {
     expect(row).toHaveTextContent("optional");
   });
 
+  // @openspec ui/registered-template#a-sensitive-variable
   it("marks a sensitive variable", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/variables");
@@ -135,6 +146,7 @@ describe("VariablesTab", () => {
     expect(within(row).getByText("sensitive")).toBeInTheDocument();
   });
 
+  // @openspec ui/registered-template#a-sensitive-variable
   it("does not mark a variable that is not sensitive", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/variables");
@@ -144,6 +156,7 @@ describe("VariablesTab", () => {
     expect(within(row).queryByText("sensitive")).not.toBeInTheDocument();
   });
 
+  // @openspec ui/registered-template#what-it-takes
   it("shows a variable's description", async () => {
     routesWith();
     renderTemplatesPage("/templates/tpl-1/variables");

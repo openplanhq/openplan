@@ -77,6 +77,7 @@ func claim(f fixture) (bool, error) {
 	return f.store.BeginTemplateApply(f.t.Context(), tenantA, webRun, false, "workflow-apply")
 }
 
+// @openspec ui/run#who-approved-it
 func TestClaimingAnApprovedRunStartsItsApplyAsTheApprover(t *testing.T) {
 	t.Parallel()
 	// The apply runs on the approver's say-so, so it is theirs.
@@ -93,6 +94,7 @@ func TestClaimingAnApprovedRunStartsItsApplyAsTheApprover(t *testing.T) {
 }
 
 // @openspec runs/approving#a-plan-that-was-approved
+// @openspec ui/run#discarding-a-plan
 func TestClaimingADiscardedRunLosesAndStartsNothing(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunCanceled)
@@ -106,6 +108,7 @@ func TestClaimingADiscardedRunLosesAndStartsNothing(t *testing.T) {
 }
 
 // @openspec runs/approving#a-plan-with-changes
+// @openspec ui/template-settings#a-destroy-with-something-to-remove
 func TestClaimingARunWaitingForApprovalLoses(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunWaitingApproval)
@@ -131,6 +134,7 @@ func TestClaimingARunAgainAfterALostAcknowledgementReportsTheClaimOnce(t *testin
 }
 
 // @openspec runs/approving#a-plan-someone-else-started
+// @openspec ui/run#who-discarded-it
 func TestADiscardedRunReadsWhoDiscardedIt(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunWaitingApproval)
@@ -317,6 +321,26 @@ func TestAFailedRunNamesTheCommandItFailedIn(t *testing.T) {
 	assert.Equal(t, domain.TerraformCommandApply, run.FailedCommand)
 }
 
+// @openspec ui/runs#a-run-that-failed
+// @openspec ui/run#how-much-it-changes
+func TestARunWhoseApplyFailedKeepsItsPlansCounts(t *testing.T) {
+	t.Parallel()
+	// A failed run reads as apply failed if it has its plan's counts, and as
+	// plan failed without them. finishPlan's plan adds 1.
+	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
+	_, err := finishPlan(f, domain.OperationApply, true)
+	require.NoError(t, err)
+	require.NoError(t, approve(f))
+	_, err = claim(f)
+	require.NoError(t, err)
+	require.NoError(t, failApply(f, domain.TerraformCommandApply, "Error: quota exceeded"))
+
+	run, err := f.store.GetTemplateRun(t.Context(), tenantA, webRun)
+
+	require.NoError(t, err)
+	assert.Equal(t, &domain.PlanSummary{Add: 1}, run.PlanSummary)
+}
+
 func TestAFailureRetriedAfterItsAcknowledgementWasLostChangesNothing(t *testing.T) {
 	t.Parallel()
 	// Control-plane writes retry, so the same failure can arrive twice.
@@ -364,6 +388,7 @@ func queuedRun(id domain.TemplateRunID) domain.TemplateRun {
 	}
 }
 
+// @openspec ui/runs#someone-else-was-first
 func TestStartingARunWhileAnotherIsInFlightIsRefused(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunWaitingApproval)
@@ -634,4 +659,23 @@ func TestEveryStackTemplateThatHasRunHasItsNewestRunListed(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []domain.TemplateRunID{"run-c", dbRun}, runIDs(runs))
+}
+
+// @openspec ui/run#an-old-run
+// @openspec ui/run#a-number-no-run-has
+func TestARunsNumberIsLookedUpAmongItsOwnTemplatesRuns(t *testing.T) {
+	t.Parallel()
+	// st-db ran once and st-web three times: number 1 is a run of each, and
+	// number 3 is st-web's alone.
+	f := history(t)
+	f.stackTemplate(tenantA, dbTemplate)
+	f.run(run{tenant: tenantA, id: dbRun, stackTemplate: dbTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunCompleted, revision: desiredRevision, config: desiredConfig, number: 1})
+
+	first, err := f.store.GetTemplateRunByNumber(t.Context(), tenantA, dbTemplate, 1)
+	require.NoError(t, err)
+	_, err = f.store.GetTemplateRunByNumber(t.Context(), tenantA, dbTemplate, 3)
+
+	require.ErrorIs(t, err, app.ErrNotFound)
+	assert.Equal(t, dbRun, first.ID)
 }

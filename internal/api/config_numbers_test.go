@@ -46,6 +46,7 @@ func desiredConfig(h *harness) string {
 	return string(h.world.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON)
 }
 
+// @openspec ui/variables#a-long-number
 func TestUpdateConfig_StoresANumberPast2To53AsWritten(t *testing.T) {
 	h := configHarness(t)
 
@@ -55,6 +56,7 @@ func TestUpdateConfig_StoresANumberPast2To53AsWritten(t *testing.T) {
 	assert.Equal(t, `{"replicas":9007199254740993}`, desiredConfig(h))
 }
 
+// @openspec ui/variables#a-long-number
 func TestUpdateConfig_ReturnsANumberPast2To53AsWritten(t *testing.T) {
 	h := configHarness(t)
 

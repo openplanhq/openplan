@@ -30,6 +30,7 @@ func runningRunWorld(t *testing.T, held ...domain.TemplateRunWorkflow) *apptest.
 }
 
 // @openspec runs/approving#a-run-still-at-work
+// @openspec ui/run#ending-a-run-that-still-works
 func TestEndRun_RunWhoseWorkflowStillRunsIsNotEnded(t *testing.T) {
 	w := runningRunWorld(t, domain.TemplateRunWorkflow{Phase: domain.RunPhasePlan, WorkflowID: "wf-plan", State: domain.TemplateRunWorkflowRunning})
 
@@ -53,6 +54,7 @@ func TestEndRun_TemporalNotAnsweringEndsNothing(t *testing.T) {
 }
 
 // @openspec runs/approving#a-run-nothing-will-finish
+// @openspec ui/run#ending-a-run-that-has-died
 func TestEndRun_RunWhoseWorkflowIsGoneEndsFailedByTheOperator(t *testing.T) {
 	w := runningRunWorld(t)
 
@@ -77,16 +79,24 @@ func TestEndRun_RunWhoseWorkflowEndedWithoutItEndsFailed(t *testing.T) {
 }
 
 // @openspec runs/approving#an-apply-that-was-ended
-func TestEndRun_EndedApplyTellsPeopleToPlanAgain(t *testing.T) {
+// @openspec ui/run#ending-a-run-that-has-died
+func TestEndRun_EndedApplyOrDestroyTellsPeopleToPlanAgain(t *testing.T) {
 	// An apply that may have started can have changed infrastructure, so
 	// nothing about the stack should be trusted until a new plan.
-	w := runningRunWorld(t)
+	for _, operation := range []domain.OperationType{domain.OperationApply, domain.OperationDestroy} {
+		t.Run(string(operation), func(t *testing.T) {
+			w := runningRunWorld(t)
+			run := w.Store.Runs[apptest.RunID]
+			run.Operation = operation
+			w.Store.Runs[apptest.RunID] = run
 
-	err := w.Service.EndRun(apptest.As(operator), app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+			err := w.Service.EndRun(apptest.As(operator), app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
 
-	require.NoError(t, err)
-	require.Len(t, w.Store.Ends, 1)
-	assert.Contains(t, w.Store.Ends[0].Summary, "If its apply had started, the infrastructure may have changed: plan again")
+			require.NoError(t, err)
+			require.Len(t, w.Store.Ends, 1)
+			assert.Contains(t, w.Store.Ends[0].Summary, "If its apply had started, the infrastructure may have changed: plan again")
+		})
+	}
 }
 
 // @openspec runs/approving#ending-a-plan-that-waits

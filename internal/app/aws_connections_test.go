@@ -64,6 +64,7 @@ func TestStartAWSConnection_ADashedAccountIDIsAccepted(t *testing.T) {
 	assert.Equal(t, "123456789012", view.Connection.AccountID)
 }
 
+// @openspec ui/cloud-credentials#an-account-id-that-is-missing-or-wrong
 func TestStartAWSConnection_AnElevenDigitAccountIsAFieldError(t *testing.T) {
 	w := connectWorld(t)
 
@@ -75,6 +76,7 @@ func TestStartAWSConnection_AnElevenDigitAccountIsAFieldError(t *testing.T) {
 	assert.Empty(t, w.Store.AWSConnections)
 }
 
+// @openspec ui/cloud-credentials#a-line-that-isnt-a-policy
 func TestStartAWSConnection_ARoleARNWhereAPolicyBelongsIsAFieldErrorAtItsPlace(t *testing.T) {
 	w := connectWorld(t)
 	command := startStack("123456789012")
@@ -121,6 +123,7 @@ func TestStartAWSConnection_AnAccountThatHasTheProviderReusesIt(t *testing.T) {
 	assert.False(t, view.Connection.CreateIdentityProvider)
 }
 
+// @openspec ui/cloud-credentials#saying-that-openplan-isnt-registered
 func TestStartAWSConnection_ThePersonsChoiceBeatsTheProviderDefault(t *testing.T) {
 	w := connectWorld(t)
 	w.Store.IdentityProviders = []string{"tenant-1/123456789012"}
@@ -134,6 +137,7 @@ func TestStartAWSConnection_ThePersonsChoiceBeatsTheProviderDefault(t *testing.T
 	assert.True(t, view.Connection.CreateIdentityProvider)
 }
 
+// @openspec ui/cloud-credentials#connecting-one-template
 func TestStartAWSConnection_ATemplateConnectionIsTheTemplatesAlone(t *testing.T) {
 	// GivenIdleStackTemplate stores the stack too, so this world starts there.
 	w := apptest.NewWorld(t)
@@ -153,6 +157,7 @@ func TestStartAWSConnection_ATemplateConnectionIsTheTemplatesAlone(t *testing.T)
 	assert.Equal(t, "openplan-payments-6d1bfe75", view.Connection.CloudFormationStack)
 }
 
+// @openspec ui/cloud-credentials#someone-connected-it-before-you
 func TestStartAWSConnection_BesideAConnectedOneIsAConflict(t *testing.T) {
 	w := connectWorld(t)
 	_, err := w.Service.StartAWSConnection(apptest.As(owner), startStack("123456789012"))
@@ -195,6 +200,7 @@ func TestGetAWSConnection_RenamingTheStackKeepsTheNames(t *testing.T) {
 	assert.Equal(t, "openplan-payments-66de313f", view.Connection.CloudFormationStack)
 }
 
+// @openspec ui/cloud-credentials#someone-who-may-only-look
 func TestGetAWSConnection_AViewerReadsIt(t *testing.T) {
 	w := connectWorld(t)
 	w.GrantStack(stackViewer, authorization.RelationViewer)
@@ -291,6 +297,7 @@ func TestCancelAWSConnection_DropsAWaitingOne(t *testing.T) {
 	assert.Empty(t, w.Store.AWSConnections)
 }
 
+// @openspec ui/cloud-credentials#someone-confirmed-it-before-you-cancelled
 func TestCancelAWSConnection_LeavesAConnectedOneAlone(t *testing.T) {
 	w := connectWorld(t)
 	_, err := w.Service.StartAWSConnection(apptest.As(owner), startStack("123456789012"))

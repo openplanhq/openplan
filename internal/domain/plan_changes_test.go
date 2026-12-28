@@ -10,6 +10,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 )
 
+// @openspec ui/run#the-order-of-the-changes
 func TestSortPlanResourceChanges_OrdersRemovalsFirstThenChangesThenAdditionsThenTheRest(t *testing.T) {
 	// Every action gets the same address, so action alone decides the order.
 	changes := []domain.PlanResourceChange{
@@ -33,6 +34,7 @@ func TestSortPlanResourceChanges_OrdersRemovalsFirstThenChangesThenAdditionsThen
 	}, actionsOf(changes))
 }
 
+// @openspec ui/run#the-order-of-the-changes
 func TestSortPlanResourceChanges_OrdersSameActionByAddress(t *testing.T) {
 	changes := []domain.PlanResourceChange{
 		{Address: "aws_s3_bucket.logs", Action: domain.PlanChangeCreate},
@@ -45,6 +47,7 @@ func TestSortPlanResourceChanges_OrdersSameActionByAddress(t *testing.T) {
 	assert.Equal(t, []string{"aws_iam_role.app", "aws_s3_bucket.data", "aws_s3_bucket.logs"}, addressesOf(changes))
 }
 
+// @openspec ui/run#the-order-of-the-changes
 func TestSortPlanResourceChanges_ForgetImportAndMoveShareARankAndSortByAddress(t *testing.T) {
 	changes := []domain.PlanResourceChange{
 		{Address: "c", Action: domain.PlanChangeForget},

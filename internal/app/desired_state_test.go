@@ -23,6 +23,7 @@ import (
 // operator can run and edit the fixture's stack template.
 const operator = "olly"
 
+// @openspec ui/variables#a-plan-waits
 func TestUpdateStackTemplateConfig_RefusedWhileAPlanWaitsForApproval(t *testing.T) {
 	// The apply gate is only the backstop; this is the rule that keeps a
 	// waiting plan describing desired state.
@@ -40,6 +41,7 @@ func TestUpdateStackTemplateConfig_RefusedWhileAPlanWaitsForApproval(t *testing.
 	assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
 }
 
+// @openspec ui/change-revision#a-run-in-the-way
 func TestChangeStackTemplateRevision_RefusedWhileAPlanWaitsForApproval(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenPlanWaitingApproval()
@@ -54,6 +56,7 @@ func TestChangeStackTemplateRevision_RefusedWhileAPlanWaitsForApproval(t *testin
 	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
 }
 
+// @openspec ui/variables#a-value-you-change
 func TestUpdateStackTemplateConfig_StoresAValidConfigAsDesired(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()
@@ -81,6 +84,8 @@ func fieldProblems(err error) []fieldProblem {
 	return problems
 }
 
+// @openspec ui/variables#a-value-of-the-wrong-type
+// @openspec ui/variables#a-required-value-left-empty
 func TestUpdateStackTemplateConfig_ReportsEveryBadVariableUnderItsOwnField(t *testing.T) {
 	// One answer marks every field: each sent value's problem in name order,
 	// then missing required variables in declared order.
@@ -238,6 +243,7 @@ func TestUpdateStackTemplateConfig_EscapedBackslashBeforeU0000IsStored(t *testin
 	assert.JSONEq(t, `{"size":"m\\u0000"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
 }
 
+// @openspec ui/variables#a-required-value-left-empty
 func TestAddTemplateToStack_NULIsRefusedUnderTheVariableHoldingIt(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenStack()
@@ -406,6 +412,7 @@ func TestAddTemplateToStack_AnyActiveRevisionCanBeInstalled(t *testing.T) {
 }
 
 // @openspec templates/catalogue#someone-moves-a-stack
+// @openspec ui/change-revision#once-it-is-changed
 func TestChangeStackTemplateRevision_StartsNothingAndTheNextRunIsOfTheNewOne(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()
@@ -423,6 +430,37 @@ func TestChangeStackTemplateRevision_StartsNothingAndTheNextRunIsOfTheNewOne(t *
 
 	require.NoError(t, err)
 	assert.Equal(t, domain.TemplateRevisionID("rev-3"), w.Store.Runs[started.ID].TemplateRevisionID)
+}
+
+// @openspec ui/variables#after-a-save
+func TestUpdateStackTemplateConfig_StartsNoRun(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"size":"l"}`),
+	})
+
+	require.NoError(t, err)
+	assert.Empty(t, w.Store.Runs)
+	assert.Empty(t, w.Store.Enqueued)
+}
+
+// @openspec ui/add-template#once-it-is-added
+func TestAddTemplateToStack_StartsNoRun(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.GivenRevision(apptest.RevisionID, apptest.SizeVariable)
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.AddTemplateToStack(apptest.As(operator), app.AddTemplateToStackCommand{
+		TenantID: apptest.Tenant, StackID: apptest.StackID, TemplateRevisionID: apptest.RevisionID, ConfigJSON: json.RawMessage(`{"size":"m"}`),
+	})
+
+	require.NoError(t, err)
+	assert.Empty(t, w.Store.Runs)
+	assert.Empty(t, w.Store.Enqueued)
 }
 
 func TestStartTemplateRun_RunSnapshotsDesiredState(t *testing.T) {
@@ -455,6 +493,7 @@ func TestStartTemplateRun_QueuesThePlanOfTheNewRun(t *testing.T) {
 }
 
 // @openspec runs/approving#an-apply-that-skips-the-approval
+// @openspec ui/runs#auto-apply
 func TestStartTemplateRun_AutoApprovedApplyQueuesTheApplyWithNoPlan(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()
@@ -490,6 +529,7 @@ func TestStartTemplateRun_AutoApprovedApplyIsAuditedAsAnApproval(t *testing.T) {
 var notAutoApprovable = []domain.OperationType{domain.OperationDestroy, domain.OperationPlan}
 
 // @openspec runs/approving#anything-else-that-asks-to-skip-it
+// @openspec ui/template-settings#approving-a-destroy-before-its-plan
 func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyIsRefused(t *testing.T) {
 	for _, operation := range notAutoApprovable {
 		t.Run(string(operation), func(t *testing.T) {
@@ -506,6 +546,7 @@ func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyIsRefused(t *testing.T)
 }
 
 // @openspec runs/approving#anything-else-that-asks-to-skip-it
+// @openspec ui/template-settings#approving-a-destroy-before-its-plan
 func TestStartTemplateRun_AutoApprovedRunThatIsNotAnApplyQueuesNothing(t *testing.T) {
 	for _, operation := range notAutoApprovable {
 		t.Run(string(operation), func(t *testing.T) {

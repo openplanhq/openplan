@@ -245,6 +245,7 @@ func TestBranchHeadsFailureIsAGitCommandErrorWithTheTokenScrubbed(t *testing.T) 
 	assert.NotContains(t, gitErr.Output, basicAuth)
 }
 
+// @openspec ui/change-revision#leaving-a-branch-merged-by-squash-or-rebase
 func TestInHistoryAnswersForEveryCommitAsked(t *testing.T) {
 	executor := newFakeExecutor(printing("", "", nil), printing("latest\naaa\nroot\n", "", nil))
 

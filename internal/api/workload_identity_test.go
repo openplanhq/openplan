@@ -149,6 +149,7 @@ func TestAStackTemplateNamesItsWorkloadIdentity(t *testing.T) {
 }
 
 // Without an issuer no token can be minted, so there is no identity to trust.
+// @openspec ui/environment#an-openplan-with-no-issuer
 func TestNoWorkloadIdentityWithoutAnIssuer(t *testing.T) {
 	h := newHarness(t)
 	h.world.GivenIdleStackTemplate()

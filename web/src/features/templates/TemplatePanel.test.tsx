@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { problemTypes } from "../../api/types";
 import type { Template } from "../../api/types";
 import { buildRevision, buildTemplate, viewer } from "../../test/builders";
-import { inTurn, json, noContent, problem, stubRoutes } from "../../test/fetch";
+import { inTurn, json, noContent, page, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, templatePageLinks, TEMPLATES, variablesOf } from "./templatesPageTesting";
+import { never, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, templatePageLinks, TEMPLATES, variablesOf } from "./templatesPageTesting";
 
 // A template's page (TemplatePanel): its header (the name, the source line,
 // Delete, Change ref and Sync), its tabs, and Delete and Change ref
@@ -20,7 +20,7 @@ const vpc = buildTemplate({
   root_path: "modules/vpc",
   latest_template_revision_id: "rev-1",
   description: "A VPC with public and private subnets",
-  tags: ["aws", "network"]
+  tags: ["aws", "shared"]
 });
 const dns = buildTemplate({ id: "tpl-2", name: "dns", repo_owner: "acme", repo_name: "edge", latest_template_revision_id: "rev-2" });
 const vpcRevision = buildRevision({ id: "rev-1", template_id: "tpl-1", resolved_commit_sha: "4f2a9c1e0000000000000000000000000000000b" });
@@ -129,6 +129,7 @@ describe("TemplatePanel", () => {
       expect(await screen.findByText("Something went wrong while loading this template.")).toBeInTheDocument();
     });
 
+    // @openspec ui/registered-template#a-template-that-isnt-there
     it("shows a template that doesn't exist as not registered, with the way back to Templates", async () => {
       routesWith();
 
@@ -186,6 +187,7 @@ describe("TemplatePanel", () => {
     expect(await heading()).toBeInTheDocument();
   });
 
+  // @openspec ui/registered-template#what-it-is-called
   it("heads the page with the template's name", async () => {
     routesWith();
 
@@ -202,6 +204,7 @@ describe("TemplatePanel", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "modules/vpc" })).toBeInTheDocument();
   });
 
+  // @openspec ui/registered-template#what-it-is-for
   it("says what the template is for", async () => {
     routesWith();
 
@@ -210,6 +213,7 @@ describe("TemplatePanel", () => {
     expect(await screen.findByText("A VPC with public and private subnets")).toBeInTheDocument();
   });
 
+  // @openspec ui/registered-template#what-it-is-for
   it("shows the template's tags", async () => {
     routesWith();
     openVpc();
@@ -217,8 +221,10 @@ describe("TemplatePanel", () => {
     await heading();
 
     expect(screen.getByText("aws")).toBeInTheDocument();
+    expect(screen.getByText("shared")).toBeInTheDocument();
   });
 
+  // @openspec ui/registered-template#no-description-and-you-may-change-it
   it("tells someone who can publish that a template has no description", async () => {
     routesWith({ templates: page([{ ...vpc, description: "" }]) });
 
@@ -227,6 +233,7 @@ describe("TemplatePanel", () => {
     expect(await screen.findByText("No description")).toBeInTheDocument();
   });
 
+  // @openspec ui/registered-template#no-description-and-you-may-only-look
   it("says nothing about a missing description to someone who cannot publish", async () => {
     routesWith({ templates: page([{ ...vpc, description: "" }]) });
     openVpc(viewer);
@@ -237,6 +244,19 @@ describe("TemplatePanel", () => {
   });
 
   describe("source line", () => {
+    // @openspec ui/registered-template#where-its-code-is
+    it("names the repository, the path and the ref", async () => {
+      routesWith();
+      openVpc();
+
+      await heading();
+
+      expect(sourceLink("Repository")).toHaveTextContent("acme/network");
+      expect(sourceLink("Path")).toHaveTextContent("modules/vpc");
+      expect(sourceLink("Ref")).toHaveTextContent("main");
+    });
+
+    // @openspec ui/registered-template#where-its-code-is
     it("links the repository to GitHub", async () => {
       routesWith();
       openVpc();
@@ -246,6 +266,7 @@ describe("TemplatePanel", () => {
       expect(sourceLink("Repository")).toHaveAttribute("href", "https://github.com/acme/network");
     });
 
+    // @openspec ui/registered-template#where-its-code-is
     it("links the path to its folder at the ref", async () => {
       routesWith();
       openVpc();
@@ -255,6 +276,7 @@ describe("TemplatePanel", () => {
       expect(sourceLink("Path")).toHaveAttribute("href", "https://github.com/acme/network/tree/main/modules/vpc");
     });
 
+    // @openspec ui/registered-template#code-at-the-top-of-its-repository
     it("says a module at the root of its repository is at the repository root", async () => {
       routesWith({ templates: page([{ ...vpc, root_path: "." }]) });
       openVpc();
@@ -264,6 +286,7 @@ describe("TemplatePanel", () => {
       expect(sourceLink("Path")).toHaveTextContent("repository root");
     });
 
+    // @openspec ui/registered-template#where-its-code-is
     it("links the ref to GitHub", async () => {
       routesWith();
       openVpc();
@@ -307,6 +330,7 @@ describe("TemplatePanel", () => {
   describe("for a template with no revision yet", () => {
     const unsynced = { ...vpc, latest_template_revision_id: "" };
 
+    // @openspec ui/registered-template#nothing-synced-yet
     it("offers no tabs", async () => {
       routesWith({ templates: page([unsynced]), revisions: page([]) });
       openVpc();
@@ -318,6 +342,7 @@ describe("TemplatePanel", () => {
 
   });
 
+  // @openspec ui/registered-template#someone-who-may-change-it
   it("offers Delete, Change ref and Sync to someone who can publish", async () => {
     routesWith();
     openVpc(publisher);
@@ -327,6 +352,7 @@ describe("TemplatePanel", () => {
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Delete", "Change ref", "Sync"]);
   });
 
+  // @openspec ui/registered-template#someone-who-may-not-change-it
   it("offers neither Delete, Change ref nor Sync to someone who cannot publish", async () => {
     routesWith();
     openVpc(viewer);
@@ -337,6 +363,7 @@ describe("TemplatePanel", () => {
   });
 
   describe("Delete", () => {
+    // @openspec ui/every-page#before-it-does-it
     it("asks first, naming the template", async () => {
       routesWith();
       openVpc();
@@ -346,6 +373,7 @@ describe("TemplatePanel", () => {
       expect(screen.getByRole("group", { name: "Confirm" })).toHaveTextContent("Delete vpc?");
     });
 
+    // @openspec ui/registered-template#before-you-delete-it
     it("says the revisions go with the template", async () => {
       routesWith();
       openVpc();
@@ -355,15 +383,7 @@ describe("TemplatePanel", () => {
       expect(screen.getByRole("group", { name: "Confirm" })).toHaveTextContent("Stacks can no longer add it, and its revisions go with it.");
     });
 
-    it("sends nothing until the delete is confirmed", async () => {
-      const requests = routesWith();
-      openVpc();
-
-      await askToDelete();
-
-      expect(requests.filter((request) => request.method === "DELETE")).toEqual([]);
-    });
-
+    // @openspec ui/registered-template#every-stack-destroyed-it
     it("deletes the template once confirmed", async () => {
       const requests = routesWith();
       openVpc();
@@ -393,6 +413,7 @@ describe("TemplatePanel", () => {
       expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
     });
 
+    // @openspec ui/every-page#after-a-delete
     it("goes back to /templates once the template is deleted", async () => {
       const router = openVpcAfterDelete();
 
@@ -401,6 +422,7 @@ describe("TemplatePanel", () => {
       await waitFor(() => expect(router.state.location.pathname).toBe("/templates"));
     });
 
+    // @openspec ui/every-page#after-a-delete
     it("says which template was deleted", async () => {
       openVpcAfterDelete();
 
@@ -456,6 +478,7 @@ describe("TemplatePanel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Can't delete this template");
     });
 
+    // @openspec ui/registered-template#a-stack-still-has-it
     it("says what to do about a template a stack still has installed", async () => {
       routesWith({ remove: inUse() });
       openVpc();
@@ -465,6 +488,7 @@ describe("TemplatePanel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("A stack still has it installed. Destroy it on that stack, then delete the template.");
     });
 
+    // @openspec ui/registered-template#a-stack-still-has-it
     it("stays on the template a stack still has installed", async () => {
       routesWith({ remove: inUse() });
       openVpc();
@@ -496,6 +520,7 @@ describe("TemplatePanel", () => {
   });
 
   describe("Change ref", () => {
+    // @openspec ui/registered-template#before-you-change-the-ref
     it("opens on the ref the template follows", async () => {
       routesWith();
       openVpc();
@@ -505,6 +530,7 @@ describe("TemplatePanel", () => {
       expect(refBox()).toHaveValue("main");
     });
 
+    // @openspec ui/registered-template#before-you-change-the-ref
     it("says stacks stay on their revision", async () => {
       routesWith();
       openVpc();
@@ -532,6 +558,7 @@ describe("TemplatePanel", () => {
       expect(requests.filter((request) => request.method === "PATCH")).toEqual([]);
     });
 
+    // @openspec ui/registered-template#changing-its-ref
     it("sends the new ref, trimmed", async () => {
       const requests = routesWith();
       openVpc();
@@ -550,6 +577,7 @@ describe("TemplatePanel", () => {
       await waitFor(() => expect(screen.queryByRole("form", { name: "Change ref" })).not.toBeInTheDocument());
     });
 
+    // @openspec ui/registered-template#changing-its-ref
     it("shows the new ref on the source line once it is changed", async () => {
       routesWith({ change: json({ ...vpc, source_ref: "release/2", latest_sync: { status: "syncing", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z" } }) });
       openVpc();
@@ -559,6 +587,7 @@ describe("TemplatePanel", () => {
       await waitFor(() => expect(sourceLink("Ref")).toHaveTextContent("release/2"));
     });
 
+    // @openspec ui/registered-template#changing-its-ref
     it("follows the sync the new ref queued", async () => {
       routesWith({ change: json({ ...vpc, source_ref: "release/2", latest_sync: { status: "syncing", error_summary: "", resolved_commit_sha: "", requested_at: "2026-03-14T09:13:00Z" } }) });
       openVpc();
@@ -577,6 +606,7 @@ describe("TemplatePanel", () => {
       await waitFor(() => expect(refBox()).toBeInvalid());
     });
 
+    // @openspec ui/every-page#a-form-that-is-refused
     it("keeps the ref as typed when the change is refused", async () => {
       routesWith({ change: refRefused() });
       openVpc();

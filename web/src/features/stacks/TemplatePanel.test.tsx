@@ -1,10 +1,12 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { queryKeys } from "../../api/queryKeys";
-import type { StackTemplate, TemplateRevision, TemplateRun } from "../../api/types";
-import { buildRevision, buildRun, buildStackTemplate, buildStackView, buildTemplate } from "../../test/builders";
+import type { AttentionItem, StackTemplate, TemplateRevision, TemplateRun } from "../../api/types";
+import type { StackCapabilities } from "../../auth/types";
+import { buildAttention, buildRevision, buildRun, buildStackTemplate, buildStackView, buildTemplate } from "../../test/builders";
 import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
 import { renderTemplateSection } from "../../test/render";
+import { renderRunPage, runPath, serveRun, TEMPLATE_RUNS } from "../../test/runPage";
 
 // The template's panel at /stacks/stack-1/templates/st-1, over its Runs tab,
 // as it finds st-1 in the stack: there, there only once the stack is read
@@ -34,6 +36,7 @@ function renderPanel() {
 const notInstalled = "That template is not installed on this stack.";
 
 describe("TemplatePanel", () => {
+  // @openspec ui/installed-template#a-template-added-a-moment-ago
   it("shows the template once the stack, read again, has it", async () => {
     routesWith(inTurn(stackWith(), stackWith(network)));
 
@@ -52,6 +55,7 @@ describe("TemplatePanel", () => {
     expect(await screen.findByText("Loading template…")).toBeInTheDocument();
   });
 
+  // @openspec ui/installed-template#a-template-that-isnt-on-the-stack
   it("says the template is not installed when the stack, read again, still lacks it", async () => {
     routesWith(() => stackWith());
 
@@ -69,6 +73,7 @@ describe("TemplatePanel", () => {
     expect(requests.filter((request) => request.url === STACK)).toHaveLength(2);
   });
 
+  // @openspec ui/installed-template#looking-again-fails
   it("says the stack failed to load, rather than that the template is not installed, when the read again fails", async () => {
     routesWith(inTurn(stackWith(), serverError()));
 
@@ -77,6 +82,7 @@ describe("TemplatePanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong while loading this stack.");
   });
 
+  // @openspec ui/installed-template#looking-again-fails
   it("reads the stack again on Retry", async () => {
     routesWith(inTurn(stackWith(), serverError(), stackWith(network)));
     renderPanel();
@@ -88,6 +94,7 @@ describe("TemplatePanel", () => {
 
   // A finished destroy takes the template out of the stack while someone may
   // still be reading its run.
+  // @openspec ui/installed-template#its-destroy-ends-while-you-read-the-run
   it("keeps a template it has shown and the stack then lost, as destroyed", async () => {
     routesWith(inTurn(stackWith(network), stackWith()));
     const { queryClient } = renderPanel();
@@ -96,6 +103,31 @@ describe("TemplatePanel", () => {
     await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.stack("tenant-1", "stack-1") }));
 
     expect(await screen.findByText("destroyed")).toBeInTheDocument();
+  });
+
+  // The runs are read again on their own while one moves (queries.test.tsx);
+  // here the read is asked for, and the rest is as that run left it.
+  // @openspec ui/installed-template#its-destroy-ends-while-you-read-the-run
+  it("says destroyed over the run being read, and drops the tabs, once the destroy ends, without a reload", async () => {
+    let ended = false;
+    const run = () => buildRun({ operation: "destroy", status: ended ? "completed" : "running", plan_summary: { add: 0, change: 0, destroy: 3 } });
+    serveRun(run(), {
+      also: {
+        [STACK]: () => (ended ? stackWith() : stackWith({ ...network, lifecycle: "destroying" })),
+        [TEMPLATE_RUNS]: () => page([run()]),
+        [runPath()]: () => json(run())
+      }
+    });
+    const { queryClient } = renderRunPage();
+    await screen.findByRole("heading", { name: /Run #1/ });
+
+    ended = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
+
+    const header = screen.getByRole("heading", { level: 2, name: "network" }).parentElement;
+    await waitFor(() => expect(header).toHaveTextContent("destroyed"));
+    expect(screen.queryByRole("navigation", { name: "Template sections" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Run #1/ })).toBeInTheDocument();
   });
 });
 
@@ -134,6 +166,7 @@ async function renderSettled() {
 }
 
 describe("TemplatePanel's update notice", () => {
+  // @openspec ui/installed-template#a-newer-revision
   it("links to Change revision when the template has a newer revision", async () => {
     updateRoutes();
     renderPanel();
@@ -143,6 +176,7 @@ describe("TemplatePanel's update notice", () => {
     expect(await screen.findByText("the template's change-revision section")).toBeInTheDocument();
   });
 
+  // @openspec ui/installed-template#nothing-newer-to-follow
   it("is absent on the latest revision", async () => {
     updateRoutes({ template: latestIs("rev-1") });
 
@@ -161,6 +195,7 @@ describe("TemplatePanel's update notice", () => {
     });
   }
 
+  // @openspec ui/installed-template#from-a-branch-that-was-merged-since
   it("links to Change revision when the branch the stack was installed from is merged", async () => {
     installedFromAFeatureBranch({ in_latest_history: true });
     renderPanel();
@@ -173,6 +208,7 @@ describe("TemplatePanel's update notice", () => {
   // Following the template's branch would drop what only the other one has, or
   // might: openplan claims no update it isn't sure of. An api older than the
   // field doesn't send it.
+  // @openspec ui/installed-template#from-a-branch-that-wasnt-merged
   it.each([
     ["isn't merged", { in_latest_history: false }],
     ["isn't known to be merged", { in_latest_history: null }],
@@ -200,6 +236,7 @@ describe("TemplatePanel's update notice", () => {
     expect(screen.queryByText("update available")).not.toBeInTheDocument();
   });
 
+  // @openspec ui/installed-template#nothing-newer-to-follow
   it("is absent when only another branch has a newer revision", async () => {
     updateRoutes({ template: latestIs("rev-1"), revisions: page([buildRevision({ id: "rev-3", source_ref: "feat/karpenter" }), rev1]) });
 
@@ -231,6 +268,7 @@ describe("TemplatePanel's update notice", () => {
     expect(screen.queryByText("update available")).not.toBeInTheDocument();
   });
 
+  // @openspec ui/installed-template#when-openplan-cant-tell
   it.each([
     ["the template", { template: serverError }],
     ["its revisions", { revisions: serverError }]
@@ -243,6 +281,7 @@ describe("TemplatePanel's update notice", () => {
     expect(screen.getByText("the template's runs")).toBeInTheDocument();
   });
 
+  // @openspec ui/installed-template#when-the-revision-cant-be-changed
   it("is not a link while a plan waits for approval", async () => {
     updateRoutes({ runs: page([buildRun({ status: "waiting_approval" })]) });
 
@@ -252,6 +291,17 @@ describe("TemplatePanel's update notice", () => {
     expect(screen.queryByRole("link", { name: "update available" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/installed-template#when-the-revision-cant-be-changed
+  it("is not a link while a run is going", async () => {
+    updateRoutes({ runs: page([buildRun({ status: "running" })]) });
+
+    await renderSettled();
+
+    expect(screen.getByText("update available")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "update available" })).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/installed-template#when-the-revision-cant-be-changed
   it("is not a link for someone who can't operate the stack", async () => {
     updateRoutes({ stack: json(buildStackView({}, [network])) });
 
@@ -261,6 +311,7 @@ describe("TemplatePanel's update notice", () => {
     expect(screen.queryByRole("link", { name: "update available" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/installed-template#when-the-revision-cant-be-changed
   it.each(["destroying", "failed"])("is not a link while the template is %s", async (lifecycle) => {
     updateRoutes({ stack: json(buildStackView(operator, [{ ...network, lifecycle }])) });
 
@@ -281,5 +332,149 @@ describe("TemplatePanel's update notice", () => {
 
     expect(await screen.findByText("destroyed")).toBeInTheDocument();
     expect(screen.queryByText("update available")).not.toBeInTheDocument();
+  });
+});
+
+describe("TemplatePanel's header", () => {
+  /** st-1 as installed, with what needs attention and its runs. */
+  function installed(stackTemplate: StackTemplate, { attention = [], runs = [] }: { attention?: AttentionItem[]; runs?: TemplateRun[] } = {}) {
+    return stubRoutes({
+      [STACK]: stackWith(stackTemplate),
+      "/v1/tenants/tenant-1/attention": page(attention),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": page(runs)
+    });
+  }
+
+  // @openspec ui/installed-template#on-one-of-its-tabs
+  it("names the template, its state and its branch", async () => {
+    installed({ ...network, source_ref: "feat/vpc", live_state: "matches" });
+    renderPanel();
+
+    const header = (await screen.findByRole("heading", { level: 2, name: "network" })).parentElement;
+
+    expect(header).toHaveTextContent("applied");
+    expect(header).toHaveTextContent("feat/vpc");
+  });
+
+  // @openspec ui/installed-template#on-another-of-its-tabs
+  it("stays on another tab of the template", async () => {
+    installed({ ...network, source_ref: "feat/vpc", live_state: "matches" });
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole("link", { name: "Variables" }));
+    await screen.findByText("the template's variables section");
+
+    const header = screen.getByRole("heading", { level: 2, name: "network" }).parentElement;
+    expect(header).toHaveTextContent("applied");
+    expect(header).toHaveTextContent("feat/vpc");
+  });
+
+  // In the server's order: waiting plans first, then failures.
+  // @openspec ui/installed-template#a-failed-destroy-about-to-be-tried-again
+  it("says a plan waits over a destroy that failed", async () => {
+    installed({ ...network, lifecycle: "failed" }, { attention: [buildAttention("waiting_approval"), buildAttention("destroy_failed")] });
+    renderPanel();
+
+    expect(await screen.findByText("waiting for approval")).toBeInTheDocument();
+    expect(screen.queryByText("destroy failed")).not.toBeInTheDocument();
+  });
+
+  // The runs are read again on their own while one moves (queries.test.tsx);
+  // here the read is asked for, and the rest is as that run left it.
+  // @openspec ui/installed-template#a-plan-starts-to-wait-while-you-look
+  it("says a plan waits once its run starts waiting, without a reload", async () => {
+    let waits = false;
+    stubRoutes({
+      [STACK]: () => stackWith(network),
+      "/v1/tenants/tenant-1/attention": () => page(waits ? [buildAttention("waiting_approval")] : []),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([buildRun({ operation: "apply", status: waits ? "waiting_approval" : "running" })])
+    });
+    const { queryClient } = renderPanel();
+    await screen.findByText("not applied");
+    await waitFor(() => expect(queryClient.getQueryState(queryKeys.templateRuns("tenant-1", "st-1"))?.status).toBe("success"));
+
+    waits = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
+
+    expect(await screen.findByText("waiting for approval")).toBeInTheDocument();
+  });
+
+  // @openspec ui/installed-template#an-apply-ends-while-you-look
+  it("says applied once the run that applied it ends, without a reload", async () => {
+    let ended = false;
+    stubRoutes({
+      [STACK]: () => stackWith({ ...network, live_state: ended ? "matches" : "never" }),
+      "/v1/tenants/tenant-1/attention": () => page([]),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([buildRun({ operation: "apply", status: ended ? "completed" : "running" })])
+    });
+    const { queryClient } = renderPanel();
+    await screen.findByText("not applied");
+    await waitFor(() => expect(queryClient.getQueryState(queryKeys.templateRuns("tenant-1", "st-1"))?.status).toBe("success"));
+
+    ended = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
+
+    expect(await screen.findByText("applied")).toBeInTheDocument();
+  });
+});
+
+describe("TemplatePanel's tabs", () => {
+  /** The tabs of network, for someone with capabilities on the stack. */
+  async function tabsFor(capabilities: Partial<StackCapabilities>, section = "runs", at = section) {
+    stubRoutes({
+      [STACK]: json(buildStackView(capabilities, [network])),
+      "/v1/tenants/tenant-1/attention": page([]),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": page([])
+    });
+    renderTemplateSection(section, <p>the open section</p>, { at });
+    return within(await screen.findByRole("navigation", { name: "Template sections" }));
+  }
+
+  // @openspec ui/installed-template#someone-who-only-views-the-stack
+  it("are Runs, Variables, Cloud credentials and Settings for someone who may only view the stack", async () => {
+    const tabs = await tabsFor({});
+
+    expect(tabs.getAllByRole("link").map((tab) => tab.textContent)).toEqual(["Runs", "Variables", "Cloud credentials", "Settings"]);
+  });
+
+  // @openspec ui/installed-template#someone-who-manages-the-stacks-access
+  it("have Environment too for someone who manages the stack's access", async () => {
+    const tabs = await tabsFor({ can_manage_access: true });
+
+    expect(tabs.getAllByRole("link").map((tab) => tab.textContent)).toEqual(["Runs", "Variables", "Environment", "Cloud credentials", "Settings"]);
+  });
+
+  // @openspec ui/installed-template#someone-who-only-views-the-stack
+  it("lead to this template's own pages", async () => {
+    const tabs = await tabsFor({ can_manage_access: true });
+
+    expect(tabs.getAllByRole("link").map((tab) => tab.getAttribute("href"))).toEqual([
+      "/stacks/stack-1/templates/st-1/runs",
+      "/stacks/stack-1/templates/st-1/variables",
+      "/stacks/stack-1/templates/st-1/environment",
+      "/stacks/stack-1/templates/st-1/cloud-credentials",
+      "/stacks/stack-1/templates/st-1/settings"
+    ]);
+  });
+
+  // @openspec ui/installed-template#the-tab-that-is-open
+  it("mark the one that is open", async () => {
+    const tabs = await tabsFor({}, "variables");
+
+    expect(tabs.getByRole("link", { current: "page" })).toHaveTextContent("Variables");
+  });
+
+  // @openspec ui/installed-template#the-tab-that-is-open
+  it("mark Runs while a run is read", async () => {
+    const tabs = await tabsFor({}, "runs/:runNumber", "runs/12");
+
+    expect(tabs.getByRole("link", { current: "page" })).toHaveTextContent("Runs");
+  });
+
+  // @openspec ui/installed-template#the-tab-that-is-open
+  it("mark Settings on Change revision", async () => {
+    const tabs = await tabsFor({}, "change-revision");
+
+    expect(tabs.getByRole("link", { current: "page" })).toHaveTextContent("Settings");
   });
 });

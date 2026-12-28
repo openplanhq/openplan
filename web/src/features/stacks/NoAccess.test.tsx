@@ -29,6 +29,7 @@ describe("NoAccess", () => {
     expect(screen.getByText(/^You're signed in as Ada Lovelace\./)).toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#whoever-runs-the-server
   it("keeps the lines for the server closed until someone opens them", () => {
     renderPage(<NoAccess me={buildMe()} />);
 
@@ -37,6 +38,7 @@ describe("NoAccess", () => {
     expect(screen.getByText(KUBERNETES)).not.toBeVisible();
   });
 
+  // @openspec ui/stacks#whoever-runs-the-server
   it("shows the whole line for Compose and for Kubernetes, with the person's id", () => {
     renderPage(<NoAccess me={buildMe({ sub: "user-1" })} />);
 
@@ -77,6 +79,7 @@ describe("NoAccess", () => {
     expect(writeText).toHaveBeenCalledWith(line);
   });
 
+  // @openspec ui/every-page#a-browser-that-cant-copy
   it("still shows the lines where the browser has no clipboard (plain http)", () => {
     vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
     renderPage(<NoAccess me={buildMe()} />);

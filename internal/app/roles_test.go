@@ -31,6 +31,7 @@ func soleOwnerWorld(t *testing.T) *apptest.World {
 }
 
 // @openspec auth/changing-access#the-only-owner
+// @openspec ui/access#the-only-owner-or-the-only-admin
 func TestAssignStackRole_DemotingTheLastOwnerIsRefused(t *testing.T) {
 	w := soleOwnerWorld(t)
 	grants := w.StackGrants()
@@ -52,6 +53,7 @@ func TestAssignStackRole_DemotingTheLastOwnerIsAuditedAsLastOwner(t *testing.T) 
 }
 
 // @openspec auth/changing-access#the-only-owner
+// @openspec ui/access#the-only-owner-or-the-only-admin
 func TestRevokeStackRole_RemovingTheLastOwnerIsRefused(t *testing.T) {
 	w := soleOwnerWorld(t)
 	grants := w.StackGrants()
@@ -195,6 +197,7 @@ var lastAdminRefusals = map[string]struct {
 }
 
 // @openspec auth/changing-access#the-only-admin
+// @openspec ui/access#the-only-owner-or-the-only-admin
 func TestPlatformRoles_TakingTheLastAdminsRoleIsRefused(t *testing.T) {
 	for name, tc := range lastAdminRefusals {
 		t.Run(name, func(t *testing.T) {
@@ -278,6 +281,7 @@ func TestAssignStackRole_PersonWhoNeverSignedInCannotBeGranted(t *testing.T) {
 }
 
 // @openspec auth/changing-access#another-role-on-a-stack
+// @openspec ui/access#changing-someones-role
 func TestAssignStackRole_ReplacesThePersonsRoleRatherThanAddingOne(t *testing.T) {
 	// One grant per person is enough on a ladder, and a stale lower role
 	// left behind would survive a later demotion.

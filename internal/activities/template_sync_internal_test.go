@@ -278,6 +278,7 @@ func TestSyncTemplateCompletesWithTheRevisionTheStoreRecorded(t *testing.T) {
 }
 
 // Name falls back to the root's last segment without a template.yaml.
+// @openspec ui/registered-template#no-name-of-its-own
 func TestSyncTemplateRecordsTheRevisionItWasAskedToSync(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
 
@@ -756,6 +757,8 @@ variable "name" {
 	assert.Empty(t, f.store.revisions)
 }
 
+// @openspec ui/registered-template#what-it-is-called
+// @openspec ui/registered-template#what-it-is-for
 func TestSyncTemplateReadsNameDescriptionAndTagsFromTemplateYAML(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{
 		"modules/vpc/main.tf": ``,
@@ -864,6 +867,7 @@ func TestSyncTemplateRefusesTheFilesTofuReadsOverTenMiBTogether(t *testing.T) {
 	assert.Empty(t, f.store.revisions)
 }
 
+// @openspec ui/registered-template#a-commit-that-cant-be-read
 func TestSyncTemplateRefusesAVariableDeclaredTwice(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{
 		"modules/vpc/a.tf": `variable "region" {}`,
@@ -1057,6 +1061,8 @@ var syncOfMian = func() domain.TemplateSyncActivityInput {
 // words as a headline and a next step (#455). A clone's is read from what git
 // printed.
 
+// @openspec ui/register-template#no-such-branch-or-tag
+// @openspec ui/registered-template#no-such-branch-or-tag
 func TestSyncTemplateOfARefTheRepositoryLacksIsRefNotFound(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRefNotFound})
 
@@ -1089,6 +1095,8 @@ func TestSyncTemplateOfAMissingRefIsRefNotFoundEvenDuringATokenOutage(t *testing
 	assert.Equal(t, domain.TemplateSyncRefNotFound, invalidCode(t, err))
 }
 
+// @openspec ui/register-template#a-repository-github-wont-show
+// @openspec ui/registered-template#a-repository-github-wont-show
 func TestSyncTemplateOfARepositoryGitHubWontShowWithoutACredentialIsRepoNotFound(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRepoNotFoundUnauthenticated})
 
@@ -1097,6 +1105,8 @@ func TestSyncTemplateOfARepositoryGitHubWontShowWithoutACredentialIsRepoNotFound
 	assert.Equal(t, domain.TemplateSyncRepoNotFound, invalidCode(t, err))
 }
 
+// @openspec ui/register-template#a-repository-github-wont-show
+// @openspec ui/registered-template#a-repository-github-wont-show
 func TestSyncTemplateOfARepositoryTheAppsTokenCannotSeeIsRepoNotFound(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitRepoNotFound})
 	f.tokens = tokenSource{token: "ghs_installationtoken"}
@@ -1140,6 +1150,8 @@ func TestSyncTemplateWithoutTheAppInstalledLeavesItOutOfACloneThatFailedForAnoth
 	assert.NotContains(t, err.Error(), "GitHub App")
 }
 
+// @openspec ui/register-template#no-such-folder
+// @openspec ui/registered-template#no-such-folder
 func TestSyncTemplateOfARootPathTheCommitLacksIsRootPathNotFound(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/network/main.tf": ``}})
 
@@ -1157,6 +1169,8 @@ func TestSyncTemplateOfARootPathNamingAFileIsRootPathNotFound(t *testing.T) {
 	assert.Equal(t, domain.TemplateSyncRootPathNotFound, invalidCode(t, err))
 }
 
+// @openspec ui/register-template#an-error-in-the-module
+// @openspec ui/registered-template#an-error-in-the-module
 func TestSyncTemplateOfAModuleThatDoesNotParseIsModuleInvalid(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": `variable "region" {`}})
 

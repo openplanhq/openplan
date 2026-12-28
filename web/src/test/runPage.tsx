@@ -2,7 +2,8 @@ import type { StackCapabilities } from "../auth/types";
 import type { PlanResourceChange, TemplateRun, TemplateRunLog } from "../api/types";
 import RunDetailScreen from "../features/runs/RunDetailScreen";
 import { buildMe, buildStackTemplate, buildStackView } from "./builders";
-import { json, noContent, stubRoutes } from "./fetch";
+import { json, noContent, page, stubRoutes } from "./fetch";
+import type { Answer } from "./fetch";
 import { renderTemplateSection } from "./render";
 
 // A run's page as the app mounts it, under its template's panel, and the
@@ -15,10 +16,6 @@ export const TEMPLATE_RUNS = "/v1/tenants/tenant-1/stack-templates/st-1/runs";
 export function runPath(...segments: string[]): string {
   return ["/v1/tenants/tenant-1/template-runs/run-1", ...segments].join("/");
 }
-
-export const page = <T,>(items: T[]) => json({ items, next_cursor: null });
-
-type Answer = Response | (() => Response | Promise<Response>);
 
 export interface RunServer {
   /** Who is looking: by default someone who may operate and approve. */

@@ -1,10 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Template, TemplateLatestSync } from "../../api/types";
 import { buildRevision, buildTemplate, viewer } from "../../test/builders";
-import { invalidFields, json, noContent, problem, stubRoutes } from "../../test/fetch";
+import { invalidFields, json, noContent, page, problem, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf } from "./templatesPageTesting";
+import { TEMPLATES, never, publisher, renderTemplatesPage, revisionsOf, serverError, templateAt, variablesOf } from "./templatesPageTesting";
 
 // /templates/new (RegisterTemplatePanel): the request it sends, the
 // registration it follows while the template's first sync runs, and every
@@ -36,7 +36,7 @@ interface Server {
   register?: Answer;
   /** The new template as the panel follows it. */
   follow?: Answer;
-  /** Whether the list holds the revision a sync recorded once it says synced. */
+  /** Whether the list holds the revision a sync recorded once it has succeeded. */
   listsRevision?: boolean;
   /** The answer to deleting the new template. */
   remove?: Answer;
@@ -68,7 +68,7 @@ function routesWith({ register = json(registered), follow = never, listsRevision
       }
       const answer = await answerWith(follow);
       const body: Template | null = answer.ok ? await answer.clone().json() : null;
-      state = body?.latest_sync?.status === "synced" ? "synced" : state;
+      state = ["synced", "up_to_date"].includes(body?.latest_sync?.status ?? "") ? "synced" : state;
       return answer;
     },
     [`DELETE ${templateAt("tpl-9")}`]: async () => {
@@ -139,6 +139,7 @@ describe("RegisterTemplatePanel", () => {
   });
 
   // It can't say how soon: the interval is the operator's, and 0 turns it off.
+  // @openspec ui/register-template#what-happens-to-new-commits
   it("says a branch's new commits sync on their own unless that's off, and at once with Sync", async () => {
     routesWith();
     openRegister();
@@ -146,6 +147,7 @@ describe("RegisterTemplatePanel", () => {
     expect(await field("Ref")).toHaveAccessibleDescription("A branch or a tag. A branch's new commits sync on their own, unless automatic sync is off; Sync picks them up at once.");
   });
 
+  // @openspec ui/register-template#what-it-starts-from
   it("starts from hashicorp's repositories at main, at the repository root", async () => {
     routesWith();
     openRegister();
@@ -160,12 +162,26 @@ describe("RegisterTemplatePanel", () => {
     ]);
   });
 
-  it("offers Cancel back to the templates", async () => {
+  // @openspec ui/register-template#before-you-register
+  it("says what openplan does with the module", async () => {
     routesWith();
-
     openRegister();
 
-    expect(await screen.findByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/templates");
+    expect(await screen.findByText(/^openplan clones the repository/)).toHaveTextContent(
+      "openplan clones the repository, reads the module's variables and its template.yaml, and registers the commit the ref points at."
+    );
+  });
+
+  // @openspec ui/register-template#choosing-cancel
+  it("goes back to the templates on Cancel, registering nothing", async () => {
+    const requests = routesWith();
+    const router = openRegister();
+    await fill({ Repository: "network" });
+
+    fireEvent.click(screen.getByRole("link", { name: "Cancel" }));
+
+    expect(router.state.location.pathname).toBe("/templates");
+    expect(requests.filter((request) => request.method === "POST")).toEqual([]);
   });
 
   it("is not open to someone who cannot publish", async () => {
@@ -176,6 +192,7 @@ describe("RegisterTemplatePanel", () => {
     expect(await screen.findByRole("heading", { name: "Not permitted" })).toBeInTheDocument();
   });
 
+  // @openspec ui/register-template#what-you-typed
   it("registers the repository, ref and root path as typed", async () => {
     const requests = routesWith();
     openRegister();
@@ -195,6 +212,7 @@ describe("RegisterTemplatePanel", () => {
   });
 
   describe("while the first sync runs", () => {
+    // @openspec ui/register-template#while-it-registers
     it("says what it is registering", async () => {
       routesWith();
       openRegister();
@@ -204,6 +222,7 @@ describe("RegisterTemplatePanel", () => {
       expect(await progress()).toHaveTextContent("Registering acme/network · modules/vpc at main");
     });
 
+    // @openspec ui/register-template#while-it-registers
     it("leaves the root path out of what it is registering for a module at the repository root", async () => {
       routesWith();
       openRegister();
@@ -214,6 +233,17 @@ describe("RegisterTemplatePanel", () => {
       expect(await progress()).toHaveTextContent("Registering acme/network at main");
     });
 
+    // @openspec ui/register-template#what-it-is-doing
+    it("says what openplan is doing, and that the template opens once it is registered", async () => {
+      routesWith();
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByText("Cloning the repository and reading the module. The template opens here when it is registered.")).toBeInTheDocument();
+    });
+
+    // @openspec ui/register-template#while-it-registers
     it("locks the fields", async () => {
       routesWith();
       openRegister();
@@ -221,9 +251,11 @@ describe("RegisterTemplatePanel", () => {
       await registerVpc();
 
       await progress();
-      expect(screen.getByRole("textbox", { name: "Repository" })).toBeDisabled();
+      // Owner, Repository, Ref and Root path.
+      expect(screen.getAllByRole("textbox").map((box) => (box as HTMLInputElement).disabled)).toEqual([true, true, true, true]);
     });
 
+    // @openspec ui/register-template#while-it-registers
     it("locks Register template", async () => {
       routesWith();
       openRegister();
@@ -232,6 +264,21 @@ describe("RegisterTemplatePanel", () => {
 
       await progress();
       expect(screen.getByRole("button", { name: "Register template" })).toBeDisabled();
+    });
+
+    // @openspec ui/register-template#you-left-before-it-was-registered
+    it("leaves the person on the page they moved to when the sync lands after, with the template listed", async () => {
+      let land: (answer: Response) => void = () => {};
+      routesWith({ follow: () => new Promise<Response>((resolve) => (land = resolve)) });
+      const router = openRegister();
+      await registerVpc();
+      await progress();
+      await act(() => router.navigate("/templates"));
+
+      await act(async () => land(json(recorded)));
+
+      expect(await screen.findByRole("link", { name: "vpc" })).toBeInTheDocument();
+      expect(router.state.location.pathname).toBe("/templates");
     });
 
     it("stays on the form while the list does not yet hold the revision the sync recorded", async () => {
@@ -245,8 +292,24 @@ describe("RegisterTemplatePanel", () => {
   });
 
   describe("once the first sync records a revision", () => {
+    // @openspec ui/register-template#once-it-is-registered
     it("opens the new template", async () => {
       routesWith({ follow: json(recorded) });
+      openRegister();
+
+      await registerVpc();
+
+      expect(await screen.findByRole("heading", { level: 1, name: "vpc" })).toBeInTheDocument();
+    });
+
+    // Registering a source again finds its template, whose commit may be
+    // known already.
+    // @openspec ui/register-template#the-same-module-again
+    it("opens a template registered before when its sync finds nothing new", async () => {
+      routesWith({
+        register: json({ ...recorded, latest_sync: sync("syncing") }),
+        follow: json({ ...recorded, latest_sync: sync("up_to_date", { completed_at: "2026-03-14T09:14:00Z" }) })
+      });
       openRegister();
 
       await registerVpc();
@@ -262,6 +325,7 @@ describe("RegisterTemplatePanel", () => {
       await waitFor(() => expect(router.state.location.pathname).toBe("/templates/tpl-9/variables"));
     });
 
+    // @openspec ui/register-template#once-it-is-registered
     it("replaces the form in history, so Back does not return to it", async () => {
       const router = routesWithAndOpen();
 
@@ -293,6 +357,7 @@ describe("RegisterTemplatePanel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Could not register this template");
     });
 
+    // @openspec ui/register-template#any-other-reason
     it("gives every reason the server gave", async () => {
       routesWith({ register: refused });
       openRegister();
@@ -302,6 +367,7 @@ describe("RegisterTemplatePanel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("repo_name is required; source_ref must not be empty");
     });
 
+    // @openspec ui/every-page#a-form-that-is-refused
     it("keeps the fields as typed", async () => {
       routesWith({ register: refused });
       openRegister();
@@ -333,6 +399,7 @@ describe("RegisterTemplatePanel", () => {
   });
 
   describe("when the first sync fails", () => {
+    // @openspec ui/register-template#any-other-reason
     it("gives the reason the sync failed", async () => {
       routesWith({ follow: json({ ...registered, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) }) });
       openRegister();
@@ -342,6 +409,7 @@ describe("RegisterTemplatePanel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("ref not found: mian");
     });
 
+    // @openspec ui/register-template#any-other-reason
     it("tells the person to check the fields and register again", async () => {
       routesWith({ follow: json({ ...registered, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) }) });
       openRegister();
@@ -351,13 +419,15 @@ describe("RegisterTemplatePanel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Check the fields and register it again.");
     });
 
+    // @openspec ui/register-template#a-registration-that-stalled
     it("says the registration failed when a stalled sync gives no reason", async () => {
       routesWith({ follow: json({ ...registered, latest_sync: sync("stalled") }) });
       openRegister();
 
       await registerVpc();
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("Registration failed");
+      // Its last words stand where a reason would.
+      expect(await screen.findByRole("alert")).toHaveTextContent(/Check the fields and register it again\.Registration failed$/);
     });
 
     it("stays on the form", async () => {
@@ -370,9 +440,21 @@ describe("RegisterTemplatePanel", () => {
       expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Register template");
     });
 
+    // @openspec ui/register-template#a-new-module-that-failed
+    it("keeps the fields as typed once the sync has failed", async () => {
+      routesWith({ follow: json({ ...registered, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) }) });
+      openRegister();
+
+      await registerVpc();
+
+      await screen.findByRole("alert");
+      expect(screen.getAllByRole("textbox").map((box) => (box as HTMLInputElement).value)).toEqual(["acme", "network", "main", "modules/vpc"]);
+    });
+
     // The panel says nothing was registered, so nothing may be left behind:
     // registering again with a root path fixed would add a second template
     // beside it (#820).
+    // @openspec ui/register-template#a-new-module-that-failed
     it("deletes the template its sync left without a revision", async () => {
       const requests = routesWith({ follow: json({ ...registered, latest_sync: sync("invalid", { error_summary: "no Terraform module at modules/vcp" }) }) });
       openRegister();
@@ -382,6 +464,7 @@ describe("RegisterTemplatePanel", () => {
       await waitFor(() => expect(requests.find((request) => request.method === "DELETE")?.url).toBe(templateAt("tpl-9")));
     });
 
+    // @openspec ui/register-template#a-template-that-stacks-can-add-already
     it("leaves a template that has a revision in place", async () => {
       const requests = routesWith({
         register: json({ ...recorded, latest_sync: sync("syncing") }),
@@ -405,6 +488,7 @@ describe("RegisterTemplatePanel", () => {
       expect(screen.getByRole("button", { name: "Register template" })).toBeDisabled();
     });
 
+    // @openspec ui/register-template#a-template-that-cant-be-removed
     it("still gives the reason the sync failed when the template cannot be deleted", async () => {
       routesWith({ follow: json({ ...registered, latest_sync: sync("failed", { error_summary: "ref not found: mian" }) }), remove: serverError });
       openRegister();
@@ -450,6 +534,10 @@ describe("RegisterTemplatePanel", () => {
       json({ ...registered, latest_sync: sync("invalid", { source_ref: ref, error_code: code, error_summary: "clone repository acme/network: exit status 128" }) });
 
     // Show details is described by the headline, so it reads it whole.
+    // @openspec ui/register-template#no-such-branch-or-tag
+    // @openspec ui/register-template#a-repository-github-wont-show
+    // @openspec ui/register-template#no-such-folder
+    // @openspec ui/register-template#an-error-in-the-module
     it.each(causes)("heads a registration whose sync failed with $code with its cause", async ({ code, ref, cause }) => {
       routesWith({ follow: failedFor(code, ref) });
       openRegister();
@@ -459,6 +547,10 @@ describe("RegisterTemplatePanel", () => {
       expect(await screen.findByRole("button", { name: "Show details" })).toHaveAccessibleDescription(cause);
     });
 
+    // @openspec ui/register-template#no-such-branch-or-tag
+    // @openspec ui/register-template#a-repository-github-wont-show
+    // @openspec ui/register-template#no-such-folder
+    // @openspec ui/register-template#an-error-in-the-module
     it.each(causes)("says what to do next about a registration whose sync failed with $code", async ({ code, ref, next }) => {
       routesWith({ follow: failedFor(code, ref) });
       openRegister();
@@ -477,6 +569,7 @@ describe("RegisterTemplatePanel", () => {
       expect(await screen.findByRole("alert")).not.toHaveTextContent("exit status 128");
     });
 
+    // @openspec ui/register-template#an-error-in-the-module
     it("gives the server's reason once Show details is pressed", async () => {
       routesWith({ follow: failedFor("ref_not_found", "mian") });
       openRegister();
@@ -489,6 +582,7 @@ describe("RegisterTemplatePanel", () => {
 
     // The template its sync left without a revision is deleted at once; the
     // cause outlives it.
+    // @openspec ui/register-template#a-new-module-that-failed
     it("still names the cause once the template is deleted", async () => {
       const requests = routesWith({ follow: failedFor("ref_not_found", "mian") });
       openRegister();
@@ -524,6 +618,7 @@ describe("RegisterTemplatePanel", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Could not check on this registration");
     });
 
+    // @openspec ui/register-template#openplan-loses-track-of-it
     it("warns that the registration may still finish", async () => {
       routesWith({ follow: serverError });
       openRegister();

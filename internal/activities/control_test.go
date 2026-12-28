@@ -36,6 +36,7 @@ func uploadedChanges(t *testing.T, body string) artifacts.PlanChangesStore {
 	return store
 }
 
+// @openspec ui/run#the-order-of-the-changes
 func TestFinishPlanRecordsUploadedChangesInReadingOrder(t *testing.T) {
 	db := newControlStore()
 	// Uploaded create first; reading order puts removals before creates.
@@ -100,6 +101,7 @@ func TestFinishPlanRecordsChangesItCannotTrustAsUnavailable(t *testing.T) {
 
 // An executor that failed to upload its changes still uploaded the log
 // (UploadLog's upload of them is best effort), so the plan finishes.
+// @openspec ui/run#changes-openplan-cant-list
 func TestFinishPlanRecordsMissingChangesAsUnavailable(t *testing.T) {
 	db := newControlStore()
 	empty := artifacts.NewPlanChangesStore(artifacts.NewFilesystemStore(filepath.Join(t.TempDir(), "artifacts")))
