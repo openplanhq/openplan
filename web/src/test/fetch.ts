@@ -14,7 +14,7 @@ export interface RecordedRequest {
   rawBody: string | undefined;
 }
 
-type Answer = Response | (() => Response | Promise<Response>);
+export type Answer = Response | (() => Response | Promise<Response>);
 
 /** Answers each request with the next answer, in order. */
 export function stubFetch(...answers: Answer[]): RecordedRequest[] {
@@ -65,6 +65,11 @@ function stubServer(answerFor: (url: string, method: string) => Answer | undefin
 
 export function json(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" }, ...init });
+}
+
+/** A list's only page. */
+export function page<T>(items: T[]): Response {
+  return json({ items, next_cursor: null });
 }
 
 /** A JSON answer given as its exact text, for a number past 2^53 that

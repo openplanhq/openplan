@@ -248,6 +248,7 @@ func TestAnInstallNothingWasEverAppliedOnIsNotInTheWay(t *testing.T) {
 
 // @openspec stacks/deleting#a-template-that-was-applied
 // @openspec stacks/deleting#an-apply-with-no-record-of-how-far-it-got
+// @openspec ui/stack-settings#a-template-in-the-way
 func TestAnInstallThatMayHaveSomethingRunningIsInTheWay(t *testing.T) {
 	t.Parallel()
 	applied := map[domain.RunPhase][]domain.TemplateRunStep{domain.RunPhaseApply: {domain.TemplateRunStepApplying}}
@@ -321,6 +322,7 @@ func TestAStackWhoseAppliedTemplateWasDestroyedCanBeDeleted(t *testing.T) {
 	assert.NoError(t, f.deleteStack())
 }
 
+// @openspec stacks/deleting#a-destroy-with-nothing-to-remove
 func TestADestroyThatFoundNothingToRemoveCountsAsDestroyed(t *testing.T) {
 	t.Parallel()
 	// The template may have lost its state (#573), so what the apply made can
@@ -353,6 +355,7 @@ func TestADestroyThatFoundNothingToRemoveCountsAsDestroyed(t *testing.T) {
 }
 
 // @openspec stacks/deleting#an-unfinished-run
+// @openspec ui/stack-settings#a-template-in-the-way
 func TestAnUnfinishedRunIsInTheWay(t *testing.T) {
 	t.Parallel()
 	for _, status := range []domain.TemplateRunStatus{
@@ -374,6 +377,7 @@ func TestAnUnfinishedRunIsInTheWay(t *testing.T) {
 }
 
 // @openspec stacks/deleting#what-is-in-the-way
+// @openspec ui/stack-settings#several-templates-in-the-way
 func TestARefusedDeleteNamesEveryInstallInTheWayByKey(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -392,6 +396,7 @@ func TestARefusedDeleteNamesEveryInstallInTheWayByKey(t *testing.T) {
 }
 
 // @openspec stacks/deleting#a-template-that-was-applied
+// @openspec ui/stack-settings#a-template-in-the-way
 func TestARefusedDeleteLeavesTheStackAsItWas(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

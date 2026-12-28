@@ -52,6 +52,7 @@ function preview() {
 }
 
 describe("StacksListScreen", () => {
+  // @openspec ui/every-page#still-loading
   it("says it is loading the stacks until they arrive", () => {
     stubRoutes({ [STACKS]: () => new Promise<Response>(() => {}), [ATTENTION]: page([]) });
 
@@ -425,6 +426,7 @@ describe("StacksListScreen", () => {
     expect(stackRow("Payments")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-list-that-cant-be-loaded
   it("says the stacks failed to load", async () => {
     routesWith({ [STACKS]: serverError() });
 
@@ -442,6 +444,7 @@ describe("StacksListScreen", () => {
     expect(screen.getByRole("link", { name: "Create stack" })).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-list-that-cant-be-loaded
   it("loads the stacks again on Retry", async () => {
     routesWith({ [STACKS]: inTurn(serverError(), page([payments])) });
     renderStacks();
@@ -631,13 +634,13 @@ describe("StacksListScreen's preview", () => {
   it("names a template's repository and folder under its name, linking to the folder at the ref of the revision it is set to", async () => {
     // A browser on https has a clipboard; jsdom has none, as plain http.
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: () => Promise.resolve() } });
-    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "modules/vm", source_ref: "main" })]) });
+    routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "modules/vm", source_ref: "release/2" })]) });
     renderStacks();
 
     const table = await templatesTable();
     const link = within(table).getByRole("link", { name: "Repository: acme/infra/modules/vm, on GitHub (opens in a new tab)" });
 
-    expect(link).toHaveAttribute("href", "https://github.com/acme/infra/tree/main/modules/vm");
+    expect(link).toHaveAttribute("href", "https://github.com/acme/infra/tree/release/2/modules/vm");
     expect(within(table).getByRole("button", { name: "Copy repository and folder" })).toBeInTheDocument();
   });
 

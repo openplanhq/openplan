@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -90,6 +89,7 @@ func TestSyncingTheTemplatesRefOntoACommitAFeatureSyncRecordedMovesLatest(t *tes
 }
 
 // @openspec templates/catalogue#another-branch-or-tag
+// @openspec ui/register-template#another-branch-or-tag-of-it
 func TestSyncingAnotherRefLeavesLatestAndNamesThatRef(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -105,6 +105,7 @@ func TestSyncingAnotherRefLeavesLatestAndNamesThatRef(t *testing.T) {
 	assert.Equal(t, "feat/x", got.LatestSync.SourceRef)
 }
 
+// @openspec ui/registered-template#a-sync-that-found-nothing-new
 func TestSyncingTheCommitAlreadyLatestIsUpToDate(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -119,6 +120,36 @@ func TestSyncingTheCommitAlreadyLatestIsUpToDate(t *testing.T) {
 	assert.True(t, got.LatestSync.UpToDate)
 }
 
+// @openspec ui/registered-template#syncing-it
+func TestSyncingANewCommitOfTheTemplatesRefMakesItTheLatest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.recordSync("sync-1", "main", "aaa")
+
+	f.recordSync("sync-2", "main", "bbb")
+
+	assert.Equal(t, "bbb", f.template("tmpl-1").LatestCommitSHA)
+}
+
+// @openspec ui/templates#another-branch-or-tag-to-follow
+// @openspec ui/registered-template#changing-its-ref
+func TestChangingATemplatesRefKeepsTheCommitItIsOn(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := f.store.CreateTemplate(t.Context(), source("tmpl-1", "main"))
+	require.NoError(t, err)
+	f.recordSync("sync-1", "main", "aaa")
+
+	changed, err := f.store.ChangeTemplateRef(t.Context(), tenantA, "tmpl-1", "release/2")
+
+	require.NoError(t, err)
+	assert.Equal(t, "release/2", changed.SourceRef)
+	assert.Equal(t, "aaa", changed.LatestCommitSHA)
+}
+
+// @openspec ui/templates#the-commit-it-is-on
 func TestATemplatesLatestCommitIsItsLatestRevisionsNotItsNewest(t *testing.T) {
 	t.Parallel()
 	// feat/x is synced after main: its revision bbb is newer, but only main's
@@ -147,6 +178,8 @@ func TestATemplatesLatestCommitSubjectIsItsLatestRevisionsSubject(t *testing.T) 
 }
 
 // @openspec templates/catalogue#a-commit-that-cant-be-read
+// @openspec ui/templates#the-commit-it-is-on
+// @openspec ui/registered-template#a-commit-that-cant-be-read
 func TestATemplateWhoseLatestSyncFailedKeepsItsLatestRevisionsCommit(t *testing.T) {
 	t.Parallel()
 	// The failed sync recorded no revision, so aaa is still what stacks get.
@@ -397,21 +430,10 @@ func TestTwoAttemptsOfOneSyncAtOnceRecordOneRevision(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from template_revisions`))
 }
 
-// variables reads the variables recorded for revision, in name order.
+// variables is what the product lists of revision's variables, in its order.
 func (f fixture) variables(revision domain.TemplateRevisionID) []domain.TemplateVariable {
 	f.t.Helper()
-	rows, err := f.pool.Query(f.t.Context(), `
-		select template_revision_id, name, type_expression, description, required, has_default, sensitive, has_validation
-		from template_variables
-		where template_revision_id = $1
-		order by name
-	`, revision)
-	require.NoError(f.t, err)
-	variables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.TemplateVariable, error) {
-		var v domain.TemplateVariable
-		err := row.Scan(&v.TemplateRevisionID, &v.Name, &v.TypeExpression, &v.Description, &v.Required, &v.HasDefault, &v.Sensitive, &v.HasValidation)
-		return v, err
-	})
+	variables, err := f.store.GetTemplateRevisionVariables(f.t.Context(), tenantA, revision)
 	require.NoError(f.t, err)
 	return variables
 }
@@ -435,7 +457,9 @@ func numberedVariables(n int) []domain.TemplateVariable {
 	return variables
 }
 
-func TestRecordingASyncedRevisionStoresEachOfItsVariables(t *testing.T) {
+// @openspec ui/variables#the-values-it-has
+// @openspec ui/registered-template#what-it-takes
+func TestASyncedRevisionsVariablesAreAllThereByName(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 
@@ -692,6 +716,7 @@ func TestTwoSyncsAnsweringAtOnceTakeTurns(t *testing.T) {
 	assert.Equal(t, new(true), f.inLatestHistory()["aaa"])
 }
 
+// @openspec ui/registered-template#syncing-it
 func TestMovingLatestForgetsWhatWasInItsHistory(t *testing.T) {
 	t.Parallel()
 	// The next answer may never come, if GitHub can't be reached: until it

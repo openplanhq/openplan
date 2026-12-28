@@ -7,12 +7,14 @@ import StackTemplateStatusLabel, { stackTemplateEvent } from "./StackTemplateSta
 const AT = "2026-03-14T05:21:00Z";
 
 describe("StackTemplateStatusLabel", () => {
+  // @openspec ui/installed-template#a-plan-that-waits
   it("shows a plan waiting for approval over the live state, in the attention tone", () => {
     render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "matches" })} attention={buildAttention("waiting_approval")} />);
 
     expect(screen.getByText("waiting for approval")).toHaveAttribute("data-tone", "attention");
   });
 
+  // @openspec ui/installed-template#a-plan-or-an-apply-that-failed
   it("shows a failed plan over the live state, in the failed tone", () => {
     const attention = buildAttention("run_failed", { run: buildRun({ operation: "plan", status: "failed" }) });
 
@@ -21,6 +23,7 @@ describe("StackTemplateStatusLabel", () => {
     expect(screen.getByText("plan failed")).toHaveAttribute("data-tone", "failed");
   });
 
+  // @openspec ui/installed-template#a-plan-or-an-apply-that-failed
   it("shows a failed apply when the failed run had a plan to apply", () => {
     const run = buildRun({ operation: "apply", status: "failed", plan_summary: { add: 1, change: 0, destroy: 0 } });
 
@@ -35,12 +38,14 @@ describe("StackTemplateStatusLabel", () => {
     expect(screen.getByText("plan failed")).toBeInTheDocument();
   });
 
+  // @openspec ui/installed-template#changed-since-the-last-apply
   it("shows the live state without attention", () => {
     render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "differs" })} attention={undefined} />);
 
     expect(screen.getByText("changed")).toHaveAttribute("data-tone", "attention");
   });
 
+  // @openspec ui/installed-template#a-destroy-that-stopped-partway
   it("shows a failed destroy from the lifecycle, in the failed tone", () => {
     const failed = buildStackTemplate({ lifecycle: "failed", live_state: "matches" });
 
@@ -49,18 +54,21 @@ describe("StackTemplateStatusLabel", () => {
     expect(screen.getByText("destroy failed")).toHaveAttribute("data-tone", "failed");
   });
 
+  // @openspec ui/installed-template#still-set-to-what-was-applied
   it("shows an applied template in the success tone", () => {
     render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "matches" })} attention={undefined} />);
 
     expect(screen.getByText("applied")).toHaveAttribute("data-tone", "success");
   });
 
+  // @openspec ui/installed-template#a-destroy-under-way
   it("keeps a destroy in progress in the settled tone", () => {
     render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ lifecycle: "destroying" })} attention={undefined} />);
 
     expect(screen.getByText("destroying")).toHaveAttribute("data-tone", "settled");
   });
 
+  // @openspec ui/installed-template#never-applied
   it("shows a template nobody has applied in the muted idle tone", () => {
     render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "never" })} attention={undefined} />);
 
@@ -74,6 +82,7 @@ describe("stackTemplateEvent", () => {
   });
 
   // @openspec ui/stacks#when-it-was-planned-or-failed
+  // @openspec ui/stack-page#a-plan-that-waits
   it("is the waiting plan, over the last apply", () => {
     const applied = buildStackTemplate({ last_applied_at: "2026-01-02T00:00:00Z", live_state: "matches" });
 

@@ -283,6 +283,7 @@ var runInFlightDetails = []struct {
 }
 
 // @openspec runs/approving#a-change-during-a-run
+// @openspec ui/change-revision#a-run-in-the-way
 func TestWriteAppError_RunInFlightDetailNamesTheRunAndWhatToDo(t *testing.T) {
 	for _, tc := range runInFlightDetails {
 		t.Run(string(tc.status), func(t *testing.T) {

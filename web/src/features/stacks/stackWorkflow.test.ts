@@ -26,6 +26,7 @@ describe("stackTemplateLabel", () => {
     expect(stackTemplateLabel(stackTemplate, [stackTemplate])).toBe("network");
   });
 
+  // @openspec ui/every-page#the-same-name-twice-on-a-stack
   it("adds the key someone set when another install in the stack goes by the same name", () => {
     const euWest = buildStackTemplate({ id: "st-1", key: "eu-west", display_name: "whoami" });
     const other = buildStackTemplate({ id: "st-2", key: "us-east", display_name: "whoami" });
@@ -34,6 +35,7 @@ describe("stackTemplateLabel", () => {
   });
 
   // The key defaults to the ID; its last eight characters are 683ef4a0.
+  // @openspec ui/every-page#the-same-name-twice-on-a-stack
   it("adds the end of the ID when the key is the ID", () => {
     const id = "stack_template_9c41d2e07b5a4f6e8d3c2b1a683ef4a0";
     const stackTemplate = buildStackTemplate({ id, key: id, display_name: "whoami" });
@@ -130,6 +132,7 @@ describe("isStructuredVariable", () => {
 });
 
 describe("variableValuesFromConfig", () => {
+  // @openspec ui/variables#a-long-number
   it("shows a stored number exactly, in a simple field and in structured text", () => {
     const variables = [buildVariable("count", { type_expression: "number" }), buildVariable("ids", { type_expression: "list(number)" })];
     const config = { count: new ExactNumber(PAST_2_53), ids: [new ExactNumber(PAST_2_53)] };
@@ -172,6 +175,7 @@ describe("configFromVariableValues", () => {
     expect(result.config).toEqual({ ids: [new ExactNumber(PAST_2_53)] });
   });
 
+  // @openspec ui/variables#a-box-left-empty
   it("leaves out a variable whose text is blank, so its default applies", () => {
     const result = configFromVariableValues([buildVariable("region")], { region: "   " });
 
@@ -182,6 +186,7 @@ describe("configFromVariableValues", () => {
     expect(configFromVariableValues([buildVariable("region")], {})).toEqual({ config: {}, errors: {} });
   });
 
+  // @openspec ui/variables#a-value-you-change
   it("sends a simple variable's text trimmed and as a string, for the server to convert", () => {
     const result = configFromVariableValues([buildVariable("count", { type_expression: "number" })], { count: " 3 " });
 
@@ -200,6 +205,7 @@ describe("configFromVariableValues", () => {
     expect(result).toEqual({ config: {}, errors: { tags: "tags is not valid JSON" } });
   });
 
+  // @openspec ui/variables#any-other-type
   it("refuses a bare word for an untyped variable, which must be quoted JSON", () => {
     const result = configFromVariableValues([buildVariable("name", { type_expression: "" })], { name: "hello" });
 
@@ -295,26 +301,32 @@ describe("canSaveInstalledTemplateConfig", () => {
 });
 
 describe("stackTemplateStatus", () => {
+  // @openspec ui/installed-template#a-destroy-under-way
   it("reads destroying while a destroy runs, even though the last apply is still live", () => {
     const status = stackTemplateStatus(buildStackTemplate({ lifecycle: "destroying", live_state: "matches" }));
 
     expect(status).toMatchObject({ label: "destroying", tone: "progress" });
   });
 
+  // @openspec ui/installed-template#a-destroy-that-stopped-partway
   it("reads destroy failed for the failed lifecycle, which only an interrupted destroy sets", () => {
     const status = stackTemplateStatus(buildStackTemplate({ lifecycle: "failed", live_state: "matches" }));
 
     expect(status).toMatchObject({ label: "destroy failed", tone: "failed" });
   });
 
+  // @openspec ui/installed-template#still-set-to-what-was-applied
+  // @openspec ui/installed-template#a-run-that-found-nothing-to-change
   it("reads applied when the last apply matches desired state", () => {
     expect(stackTemplateStatus(buildStackTemplate({ live_state: "matches" }))).toMatchObject({ label: "applied", tone: "settled" });
   });
 
+  // @openspec ui/installed-template#changed-since-the-last-apply
   it("reads changed when desired state moved on after the last apply", () => {
     expect(stackTemplateStatus(buildStackTemplate({ live_state: "differs" }))).toMatchObject({ label: "changed", tone: "waiting" });
   });
 
+  // @openspec ui/installed-template#never-applied
   it("reads not applied when nothing has been applied", () => {
     expect(stackTemplateStatus(buildStackTemplate({ live_state: "never" }))).toMatchObject({ label: "not applied", tone: "unapplied" });
   });

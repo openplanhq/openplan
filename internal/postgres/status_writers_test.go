@@ -91,6 +91,7 @@ func TestFinishPlanWithChangesReadsAsStaleWhenDesiredMovedSinceTheRunStarted(t *
 }
 
 // @openspec runs/approving#a-plan-with-changes
+// @openspec ui/runs#apply
 func TestFinishPlanWithChangesMakesTheRunWaitForApproval(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []domain.OperationType{domain.OperationApply, domain.OperationDestroy} {
@@ -119,6 +120,8 @@ func TestFinishPlanWithChangesLeavesAnotherStackTemplateAlone(t *testing.T) {
 
 // @openspec runs/approving#a-plan-with-no-changes
 // @openspec stacks/deleting#a-template-that-was-applied
+// @openspec ui/runs#an-apply-with-nothing-to-change
+// @openspec ui/stack-page#a-run-that-found-nothing-to-change
 func TestFinishPlanWithoutChangesRecordsTheRunsOwnSnapshotAsLastApplied(t *testing.T) {
 	t.Parallel()
 	// Nothing to change means the run's snapshot is what is live already.
@@ -137,6 +140,26 @@ func TestFinishPlanWithoutChangesRecordsTheRunsOwnSnapshotAsLastApplied(t *testi
 	}, got)
 }
 
+// @openspec ui/stack-page#a-run-that-found-nothing-to-change
+// @openspec ui/installed-template#a-run-that-found-nothing-to-change
+func TestFinishPlanWithoutChangesOnAPlanRunReadsAsAppliedThen(t *testing.T) {
+	t.Parallel()
+	// st-web was applied at rev-1 in 2020 and is set to rev-2 now. A plan run
+	// that finds nothing to change says rev-2 is live already.
+	earlier := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	f := planning(t, domain.OperationPlan, desiredRevision, desiredConfig)
+	f.run(run{tenant: tenantA, id: "run-web-earlier", stackTemplate: webTemplate, operation: domain.OperationApply,
+		status: domain.TemplateRunCompleted, revision: olderRevision, config: olderConfig, number: 0})
+	f.exec(`update stack_templates set last_applied_run_id = 'run-web-earlier', last_applied_at = $2 where id = $1`, webTemplate, earlier)
+
+	_, err := finishPlan(f, domain.OperationPlan, false)
+	require.NoError(t, err)
+
+	assert.Equal(t, domain.LiveMatches, f.seen(tenantA, webTemplate).LiveState())
+	assert.True(t, f.stamp("last_applied_at", webTemplate).After(earlier), "the earlier apply's stamp was kept")
+}
+
+// @openspec ui/installed-template#a-run-that-found-nothing-to-change
 func TestFinishPlanWithoutChangesMadeForDesiredReadsAsLive(t *testing.T) {
 	t.Parallel()
 	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
@@ -160,6 +183,7 @@ func TestFinishPlanWithoutChangesOnADestroyLeavesLastAppliedAlone(t *testing.T) 
 	assert.Equal(t, snapshots{}, f.snapshots(webTemplate))
 }
 
+// @openspec ui/runs#plan
 func TestFinishPlanWithChangesOnAPlanRunRecordsNoPendingPlan(t *testing.T) {
 	t.Parallel()
 	// A plan run saved no plan, so there is nothing anyone could approve.
@@ -371,6 +395,8 @@ func TestAppliedEventRetriedKeepsWhenTheRunWentLive(t *testing.T) {
 	assert.Equal(t, string(webRun), f.snapshots(webTemplate).appliedRunID)
 }
 
+// @openspec ui/stack-page#a-template-that-was-applied
+// @openspec ui/stack-page#a-run-that-found-nothing-to-change
 func TestAppliedEventOverAnEarlierApplyStampsWhenThisRunWentLive(t *testing.T) {
 	t.Parallel()
 	// Keeping the stamp is for the same run recorded again only: a run
@@ -456,6 +482,7 @@ func discard(f fixture, runID domain.TemplateRunID) (bool, error) {
 }
 
 // @openspec runs/approving#a-plan-someone-else-started
+// @openspec ui/run#discarding-a-plan
 func TestDiscardingAPlanWaitingForApprovalCancelsTheRunAndClearsThePendingPlan(t *testing.T) {
 	t.Parallel()
 	f := awaitingApply(t)
@@ -498,6 +525,7 @@ func TestDiscardingARunWhoseApplyIsRunningChangesNothing(t *testing.T) {
 }
 
 // @openspec runs/approving#a-run-nothing-will-finish
+// @openspec ui/run#ending-a-run-that-has-died
 func TestEndingARunningRunFailsItAndClearsThePendingPlan(t *testing.T) {
 	t.Parallel()
 	f := awaitingApply(t)
@@ -545,6 +573,7 @@ func failDestroy(f fixture) error {
 	})
 }
 
+// @openspec ui/needs-attention#a-destroy-stopped-partway
 func TestADestroyFailingAfterItBeganDestroyingLeavesItsStackTemplateFailed(t *testing.T) {
 	t.Parallel()
 	// Some resources may be gone and some not: neither active nor destroyed.

@@ -71,6 +71,7 @@ describe("formatTimeSince", () => {
     expect(formatTimeSince(ago(59 * 60 + 59), NOW)).toBe("59 minutes ago");
   });
 
+  // @openspec ui/every-page#in-the-last-six-days
   it("counts whole hours, rounding down, in the singular for one", () => {
     expect(formatTimeSince(ago(60 * 60), NOW)).toBe("1 hour ago");
     expect(formatTimeSince(ago(5 * 3600 + 26 * 60), NOW)).toBe("5 hours ago");
@@ -81,20 +82,24 @@ describe("formatTimeSince", () => {
     expect(formatTimeSince("2026-12-01T23:50:00Z", Date.parse("2026-12-02T00:10:00Z"))).toBe("20 minutes ago");
   });
 
+  // @openspec ui/every-page#in-the-last-six-days
   it("says yesterday for the calendar day before today, once a day has passed", () => {
     expect(formatTimeSince("2026-12-01T16:12:08Z", NOW)).toBe("yesterday");
   });
 
+  // @openspec ui/every-page#in-the-last-six-days
   it("counts calendar days up to six", () => {
     expect(formatTimeSince("2026-11-28T09:40:12Z", NOW)).toBe("4 days ago");
     expect(formatTimeSince("2026-11-26T09:00:00Z", NOW)).toBe("6 days ago");
     expect(formatTimeSince("2025-12-31T12:00:00Z", Date.parse("2026-01-02T09:00:00Z"))).toBe("2 days ago");
   });
 
+  // @openspec ui/every-page#seven-days-ago-or-longer
   it("gives the day and month from a week on, this year", () => {
     expect(formatTimeSince("2026-11-13T15:30:51Z", NOW)).toBe("13 Nov");
   });
 
+  // @openspec ui/every-page#seven-days-ago-or-longer
   it("adds the year to a date in another year", () => {
     expect(formatTimeSince("2025-12-26T12:00:00Z", Date.parse("2026-01-02T09:00:00Z"))).toBe("26 Dec 2025");
     expect(formatTimeSince("2025-03-03T11:05:19Z", NOW)).toBe("3 Mar 2025");
@@ -133,6 +138,7 @@ describe("formatTimeSince", () => {
 });
 
 describe("formatExactTime", () => {
+  // @openspec ui/every-page#the-exact-time
   it("is the full day, then the time with its offset and in UTC", () => {
     expect(formatExactTime("2026-11-28T08:40:12Z", 60)).toEqual({
       day: "Saturday, 28 November 2026",

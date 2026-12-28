@@ -30,12 +30,14 @@ func TestAWSAuthIsOffWhenUnsetOrFalse(t *testing.T) {
 	}
 }
 
+// @openspec ui/cloud-credentials#a-setting-that-breaks-signing-in
 func TestAWSAuthRefusesAValueOtherThanTrueOrFalse(t *testing.T) {
 	_, _, err := workloadidentity.AWSRoleFor(map[string]string{"OPENPLAN_AWS_PROVIDER_AUTH": "yes"}, domain.RunPhasePlan)
 
 	assert.EqualError(t, err, `OPENPLAN_AWS_PROVIDER_AUTH is "yes"; set it to true or false`)
 }
 
+// @openspec ui/cloud-credentials#one-role-for-both-and-one-for-plans-or-applies-alone
 func TestThePhaseRoleWinsOverTheRunRole(t *testing.T) {
 	environment := map[string]string{
 		"OPENPLAN_AWS_PROVIDER_AUTH":  "true",

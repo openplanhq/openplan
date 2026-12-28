@@ -34,6 +34,7 @@ func queuedSyncRef(t *testing.T, w *apptest.World) string {
 }
 
 // @openspec templates/catalogue#another-branch-or-tag
+// @openspec ui/register-template#another-branch-or-tag-of-it
 func TestRegisteringAnotherRefSyncsThatRefIntoTheTemplate(t *testing.T) {
 	t.Parallel()
 	w := apptest.NewWorld(t)
@@ -49,6 +50,7 @@ func TestRegisteringAnotherRefSyncsThatRefIntoTheTemplate(t *testing.T) {
 	assert.Len(t, w.Store.Templates, 1)
 }
 
+// @openspec ui/register-template#the-same-module-again
 func TestRegisteringTheTemplatesOwnRefSyncsIt(t *testing.T) {
 	t.Parallel()
 	w := apptest.NewWorld(t)
@@ -57,5 +59,35 @@ func TestRegisteringTheTemplatesOwnRefSyncsIt(t *testing.T) {
 	started := registerAs(t, w, "main")
 
 	assert.Equal(t, "main", started.Sync.SourceRef)
+	assert.Equal(t, "main", queuedSyncRef(t, w))
+}
+
+// @openspec ui/registered-template#changing-its-ref
+func TestChangingATemplatesRefSyncsTheNewRef(t *testing.T) {
+	t.Parallel()
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantPlatform("ada", authorization.RelationAdmin)
+
+	started, err := w.Service.ChangeTemplateRef(apptest.As("ada"), app.ChangeTemplateRefCommand{
+		TenantID: apptest.Tenant, TemplateID: apptest.TemplateID, SourceRef: "release/2",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "release/2", started.Template.SourceRef)
+	assert.Equal(t, "release/2", queuedSyncRef(t, w))
+}
+
+// @openspec ui/registered-template#syncing-it
+func TestSyncingATemplateSyncsTheRefItFollows(t *testing.T) {
+	t.Parallel()
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GrantPlatform("ada", authorization.RelationAdmin)
+
+	started, err := w.Service.StartTemplateSync(apptest.As("ada"), app.StartTemplateSyncCommand{TenantID: apptest.Tenant, TemplateID: apptest.TemplateID})
+
+	require.NoError(t, err)
+	assert.Equal(t, apptest.TemplateID, started.Sync.TemplateID)
 	assert.Equal(t, "main", queuedSyncRef(t, w))
 }

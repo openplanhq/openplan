@@ -10,6 +10,9 @@ import ServiceUnavailable from "./ServiceUnavailable";
 // The pages that are only a message, each with its one way on.
 
 describe("route messages", () => {
+  // @openspec ui/every-page#a-page-your-role-doesnt-open
+  // @openspec ui/every-page#a-stack-you-cant-see
+  // @openspec ui/every-page#an-address-that-isnt-a-page
   it.each<[string, ReactElement]>([
     ["Page not found", <NotFound />],
     ["Not permitted", <AccessDenied />]
@@ -27,6 +30,7 @@ describe("route messages", () => {
     expect(screen.getByText("the stacks")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#openplan-cant-answer-for-now
   it("Service unavailable loads the page again on Retry", () => {
     const location = { reload: vi.fn() };
     vi.stubGlobal("location", location);

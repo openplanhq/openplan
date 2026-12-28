@@ -227,6 +227,7 @@ func TestPlanState_IgnoresWhatIsLive(t *testing.T) {
 	assert.Equal(t, domain.PlanMatches, stackTemplate.PlanState())
 }
 
+// @openspec ui/installed-template#never-applied
 func TestLiveState_NothingAppliedIsNever(t *testing.T) {
 	stackTemplate := planReviewedForDesired()
 
@@ -240,12 +241,15 @@ func TestLiveState_SnapshotWithoutApplyRunIDIsNever(t *testing.T) {
 	assert.Equal(t, domain.LiveNever, stackTemplate.LiveState())
 }
 
+// @openspec ui/installed-template#still-set-to-what-was-applied
 func TestLiveState_ApplyOfExactlyDesiredMatches(t *testing.T) {
 	stackTemplate := appliedAsDesired()
 
 	assert.Equal(t, domain.LiveMatches, stackTemplate.LiveState())
 }
 
+// @openspec ui/installed-template#changed-since-the-last-apply
+// @openspec ui/variables#the-state-after-a-save
 func TestLiveState_DesiredConfigEditedAfterApplyDiffers(t *testing.T) {
 	stackTemplate := appliedAsDesired()
 	stackTemplate.DesiredConfigJSON = json.RawMessage(`{"size":"l"}`)
@@ -253,6 +257,7 @@ func TestLiveState_DesiredConfigEditedAfterApplyDiffers(t *testing.T) {
 	assert.Equal(t, domain.LiveDiffers, stackTemplate.LiveState())
 }
 
+// @openspec ui/installed-template#changed-since-the-last-apply
 func TestLiveState_DesiredRevisionChangedAfterApplyDiffers(t *testing.T) {
 	stackTemplate := appliedAsDesired()
 	stackTemplate.DesiredTemplateRevisionID = "rev-3"

@@ -201,6 +201,7 @@ func TestListTemplateRevisionsForTemplate_ListsOnlyThatTemplatesRevisions(t *tes
 	assert.Equal(t, apptest.RevisionID, page.Items[0].ID)
 }
 
+// @openspec ui/environment#adding-to-a-template
 func TestListCredentials_StackScopeListsOnlyThatStacksCredentials(t *testing.T) {
 	// The stack template's credential is a different scope, and stack-2's a
 	// different stack.
@@ -242,6 +243,7 @@ func givenPeople(w *apptest.World) {
 
 // Who holds a role on the platform reaches the stack through it, but holds no
 // grant on it, so isn't listed.
+// @openspec ui/access#on-a-stack
 func TestListStackGrants_IsThatStacksGrantsWithTheirEmailsAndNoOthers(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenPeople(w)
@@ -255,6 +257,7 @@ func TestListStackGrants_IsThatStacksGrantsWithTheirEmailsAndNoOthers(t *testing
 	}, result.Grants)
 }
 
+// @openspec ui/access#on-the-platform
 func TestListPlatformGrants_IsThePlatformsGrantsWithTheirEmailsAndNoStacks(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenPeople(w)
@@ -272,6 +275,7 @@ func TestListPlatformGrants_IsThePlatformsGrantsWithTheirEmailsAndNoStacks(t *te
 // stack's members (docs/openapi.yaml): an operator of one stack finds people
 // who hold no role on it, emails included. Pinned so that narrowing or
 // widening it is a decision.
+// @openspec ui/access#finding-someone
 func TestSearchUsers_StackOperatorFindsEveryoneSignedInWithTheirEmails(t *testing.T) {
 	// "example" is in every email; the answer is ordered by display name.
 	w := apptest.NewWorld(t)
@@ -582,6 +586,9 @@ func attentionRuns(items []app.AttentionItem) []string {
 
 // Waiting plans first, then failures, each newest first.
 // @openspec auth/visibility#stacks-and-what-needs-attention
+// @openspec ui/needs-attention#whose-stacks
+// @openspec ui/needs-attention#something-failed
+// @openspec ui/needs-attention#a-template-that-ran-again
 func TestListAttention_ListsOnlyWhatIsOnStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenAttention(w)
@@ -594,6 +601,8 @@ func TestListAttention_ListsOnlyWhatIsOnStacksTheCallerCanView(t *testing.T) {
 }
 
 // run-1b started at 09:00 and failed at 09:45: the failure is when it ended.
+// @openspec ui/needs-attention#several-stacks-with-a-failed-apply
+// @openspec ui/needs-attention#when-it-failed
 func TestListAttention_AFailedRunIsDatedByWhenItEnded(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenAttention(w)
@@ -610,6 +619,9 @@ func TestListAttention_AFailedRunIsDatedByWhenItEnded(t *testing.T) {
 }
 
 // The failures tie at 09:00, so they go by stack template id.
+// @openspec ui/needs-attention#whose-stacks
+// @openspec ui/needs-attention#several-things-on-one-stack
+// @openspec ui/needs-attention#several-stacks-in-one-group
 func TestListAttention_PlatformViewerSeesEveryStacksItems(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenAttention(w)
@@ -619,4 +631,38 @@ func TestListAttention_PlatformViewerSeesEveryStacksItems(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"waiting_approval run-7", "waiting_approval run-2", "run_failed run-1b", "run_failed run-2b"}, attentionRuns(items))
+}
+
+// @openspec ui/run#who-started-it
+// @openspec ui/run#who-approved-it
+func TestGetTemplateRun_NamesWhoStartedItAndWhoApprovedIt(t *testing.T) {
+	// The fixture's run was started by olly.
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GrantStack(owner, authorization.RelationOwner)
+	w.SignedIn("olly", "Olly Marsh")
+	w.SignedIn(owner, "Olive Park")
+	w.Store.Executions[apptest.RunID] = []domain.TemplateRunWorkflowExecution{{Phase: domain.RunPhasePlan, Actor: "olly"}, {Phase: domain.RunPhaseApply, Actor: owner}}
+
+	run, err := w.Service.GetTemplateRun(apptest.As(owner), app.GetTemplateRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+
+	require.NoError(t, err)
+	assert.Equal(t, "Olly Marsh", run.TriggerActorDisplayName)
+	require.Len(t, run.Executions, 2)
+	assert.Equal(t, "Olive Park", run.Executions[1].ActorDisplayName)
+}
+
+// @openspec ui/runs#one-run-in-the-list
+func TestListTemplateRuns_NamesWhoStartedEach(t *testing.T) {
+	// The fixture's run was started by olly.
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.GrantStack(reader, authorization.RelationViewer)
+	w.SignedIn("olly", "Olly Marsh")
+
+	page, err := w.Service.ListTemplateRuns(apptest.As(reader), app.ListTemplateRunsCommand{TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, Page: firstPage})
+
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "Olly Marsh", page.Items[0].TriggerActorDisplayName)
 }

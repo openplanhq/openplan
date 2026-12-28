@@ -19,6 +19,7 @@ import {
 const names = (templates: { name: string }[]) => templates.map((t) => t.name);
 
 describe("templatesWithRevision", () => {
+  // @openspec ui/add-template#a-template-that-never-synced
   it("leaves out a template no sync has produced a revision for", () => {
     const templates = [buildTemplate({ id: "a", latest_template_revision_id: "rev-1" }), buildTemplate({ id: "b", latest_template_revision_id: "" })];
 
@@ -27,6 +28,7 @@ describe("templatesWithRevision", () => {
 });
 
 describe("templatesByName", () => {
+  // @openspec ui/templates#the-order-of-the-list
   it("sorts by name, ignoring case", () => {
     expect(names(templatesByName([buildTemplate({ name: "dns" }), buildTemplate({ name: "Cache" })]))).toEqual(["Cache", "dns"]);
   });
@@ -162,6 +164,7 @@ describe("searchTemplates", () => {
     expect(names(searchTemplates([buildTemplate({ name: "dns" }), buildTemplate({ name: "cache" })], " ").map((m) => m.template))).toEqual(["cache", "dns"]);
   });
 
+  // @openspec ui/add-template#what-you-type
   it("requires every word to match", () => {
     expect(searchTemplates([buildTemplate({ name: "redis" })], "redis cluster")).toEqual([]);
   });
@@ -170,16 +173,19 @@ describe("searchTemplates", () => {
     expect(searchTemplates([buildTemplate({ name: "network" })], "work")[0].nameHits).toEqual([3, 4, 5, 6]);
   });
 
+  // @openspec ui/add-template#a-few-letters-of-a-name
   it("matches a name's letters in order, apart", () => {
     // e, k and c of "eks-cluster" at 0, 1 and 4.
     expect(searchTemplates([buildTemplate({ name: "eks-cluster" })], "ekc")[0].nameHits).toEqual([0, 1, 4]);
   });
 
+  // @openspec ui/add-template#a-few-letters-of-a-name
   it("refuses a name whose letters lie too far apart to be meant", () => {
     // "a" at 0 and "b" at 17: a span of 18, over the limit of 8 for two letters.
     expect(searchTemplates([buildTemplate({ name: "a-very-long-name-b" })], "ab")).toEqual([]);
   });
 
+  // @openspec ui/add-template#what-you-type
   it("marks the letters of the repository a word matched", () => {
     // "redis" at 5 to 9 of "acme/redis".
     const template = buildTemplate({ name: "cache", repo_owner: "acme", repo_name: "redis" });
@@ -193,12 +199,14 @@ describe("searchTemplates", () => {
     expect(searchTemplates([template], "rds")).toEqual([]);
   });
 
+  // @openspec ui/add-template#what-you-type
   it("matches the root path as a run of letters", () => {
     const template = buildTemplate({ name: "cache", root_path: "modules/redis" });
 
     expect(searchTemplates([template], "redis")[0].pathHits).toEqual([8, 9, 10, 11, 12]);
   });
 
+  // @openspec ui/add-template#the-best-match
   it("ranks a match in the name above a better one only in the repository", () => {
     // "redis" starts a word of "acme/redis" but sits inside "myredis": the
     // repository match scores higher on its own, and the name's still wins.
@@ -208,6 +216,7 @@ describe("searchTemplates", () => {
     expect(names(searchTemplates([inRepository, inName], "redis").map((m) => m.template))).toEqual(["myredis", "cache"]);
   });
 
+  // @openspec ui/add-template#the-start-of-a-word
   it("ranks a word starting a part of the name above one inside it", () => {
     // Both names are six letters with "net" at 3, and by name "a-xnet" comes
     // first: only starting a word puts "zz-net" ahead.
@@ -217,6 +226,7 @@ describe("searchTemplates", () => {
     expect(names(searchTemplates([inside, starts], "net").map((m) => m.template))).toEqual(["zz-net", "a-xnet"]);
   });
 
+  // @openspec ui/add-template#two-names-that-start-with-it
   it("ranks the shorter of two names a word starts", () => {
     const longer = buildTemplate({ name: "redis-operator" });
     const shorter = buildTemplate({ name: "redis" });
@@ -248,6 +258,7 @@ describe("templateRootPathLabel", () => {
     expect(templateRootPathLabel(".", "Network")).toBe("");
   });
 
+  // @openspec ui/add-template#two-templates-of-the-same-name
   it("is empty when the path is already the name", () => {
     expect(templateRootPathLabel("modules/vpc", "modules/vpc")).toBe("");
   });
@@ -282,12 +293,14 @@ describe("sharedNameTags", () => {
     expect([tags.get("a"), tags.get("b")]).toEqual(["openplan-lightsail", "openplan-proxmox"]);
   });
 
+  // @openspec ui/templates#a-name-that-templates-share
   it("tags two templates of one path by their repository", () => {
     const tags = sharedNameTags([at("a", "eks", "acme", "infra", "modules/eks"), at("b", "eks", "acme", "platform", "modules/eks")]);
 
     expect([tags.get("a"), tags.get("b")]).toEqual(["acme/infra", "acme/platform"]);
   });
 
+  // @openspec ui/templates#a-name-that-templates-share
   it("tags each of three templates that share a name", () => {
     const tags = sharedNameTags([
       at("a", "vpc", "acme", "infra", "a/vpc"),

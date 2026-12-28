@@ -35,6 +35,7 @@ func waitingPlanItem(t *testing.T, w *apptest.World) app.AttentionItem {
 	return items[0]
 }
 
+// @openspec ui/every-page#the-same-name-twice-on-a-stack
 func TestListAttention_SaysWhenAnotherInstallInTheStackSharesTheName(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenPlanWaitingApproval()
@@ -73,6 +74,9 @@ func TestListAttention_AnInstallOnAnotherStackDoesNotShareTheName(t *testing.T) 
 // A template whose destroy failed can be destroyed again (#576), so its
 // newest destroy can be one still in flight. Its item is about the destroy
 // that failed: that is the run it opens, and when it stopped dates it.
+// @openspec ui/needs-attention#a-destroy-stopped-partway
+// @openspec ui/needs-attention#a-destroy-that-is-tried-again
+// @openspec ui/needs-attention#seeing-what-failed
 func TestListAttention_AFailedDestroyIsTheDestroyThatFailedNotANewerOne(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()

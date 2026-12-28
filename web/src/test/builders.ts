@@ -195,6 +195,10 @@ export function buildMe(overrides: Partial<Me> = {}): Me {
 /** Someone whose role, on the platform or on some stack, lets them look and no more. */
 export const viewer = buildMe({ global_capabilities: { can_create_stack: false, can_manage_templates: false, can_read_templates: true, can_manage_platform_access: false } });
 
+/** Creates stacks and publishes templates, but doesn't manage platform access. */
+export const editor = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: true, can_read_templates: true, can_manage_platform_access: false } });
+export const admin = buildMe({ global_capabilities: { can_create_stack: true, can_manage_templates: true, can_read_templates: true, can_manage_platform_access: true } });
+
 export function buildStackView(capabilities: Partial<StackCapabilities> = {}, templates: StackTemplate[] = []): StackView {
   return {
     stack: {

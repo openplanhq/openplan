@@ -32,6 +32,7 @@ func TestAnAccountIDThatIsNotTwelveDigitsIsRefused(t *testing.T) {
 	}
 }
 
+// @openspec ui/cloud-credentials#a-line-that-isnt-a-policy
 func TestAPolicyARNMustNameAPolicy(t *testing.T) {
 	for _, arn := range []string{
 		"arn:aws:iam::aws:policy/ReadOnlyAccess",

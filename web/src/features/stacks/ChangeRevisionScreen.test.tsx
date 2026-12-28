@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { StackTemplate, TemplateRevision, TemplateVariable } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
 import { buildRevision, buildStackTemplate, buildStackView, buildTemplate, buildVariable } from "../../test/builders";
@@ -116,6 +116,7 @@ describe("ChangeRevisionScreen", () => {
     expect(within(trail).getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/settings");
   });
 
+  // @openspec ui/change-revision#not-on-the-latest
   it("proposes the template's latest revision", async () => {
     routesWith();
 
@@ -124,6 +125,7 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/Add a zone.*main.*3333333/);
   });
 
+  // @openspec ui/change-revision#not-on-the-latest
   it("proposes the template's latest, past a newer commit from another branch", async () => {
     routesWith({ revisions: page([feature, rev3, rev2, rev1, rev0]) });
 
@@ -132,6 +134,7 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent(/^Add a zone/);
   });
 
+  // @openspec ui/change-revision#already-on-the-latest
   it("chooses nothing when the only other revision is another branch's", async () => {
     // The stack already runs the template's latest, rev-1.
     routesWith({ template: json(buildTemplate({ latest_template_revision_id: "rev-1" })), revisions: page([feature, rev1]) });
@@ -142,6 +145,18 @@ describe("ChangeRevisionScreen", () => {
     expect(await changeButton()).toBeDisabled();
   });
 
+  // @openspec ui/change-revision#already-on-the-latest
+  it("chooses nothing for a template on its latest, though older ones of its branch can be chosen", async () => {
+    // rev-3 is the latest, on main like rev-2 and rev-1.
+    routesWith({ stack: stackRead(INSTALLED, operator, { desired_template_revision_id: "rev-3" }) });
+
+    renderChangeRevision();
+
+    expect(await screen.findByRole("combobox", { name: "Revision" })).toHaveTextContent("Choose a revision");
+    expect(await changeButton()).toBeDisabled();
+  });
+
+  // @openspec ui/change-revision#the-revision-it-is-on
   it("lists the installed revision among the others, marked current", async () => {
     routesWith();
     const user = userEvent.setup();
@@ -153,6 +168,64 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByRole("option", { name: /First/ })).toHaveTextContent(/current$/);
   });
 
+  // @openspec ui/change-revision#what-you-can-choose-from
+  it("lists every revision that passed validation, from every branch, newest first", async () => {
+    routesWith({ revisions: page([feature, rev3, rev2, rev1, rev0]) });
+    const user = userEvent.setup();
+    renderChangeRevision();
+
+    await user.click(await screen.findByRole("combobox", { name: "Revision" }));
+
+    // rev-0, "Broken", failed validation.
+    await screen.findAllByRole("option");
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      expect.stringMatching(/^Try Karpenter.*feat\/karpenter/),
+      expect.stringMatching(/^Add a zone/),
+      expect.stringMatching(/^Drop legacy/),
+      expect.stringMatching(/^First/)
+    ]);
+  });
+
+  // @openspec ui/change-revision#what-you-can-choose-from
+  it("lists the revisions of every page the server gives", async () => {
+    routesWith({ revisions: inTurn(json({ items: [rev3], next_cursor: "c1" }), page([rev2, rev1])) });
+    const user = userEvent.setup();
+    renderChangeRevision();
+
+    await user.click(await screen.findByRole("combobox", { name: "Revision" }));
+
+    await screen.findAllByRole("option");
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      expect.stringMatching(/^Add a zone/),
+      expect.stringMatching(/^Drop legacy/),
+      expect.stringMatching(/^First/)
+    ]);
+  });
+
+  // @openspec ui/change-revision#telling-the-revisions-apart
+  // @openspec ui/change-revision#which-is-the-latest
+  it("names the subject line, branch, commit and age of each revision, and marks the latest", async () => {
+    // Four days after feat-1 was registered, and six after rev-3. Only Date is fake.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
+    try {
+      routesWith({ revisions: page([feature, { ...rev3, created_at: "2026-03-12T05:21:00Z" }]) });
+      const user = userEvent.setup();
+      renderChangeRevision();
+
+      await user.click(await screen.findByRole("combobox", { name: "Revision" }));
+
+      await screen.findAllByRole("option");
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+        "Try Karpenterfeat/karpenterfffffff4 days ago",
+        "Add a zonemain33333336 days agolatest"
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // @openspec ui/change-revision#the-revision-it-is-on
   it("does not offer the installed revision as one to change to", async () => {
     routesWith();
     const user = userEvent.setup();
@@ -163,6 +236,7 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByRole("option", { name: /First/ })).toHaveAttribute("aria-disabled", "true");
   });
 
+  // @openspec ui/change-revision#the-revision-it-is-on
   it("does not mark the proposed latest current", async () => {
     routesWith();
     const user = userEvent.setup();
@@ -174,6 +248,7 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByRole("option", { name: /Add a zone/ })).not.toHaveTextContent("current");
   });
 
+  // @openspec ui/change-revision#nothing-to-move-to
   it("says there is nothing to change to when the installed revision is the only active one", async () => {
     // rev-0 is invalid, so it cannot be installed.
     routesWith({ revisions: page([rev1, rev0]), variables: { "rev-1": page([region]) } });
@@ -183,6 +258,17 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByText("No other active revisions available.")).toBeInTheDocument();
   });
 
+  // @openspec ui/change-revision#nothing-to-move-to
+  it("offers no list of revisions when there is nothing to change to", async () => {
+    routesWith({ revisions: page([rev1, rev0]), variables: { "rev-1": page([region]) } });
+    renderChangeRevision();
+
+    await screen.findByText("No other active revisions available.");
+
+    expect(screen.queryByRole("combobox", { name: "Revision" })).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/change-revision#a-new-variable
   it("says which variables are new in the proposed revision", async () => {
     routesWith();
 
@@ -191,6 +277,7 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByText((_, element) => element?.tagName === "LI" && element.textContent === "zone is new in this revision.")).toBeInTheDocument();
   });
 
+  // @openspec ui/change-revision#a-variable-that-is-dropped
   it("says which variables the proposed revision drops, with their values", async () => {
     routesWith();
 
@@ -213,6 +300,8 @@ describe("ChangeRevisionScreen", () => {
       });
     }
 
+    // @openspec ui/change-revision#leaving-a-branch-that-isnt-merged
+    // @openspec ui/change-revision#leaving-a-branch-merged-by-squash-or-rebase
     it("warns first that an unmerged branch's changes may be dropped", async () => {
       installedOnFeature({ in_latest_history: false });
 
@@ -225,6 +314,7 @@ describe("ChangeRevisionScreen", () => {
       expect(second).toHaveTextContent("zone is new in this revision.");
     });
 
+    // @openspec ui/change-revision#leaving-a-branch-that-isnt-merged
     it("warns when the change does nothing else to the config", async () => {
       installedOnFeature({ in_latest_history: false }, page([region, ids, legacy]));
 
@@ -260,6 +350,7 @@ describe("ChangeRevisionScreen", () => {
       await waitFor(() => expect(screen.queryByText(/may drop changes/)).not.toBeInTheDocument());
     });
 
+    // @openspec ui/change-revision#leaving-a-branch-that-is-merged
     it.each([
       ["is merged", { in_latest_history: true }],
       ["isn't known to be merged", { in_latest_history: null }],
@@ -274,6 +365,7 @@ describe("ChangeRevisionScreen", () => {
     });
   });
 
+  // @openspec ui/change-revision#a-value-both-revisions-take
   it("carries the installed values over into the proposed revision's fields", async () => {
     routesWith();
 
@@ -282,6 +374,22 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByRole("textbox", { name: "ids" })).toHaveValue("[\n  9007199254740993\n]");
   });
 
+  // @openspec ui/change-revision#a-new-variable
+  it("asks for the new variables first", async () => {
+    routesWith();
+    renderChangeRevision();
+
+    await screen.findByRole("textbox", { name: "zone" });
+
+    expect(screen.getAllByRole("textbox")).toEqual([
+      screen.getByRole("textbox", { name: "zone" }),
+      screen.getByRole("textbox", { name: "region" }),
+      screen.getByRole("textbox", { name: "ids" })
+    ]);
+  });
+
+  // @openspec ui/variables#a-box-left-empty
+  // @openspec ui/change-revision#a-value-both-revisions-take
   it("changes to the proposed revision with the carried config, exact, and without what it drops", async () => {
     const requests = routesWith();
     renderChangeRevision();
@@ -302,6 +410,7 @@ describe("ChangeRevisionScreen", () => {
     expect((await sentChange(requests)).rawBody).toBe('{"target_template_revision_id":"rev-3","config":{"zone":"a","region":"eu-west-1","ids":[9007199254740993]}}');
   });
 
+  // @openspec ui/change-revision#once-it-is-changed
   it("opens the template's runs once the revision is changed", async () => {
     routesWith();
     renderChangeRevision();
@@ -311,6 +420,18 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByText("the template's runs section")).toBeInTheDocument();
   });
 
+  // @openspec ui/change-revision#once-it-is-changed
+  it("starts no run when it changes the revision", async () => {
+    const requests = routesWith();
+    renderChangeRevision();
+
+    await changeRevision();
+
+    await screen.findByText("the template's runs section");
+    expect(requests.filter((request) => request.method !== "GET").map((request) => request.url)).toEqual([CHANGE]);
+  });
+
+  // @openspec ui/change-revision#a-variable-that-is-dropped
   it("changes to the revision chosen in the select", async () => {
     const requests = routesWith();
     const user = userEvent.setup();
@@ -324,6 +445,7 @@ describe("ChangeRevisionScreen", () => {
     expect((await sentChange(requests)).rawBody).toBe('{"target_template_revision_id":"rev-2","config":{"region":"eu-west-1"}}');
   });
 
+  // @openspec ui/change-revision#a-variable-that-is-now-sensitive
   it("says a variable the proposed revision makes sensitive will not carry over, and names its secret", async () => {
     routesWith({ variables: { "rev-1": page([region, ids]), "rev-3": page([buildVariable("region", { sensitive: true }), ids]) } });
 
@@ -336,6 +458,7 @@ describe("ChangeRevisionScreen", () => {
     ).toBeInTheDocument();
   });
 
+  // @openspec ui/change-revision#a-variable-that-is-now-sensitive
   it("does not send the value of a variable the proposed revision makes sensitive", async () => {
     const requests = routesWith({ variables: { "rev-1": page([region, ids]), "rev-3": page([buildVariable("region", { sensitive: true }), ids]) } });
     renderChangeRevision();
@@ -357,6 +480,7 @@ describe("ChangeRevisionScreen", () => {
     expect(within(note).getByRole("link", { name: "Environment" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/environment");
   });
 
+  // @openspec ui/variables#text-that-isnt-json
   it("refuses a structured value that isn't JSON under its field, sending nothing", async () => {
     const requests = routesWith();
     renderChangeRevision();
@@ -368,6 +492,7 @@ describe("ChangeRevisionScreen", () => {
     expect(requests.filter((request) => request.url === CHANGE)).toEqual([]);
   });
 
+  // @openspec ui/variables#a-required-value-left-empty
   it("puts the server's reason on the variable it refused", async () => {
     routesWith({ change: invalidFields({ pointer: "#/config/zone", detail: "zone is required" }) });
     renderChangeRevision();
@@ -387,6 +512,27 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("legacy is not declared");
   });
 
+  // @openspec ui/change-revision#a-run-in-the-way
+  it("says under the button which run stands in the way when the server refuses the change", async () => {
+    routesWith({
+      change: problem(
+        {
+          type: "https://openplan.run/problems/run-in-flight",
+          title: "Another run is in progress",
+          status: 409,
+          detail: "Run #4 is still running. Wait for it to finish or discard it."
+        },
+        409
+      )
+    });
+    renderChangeRevision();
+
+    await changeRevision();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Run #4 is still running. Wait for it to finish or discard it.");
+  });
+
+  // @openspec ui/every-page#pressing-it-again
   it("cannot change twice while a change is out", async () => {
     routesWith({ change: () => new Promise<Response>(() => {}) });
     renderChangeRevision();
@@ -396,14 +542,20 @@ describe("ChangeRevisionScreen", () => {
     await waitFor(async () => expect(await changeButton()).toBeDisabled());
   });
 
-  it("offers Cancel back to the template's Settings", async () => {
-    routesWith();
-
+  // @openspec ui/change-revision#choosing-cancel
+  it("goes back to the template's Settings on Cancel, changing nothing", async () => {
+    const requests = routesWith();
     renderChangeRevision();
 
-    expect(await screen.findByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/settings");
+    const cancel = await screen.findByRole("link", { name: "Cancel" });
+    expect(cancel).toHaveAttribute("href", "/stacks/stack-1/templates/st-1/settings");
+    fireEvent.click(cancel);
+
+    expect(await screen.findByText("the template's settings section")).toBeInTheDocument();
+    expect(requests.filter((request) => request.method !== "GET")).toEqual([]);
   });
 
+  // @openspec ui/change-revision#a-destroy-that-stopped-partway
   it("says why a template whose destroy failed cannot change revision", async () => {
     routesWith({ stack: stackRead(INSTALLED, operator, { lifecycle: "failed" }) });
 
@@ -412,11 +564,22 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByText("A template whose destroy failed cannot change revision.")).toBeInTheDocument();
   });
 
+  // @openspec ui/change-revision#a-destroy-is-under-way
   it("offers no change for a template that is being destroyed", async () => {
     routesWith({ stack: stackRead(INSTALLED, operator, { lifecycle: "destroying" }) });
     renderChangeRevision();
 
     await screen.findByText("Destroy in progress.");
+
+    expect(screen.queryByRole("button", { name: "Change revision" })).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/change-revision#a-destroy-that-stopped-partway
+  it("offers no change for a template whose destroy failed", async () => {
+    routesWith({ stack: stackRead(INSTALLED, operator, { lifecycle: "failed" }) });
+    renderChangeRevision();
+
+    await screen.findByText("A template whose destroy failed cannot change revision.");
 
     expect(screen.queryByRole("button", { name: "Change revision" })).not.toBeInTheDocument();
   });
@@ -429,6 +592,7 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByText("Something went wrong while loading revisions.")).toBeInTheDocument();
   });
 
+  // @openspec ui/change-revision#the-two-cant-be-compared
   it("says when the revisions fail to load", async () => {
     routesWith({ revisions: serverError() });
 
@@ -437,6 +601,7 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByText("Something went wrong while loading revisions.")).toBeInTheDocument();
   });
 
+  // @openspec ui/change-revision#the-two-cant-be-compared
   it("says loading failed, rather than calling every variable new, when the installed revision's variables fail to load", async () => {
     routesWith({ variables: { "rev-1": serverError(), "rev-3": page([region, ids, zone]) } });
 
@@ -445,6 +610,7 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByText("Something went wrong while loading revisions.")).toBeInTheDocument();
   });
 
+  // @openspec ui/change-revision#the-two-cant-be-compared
   it("says loading failed, rather than calling every variable dropped, when the proposed revision's variables fail to load", async () => {
     routesWith({ variables: { "rev-1": page([region, ids, legacy]), "rev-3": serverError() } });
 
@@ -453,6 +619,7 @@ describe("ChangeRevisionScreen", () => {
     expect(await screen.findByText("Something went wrong while loading revisions.")).toBeInTheDocument();
   });
 
+  // @openspec ui/change-revision#the-two-cant-be-compared
   it("loads the revisions again on Retry", async () => {
     routesWith({ revisions: inTurn(serverError(), page<TemplateRevision>([rev3, rev1])) });
     renderChangeRevision();

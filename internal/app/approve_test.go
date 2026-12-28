@@ -36,6 +36,7 @@ func TestApproveRun_PlanMatchingDesiredStateIsApproved(t *testing.T) {
 }
 
 // @openspec runs/approving#a-plan-that-waits
+// @openspec ui/run#approving-a-plan
 func TestApproveRun_QueuesTheApplyOfTheApprovedRunsSnapshot(t *testing.T) {
 	// The apply must run the snapshot that was planned, so the intent carries
 	// the run's own commit and config.

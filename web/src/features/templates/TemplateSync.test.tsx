@@ -2,9 +2,9 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Template, TemplateLatestSync } from "../../api/types";
 import { buildRevision, buildTemplate, viewer } from "../../test/builders";
-import { inTurn, json, stubRoutes } from "../../test/fetch";
+import { inTurn, json, page, stubRoutes } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { TEMPLATES, never, page, publisher, renderTemplatesPage, revisionsOf, serverError, syncsOf, templateAt, variablesOf } from "./templatesPageTesting";
+import { TEMPLATES, never, publisher, renderTemplatesPage, revisionsOf, serverError, syncsOf, templateAt, variablesOf } from "./templatesPageTesting";
 
 // Sync, on a template's panel (TemplateSync): pressing it, following the sync
 // it queues, and every way that sync ends; and, before anyone presses it, the
@@ -89,6 +89,7 @@ function sent(requests: RecordedRequest[]) {
 }
 
 describe("TemplateSync", () => {
+  // @openspec ui/registered-template#syncing-it
   it("asks the server to sync the template", async () => {
     const requests = routesWith();
     openVpc();
@@ -98,6 +99,7 @@ describe("TemplateSync", () => {
     expect((await sent(requests)).url).toBe(syncsOf("tpl-1"));
   });
 
+  // @openspec ui/registered-template#a-sync-that-is-going
   it("says the sync is running, and since when, while it runs", async () => {
     atTwentyPast();
     routesWith();
@@ -117,6 +119,7 @@ describe("TemplateSync", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Sync" })).toHaveAttribute("aria-disabled", "true"));
   });
 
+  // @openspec ui/every-page#pressing-it-again
   it("sends one sync however often Sync is pressed while it runs", async () => {
     const requests = routesWith();
     openVpc();
@@ -130,6 +133,8 @@ describe("TemplateSync", () => {
     expect(requests.filter((request) => request.method === "POST")).toHaveLength(1);
   });
 
+  // @openspec ui/registered-template#a-sync-that-brought-in-a-new-commit
+  // @openspec ui/registered-template#syncing-it
   it("says which commit a sync that found a new one synced, and when", async () => {
     atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" }))) });
@@ -159,6 +164,29 @@ describe("TemplateSync", () => {
     expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · Add the private subnets · 6 minutes ago");
   });
 
+  // @openspec ui/registered-template#syncing-it
+  it("marks the commit a pressed sync brought in as the template's latest", async () => {
+    const moved = {
+      ...vpc,
+      latest_template_revision_id: "rev-2",
+      latest_commit_sha: "2222222000000000000000000000000000000000",
+      latest_sync: sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" })
+    };
+    const newRevision = buildRevision({ id: "rev-2", template_id: "tpl-1", resolved_commit_sha: "2222222000000000000000000000000000000000" });
+    // As read before the sync, then after it.
+    routesWith({
+      templates: inTurn(page<Template>([vpc]), page<Template>([moved])),
+      revisions: inTurn(page([vpcRevision]), page([newRevision, vpcRevision])),
+      follow: json(moved)
+    });
+    renderTemplatesPage("/templates/tpl-1/revisions", publisher);
+
+    await pressSync();
+
+    // The outcome names the commit too; this is its row in the list.
+    await waitFor(() => expect(within(screen.getByRole("table")).getByText("latest").closest("tr")).toHaveTextContent("2222222"));
+  });
+
   it("links the commit a sync read to GitHub", async () => {
     routesWith({ templates: page([withSync(vpc, sync("synced", { resolved_commit_sha: "2222222000000000000000000000000000000000" }))]) });
 
@@ -170,6 +198,7 @@ describe("TemplateSync", () => {
     );
   });
 
+  // @openspec ui/registered-template#a-sync-that-found-nothing-new
   it("says a sync that found no new commit left the template up to date, at its commit", async () => {
     atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("up_to_date"))) });
@@ -180,6 +209,7 @@ describe("TemplateSync", () => {
     expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · 6 minutes ago");
   });
 
+  // @openspec ui/registered-template#a-sync-that-brought-in-a-new-commit
   it("names the subject of the commit a sync found", async () => {
     atTwentyPast();
     // The list already holds the revision that sync recorded.
@@ -207,6 +237,7 @@ describe("TemplateSync", () => {
     expect(await screen.findByText(/^up to date/)).toHaveTextContent("up to date at commit 1111111 · 6 minutes ago");
   });
 
+  // @openspec ui/registered-template#a-sync-that-found-nothing-new
   it("names the subject of the commit a template is up to date at", async () => {
     atTwentyPast();
     routesWith({ templates: page([{ ...vpc, latest_commit_subject: "Add the network", latest_sync: sync("up_to_date") }]) });
@@ -248,6 +279,7 @@ describe("TemplateSync", () => {
     expect((await screen.findByText("6 minutes ago")).closest("[aria-live], [role=alert], [role=status]")).toHaveAttribute("aria-live", "off");
   });
 
+  // @openspec ui/registered-template#any-other-reason
   it("says a sync failed, and when", async () => {
     atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("failed", { error_summary: "git clone: repository not found" }))) });
@@ -258,6 +290,7 @@ describe("TemplateSync", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Sync failed · 6 minutes ago");
   });
 
+  // @openspec ui/registered-template#any-other-reason
   it("gives the reason a sync failed", async () => {
     routesWith({ follow: json(withSync(vpc, sync("failed", { error_summary: "git clone: repository not found" }))) });
     openVpc();
@@ -316,6 +349,10 @@ describe("TemplateSync", () => {
       });
 
     // Only the headline carries the time.
+    // @openspec ui/registered-template#no-such-branch-or-tag
+    // @openspec ui/registered-template#a-repository-github-wont-show
+    // @openspec ui/registered-template#no-such-folder
+    // @openspec ui/registered-template#an-error-in-the-module
     it.each(causes)("heads a sync that failed with $code with its cause", async ({ code, ref, cause }) => {
       atTwentyPast();
       failingWith(code, ref);
@@ -326,6 +363,10 @@ describe("TemplateSync", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent(`${cause} · 6 minutes ago`);
     });
 
+    // @openspec ui/registered-template#no-such-branch-or-tag
+    // @openspec ui/registered-template#a-repository-github-wont-show
+    // @openspec ui/registered-template#no-such-folder
+    // @openspec ui/registered-template#an-error-in-the-module
     it.each(causes)("says what to do next about a sync that failed with $code", async ({ code, ref, next }) => {
       failingWith(code, ref);
       openVpc();
@@ -344,8 +385,10 @@ describe("TemplateSync", () => {
       expect(await screen.findByRole("alert")).not.toHaveTextContent("exit status 128");
     });
 
+    // The one cause whose next step is behind it: "Show details says where".
+    // @openspec ui/registered-template#an-error-in-the-module
     it("gives the server's reason once Show details is pressed", async () => {
-      failingWith("ref_not_found", "mian");
+      failingWith("module_invalid", "main");
       openVpc();
 
       await pressSync();
@@ -375,6 +418,7 @@ describe("TemplateSync", () => {
     });
   });
 
+  // @openspec ui/registered-template#a-sync-that-stalled
   it("says a sync stalled, and when it started", async () => {
     atTwentyPast();
     routesWith({ follow: json(withSync(vpc, sync("stalled"))) });
@@ -385,6 +429,7 @@ describe("TemplateSync", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Sync stalled · started 7 minutes ago");
   });
 
+  // @openspec ui/registered-template#a-sync-that-stalled
   it("tells someone who can sync to sync again after a stall", async () => {
     routesWith({ follow: json(withSync(vpc, sync("stalled"))) });
     openVpc();
@@ -422,6 +467,7 @@ describe("TemplateSync", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not check on this sync");
   });
 
+  // @openspec ui/registered-template#openplan-loses-track-of-it
   it("says a sync it lost track of may still finish", async () => {
     routesWith({ follow: serverError() });
     openVpc();
@@ -450,6 +496,7 @@ describe("TemplateSync", () => {
 
     // The second read is due 1.5s after the first answered, which the clock
     // reaches a few ticks after the press: 1.6s is past it, 1.4s short of it.
+    // @openspec ui/every-page#a-template-that-is-syncing
     it("reads the template again 1.5s after it last answered syncing", async () => {
       routesWith({ follow: inTurn(json(withSync(vpc, sync("syncing"))), json(withSync(vpc, sync("up_to_date")))) });
       openVpc();
@@ -474,6 +521,7 @@ describe("TemplateSync", () => {
   // A register of another branch syncs it into the template (#747), and that
   // sync is then the template's latest: it names the branch.
   describe("a sync of another branch", () => {
+    // @openspec ui/registered-template#another-branch-or-tag-that-synced
     it("names the branch it synced a commit from", async () => {
     atTwentyPast();
       routesWith({ templates: page([withSync(vpc, sync("synced", { source_ref: "feat/karpenter", resolved_commit_sha: "c41f8a0000000000000000000000000000000000" }))]) });
@@ -502,6 +550,7 @@ describe("TemplateSync", () => {
       expect(screen.queryByRole("link", { name: /feat\/karpenter/ })).not.toBeInTheDocument();
     });
 
+    // @openspec ui/registered-template#another-branch-or-tag-that-synced
     it("names the branch it found nothing new on", async () => {
     atTwentyPast();
       routesWith({ templates: page([withSync(vpc, sync("up_to_date", { source_ref: "feat/karpenter" }))]) });
@@ -511,6 +560,7 @@ describe("TemplateSync", () => {
       expect(await screen.findByText(/up to date/)).toHaveTextContent("feat/karpenter up to date · 6 minutes ago");
     });
 
+    // @openspec ui/registered-template#another-branch-or-tag-that-failed
     it("names the branch whose sync failed, so it never reads as the template's own", async () => {
     atTwentyPast();
       routesWith({ templates: page([withSync(vpc, sync("failed", { source_ref: "feat/typo", error_summary: "git clone: ref not found" }))]) });
@@ -518,6 +568,27 @@ describe("TemplateSync", () => {
       openVpc();
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Sync of feat/typo failed · 6 minutes ago");
+    });
+
+    // @openspec ui/registered-template#another-branch-or-tag-that-stalled
+    it("names the branch whose sync stalled, so it never reads as the template's own", async () => {
+      atTwentyPast();
+      routesWith({ templates: page([withSync(vpc, sync("stalled", { source_ref: "feat/karpenter" }))]) });
+
+      openVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Sync of feat/karpenter stalled · started 7 minutes ago");
+    });
+
+    // The cause takes the headline's place: it or the next step names the
+    // branch. repo_not_found is about the repository, whatever the branch.
+    // @openspec ui/registered-template#another-branch-or-tag-that-failed
+    it.each(["ref_not_found", "root_path_not_found", "module_invalid"])("names the branch whose sync failed with %s", async (code) => {
+      routesWith({ templates: page([withSync(vpc, sync("invalid", { source_ref: "feat/typo", error_code: code, error_summary: "exit status 128" }))]) });
+
+      openVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("feat/typo");
     });
   });
 
@@ -530,6 +601,7 @@ describe("TemplateSync", () => {
       expect(await screen.findByText(/^up to date/)).toBeInTheDocument();
     });
 
+    // @openspec ui/every-page#a-template-that-is-syncing
     it("follows a sync the list reports as running to its end", async () => {
       routesWith({ templates: page([withSync(vpc, sync("syncing"))]), follow: json(withSync(vpc, sync("up_to_date"))) });
 
@@ -538,6 +610,7 @@ describe("TemplateSync", () => {
       expect(await screen.findByText(/^up to date/)).toBeInTheDocument();
     });
 
+    // @openspec ui/registered-template#someone-who-may-only-look
     it("shows a failed sync to someone who cannot sync", async () => {
       routesWith({ templates: page([withSync(vpc, sync("failed", { error_summary: "git clone: repository not found" }))]) });
 
@@ -546,6 +619,7 @@ describe("TemplateSync", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("git clone: repository not found");
     });
 
+    // @openspec ui/registered-template#a-sync-that-stalled
     it("does not tell someone who cannot sync to sync again after a stall", async () => {
       routesWith({ templates: page([withSync(vpc, sync("stalled"))]) });
 
@@ -575,6 +649,7 @@ describe("TemplateSync", () => {
       expect(await screen.findByText("no revision")).toBeInTheDocument();
     });
 
+    // @openspec ui/registered-template#a-sync-that-is-going
     it("says its first sync is running", async () => {
       routesWith({ templates: page([withSync(unsynced, sync("syncing"))]), revisions: page([]) });
 
@@ -583,8 +658,18 @@ describe("TemplateSync", () => {
       expect(await screen.findByText("syncing")).toBeInTheDocument();
     });
 
+    // @openspec ui/registered-template#nothing-to-add-to-a-stack-yet
     it("says stacks can't add it when its first sync failed", async () => {
       routesWith({ templates: page([withSync(unsynced, sync("failed", { error_summary: "ref not found: mian" }))]), revisions: page([]) });
+
+      openVpc();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("No revision yet, so stacks can't add this template.");
+    });
+
+    // @openspec ui/registered-template#nothing-to-add-to-a-stack-yet
+    it("says stacks can't add it when its first sync stalled", async () => {
+      routesWith({ templates: page([withSync(unsynced, sync("stalled"))]), revisions: page([]) });
 
       openVpc();
 

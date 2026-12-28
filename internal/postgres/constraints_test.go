@@ -19,6 +19,7 @@ func stack(tenant domain.TenantID, id domain.StackID, slug string) domain.Stack 
 	return domain.Stack{ID: id, TenantID: tenant, Name: slug, Slug: slug, CreatedBy: "user-1", CreatedAt: time.Now()}
 }
 
+// @openspec ui/create-stack#a-name-too-close-to-another-stacks
 func TestCreatingAStackWithASlugTheTenantUsesIsADuplicate(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -115,6 +116,7 @@ func TestInstallingARevisionThatWasDeletedIsNotFound(t *testing.T) {
 }
 
 // @openspec templates/catalogue#on-a-stack
+// @openspec ui/registered-template#a-stack-still-has-it
 func TestDeletingATemplateAStackStillHasInstalledIsRefused(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -139,6 +141,7 @@ func source(id domain.TemplateID, ref string) domain.Template {
 	return domain.Template{ID: id, TenantID: tenantA, RepoOwner: "acme", RepoName: "infra", SourceRef: ref, RootPath: "web"}
 }
 
+// @openspec ui/register-template#the-same-module-again
 func TestRegisteringASourceAgainReturnsTheTemplateAlreadyRegistered(t *testing.T) {
 	t.Parallel()
 	// The source, not the minted id, is what makes two registrations one.
@@ -153,6 +156,7 @@ func TestRegisteringASourceAgainReturnsTheTemplateAlreadyRegistered(t *testing.T
 	assert.Equal(t, 1, f.count(`select count(*) from templates`))
 }
 
+// @openspec ui/register-template#another-branch-or-tag-of-it
 func TestRegisteringAnotherRefOfARegisteredPathReturnsThatTemplate(t *testing.T) {
 	t.Parallel()
 	// A template is its repository and root path (#747): another ref of the
@@ -172,6 +176,7 @@ func TestRegisteringAnotherRefOfARegisteredPathReturnsThatTemplate(t *testing.T)
 }
 
 // @openspec templates/catalogue#another-branch-or-tag
+// @openspec ui/register-template#another-branch-or-tag-of-it
 func TestRegisteringAnotherRefOfATemplateWithALatestKeepsItsRef(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -208,6 +213,7 @@ func credential(id domain.CredentialID, name string) domain.Credential {
 	return domain.Credential{ID: id, TenantID: tenantA, StackID: "stack-1", Name: name, Ciphertext: "sealed", CreatedAt: time.Now()}
 }
 
+// @openspec ui/environment#a-name-that-is-taken
 func TestAddingACredentialWithANameTheStackHasIsADuplicate(t *testing.T) {
 	t.Parallel()
 	f := installable(t)

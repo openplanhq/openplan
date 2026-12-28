@@ -97,6 +97,7 @@ func TestCleanTemplateRootPath_RefusesPathLeavingTheRepository(t *testing.T) {
 	}
 }
 
+// @openspec ui/registered-template#no-name-of-its-own
 func TestFallbackTemplateName_IsLastElementOfRootPath(t *testing.T) {
 	cases := map[string]struct {
 		rootPath string
@@ -113,6 +114,7 @@ func TestFallbackTemplateName_IsLastElementOfRootPath(t *testing.T) {
 	}
 }
 
+// @openspec ui/registered-template#no-name-of-its-own
 func TestFallbackTemplateName_IsRepositoryNameAtTheRoot(t *testing.T) {
 	cases := []string{".", "", "/", "./"}
 	for _, rootPath := range cases {
@@ -187,6 +189,9 @@ func TestLatestTemplateSyncStatusAt_UnfinishedSyncInsideItsRetryBudgetIsSyncing(
 	}
 }
 
+// @openspec ui/templates#a-sync-that-stalled
+// @openspec ui/register-template#a-registration-that-stalled
+// @openspec ui/registered-template#a-sync-that-stalled
 func TestLatestTemplateSyncStatusAt_UnfinishedSyncFromThirtyMinutesOnIsStalled(t *testing.T) {
 	// 30 minutes is TemplateSyncStallsAfter; the boundary itself reads stalled.
 	cases := map[string]domain.LatestTemplateSync{

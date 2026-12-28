@@ -217,6 +217,7 @@ func TestRead_ADestroyHasNoAfterValue(t *testing.T) {
 	assert.JSONEq(t, `{"id":"1"}`, string(row.Before))
 }
 
+// @openspec ui/run#the-order-of-the-changes
 func TestRead_ListsChangesInReadingOrder(t *testing.T) {
 	changes := readChanges(t, plan(
 		resource("b.create", `["create"]`, ""),
@@ -306,6 +307,7 @@ func TestRead_KeepsTheCountsButNoListWhenTheFormatVersionIsAbsent(t *testing.T) 
 
 // --- sensitive values ---
 
+// @openspec ui/run#a-sensitive-value
 func TestRead_MasksEverySensitiveValue(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -682,6 +684,7 @@ func TestRead_ListsAPlanAtTheRowLimitWhole(t *testing.T) {
 	assert.False(t, changes.Truncated)
 }
 
+// @openspec ui/run#more-changes-than-openplan-lists
 func TestRead_CutsAPlanOverTheRowLimitAndSaysSo(t *testing.T) {
 	changes := readChanges(t, plan(creates(domain.MaxPlanResourceChanges+1)...))
 
@@ -734,6 +737,7 @@ func TestRead_CutsAPlanOverTheByteLimitAndSaysSo(t *testing.T) {
 	assert.Equal(t, 80, changes.Total)
 }
 
+// @openspec ui/run#which-changes-openplan-leaves-out
 func TestRead_CutsCreatesBeforeAnyDestroyAtTheByteLimit(t *testing.T) {
 	changes := readChanges(t, plan(destroysAndCreates(40)...))
 

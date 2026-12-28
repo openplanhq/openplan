@@ -37,9 +37,12 @@ const LINK =
 
 const connected = buildAWSConnection();
 const waiting = buildAWSConnection({ status: "waiting", connected_by: null, connected_by_display_name: null, connected_at: null, quick_create_url: LINK });
+// One role for plans and applies both, in the Environment of the template network (st-1).
+const networkRunRole = buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { stack_template_id: "st-1", scope: "stack_template", value: "arn:aws:iam::444455556666:role/network-terraform" });
 const othersWaiting = { ...waiting, started_by: "user-2", started_by_display_name: "Sam Park" };
 const notFound = () => problem({ type: "about:blank", title: "Not Found", status: 404 }, 404);
 const exists = () => problem({ type: "https://openplan.run/problems/aws-connection-exists", title: "Conflict", status: 409 }, 409);
+const serverError = () => problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500);
 const never = () => new Promise<Response>(() => {});
 
 afterEach(() => {
@@ -143,12 +146,117 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("heading", { level: 2 })).toHaveTextContent("Cloud credentials");
   });
 
+  // @openspec ui/cloud-credentials#a-stack-that-isnt-connected
   it("offers Connect AWS on a stack that isn't connected", async () => {
     routesWith();
 
     renderCloudCredentials();
 
     expect(await screen.findByText("Payments isn't connected to AWS")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#a-stack-that-isnt-connected
+  it("says the stack isn't connected when its Environment names a role and doesn't turn signing in on", async () => {
+    routesWith({ credentials: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-terraform" })] });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByText("Payments isn't connected to AWS")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#setting-it-up-yourself
+  it("leads to how to set AWS up by hand while nothing is connected", async () => {
+    routesWith();
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("link", { name: /^Set it up yourself, with Terraform or the CLI/ })).toHaveAttribute("href", expect.stringMatching(/workload-identity\.md#set-up-aws-by-hand$/));
+  });
+
+  // @openspec ui/cloud-credentials#still-loading
+  it("says it is loading the cloud credentials until the connection arrives", async () => {
+    // A viewer's page waits for the stack and its connection alone.
+    routesWith({ connection: never, capabilities: {} });
+    renderCloudCredentials();
+
+    await screen.findByText("How the templates in Payments sign in to AWS.");
+
+    expect(screen.getByText("Loading cloud credentials…")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#the-connection-cant-be-loaded
+  it("says when the cloud credentials fail to load, rather than that nothing is connected", async () => {
+    routesWith({ connection: serverError() });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByText("Something went wrong while loading the cloud credentials.")).toBeInTheDocument();
+    expect(screen.queryByText("Payments isn't connected to AWS")).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#the-connection-cant-be-loaded
+  it("loads the cloud credentials again on Retry", async () => {
+    routesWith({ connection: inTurn(serverError(), json(connected)) });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("openplan-payments-9526eddd-plan")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#a-stack-that-isnt-connected
+  // @openspec ui/cloud-credentials#opening-the-form
+  it("starts the form with plans that read everything, and nothing picked for applies", async () => {
+    routesWith();
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+
+    expect(within(screen.getByRole("group", { name: "Plan can" })).getByRole("radio", { name: /^Read everything/ })).toBeChecked();
+    expect(within(screen.getByRole("group", { name: "Apply can" })).queryByRole("radio", { checked: true })).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#what-there-is-to-choose-from
+  it("offers what plans and applies may do, from AWS's own policies to yours", async () => {
+    routesWith();
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+
+    const choices = (group: string) =>
+      within(screen.getByRole("group", { name: group }))
+        .getAllByRole("radio")
+        .map((radio) => radio.closest("label")?.textContent);
+    expect(choices("Plan can")).toEqual(["Read everythingReadOnlyAccess", "Use our own policies"]);
+    expect(choices("Apply can")).toEqual(["Change everything but IAMPowerUserAccess", "Change everythingAdministratorAccess", "Use our own policies"]);
+  });
+
+  // @openspec ui/cloud-credentials#before-you-connect
+  it("says in the form what in the Environment will win over the roles, or keep runs from using them", async () => {
+    routesWith({
+      credentials: [
+        buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined }),
+        buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-terraform" }),
+        buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "false" })
+      ]
+    });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
+
+    expect(await findSentence("Payments's Environment sets AWS_ACCESS_KEY_ID and OPENPLAN_AWS_RUN_ROLE_ARN, which runs use ahead of these roles while they're there.")).toBeInTheDocument();
+    expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_PROVIDER_AUTH to false, so runs don't sign in with these roles.")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#what-aws-will-create
+  it("lists what AWS will create, and what each role may do", async () => {
+    routesWith({ identity: workloadIdentity });
+    renderCloudCredentials();
+
+    await fillTheForm();
+
+    expect(screen.getAllByRole("term").map((term) => term.textContent)).toEqual(["Identity provider", "Plan role", "Apply role"]);
+    expect(screen.getAllByRole("definition").map((definition) => definition.textContent)).toEqual(["openplan.example.com/oidc", "ReadOnlyAccess", "PowerUserAccess"]);
   });
 
   it("connects a stack in the form and shows Open AWS while waiting", async () => {
@@ -162,6 +270,8 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("link", { name: /^Open AWS again/ })).toHaveAttribute("href", LINK);
   });
 
+  // @openspec ui/every-page#a-link-to-github-or-aws
+  // @openspec ui/cloud-credentials#opening-aws
   it("opens AWS's page for the connection in a new tab", async () => {
     routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
     const open = stubOpen();
@@ -186,6 +296,7 @@ describe("CloudCredentialsScreen", () => {
     expect(sent(requests, "PUT")[0].body).toEqual({ account_id: "1234-5678-9012", plan_policy_arns: [READ_ONLY], apply_policy_arns: [POWER_USER] });
   });
 
+  // @openspec ui/cloud-credentials#your-own-policies
   it("sends your own policy ARNs, one per line, blank lines and spaces left out", async () => {
     const requests = routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
     stubOpen();
@@ -203,6 +314,23 @@ describe("CloudCredentialsScreen", () => {
     });
   });
 
+  // @openspec ui/cloud-credentials#your-own-policies
+  it("sends your own policy ARNs for plans", async () => {
+    const requests = routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+    const plan = screen.getByRole("group", { name: "Plan can" });
+    fireEvent.click(within(plan).getByRole("radio", { name: "Use our own policies" }));
+
+    type(within(plan).getByRole("textbox", { name: "Policy ARNs, one per line" }), "arn:aws:iam::123456789012:policy/read-network");
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    await screen.findByText("waiting for you to finish in AWS");
+    expect(sent(requests, "PUT")[0].body).toMatchObject({ plan_policy_arns: ["arn:aws:iam::123456789012:policy/read-network"], apply_policy_arns: [POWER_USER] });
+  });
+
+  // @openspec ui/cloud-credentials#an-account-id-that-is-missing-or-wrong
   it("says on its field that an account ID is 12 digits when the API refuses one", async () => {
     routesWith({ more: { [`PUT ${CONNECTION}`]: invalidFields({ pointer: "#/account_id", issue: "invalid_format", detail: "account_id must be 12 digits" }) } });
     stubOpen();
@@ -214,6 +342,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("textbox", { name: "AWS account ID" })).toHaveAccessibleDescription("An AWS account ID is 12 digits");
   });
 
+  // @openspec ui/cloud-credentials#an-account-id-that-is-missing-or-wrong
   it("asks for the account before sending anything", async () => {
     const requests = routesWith();
     renderCloudCredentials();
@@ -226,6 +355,7 @@ describe("CloudCredentialsScreen", () => {
     expect(sent(requests, "PUT")).toHaveLength(0);
   });
 
+  // @openspec ui/cloud-credentials#nothing-chosen-for-applies
   it("asks what applies can do before sending anything", async () => {
     const requests = routesWith();
     renderCloudCredentials();
@@ -262,6 +392,7 @@ describe("CloudCredentialsScreen", () => {
     expect(screen.getByText("Pick what applies can do")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#a-line-that-isnt-a-policy
   it("puts a refused policy ARN on its line", async () => {
     routesWith({ more: { [`PUT ${CONNECTION}`]: invalidFields({ pointer: "#/apply_policy_arns/1", detail: "not an IAM policy ARN" }) } });
     stubOpen();
@@ -278,6 +409,7 @@ describe("CloudCredentialsScreen", () => {
     );
   });
 
+  // @openspec ui/cloud-credentials#an-account-id-that-is-missing-or-wrong
   it("opens nothing when the form is refused", async () => {
     routesWith({ more: { [`PUT ${CONNECTION}`]: invalidFields({ pointer: "#/account_id", detail: "account_id must be 12 digits" }) } });
     const open = stubOpen();
@@ -290,6 +422,7 @@ describe("CloudCredentialsScreen", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  // @openspec ui/cloud-credentials#copying-the-link
   it("copies the link from the form for someone who has the IAM rights", async () => {
     routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
     const writeText = stubClipboard();
@@ -312,6 +445,7 @@ describe("CloudCredentialsScreen", () => {
     expect(screen.getByText("Payments isn't connected to AWS")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#roles-set-by-hand-on-a-stack
   it("says the stack signs in with roles set by hand", async () => {
     routesWith({
       credentials: [
@@ -326,6 +460,24 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("signs in with roles set by hand in the Environment")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#roles-set-by-hand-on-a-stack
+  it("shows the roles set by hand, and says they win until you remove them", async () => {
+    routesWith({
+      credentials: [
+        buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "true" }),
+        buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-read" }),
+        buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-deploy" })
+      ]
+    });
+
+    renderCloudCredentials();
+
+    expect(await findSentence("Entries in Payments's Environment win over a connection, so after you connect, runs keep these roles until you remove them there.")).toBeInTheDocument();
+    expect(screen.getByRole("definition", { name: "Plan role" })).toHaveTextContent("arn:aws:iam::123456789012:role/payments-read");
+    expect(screen.getByRole("definition", { name: "Apply role" })).toHaveTextContent("arn:aws:iam::123456789012:role/payments-deploy");
+  });
+
+  // @openspec ui/cloud-credentials#roles-already-set-by-hand
   it("starts “already registered” ticked over roles set by hand", async () => {
     routesWith({
       credentials: [
@@ -340,6 +492,7 @@ describe("CloudCredentialsScreen", () => {
     expect(screen.getByRole("checkbox", { name: "openplan is already registered in this account" })).toBeChecked();
   });
 
+  // @openspec ui/cloud-credentials#an-account-that-was-connected-before
   it("ticks “already registered” for an account where openplan is registered", async () => {
     routesWith({ more: { [IDENTITY_PROVIDER]: json({ account_id: "123456789012", registered: true }) } });
     renderCloudCredentials();
@@ -349,6 +502,8 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("checkbox", { name: "openplan is already registered in this account", checked: true })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#what-aws-will-create
+  // @openspec ui/cloud-credentials#an-account-that-was-connected-before
   it("leaves the identity provider out of what AWS will create in an account where openplan is registered", async () => {
     routesWith({ more: { [IDENTITY_PROVIDER]: json({ account_id: "123456789012", registered: true }) } });
     renderCloudCredentials();
@@ -357,6 +512,31 @@ describe("CloudCredentialsScreen", () => {
     await screen.findByRole("checkbox", { name: "openplan is already registered in this account", checked: true });
 
     expect(screen.queryByText("Identity provider")).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#saying-that-openplan-isnt-registered
+  it("puts the identity provider back in what AWS will create once you untick “already registered”", async () => {
+    routesWith({ more: { [IDENTITY_PROVIDER]: json({ account_id: "123456789012", registered: true }) } });
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "openplan is already registered in this account", checked: true }));
+
+    expect(screen.getByText("Identity provider")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#saying-that-openplan-isnt-registered
+  it("has AWS register openplan once you untick “already registered”", async () => {
+    const requests = routesWith({ more: { [IDENTITY_PROVIDER]: json({ account_id: "123456789012", registered: true }), [`PUT ${CONNECTION}`]: json(waiting) } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "openplan is already registered in this account", checked: true }));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    await screen.findByText("waiting for you to finish in AWS");
+    expect(sent(requests, "PUT")[0].body).toMatchObject({ create_identity_provider: true });
   });
 
   it("asks openplan about the account as AWS writes it, without its dashes", async () => {
@@ -368,6 +548,7 @@ describe("CloudCredentialsScreen", () => {
     await vi.waitFor(() => expect(requests.map((request) => request.url)).toContain(`${IDENTITY_PROVIDER}?account_id=123456789012`));
   });
 
+  // @openspec ui/cloud-credentials#what-aws-has-to-reach
   it("names the issuer AWS fetches openplan's keys from on a stack with no templates", async () => {
     routesWith({ identity: workloadIdentity });
     renderCloudCredentials();
@@ -379,6 +560,21 @@ describe("CloudCredentialsScreen", () => {
     ).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#what-you-do-in-aws
+  it("says step by step what to do in AWS to whoever started it", async () => {
+    routesWith({ connection: json(waiting) });
+    renderCloudCredentials();
+
+    await screen.findByText("waiting for you to finish in AWS");
+
+    expect(screen.getAllByRole("listitem").map((step) => step.textContent)).toEqual([
+      "1In the AWS tab, check the account menu shows 1234-5678-9012, then tick the box under Capabilities and click Create stack.",
+      "2Wait for CREATE_COMPLETE, about a minute.",
+      "3Come back and tell openplan the roles are there."
+    ]);
+  });
+
+  // @openspec ui/cloud-credentials#nobody-has-said-so-yet
   it("says who is finishing in AWS to someone else", async () => {
     routesWith({ connection: json({ ...waiting, started_by: "user-2", started_by_display_name: "Sam Park" }) });
 
@@ -387,6 +583,20 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("waiting for Sam Park to finish in AWS")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#nobody-has-said-so-yet
+  it("says how long ago a waiting connection was started", async () => {
+    // Started 2026-03-14T05:21Z, seen four days on. Only Date is fake.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-03-18T05:21:00Z"));
+    routesWith({ connection: json(waiting) });
+    renderCloudCredentials();
+
+    const time = await screen.findByText("4 days ago");
+
+    expect(time.parentElement).toHaveTextContent("started 4 days ago");
+  });
+
+  // @openspec ui/cloud-credentials#the-browser-blocks-aws
   it("says when the browser blocked the AWS tab", async () => {
     routesWith({ more: { [`PUT ${CONNECTION}`]: json(waiting) } });
     vi.spyOn(window, "open").mockReturnValue(null);
@@ -398,6 +608,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("Your browser blocked the AWS tab. Open AWS opens it from here.")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#the-link-cant-be-copied
   it("says when the link couldn't be copied", async () => {
     routesWith({ connection: json(waiting) });
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: () => Promise.reject(new Error("not allowed")) } });
@@ -408,6 +619,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("Your browser didn't let openplan copy the link. Copy the address of Open AWS instead.")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#copying-the-link
   it("copies the link of a waiting connection", async () => {
     routesWith({ connection: json(waiting) });
     const writeText = stubClipboard();
@@ -418,6 +630,7 @@ describe("CloudCredentialsScreen", () => {
     expect(writeText).toHaveBeenCalledWith(LINK);
   });
 
+  // @openspec ui/cloud-credentials#saying-they-are-created
   it("shows the roles once the roles are created", async () => {
     routesWith({ connection: json(waiting), more: { [`POST ${CONNECTION}/confirm`]: json(connected) } });
     renderCloudCredentials();
@@ -448,6 +661,7 @@ describe("CloudCredentialsScreen", () => {
     expect(screen.getByText("connected")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#someone-else-says-so
   it("shows someone else's confirmation without a reload", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     routesWith({ connection: inTurn(json(othersWaiting), json(connected)) });
@@ -469,6 +683,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("waiting for Sam Park to finish in AWS")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#someone-cancelled-it-before-you-confirmed
   it("says the connection was cancelled meanwhile when confirming finds none", async () => {
     routesWith({ connection: inTurn(json(waiting), notFound()), more: { [`POST ${CONNECTION}/confirm`]: notFound() } });
     renderCloudCredentials();
@@ -478,6 +693,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("It was cancelled meanwhile, so nothing was confirmed.")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#someone-connected-it-before-you
   it("says who connected the stack meanwhile when starting finds it so", async () => {
     routesWith({ connection: inTurn(notFound(), json(connected)), more: { [`PUT ${CONNECTION}`]: exists() } });
     stubOpen();
@@ -489,6 +705,29 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("Ada connected it meanwhile, so nothing was started.")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#someone-connected-it-before-you
+  it("shows the connection someone made first when starting lost to it", async () => {
+    routesWith({ connection: inTurn(notFound(), json(connected)), more: { [`PUT ${CONNECTION}`]: exists() } });
+    stubOpen();
+    renderCloudCredentials();
+    await fillTheForm();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open AWS to create the roles/ }));
+
+    expect(await screen.findByText("openplan-payments-9526eddd-plan")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#someone-cancelled-it-before-you-confirmed
+  it("shows nothing connected when confirming finds it was cancelled", async () => {
+    routesWith({ connection: inTurn(json(waiting), notFound()), more: { [`POST ${CONNECTION}/confirm`]: notFound() } });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "The roles are created" }));
+
+    expect(await screen.findByText("Payments isn't connected to AWS")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#cancelling
   it("cancels a waiting connection without asking", async () => {
     routesWith({ connection: json({ ...waiting, started_by: "user-2", started_by_display_name: "Sam Park" }), more: { [`DELETE ${CONNECTION}`]: noContent() } });
     renderCloudCredentials();
@@ -498,6 +737,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("Payments isn't connected to AWS")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#someone-confirmed-it-before-you-cancelled
   it("cancels a waiting connection only while it is still waiting", async () => {
     const requests = routesWith({ connection: json(othersWaiting), more: { [`DELETE ${CONNECTION}`]: noContent() } });
     renderCloudCredentials();
@@ -508,6 +748,7 @@ describe("CloudCredentialsScreen", () => {
     expect(sent(requests, "DELETE").map((request) => request.url)).toEqual([`${CONNECTION}?status=waiting`]);
   });
 
+  // @openspec ui/cloud-credentials#someone-confirmed-it-before-you-cancelled
   it("keeps a connection someone confirmed before Cancel, and says who", async () => {
     routesWith({ connection: inTurn(json(othersWaiting), json(connected)), more: { [`DELETE ${CONNECTION}`]: exists() } });
     renderCloudCredentials();
@@ -515,6 +756,16 @@ describe("CloudCredentialsScreen", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
 
     expect(await screen.findByText("Ada confirmed it meanwhile, so it's connected and nothing was removed.")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#someone-confirmed-it-before-you-cancelled
+  it("shows the connection someone confirmed when Cancel lost to it", async () => {
+    routesWith({ connection: inTurn(json(othersWaiting), json(connected)), more: { [`DELETE ${CONNECTION}`]: exists() } });
+    renderCloudCredentials();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    expect(await screen.findByText("connected")).toBeInTheDocument();
   });
 
   it("says what a lost race found in a status region that was there before it", async () => {
@@ -558,15 +809,33 @@ describe("CloudCredentialsScreen", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
   });
 
-  it("says what to do when it failed in AWS", async () => {
+  // @openspec ui/cloud-credentials#until-you-ask
+  it("keeps what to do about a failure in AWS closed until you ask", async () => {
+    routesWith({ connection: json(waiting) });
+    renderCloudCredentials();
+
+    await screen.findByRole("button", { name: "It failed in AWS", expanded: false });
+
+    expect(screen.getByText(/^AWS is signed in to another account\./)).not.toBeVisible();
+  });
+
+  // @openspec ui/cloud-credentials#it-failed-in-aws
+  it("lists each way AWS fails, with what to do about it", async () => {
     routesWith({ connection: json(waiting) });
     renderCloudCredentials();
 
     fireEvent.click(await screen.findByRole("button", { name: "It failed in AWS" }));
 
-    expect(screen.getByText(/^AWS is signed in to another account\./)).toBeInTheDocument();
+    expect(screen.getAllByRole("row").map((row) => row.textContent)).toEqual([
+      "What AWS showsWhat to do",
+      expect.stringMatching(/^“Parameter validation failed.*delete openplan-payments-9526eddd in CloudFormation there, switch to 1234-5678-9012, then open AWS again\.$/),
+      expect.stringMatching(/^ROLLBACK_COMPLETE.*Delete openplan-payments-9526eddd in AWS before you open AWS again; its Events tab says why it failed\.$/),
+      expect.stringMatching(/^“Resource of type 'AWS::IAM::OIDCProvider'.*openplan is already registered in this account\. .*delete openplan-payments-9526eddd in CloudFormation, then:/),
+      expect.stringMatching(/^AccessDeniedYour AWS sign-in can't create IAM roles\. Send the link to someone who can\.$/)
+    ]);
   });
 
+  // @openspec ui/cloud-credentials#openplan-was-registered-there-already
   it("opens AWS again without registering openplan when AWS says it is already registered", async () => {
     const requests = routesWith({ connection: json(waiting), more: { [`PUT ${CONNECTION}`]: json({ ...waiting, create_identity_provider: false }) } });
     stubOpen();
@@ -584,6 +853,33 @@ describe("CloudCredentialsScreen", () => {
     });
   });
 
+  // @openspec ui/cloud-credentials#openplan-was-registered-there-already
+  it("opens AWS again in a new tab when AWS says openplan is already registered", async () => {
+    routesWith({ connection: json(waiting), more: { [`PUT ${CONNECTION}`]: json({ ...waiting, create_identity_provider: false }) } });
+    const open = stubOpen();
+    renderCloudCredentials();
+    fireEvent.click(await screen.findByRole("button", { name: "It failed in AWS" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Tick “openplan is already registered in this account” and open AWS again/ }));
+
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith(LINK, "_blank"));
+  });
+
+  // @openspec ui/cloud-credentials#a-stack-that-is-connected
+  it("shows the account, both roles and their policies, who signs in with them, and who connected it", async () => {
+    routesWith({ connection: json({ ...connected, connected_by: "user-2", connected_by_display_name: "Sam Park" }) });
+    renderCloudCredentials();
+
+    await screen.findByText("connected");
+
+    expect(screen.getByRole("definition", { name: "Account" })).toHaveTextContent("123456789012");
+    expect(screen.getByRole("definition", { name: "Plan role" })).toHaveTextContent("openplan-payments-9526eddd-planpolicy: ReadOnlyAccess");
+    expect(screen.getByRole("definition", { name: "Apply role" })).toHaveTextContent("openplan-payments-9526eddd-applypolicy: PowerUserAccess");
+    expect(screen.getByRole("definition", { name: "Who signs in with it" })).toHaveTextContent("Every template in Payments");
+    expect(screen.getByRole("definition", { name: "Connected" })).toHaveTextContent(/ by Sam Park$/);
+  });
+
+  // @openspec ui/cloud-credentials#a-key-or-a-role-in-the-environment
   it("tells you keys in the Environment win over the roles", async () => {
     routesWith({ connection: json(connected), credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })] });
 
@@ -592,6 +888,16 @@ describe("CloudCredentialsScreen", () => {
     expect(await findSentence("Payments's Environment sets AWS_ACCESS_KEY_ID, which runs use ahead of these roles while it's there.")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#an-environment-that-cant-be-loaded
+  it("shows the connection all the same when the Environment fails to load", async () => {
+    routesWith({ connection: json(connected), more: { [CREDENTIALS]: serverError() } });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByText("openplan-payments-9526eddd-plan")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#a-key-or-a-role-in-the-environment
   it("tells you a run role set by hand in the Environment wins over the roles", async () => {
     routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-terraform" })] });
 
@@ -600,6 +906,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_RUN_ROLE_ARN, which runs use ahead of these roles while it's there.")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#signing-in-turned-off-by-the-environment
   it("says runs don't sign in when the Environment turns AWS sign-in off", async () => {
     routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "false" })] });
 
@@ -608,6 +915,16 @@ describe("CloudCredentialsScreen", () => {
     expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_PROVIDER_AUTH to false, so runs don't sign in with these roles.")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#a-switch-kept-as-a-secret
+  it("says runs sign in only if the switch is true when the Environment keeps it as a secret", async () => {
+    routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { sensitive: true, value: undefined })] });
+
+    renderCloudCredentials();
+
+    expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_PROVIDER_AUTH as a secret, so runs sign in with these roles only if it is true.")).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#a-setting-that-breaks-signing-in
   it("says runs can't sign in when the Environment asks AWS for another audience", async () => {
     routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE", { value: "api://openplan" })] });
 
@@ -618,6 +935,7 @@ describe("CloudCredentialsScreen", () => {
     ).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#each-template
   it("lists which connection each template's plans and applies sign in with", async () => {
     const network = buildStackTemplate({ id: "st-1", workspace_name: "network" });
     const dns = buildStackTemplate({ id: "st-2", workspace_name: "dns" });
@@ -634,6 +952,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "dns its own connection its own connection 444455556666" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#each-template
   it("gives a template no own connection when the stack's list holds only another's", async () => {
     const network = buildStackTemplate({ id: "st-1", workspace_name: "network" });
     const dns = buildStackTemplate({ id: "st-2", workspace_name: "dns" });
@@ -714,6 +1033,7 @@ describe("CloudCredentialsScreen", () => {
   });
 
   // Two installs of one template share its catalogue name, whoami; their keys tell them apart.
+  // @openspec ui/every-page#the-same-name-twice-on-a-stack
   it("tags two installs that share a name with their keys", async () => {
     const euWest = buildStackTemplate({ id: "st-1", key: "eu-west", display_name: "whoami" });
     const usEast = buildStackTemplate({ id: "st-2", key: "us-east", display_name: "whoami" });
@@ -738,6 +1058,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "Template Plans Applies Account" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#the-templates-connections-are-still-loading
   it("says a template's connection is still loading", async () => {
     routesWith({ connection: json(connected), templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })], more: { [TEMPLATE_CONNECTIONS]: never } });
 
@@ -746,6 +1067,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network loading" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#the-templates-connections-cant-be-loaded
   it("says when a template's connection couldn't be read", async () => {
     routesWith({
       connection: json(connected),
@@ -758,6 +1080,21 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network couldn't load" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#the-templates-connections-cant-be-loaded
+  it("still names the Environment's key when a template's connection couldn't be read", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [TEMPLATE_CONNECTIONS]: serverError() }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network the Environment's key the Environment's key" })).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#something-set-on-another-page
   it("links a template's own connection to the template's tab", async () => {
     routesWith({
       connection: json(connected),
@@ -774,6 +1111,7 @@ describe("CloudCredentialsScreen", () => {
     ]);
   });
 
+  // @openspec ui/cloud-credentials#each-template
   it("says a template signs in with the Environment's key when the stack's Environment sets one", async () => {
     routesWith({
       connection: json(connected),
@@ -786,6 +1124,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network the Environment's key the Environment's key" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#more-than-one-thing-could-sign-it-in
   it("says a key in a template's own Environment wins over its own connection", async () => {
     routesWith({
       connection: json(connected),
@@ -801,6 +1140,78 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "dns its Environment's key its Environment's key" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#more-than-one-thing-could-sign-it-in
+  it("says a key in the stack's Environment wins over a template's own connection", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })],
+      templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
+      more: { [TEMPLATE_CONNECTIONS]: list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })]) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "dns the Environment's key the Environment's key" })).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#more-than-one-thing-could-sign-it-in
+  it("says a template's own connection wins over a role the stack's Environment sets", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-terraform" })],
+      templates: [buildStackTemplate({ id: "st-2", workspace_name: "dns" })],
+      more: { [TEMPLATE_CONNECTIONS]: list([buildAWSConnection({ scope: "stack_template", stack_template_id: "st-2", account_id: "444455556666" })]) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "dns its own connection its own connection 444455556666" })).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#more-than-one-thing-could-sign-it-in
+  it("says a key in the stack's Environment wins over a role in a template's own", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [TEMPLATE_CREDENTIALS]: list([networkRunRole]) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network the Environment's key the Environment's key" })).toBeInTheDocument();
+  });
+
+  // A role for one phase wins over one for both, wherever each is set.
+  // @openspec ui/cloud-credentials#one-role-for-both-and-one-for-plans-or-applies-alone
+  it("says a plan role in the stack's Environment wins over a template's role for both", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-read" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [TEMPLATE_CREDENTIALS]: list([networkRunRole]) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network the Environment's role its Environment's role 210987654321 444455556666" })).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#one-role-for-both-and-one-for-plans-or-applies-alone
+  it("says an apply role in the stack's Environment wins over a template's role for both", async () => {
+    routesWith({
+      connection: json(connected),
+      credentials: [buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-deploy" })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
+      more: { [TEMPLATE_CREDENTIALS]: list([networkRunRole]) }
+    });
+
+    renderCloudCredentials();
+
+    expect(await screen.findByRole("row", { name: "network its Environment's role the Environment's role 444455556666 210987654321" })).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#something-set-on-another-page
   it("links a template's key to the template's Environment", async () => {
     routesWith({
       connection: json(connected),
@@ -818,6 +1229,7 @@ describe("CloudCredentialsScreen", () => {
     ]);
   });
 
+  // @openspec ui/cloud-credentials#each-template
   it("says plans sign in with a plan role the stack's Environment sets and applies with this connection", async () => {
     routesWith({
       connection: json(connected),
@@ -830,6 +1242,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network the Environment's role this connection 123456789012" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#something-set-on-another-page
   it("links a role the stack's Environment sets to the stack's Environment", async () => {
     routesWith({
       connection: json(connected),
@@ -842,6 +1255,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("link", { name: "the Environment's role" })).toHaveAttribute("href", "/stacks/stack-1/environment");
   });
 
+  // @openspec ui/cloud-credentials#each-template
   it("signs both phases in with a run role the stack's Environment sets, in the role's account", async () => {
     routesWith({
       connection: json(connected),
@@ -866,6 +1280,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network this connection the Environment's role 123456789012 210987654321" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#more-than-one-thing-could-sign-it-in
   it("says a role in a template's own Environment wins over its own connection's", async () => {
     routesWith({
       connection: json(connected),
@@ -881,6 +1296,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "dns its own connection its Environment's role 444455556666" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#something-set-on-another-page
   it("links a role in a template's own Environment to the template's Environment", async () => {
     routesWith({
       connection: json(connected),
@@ -909,6 +1325,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network its Environment's role its Environment's role 123456789012" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#signing-in-is-turned-off
   it("says a template doesn't sign in when the stack's Environment turns sign-in off", async () => {
     routesWith({
       connection: json(connected),
@@ -921,6 +1338,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network doesn't sign in doesn't sign in" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#signing-in-would-fail
   it("says a template can't sign in when the switch is neither true nor false, which fails its runs", async () => {
     routesWith({
       connection: json(connected),
@@ -933,6 +1351,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network can't sign in can't sign in" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#signing-in-would-fail
   it("says a template can't sign in when the switch is neither true nor false, even with a key", async () => {
     routesWith({
       connection: json(connected),
@@ -945,6 +1364,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network can't sign in can't sign in" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#signing-in-would-fail
   it("says a key wins over a connection's role that asks for another audience", async () => {
     routesWith({
       connection: json(connected),
@@ -957,6 +1377,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network the Environment's key the Environment's key" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#a-setting-that-breaks-signing-in
   it("says runs fail when the stack's Environment sets the switch to neither true nor false", async () => {
     routesWith({ connection: json(connected), credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "yes" })] });
 
@@ -965,6 +1386,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await findSentence("Payments's Environment sets OPENPLAN_AWS_PROVIDER_AUTH to yes, which is neither true nor false, so runs fail before they sign in.")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#signing-in-would-fail
   it("says a template can't sign in with this connection's roles when the stack's Environment asks for another audience", async () => {
     routesWith({
       connection: json(connected),
@@ -1005,6 +1427,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "dns its own connection its own connection 444455556666" })).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#what-only-those-who-manage-access-are-told
   it("doesn't read a template's Environment for a viewer, who can't", async () => {
     const requests = routesWith({
       connection: json(connected),
@@ -1018,6 +1441,8 @@ describe("CloudCredentialsScreen", () => {
     expect(requests.map((request) => request.url)).not.toContain(TEMPLATE_CREDENTIALS);
   });
 
+  // @openspec ui/every-page#before-it-does-it
+  // @openspec ui/cloud-credentials#disconnecting-a-stack
   it("asks before disconnecting and says what stays in AWS", async () => {
     const requests = routesWith({ connection: json(connected) });
     renderCloudCredentials();
@@ -1041,6 +1466,7 @@ describe("CloudCredentialsScreen", () => {
     expect(sent(requests, "DELETE").map((request) => request.url)).toEqual([CONNECTION]);
   });
 
+  // @openspec ui/cloud-credentials#once-a-stack-is-disconnected
   it("disconnects once you confirm", async () => {
     routesWith({ connection: json(connected), more: { [`DELETE ${CONNECTION}`]: noContent() } });
     renderCloudCredentials();
@@ -1051,6 +1477,7 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByText("Payments isn't connected to AWS")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#someone-who-may-only-look
   it("shows a viewer the connection without the buttons", async () => {
     routesWith({ connection: json(connected), capabilities: {} });
     renderCloudCredentials();
@@ -1058,6 +1485,32 @@ describe("CloudCredentialsScreen", () => {
     await screen.findByText("openplan-payments-9526eddd-plan");
 
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#someone-who-may-only-look-while-it-waits
+  it("shows a viewer who is finishing in AWS, and that runs wait for the roles, without the buttons", async () => {
+    routesWith({ connection: json(othersWaiting), capabilities: {} });
+    renderCloudCredentials();
+
+    await screen.findByText("waiting for Sam Park to finish in AWS");
+
+    expect(screen.getByText("Runs sign in with these roles only once the roles are created.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#what-only-those-who-manage-access-are-told
+  it("says nothing to a viewer of what the Environment sets", async () => {
+    routesWith({
+      connection: json(connected),
+      capabilities: {},
+      credentials: [buildCredential("AWS_ACCESS_KEY_ID", { sensitive: true, value: undefined })],
+      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })]
+    });
+    renderCloudCredentials();
+
+    await screen.findByRole("row", { name: "network this connection this connection 123456789012" });
+
+    expect(screen.queryByText(/Environment sets/)).not.toBeInTheDocument();
   });
 
   it("doesn't read the Environment for a viewer, who can't", async () => {
@@ -1069,6 +1522,7 @@ describe("CloudCredentialsScreen", () => {
     expect(requests.map((request) => request.url)).not.toContain(CREDENTIALS);
   });
 
+  // @openspec ui/cloud-credentials#nothing-connected-and-you-may-only-look
   it("tells a viewer who can connect the stack, rather than what to do", async () => {
     routesWith({ capabilities: {} });
 
@@ -1079,6 +1533,8 @@ describe("CloudCredentialsScreen", () => {
     ).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#a-stack-that-isnt-connected
+  // @openspec ui/cloud-credentials#nothing-connected-and-you-may-only-look
   it("offers a viewer nothing to connect", async () => {
     routesWith({ capabilities: {} });
     renderCloudCredentials();

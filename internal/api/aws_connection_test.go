@@ -79,6 +79,7 @@ func TestPutAWSConnection_StartsAWaitingConnectionWithItsLink(t *testing.T) {
 	assert.Equal(t, "123456789012", params.Get("param_ExpectedAccountId"))
 }
 
+// @openspec ui/cloud-credentials#connecting-one-template
 func TestPutAWSConnection_ATemplatesLinkTrustsOnlyThatInstall(t *testing.T) {
 	h := newHarness(t, api.WithWorkloadIdentity(workloadIssuer(t)))
 	h.world.GivenIdleStackTemplate()

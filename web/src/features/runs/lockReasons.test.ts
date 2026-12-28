@@ -45,12 +45,14 @@ describe("startRunLockReason", () => {
     expect(startRunLockReason(lockState())).toBe("");
   });
 
+  // @openspec ui/runs#several-things-in-the-way
   it("asks for operator access first, over every other lock", () => {
     const state = lockState({ canOperate: false, lifecycle: "destroying", runs: "error", activeRun: buildRun({ status: "running" }) });
 
     expect(startRunLockReason(state)).toBe("Starting a run requires operator access.");
   });
 
+  // @openspec ui/runs#several-things-in-the-way
   it("gives the lifecycle's reason over the runs'", () => {
     expect(startRunLockReason(lockState({ lifecycle: "destroying", runs: "pending" }))).toBe("Destroy in progress.");
   });
@@ -127,5 +129,25 @@ describe("destroyLockReason", () => {
     const state = lockState({ lifecycle: "failed", activeRun: buildRun({ status: "waiting_approval", run_number: 5 }) });
 
     expect(destroyLockReason(state)).toBe("Apply or discard run #5 before destroying.");
+  });
+});
+
+describe("while a destroy is at work", () => {
+  // The destroy's own run is in flight for as long as it destroys.
+  const controls: [string, typeof startRunLockReason][] = [
+    ["Plan and Apply", startRunLockReason],
+    ["Variables", variablesLockReason],
+    ["Change revision", revisionLockReason],
+    ["Destroy", destroyLockReason]
+  ];
+
+  // @openspec ui/runs#several-things-in-the-way
+  // @openspec ui/runs#a-destroy-is-under-way
+  // @openspec ui/variables#a-destroy-is-under-way
+  // @openspec ui/template-settings#a-destroy-is-under-way
+  it.each(controls)("locks %s for the destroy, not for the run that carries it", (_, lockReasonOf) => {
+    const state = lockState({ lifecycle: "destroying", activeRun: buildRun({ operation: "destroy", status: "running", run_number: 7 }) });
+
+    expect(lockReasonOf(state)).toBe("Destroy in progress.");
   });
 });

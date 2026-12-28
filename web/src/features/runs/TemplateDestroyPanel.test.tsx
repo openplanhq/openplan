@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { StackTemplate } from "../../api/types";
+import type { StackTemplate, TemplateRun } from "../../api/types";
 import { problemTypes } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
 import { buildRun, buildStackTemplate, buildStackView } from "../../test/builders";
@@ -65,6 +65,7 @@ function startRequest(requests: RecordedRequest[]) {
 }
 
 describe("TemplateDestroyPanel", () => {
+  // @openspec ui/template-settings#what-destroy-says-it-does
   it("says nothing is removed until the destroy plan is approved", async () => {
     routesWith();
 
@@ -75,6 +76,7 @@ describe("TemplateDestroyPanel", () => {
     );
   });
 
+  // @openspec ui/template-settings#pressing-destroy
   it("plans a destroy with Destroy", async () => {
     const requests = routesWith();
     renderSettingsTab();
@@ -84,6 +86,7 @@ describe("TemplateDestroyPanel", () => {
     expect((await startRequest(requests)).rawBody).toBe('{"operation":"destroy"}');
   });
 
+  // @openspec ui/template-settings#pressing-destroy
   it("takes you to the Runs tab, where the plan is approved, once it starts", async () => {
     routesWith();
     renderSettingsTab();
@@ -93,6 +96,7 @@ describe("TemplateDestroyPanel", () => {
     expect(await screen.findByText("the template's runs section")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#pressing-it-again
   it("cannot be pressed twice while the destroy is being started", async () => {
     routesWith({ start: () => new Promise<Response>(() => {}) });
     renderSettingsTab();
@@ -103,6 +107,7 @@ describe("TemplateDestroyPanel", () => {
     await waitFor(() => expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled());
   });
 
+  // @openspec ui/template-settings#destroy-is-refused
   it("says why the server refused the destroy", async () => {
     routesWith({ start: runInFlight() });
     renderSettingsTab();
@@ -112,6 +117,7 @@ describe("TemplateDestroyPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Run #5 is already in flight.");
   });
 
+  // @openspec ui/template-settings#destroy-is-refused
   it("stays on Settings when the destroy is refused", async () => {
     routesWith({ start: runInFlight() });
     renderSettingsTab();
@@ -131,6 +137,7 @@ describe("TemplateDestroyPanel", () => {
     expect(await within(await destroySection()).findByText("Wait for run #5 before destroying.")).toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-request-to-quote
   it("quotes the request ID when the server fails the destroy", async () => {
     routesWith({ start: serverError() });
     renderSettingsTab();
@@ -140,6 +147,7 @@ describe("TemplateDestroyPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
   });
 
+  // @openspec ui/template-settings#someone-who-may-only-look
   it("says destroying needs operator access to someone who may only view the stack", async () => {
     routesWith({ capabilities: {} });
 
@@ -148,6 +156,7 @@ describe("TemplateDestroyPanel", () => {
     expect(await destroySection()).toHaveTextContent("Destroying requires operator access.");
   });
 
+  // @openspec ui/template-settings#someone-who-may-only-look
   it("locks Destroy for someone who may only view the stack", async () => {
     routesWith({ capabilities: {} });
 
@@ -156,6 +165,7 @@ describe("TemplateDestroyPanel", () => {
     expect(within(await destroySection()).getByRole("button", { name: "Destroy" })).toBeDisabled();
   });
 
+  // @openspec ui/template-settings#a-run-is-going
   it("says to wait for a run in flight before destroying", async () => {
     routesWith({ runs: page([buildRun({ run_number: 3, status: "running" })]) });
 
@@ -164,14 +174,18 @@ describe("TemplateDestroyPanel", () => {
     expect(await within(await destroySection()).findByText("Wait for run #3 before destroying.")).toBeInTheDocument();
   });
 
+  // @openspec ui/template-settings#a-plan-waits
   it("says to apply or discard a plan waiting for approval before destroying", async () => {
     routesWith({ runs: page([buildRun({ run_number: 3, operation: "apply", status: "waiting_approval" })]) });
 
     renderSettingsTab();
 
-    expect(await within(await destroySection()).findByText("Apply or discard run #3 before destroying.")).toBeInTheDocument();
+    const section = await destroySection();
+    expect(await within(section).findByText("Apply or discard run #3 before destroying.")).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled();
   });
 
+  // @openspec ui/template-settings#a-run-is-going
   it("locks Destroy while a run is in flight", async () => {
     routesWith({ runs: page([buildRun({ run_number: 3, status: "running" })]) });
     renderSettingsTab();
@@ -182,14 +196,18 @@ describe("TemplateDestroyPanel", () => {
     expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled();
   });
 
+  // @openspec ui/template-settings#the-runs-are-still-loading
   it("says Destroy waits for the template's runs while they load", async () => {
     routesWith({ runs: () => new Promise<Response>(() => {}) });
 
     renderSettingsTab();
 
-    expect(await destroySection()).toHaveTextContent("Loading runs…");
+    const section = await destroySection();
+    expect(section).toHaveTextContent("Loading runs…");
+    expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled();
   });
 
+  // @openspec ui/template-settings#the-runs-cant-be-loaded
   it("says the runs could not be loaded, and locks Destroy, when they fail", async () => {
     routesWith({ runs: serverError() });
     renderSettingsTab();
@@ -200,14 +218,47 @@ describe("TemplateDestroyPanel", () => {
     expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled();
   });
 
+  // @openspec ui/template-settings#a-destroy-is-under-way
   it("says a destroy is already under way while the template is being destroyed", async () => {
     routesWith({ template: { lifecycle: "destroying" } });
 
     renderSettingsTab();
 
-    expect(await destroySection()).toHaveTextContent("Destroy in progress.");
+    const section = await destroySection();
+    expect(section).toHaveTextContent("Destroy in progress.");
+    expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled();
   });
 
+  // A destroy's own plan locks Destroy as any run does, a first destroy's and
+  // the next one's after a destroy that failed.
+  const destroysInTheWay: [string, Partial<TemplateRun>, string][] = [
+    ["a destroy is being planned", { status: "running" }, "Wait for run #7 before destroying."],
+    ["a destroy's plan waits for approval", { status: "waiting_approval" }, "Apply or discard run #7 before destroying."]
+  ];
+  // @openspec ui/template-settings#a-run-is-going
+  // @openspec ui/template-settings#a-plan-waits
+  it.each(destroysInTheWay)("names the run in the way while %s", async (_, run, reason) => {
+    routesWith({ runs: page([buildRun({ run_number: 7, operation: "destroy", ...run })]) });
+    renderSettingsTab();
+
+    const section = await destroySection();
+
+    expect(await within(section).findByText(reason)).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled();
+  });
+
+  // @openspec ui/template-settings#a-failed-destroy-about-to-be-tried-again
+  it.each(destroysInTheWay)("names the run in the way, after a destroy that failed, while %s", async (_, run, reason) => {
+    routesWith({ template: { lifecycle: "failed" }, runs: page([buildRun({ run_number: 7, operation: "destroy", ...run })]) });
+    renderSettingsTab();
+
+    const section = await destroySection();
+
+    expect(await within(section).findByText(reason)).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Destroy" })).toBeDisabled();
+  });
+
+  // @openspec ui/template-settings#a-destroy-that-stopped-partway
   it("plans another destroy of a template whose destroy failed", async () => {
     // What the first destroy didn't reach is still up (#576).
     const requests = routesWith({ template: { lifecycle: "failed" } });

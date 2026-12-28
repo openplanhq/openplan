@@ -24,6 +24,7 @@ func TestUpsertingAReturningUserKeepsWhenTheyFirstAppearedAndRefreshesTheRest(t 
 			and display_name = 'Alice B' and email = 'a@new.example'`, signIn, later))
 }
 
+// @openspec ui/access#finding-someone
 func TestSearchingUsersForAPercentSignMatchesOnlyALiteralOne(t *testing.T) {
 	t.Parallel()
 	// Unescaped, "%" would be LIKE's wildcard and match everyone.
@@ -38,6 +39,7 @@ func TestSearchingUsersForAPercentSignMatchesOnlyALiteralOne(t *testing.T) {
 }
 
 // @openspec auth/visibility#someone-with-no-role-yet
+// @openspec ui/access#finding-someone
 func TestSearchingUsersFindsPartOfANameOrAnEmailWhateverTheCase(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -146,6 +146,7 @@ func TestPlanWorkflowReadiesTheWorkspaceThenPlans(t *testing.T) {
 	}, h.sequence(executorWork...))
 }
 
+// @openspec ui/runs#plan
 func TestPlanWorkflowForAPlanRunCompletesWithoutSavingAPlan(t *testing.T) {
 	// A plan run is never applied, so a plan with changes is not kept.
 	h := newHarness(t)
@@ -159,6 +160,7 @@ func TestPlanWorkflowForAPlanRunCompletesWithoutSavingAPlan(t *testing.T) {
 }
 
 // @openspec runs/approving#a-plan-with-changes
+// @openspec ui/runs#apply
 func TestPlanWorkflowForAnApplyRunWithChangesSavesThePlanAndLeavesTheRunWaitingForApproval(t *testing.T) {
 	// The approval gate: the workflow ends with the run running, as
 	// FinishPlan moved it to waiting, and nothing but an approval starts the
@@ -175,6 +177,7 @@ func TestPlanWorkflowForAnApplyRunWithChangesSavesThePlanAndLeavesTheRunWaitingF
 }
 
 // @openspec runs/approving#a-plan-with-changes
+// @openspec ui/template-settings#a-destroy-with-something-to-remove
 func TestPlanWorkflowForADestroyRunPlansADestroyAndSavesItForApproval(t *testing.T) {
 	// A destroy goes through the same gate as an apply.
 	h := newHarness(t)
@@ -207,6 +210,7 @@ func TestPlanWorkflowSavesThePlanUnderANewlyCreatedPlanKey(t *testing.T) {
 }
 
 // @openspec runs/approving#a-plan-with-no-changes
+// @openspec ui/runs#an-apply-with-nothing-to-change
 func TestPlanWorkflowForAnApplyRunWithNoChangesSavesNoPlanAndCompletes(t *testing.T) {
 	h := newHarness(t)
 	h.terraformAnswers(domain.RunTerraformActivityOutput{HasChanges: false})
@@ -221,6 +225,7 @@ func TestPlanWorkflowForAnApplyRunWithNoChangesSavesNoPlanAndCompletes(t *testin
 }
 
 // @openspec runs/approving#a-plan-with-no-changes
+// @openspec ui/template-settings#a-destroy-with-nothing-to-remove
 func TestPlanWorkflowForADestroyWithNothingLeftRecordsTheTemplateDestroyedThenCompletes(t *testing.T) {
 	// Nothing left to destroy means the stack template is gone: the event is
 	// what moves it, and it must land before the run reads as completed.
@@ -307,6 +312,7 @@ func TestPlanWorkflowStatusWritesCarryThePlanPhaseAndItsWorkflowID(t *testing.T)
 // --- The apply workflow ---
 
 // @openspec runs/approving#a-plan-that-waits
+// @openspec ui/run#approving-a-plan
 func TestApplyWorkflowRestoresTheSavedPlanBeforeInitThenAppliesIt(t *testing.T) {
 	// An approval applies exactly the reviewed plan: it is put back before
 	// init, so init installs the providers its lock file names, and the
@@ -326,6 +332,7 @@ func TestApplyWorkflowRestoresTheSavedPlanBeforeInitThenAppliesIt(t *testing.T) 
 	}, h.sequence(executorWork...))
 }
 
+// @openspec ui/run#approving-a-plan
 func TestApplyWorkflowRestoresThePlanThisRunSavedUnderItsExistingKey(t *testing.T) {
 	// Create false: the apply reads the key the plan phase made. A fresh key
 	// could not open the saved plan.
@@ -343,6 +350,7 @@ func TestApplyWorkflowRestoresThePlanThisRunSavedUnderItsExistingKey(t *testing.
 }
 
 // @openspec runs/approving#an-apply-that-skips-the-approval
+// @openspec ui/runs#auto-apply
 func TestApplyWorkflowForAnAutoApprovedRunPlansThenAppliesThatPlan(t *testing.T) {
 	h := newHarness(t)
 
@@ -565,6 +573,7 @@ func TestApplyWorkflowRejectsAnAutoApprovedDestroy(t *testing.T) {
 
 // --- Failure and cleanup ---
 
+// @openspec ui/run#a-command-that-failed
 func TestFailedCommandFailsTheRunWithWhatTheCommandSaid(t *testing.T) {
 	h := newHarness(t)
 	h.failCommand(domain.TerraformCommandPlan, commandFailed("Error: Unsupported argument"))
@@ -579,6 +588,7 @@ func TestFailedCommandFailsTheRunWithWhatTheCommandSaid(t *testing.T) {
 	assert.Zero(t, h.attempts(domain.FinishPlanActivityName))
 }
 
+// @openspec ui/run#a-command-that-failed
 func TestFailedCommandFailsTheRunNamingTheCommand(t *testing.T) {
 	// The run's page titles what the command said with the command's name,
 	// so the run carries it rather than leave the page to guess it from

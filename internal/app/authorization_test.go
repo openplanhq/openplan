@@ -251,6 +251,7 @@ func givenEveryTarget(w *apptest.World) {
 
 // @openspec auth/changing-access#someone-who-doesnt-manage-a-stacks-access
 // @openspec auth/changing-access#someone-who-doesnt-manage-the-platforms-access
+// @openspec ui/runs#someone-who-may-not-approve
 func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {

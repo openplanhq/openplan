@@ -77,6 +77,7 @@ describe("loginLoopDetected", () => {
     expect((await loadPage()).loginLoopDetected()).toBe(false);
   });
 
+  // @openspec ui/sign-in#three-sign-ins-that-didnt-last
   it("is true once three sign-ins have each come back signed out", async () => {
     (await loadPage()).recordLoginAttempt();
     (await loadPage()).recordLoginAttempt();

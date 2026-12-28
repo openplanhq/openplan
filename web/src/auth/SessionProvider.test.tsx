@@ -54,6 +54,7 @@ describe("SessionProvider", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  // @openspec ui/sign-in#a-page-opened-without-a-session
   it("sends a signed-out visitor to sign in", async () => {
     const assign = stubLocation();
     stubFetch(unauthorized());
@@ -63,6 +64,7 @@ describe("SessionProvider", () => {
     await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("/signin?return_to=%2Fstacks"));
   });
 
+  // @openspec ui/sign-in#three-sign-ins-that-didnt-last
   it("explains blocked cookies once sign-in has looped, instead of going round again", async () => {
     const assign = stubLocation();
     sessionStorage.setItem(ATTEMPTS_KEY, "3");
@@ -74,6 +76,7 @@ describe("SessionProvider", () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
+  // @openspec ui/sign-in#trying-again-after-that
   it("starts sign-in afresh from the blocked-cookies card", async () => {
     const assign = stubLocation();
     sessionStorage.setItem(ATTEMPTS_KEY, "3");
@@ -85,6 +88,7 @@ describe("SessionProvider", () => {
     expect([assign.mock.calls.length, sessionStorage.getItem(ATTEMPTS_KEY)]).toEqual([1, null]);
   });
 
+  // @openspec ui/sign-in#any-other-page-when-openplan-cant-say-who-you-are
   it("says authentication failed when /v1/me fails other than 401", async () => {
     stubFetch(serverError());
 
@@ -93,6 +97,7 @@ describe("SessionProvider", () => {
     expect(await screen.findByText("Authentication failed. The identity service may be unavailable.")).toBeInTheDocument();
   });
 
+  // @openspec ui/sign-in#any-other-page-when-openplan-cant-say-who-you-are
   it("retries /v1/me from the error, rather than spending a sign-in", async () => {
     const assign = stubLocation();
     stubFetch(serverError(), json(buildMe()));
@@ -203,6 +208,7 @@ describe("SessionProvider re-authentication", () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
+  // @openspec ui/sign-in#a-session-about-to-end
   it("sends to sign in when the re-read session still ends", async () => {
     const assign = stubLocation();
     await loadActiveSession([json(buildMe({ session_expires_at: at(10) })), json(buildMe()), json(buildMe({ session_expires_at: at(10) }))]);
@@ -212,6 +218,7 @@ describe("SessionProvider re-authentication", () => {
     expect(assign).toHaveBeenCalledWith("/signin?return_to=%2Fstacks");
   });
 
+  // @openspec ui/every-page#a-session-about-to-end
   it("holds off while a form has unsaved changes", async () => {
     stubLocation();
     const requests = await loadActiveSession([json(buildMe({ session_expires_at: at(10) })), json(buildMe()), json(buildMe({ session_expires_at: at(30) }))]);
@@ -222,6 +229,7 @@ describe("SessionProvider re-authentication", () => {
     expect(requests.length).toBe(2);
   });
 
+  // @openspec ui/every-page#a-session-about-to-end
   it("stops holding off after two minutes, so the session cannot end unannounced", async () => {
     stubLocation();
     const requests = await loadActiveSession([json(buildMe({ session_expires_at: at(10) })), json(buildMe()), json(buildMe({ session_expires_at: at(30) }))]);

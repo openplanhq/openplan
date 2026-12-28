@@ -4,9 +4,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { TemplateRunExecution, TemplateRunLog } from "../../api/types";
 import { buildRun, buildRunLog } from "../../test/builders";
 import { FakeEventSource, stubEventSource } from "../../test/eventSource";
-import { problem } from "../../test/fetch";
+import { inTurn, page, problem } from "../../test/fetch";
 import type { RecordedRequest } from "../../test/fetch";
-import { page, renderRunPage, runPath, serveRun } from "../../test/runPage";
+import { renderRunPage, runPath, serveRun } from "../../test/runPage";
 
 // A run's Logs view, on the run's page (RunLogsPanel, drawn with LogSteps):
 // one row per command under the phase that ran it, each opening on its log,
@@ -58,6 +58,7 @@ function bodyRequested(requests: RecordedRequest[], name: string) {
 }
 
 describe("RunLogsPanel: the list", () => {
+  // @openspec ui/run#still-loading
   it("says it is loading the logs until they arrive", async () => {
     serveRun(finishedPlan, { logs: () => new Promise<Response>(() => {}) });
 
@@ -66,6 +67,7 @@ describe("RunLogsPanel: the list", () => {
     expect(await screen.findByText("Loading logs…")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#the-logs-cant-be-loaded
   it("says when the logs fail to load", async () => {
     serveRun(finishedPlan, { logs: serverError() });
 
@@ -74,18 +76,21 @@ describe("RunLogsPanel: the list", () => {
     expect(await screen.findByText("Could not load this run's logs.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#no-commands-yet
   it("says a finished run has no logs", async () => {
     renderLogs([]);
 
     expect(await logsRegion()).toHaveTextContent("No logs.");
   });
 
+  // @openspec ui/run#no-commands-yet
   it("says a run still working has no logs yet", async () => {
     renderLogs([], { run: planning });
 
     expect(await logsRegion()).toHaveTextContent("No logs yet.");
   });
 
+  // @openspec ui/run#the-commands-of-a-run
   it("lists each command that ran, in the order it ran", async () => {
     renderLogs([init, plan], { bodies: { "plan-1": text("") } });
 
@@ -94,6 +99,7 @@ describe("RunLogsPanel: the list", () => {
     expect(within(region).getAllByRole("button").map((row) => row.textContent)).toEqual(["tofu init", "tofu plan"]);
   });
 
+  // @openspec ui/run#the-commands-of-a-run
   it("groups the commands under the phase that ran them", async () => {
     renderLogs([init, plan, apply], { run: buildRun({ operation: "apply" }), bodies: { "apply-1": text("") } });
 
@@ -105,6 +111,7 @@ describe("RunLogsPanel: the list", () => {
     ]);
   });
 
+  // @openspec ui/run#who-started-the-plan-and-who-approved-the-apply
   it("says who started the plan, and when", async () => {
     const executions: TemplateRunExecution[] = [{ phase: "plan", actor: "user-1", actor_display_name: "Ada", started_at: "2026-03-14T05:21:00Z" }];
     renderLogs([plan], { run: buildRun({ executions }), bodies: { "plan-1": text("") } });
@@ -112,6 +119,7 @@ describe("RunLogsPanel: the list", () => {
     expect(await phaseHeader("Plan")).toHaveTextContent("started by Ada · 14 Mar, 05:21");
   });
 
+  // @openspec ui/run#who-started-the-plan-and-who-approved-the-apply
   it("says who approved the apply that followed the plan", async () => {
     const executions: TemplateRunExecution[] = [
       { phase: "plan", actor: "user-1", actor_display_name: "Ada", started_at: "2026-03-14T05:21:00Z" },
@@ -122,6 +130,7 @@ describe("RunLogsPanel: the list", () => {
     expect(await phaseHeader("Apply")).toHaveTextContent("approved by Grace · 14 Mar, 06:00");
   });
 
+  // @openspec ui/run#who-started-the-plan-and-who-approved-the-apply
   it("says who started an auto-approved apply, which no plan came before", async () => {
     const executions: TemplateRunExecution[] = [{ phase: "apply", actor: "user-2", actor_display_name: "Grace", started_at: "2026-03-14T06:00:00Z" }];
     renderLogs([apply], { run: buildRun({ operation: "apply", auto_approve: true, executions }), bodies: { "apply-1": text("") } });
@@ -129,6 +138,7 @@ describe("RunLogsPanel: the list", () => {
     expect(await phaseHeader("Apply")).toHaveTextContent("started by Grace · 14 Mar, 06:00");
   });
 
+  // @openspec ui/run#how-long-a-command-took
   it("times each command by when it started and how long it took", async () => {
     // planning ran from 05:21:03 to 05:21:15: twelve seconds.
     const executions: TemplateRunExecution[] = [
@@ -181,12 +191,14 @@ describe("RunLogsPanel: the list", () => {
 });
 
 describe("RunLogsPanel: a stored log", () => {
+  // @openspec ui/run#the-newest-command
   it("opens the latest command's log on its own", async () => {
     renderLogs([init, plan], { bodies: { "plan-1": text("Plan: 1 to add, 0 to change, 0 to destroy.") } });
 
     expect(await screen.findByText("Plan: 1 to add, 0 to change, 0 to destroy.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#the-newest-command
   it("leaves the earlier logs closed", async () => {
     renderLogs([init, plan], { bodies: { "plan-1": text("planned") } });
 
@@ -203,6 +215,7 @@ describe("RunLogsPanel: a stored log", () => {
     expect(bodyRequested(requests, "init-1")).toBe(false);
   });
 
+  // @openspec ui/run#an-earlier-command
   it("opens an earlier command's log on a click", async () => {
     renderLogs([init, plan], { bodies: { "init-1": text("Terraform has been successfully initialized!"), "plan-1": text("planned") } });
 
@@ -211,18 +224,34 @@ describe("RunLogsPanel: a stored log", () => {
     expect(await screen.findByText("Terraform has been successfully initialized!")).toBeInTheDocument();
   });
 
+  // The page asks for the logs again as the run moves on; the test asks for
+  // that read rather than wait for it.
+  // @openspec ui/run#the-next-command-starts-while-you-read
+  it("opens the next command's log without closing the one being read", async () => {
+    serveRun(planning, { logs: inTurn(page([init]), page([init, plan])), bodies: { "init-1": text("initialized"), "plan-1": text("planned") } });
+    const { queryClient } = renderRunPage();
+    await screen.findByText("initialized");
+
+    await act(() => queryClient.invalidateQueries());
+
+    expect(await screen.findByText("planned")).toBeInTheDocument();
+    expect(screen.getByText("initialized")).toBeInTheDocument();
+  });
+
   it("says when a log has no output", async () => {
     renderLogs([plan], { bodies: { "plan-1": text("") } });
 
     expect(await screen.findByText("No log body")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#one-log-cant-be-loaded
   it("says when a log fails to load", async () => {
     renderLogs([plan], { bodies: { "plan-1": serverError() } });
 
     expect(await screen.findByText("Could not load this log.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#a-log-that-was-lost
   it("says a log was lost, and why", async () => {
     renderLogs([buildRunLog("plan-1", { state: "lost", lost_reason: "executor_gone" })]);
 
@@ -252,12 +281,14 @@ describe("RunLogsPanel: a live log", () => {
     return { requests, send: (type: string, data?: unknown) => act(() => opened[0].emit(type, data)) };
   }
 
+  // @openspec ui/run#a-command-at-work
   it("follows the running command's log", async () => {
     await followLivePlan();
 
     expect(opened.map((source) => source.url)).toEqual(["/v1/tenants/tenant-1/template-runs/run-1/logs/plan-1/events"]);
   });
 
+  // @openspec ui/run#a-command-at-work
   it("shows the output as it streams", async () => {
     const { send } = await followLivePlan();
 
@@ -272,6 +303,7 @@ describe("RunLogsPanel: a live log", () => {
     expect(screen.getByText("Streaming")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#one-log-cant-be-loaded
   it("says the live log failed once the browser gives up on it", async () => {
     const { send } = await followLivePlan();
     opened[0].readyState = FakeEventSource.CLOSED;
@@ -281,6 +313,7 @@ describe("RunLogsPanel: a live log", () => {
     expect(await screen.findByText("Could not load this log.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#more-than-can-be-followed
   it("says where live output stops when the log outgrows the stream", async () => {
     const { send } = await followLivePlan();
 
@@ -314,6 +347,7 @@ describe("RunLogsPanel: a live log", () => {
     expect(screen.queryByRole("button", { name: "Load the full log" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/run#some-of-it-was-missed
   it("says output went missing when the stream skipped bytes", async () => {
     // The second piece starts at byte 10, but the first ended at 4.
     const { send } = await followLivePlan();
@@ -325,6 +359,42 @@ describe("RunLogsPanel: a live log", () => {
     expect(await screen.findByText("Some output didn't stream.")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#some-of-it-was-missed
+  it("offers the full log when the stream skipped bytes", async () => {
+    const { send } = await followLivePlan();
+    send("log", { data: "klmn", offset: 10, end: 14 });
+
+    send("log_end", { state: "complete" });
+
+    expect(await screen.findByRole("button", { name: "Load the full log" })).toBeInTheDocument();
+  });
+
+  // @openspec ui/run#some-of-it-was-missed
+  it("says output went missing when the stream ended before the log did", async () => {
+    // Four bytes streamed of a log that holds ten.
+    const stored = buildRunLog("plan-1", { seq: 2, command_line: "tofu plan", size_bytes: 10 });
+    serveRun(planning, { logs: inTurn(page([livePlan]), page([stored])) });
+    const { queryClient } = renderRunPage();
+    await screen.findByText("Streaming");
+    act(() => opened[0].emit("log", { data: "abcd", offset: 0, end: 4 }));
+    act(() => opened[0].emit("log_end", { state: "complete" }));
+
+    await act(() => queryClient.invalidateQueries());
+
+    expect(await screen.findByText("Some output didn't stream.")).toBeInTheDocument();
+  });
+
+  // @openspec ui/run#more-than-can-be-followed
+  it("offers no full log while the command of a truncated stream still runs", async () => {
+    const { send } = await followLivePlan();
+
+    send("log_truncated");
+
+    await screen.findByText("Live output stops here; load the full log once the command finishes.");
+    expect(screen.queryByRole("button", { name: "Load the full log" })).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/run#more-than-can-be-followed
   it("offers the full log once a truncated stream ends", async () => {
     const { send } = await followLivePlan();
     send("log_truncated");
@@ -344,6 +414,7 @@ describe("RunLogsPanel: a live log", () => {
     expect(screen.queryByText("Some output didn't stream.")).not.toBeInTheDocument();
   });
 
+  // @openspec ui/run#loading-the-full-log
   it("shows the stored log in place of the stream on Load the full log", async () => {
     const { send } = await followLivePlan({ "plan-1": text("the whole plan output") });
     send("log_truncated");
@@ -352,6 +423,19 @@ describe("RunLogsPanel: a live log", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Load the full log" }));
 
     expect(await screen.findByText("the whole plan output")).toBeInTheDocument();
+  });
+
+  // @openspec ui/run#loading-the-full-log
+  it("takes away what streamed on Load the full log", async () => {
+    const { send } = await followLivePlan({ "plan-1": text("the whole plan output") });
+    send("log", { data: "Refreshing state...", offset: 0, end: 19 });
+    send("log_truncated");
+    send("log_end", { state: "complete" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Load the full log" }));
+
+    await screen.findByText("the whole plan output");
+    expect(screen.queryByText("Refreshing state...")).not.toBeInTheDocument();
   });
 
   it("closes the stream when the log is closed", async () => {

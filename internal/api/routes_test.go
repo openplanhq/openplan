@@ -18,6 +18,8 @@ import (
 // is the fixed clock's 2026-11-29T12:00:00Z.
 
 // @openspec auth/changing-access#a-new-stack
+// @openspec ui/create-stack#what-you-may-do-there
+// @openspec ui/create-stack#a-name-too-close-to-another-stacks
 func TestCreateStack_Is201AtItsLocationWithTheCreatorsCapabilities(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
@@ -113,7 +115,18 @@ func TestCreateCredential_NotSensitiveReturnsItsValue(t *testing.T) {
 		`"value":"eu-west-1","created_at":"2026-11-29T12:00:00Z"}`, response.Body.String())
 }
 
+// @openspec ui/environment#spaces-and-line-breaks-in-a-value
+func TestCreateCredential_ValueIsListedExactlyAsSent(t *testing.T) {
+	h := ownerHarness(t)
+	h.call("olive", http.MethodPost, stackCredentials, `{"name":"TLS_CERT","value":"  line one\nline two \n","sensitive":false}`)
+
+	response := h.call("olive", http.MethodGet, stackCredentials, "")
+
+	assert.Contains(t, response.Body.String(), `"value":"  line one\nline two \n"`)
+}
+
 // @openspec environment/handling#a-variable
+// @openspec ui/environment#a-saved-secret
 func TestListCredentials_ShowsOnlyValuesThatAreNotSensitive(t *testing.T) {
 	h := ownerHarness(t)
 	h.world.GivenStackCredential("cred-secret", "AWS_SECRET_ACCESS_KEY", "s3cr3t", true)
@@ -138,6 +151,7 @@ func TestDeleteCredential_Is204WithNoBody(t *testing.T) {
 	assert.Empty(t, response.Body.String())
 }
 
+// @openspec ui/environment#deleting-an-entry
 func TestDeleteCredential_CredentialIsGoneFromTheList(t *testing.T) {
 	h := ownerHarness(t)
 	h.world.GivenStackCredential(apptest.CredentialID, "AWS_REGION", "eu-west-1", false)
@@ -467,6 +481,7 @@ func TestPlatformRoles_TakingTheLastAdminsRoleIsAConflict(t *testing.T) {
 	}
 }
 
+// @openspec ui/every-page#a-platform-admin
 func TestMe_PlatformAdminHoldsEveryGlobalCapability(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ada", authorization.RelationAdmin)
@@ -481,6 +496,7 @@ func TestMe_PlatformAdminHoldsEveryGlobalCapability(t *testing.T) {
 
 // A stack role opens the template catalog, so the client can show it, and
 // nothing else platform-wide.
+// @openspec ui/every-page#someone-with-a-role
 func TestMe_StackOwnerWithNoPlatformRoleMayOnlyReadTemplates(t *testing.T) {
 	h := newHarness(t)
 	h.world.GivenStack()

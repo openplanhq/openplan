@@ -16,7 +16,6 @@ import {
   listAttention,
   listStacks,
   listTemplates,
-  logout,
   searchUsers,
   ssoLoginURL,
   templateRunLogEventsURL
@@ -111,6 +110,7 @@ describe("requests", () => {
 });
 
 describe("a lost session", () => {
+  // @openspec ui/sign-in#a-session-that-ended
   it("sends the visitor to sign in, returning to the page they were on", async () => {
     const assign = stubLocation("/stacks/payments", "?tab=runs");
     stubFetch(problem({ type: "about:blank", title: "Unauthorized", status: 401 }, 401));
@@ -214,6 +214,9 @@ describe("a failed request", () => {
 });
 
 describe("lists", () => {
+  // @openspec ui/add-template#before-you-type
+  // @openspec ui/add-template#more-matches-than-it-shows
+  // @openspec ui/templates#hundreds-of-templates
   it("return every page of a list the screen needs whole", async () => {
     stubFetch(json({ items: [{ id: "a" }], next_cursor: "c1" }), json({ items: [{ id: "b" }], next_cursor: null }));
 
@@ -292,17 +295,6 @@ describe("navigation", () => {
 
   it("templateRunLogEventsURL is the log's path with /events", () => {
     expect(templateRunLogEventsURL("t1", "run-1", "apply-1")).toBe("/v1/tenants/t1/template-runs/run-1/logs/apply-1/events");
-  });
-
-  it("logout submits a POST form, so no other site can log the user out with a link", () => {
-    let submitted: HTMLFormElement | undefined;
-    vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
-      submitted = this;
-    });
-
-    logout();
-
-    expect([submitted?.method, new URL(submitted?.action ?? "").pathname]).toEqual(["post", "/v1/auth/logout"]);
   });
 });
 

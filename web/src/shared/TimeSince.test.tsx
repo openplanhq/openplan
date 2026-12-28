@@ -17,6 +17,7 @@ describe("TimeSince", () => {
     vi.useRealTimers();
   });
 
+  // @openspec ui/every-page#in-the-last-six-days
   it("says how long ago, in a time element holding the instant", () => {
     render(<TimeSince at={AT} event="Applied" />);
 
@@ -25,6 +26,7 @@ describe("TimeSince", () => {
     expect(time).toHaveAttribute("datetime", AT);
   });
 
+  // @openspec ui/every-page#the-exact-time
   it("shows the exact time when it takes keyboard focus", async () => {
     render(<TimeSince at={AT} event="Applied" />);
 
@@ -41,6 +43,7 @@ describe("TimeSince", () => {
     expect(screen.getByText("4 days ago")).toHaveAccessibleDescription("Applied Saturday, 28 November 2026, 08:40:12 UTC");
   });
 
+  // @openspec ui/every-page#as-time-passes
   it("moves on as the page's clock ticks", () => {
     vi.setSystemTime(Date.parse(AT) + 50_000);
     render(<TimeSince at={AT} event="Applied" />);
@@ -71,6 +74,7 @@ describe("TimeSince", () => {
     expect(screen.getByText("4 days ago")).not.toHaveAttribute("aria-describedby");
   });
 
+  // @openspec ui/every-page#the-exact-time
   it("still shows the exact time on hover inside a control", async () => {
     render(
       <a href="/x">
@@ -85,6 +89,7 @@ describe("TimeSince", () => {
 });
 
 describe("Timestamp", () => {
+  // @openspec ui/every-page#the-exact-time
   it("shows the exact time behind an exact label", async () => {
     render(
       <Timestamp at={AT} event="Started">

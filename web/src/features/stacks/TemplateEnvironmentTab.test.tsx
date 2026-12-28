@@ -49,6 +49,7 @@ describe("TemplateEnvironmentTab", () => {
     expect(await screen.findByRole("button", { name: "Delete DB_PASSWORD" })).toBeInTheDocument();
   });
 
+  // @openspec ui/environment#a-template-with-no-secrets-or-no-variables
   it("says the template's runs use the stack's secrets when it has none of its own", async () => {
     routesWith(page([]));
 
@@ -57,6 +58,17 @@ describe("TemplateEnvironmentTab", () => {
     expect(await screen.findByText("Its runs use the stack's secrets.")).toBeVisible();
   });
 
+  // @openspec ui/environment#a-template-with-no-secrets-or-no-variables
+  it("says the template's runs use the stack's variables when it has none of its own", async () => {
+    routesWith(page<CredentialMetadata>([buildCredential("DB_PASSWORD", { sensitive: true, scope: "stack_template" })]));
+    renderEnvironmentTab();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Variables" }));
+
+    expect(screen.getByText("Its runs use the stack's variables.")).toBeVisible();
+  });
+
+  // @openspec ui/environment#adding-to-a-template
   it("adds a secret to the template rather than the stack", async () => {
     const requests = routesWith(page([]));
     renderEnvironmentTab();
@@ -73,6 +85,7 @@ describe("TemplateEnvironmentTab", () => {
     );
   });
 
+  // @openspec ui/every-page#a-list-that-cant-be-loaded
   it("says when the template's environment fails to load, rather than that it has none", async () => {
     routesWith(serverError());
 
@@ -90,6 +103,7 @@ describe("TemplateEnvironmentTab", () => {
     expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/every-page#a-list-that-cant-be-loaded
   it("loads the template's environment again on Retry", async () => {
     routesWith(inTurn(serverError(), page([])));
     renderEnvironmentTab();
@@ -107,6 +121,7 @@ describe("TemplateEnvironmentTab", () => {
     expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
   });
 
+  // @openspec ui/environment#what-a-trust-policy-names
   it("shows the issuer a trust policy names", async () => {
     routesWith(page([]), buildStackTemplate({ workload_identity: workloadIdentity }));
 
@@ -115,6 +130,7 @@ describe("TemplateEnvironmentTab", () => {
     expect(await screen.findByRole("definition", { name: "Issuer" })).toHaveTextContent(whole("https://openplan.example.com/oidc"));
   });
 
+  // @openspec ui/environment#what-a-trust-policy-names
   it("shows AWS's audience and the variable that changes it", async () => {
     routesWith(page([]), buildStackTemplate({ workload_identity: workloadIdentity }));
 
@@ -126,6 +142,7 @@ describe("TemplateEnvironmentTab", () => {
     expect(audience).toHaveTextContent("OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE, set here or on the stack, replaces it.");
   });
 
+  // @openspec ui/environment#what-makes-runs-use-it
   it("names the variables that turn it on", async () => {
     routesWith(page([]), buildStackTemplate({ workload_identity: workloadIdentity }));
 
@@ -138,6 +155,7 @@ describe("TemplateEnvironmentTab", () => {
     );
   });
 
+  // @openspec ui/environment#what-a-trust-policy-names
   it("shows the plan and apply subjects to trust", async () => {
     routesWith(page([]), buildStackTemplate({ workload_identity: workloadIdentity }));
 
@@ -147,6 +165,7 @@ describe("TemplateEnvironmentTab", () => {
     expect(screen.getByRole("definition", { name: "Apply subject" })).toHaveTextContent(whole("stack:stack-1:install:st-1:phase:apply"));
   });
 
+  // @openspec ui/environment#what-a-trust-policy-names
   it("copies the plan subject", async () => {
     // A browser on https has a clipboard; jsdom has none, as plain http.
     const writeText = vi.fn(() => Promise.resolve());
@@ -159,6 +178,23 @@ describe("TemplateEnvironmentTab", () => {
     expect(writeText).toHaveBeenCalledWith("stack:stack-1:install:st-1:phase:plan");
   });
 
+  // @openspec ui/environment#what-a-trust-policy-names
+  it("offers to copy each value a trust policy names", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn() } });
+    routesWith(page([]), buildStackTemplate({ workload_identity: workloadIdentity }));
+    renderEnvironmentTab();
+
+    await screen.findByRole("region", { name: "Workload identity" });
+
+    expect(screen.getAllByRole("button", { name: /^Copy / }).map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Copy issuer",
+      "Copy audience",
+      "Copy plan subject",
+      "Copy apply subject"
+    ]);
+  });
+
+  // @openspec ui/environment#an-openplan-with-no-issuer
   it("shows no workload identity section when the install has none", async () => {
     routesWith(page([]), buildStackTemplate());
     renderEnvironmentTab();

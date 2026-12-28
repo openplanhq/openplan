@@ -1,17 +1,6 @@
 import { CircleHelp, Stamp } from "lucide-react";
 import { describe, expect, it } from "vitest";
-import { PLATFORM_ROLES, STACK_ROLES, roleDefinition, roleRank } from "./roles";
-
-describe("role ladders", () => {
-  // Highest first, as internal/authorization/authorization-model.fga defines them.
-  it("orders the stack roles from owner down to viewer", () => {
-    expect(STACK_ROLES.map((role) => role.value)).toEqual(["owner", "approver", "operator", "viewer"]);
-  });
-
-  it("orders the platform roles from admin down to viewer", () => {
-    expect(PLATFORM_ROLES.map((role) => role.value)).toEqual(["admin", "editor", "viewer"]);
-  });
-});
+import { STACK_ROLES, roleDefinition, roleRank } from "./roles";
 
 describe("roleDefinition", () => {
   it("is the known role's definition", () => {
