@@ -30,6 +30,7 @@ func TestSessionIsLiveWithinBothBounds(t *testing.T) {
 	assert.True(t, session.IsLive(signedIn.Add(59*time.Minute), authentication.DefaultSessionIdleTTL))
 }
 
+// @openspec auth/sign-in-and-sessions#left-idle
 func TestSessionIsDeadAtItsIdleDeadline(t *testing.T) {
 	// The idle bound is exclusive: a request at LastSeenAt+idle is too late.
 	session := sessionSeenAt(signedIn)
@@ -37,6 +38,7 @@ func TestSessionIsDeadAtItsIdleDeadline(t *testing.T) {
 	assert.False(t, session.IsLive(signedIn.Add(time.Hour), authentication.DefaultSessionIdleTTL))
 }
 
+// @openspec auth/sign-in-and-sessions#in-use-all-day
 func TestSessionIsDeadAtItsAbsoluteDeadlineThoughRecentlySeen(t *testing.T) {
 	// Seen a minute before 17:00, so the idle bound would run to 17:59; the
 	// absolute bound still ends it at 17:00.

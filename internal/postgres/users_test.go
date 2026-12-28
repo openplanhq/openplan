@@ -10,6 +10,7 @@ import (
 	"github.com/vishu42/openplan/internal/app"
 )
 
+// @openspec auth/sign-in-and-sessions#a-changed-name-or-email
 func TestUpsertingAReturningUserKeepsWhenTheyFirstAppearedAndRefreshesTheRest(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -90,6 +90,9 @@ docker run --rm -v "$PWD:/src:ro" --entrypoint sh "$helm_image" \
 step "site (build)"
 in_node site 'npm ci && npm run build && npm audit --omit=dev --audit-level=high'
 
+step "specs (format, test links)"
+in_node . 'npm_config_yes=true make specs-check'
+
 step "api docs (lint)"
 in_node . 'npm_config_yes=true make api-docs-lint'
 

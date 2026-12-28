@@ -53,19 +53,25 @@ port, so stop one before starting the other.
 
 ## Before you open a pull request
 
-Run all three. CI runs exactly these, so anything that fails locally will fail
+Run all four. CI runs exactly these, so anything that fails locally will fail
 there:
 
 ```bash
 # from the repository root
 go test ./...
 make lint
+make specs-check
 
 # from web/
 npm run build
 ```
 
 `make lint` downloads golangci-lint on first run and caches it after that.
+
+`openspec/specs/` says what the product must do, one spec per page or area, and a
+test proves every scenario. Read the spec of what you are changing first, and
+change it in the same PR. If there is none yet, your PR starts it: `AGENTS.md`
+("What the Product Must Do") has the rules. `make specs-check` needs Node 22.
 
 `docs/openapi.yaml` is the only place that lists the API's endpoints, the
 permission each one needs (its `security`) and what it takes and returns. Change

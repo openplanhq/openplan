@@ -99,12 +99,14 @@ describe("attentionSummary", () => {
     expect(attentionSummary(items)).toMatchObject({ breakdown: "2 plans to approve", failed: false });
   });
 
+  // @openspec ui/stacks#something-failed
   it("says only what failed when nothing waits", () => {
     expect(attentionSummary([buildAttention("run_failed", { run: failedPlan })])).toMatchObject({ breakdown: "1 failed", failed: true });
   });
 });
 
 describe("attentionMarks", () => {
+  // @openspec ui/stacks#one-stack-with-several-troubles
   it("ranks a stack's trouble worst first: applies, destroys, plans, then plans to approve", () => {
     expect(attentionMarks({ waiting: 3, destroyFailed: 1, planFailed: 2, applyFailed: 4 })).toEqual([
       { tone: "destructive", label: "4 applies failed", count: 4 },

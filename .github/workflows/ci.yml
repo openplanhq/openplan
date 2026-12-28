@@ -11,7 +11,7 @@
 # cannot be crowded out by an unrelated failure.
 #
 # On a PR, each job runs only when the change can affect it (the `changes`
-# job), and a draft PR runs nothing: `make check` runs all of this locally
+# job; the specs job takes seconds and always runs), and a draft PR runs nothing: `make check` runs all of this locally
 # first. A push to develop or main always runs every job.
 name: CI
 
@@ -239,6 +239,26 @@ jobs:
       # today, so this checks nothing until it adds a runtime one.
       - name: audit
         run: npm audit --omit=dev --audit-level=high
+
+  # What the product must do (openspec/, AGENTS.md) and the tests that prove it.
+  # A web change can break a link as easily as a Go one or an edit to a spec, so
+  # it has no filter.
+  specs:
+    name: specs (format, test links)
+    runs-on: ubuntu-latest
+    needs: changes
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # npx installs the pinned OpenSpec without asking.
+      - name: check
+        env:
+          npm_config_yes: "true"
+        run: make specs-check
 
   # The spec is the API's reference and the Postman collection's source, and
   # a description cut at a comma once sat in it unnoticed (#450), because

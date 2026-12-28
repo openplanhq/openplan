@@ -69,6 +69,7 @@ func TestATemplatesRevisionsPageStartsRightAfterItsCursor(t *testing.T) {
 	assert.Equal(t, []domain.TemplateRevisionID{"rev-2", "rev-1"}, keys(page, func(revision domain.TemplateRevision) domain.TemplateRevisionID { return revision.ID }))
 }
 
+// @openspec ui/stacks#the-order-of-the-list
 func TestAStacksPageStartsRightAfterItsCursor(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

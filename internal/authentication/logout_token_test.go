@@ -88,6 +88,7 @@ func TestVerifyLogoutTokenRefusesAnInvalidToken(t *testing.T) {
 	}
 }
 
+// @openspec auth/sign-in-and-sessions#a-message-that-isnt-the-providers
 func TestVerifyLogoutTokenRefusesATokenSignedByAnotherKey(t *testing.T) {
 	// An attacker's key under the provider's key ID: only the signature
 	// tells it apart.

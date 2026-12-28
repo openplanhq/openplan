@@ -105,6 +105,7 @@ func TestSpec_ListsExactlyTheRoutesTheServerRegisters(t *testing.T) {
 	assert.ElementsMatch(t, registered, listed)
 }
 
+// @openspec auth/sign-in-and-sessions#what-needs-no-session
 func TestSpec_OnlyTheRoutesItMarksAreOpenWithoutASession(t *testing.T) {
 	for _, operation := range specOperations(t) {
 		t.Run(operation.String(), func(t *testing.T) {

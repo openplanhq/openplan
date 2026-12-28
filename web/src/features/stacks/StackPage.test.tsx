@@ -124,6 +124,7 @@ describe("StackPage", () => {
     expect(screen.queryByRole("link", { name: "Environment" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#settings
   it("links to the stack's Settings for someone who manages its access", async () => {
     routesWith(stackRead([], { can_manage_access: true }));
 

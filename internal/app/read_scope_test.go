@@ -40,6 +40,7 @@ func stackIDs(stacks []domain.Stack) []domain.StackID {
 	return ids
 }
 
+// @openspec ui/stacks#whose-stacks
 func TestListStacks_ListsOnlyTheStacksTheCallerCanView(t *testing.T) {
 	// reader owns stack-3, but it is another tenant's.
 	w := apptest.NewWorld(t)

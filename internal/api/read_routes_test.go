@@ -256,6 +256,7 @@ func TestListStacks_ViewerGetsOnlyTheStacksTheyCanView(t *testing.T) {
 	assert.JSONEq(t, `{"items":[{`+stack1+`,"template_count":1}],"next_cursor":null}`, response.Body.String())
 }
 
+// @openspec auth/sign-in-and-sessions#someone-new
 func TestListStacks_StrangerGetsAnEmptyList(t *testing.T) {
 	h := readHarness(t)
 
