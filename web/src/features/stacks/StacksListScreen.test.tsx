@@ -77,6 +77,8 @@ describe("StacksListScreen", () => {
     expect(screen.queryByRole("link", { name: "Create stack" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#the-order-of-the-list
+  // @openspec ui/stacks#choosing-a-stack
   it("lists the stacks in the order the server gives them", async () => {
     routesWith();
     renderStacks();
@@ -86,6 +88,7 @@ describe("StacksListScreen", () => {
     expect(within(list).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/stacks?stack=stack-1", "/stacks?stack=stack-2"]);
   });
 
+  // @openspec ui/stacks#no-stack-in-the-address
   it("selects the first stack when the URL names none", async () => {
     routesWith();
     renderStacks();
@@ -104,6 +107,7 @@ describe("StacksListScreen", () => {
     expect(preview()).toHaveTextContent("Payments");
   });
 
+  // @openspec ui/stacks#a-stack-in-the-address
   it("selects the stack the URL names", async () => {
     routesWith();
     renderStacks("/stacks?stack=stack-2");
@@ -113,6 +117,17 @@ describe("StacksListScreen", () => {
     expect(preview()).toHaveTextContent("Staging");
   });
 
+  // @openspec ui/stacks#a-stack-in-the-address
+  it("marks the row of the stack the URL names", async () => {
+    routesWith();
+    renderStacks("/stacks?stack=stack-2");
+
+    await screen.findByRole("list", { name: "Stacks" });
+
+    expect(stackRow("Staging")).toHaveAttribute("aria-current", "true");
+  });
+
+  // @openspec ui/stacks#choosing-a-stack
   it("previews a stack once it is chosen from the list", async () => {
     routesWith();
     renderStacks();
@@ -123,6 +138,7 @@ describe("StacksListScreen", () => {
     expect(preview()).toHaveTextContent("Staging");
   });
 
+  // @openspec ui/stacks#how-many-templates-a-stack-has
   it("counts a stack's templates on its row", async () => {
     routesWith();
     renderStacks();
@@ -141,6 +157,7 @@ describe("StacksListScreen", () => {
     expect(stackRow("Staging")).toHaveTextContent("No templates");
   });
 
+  // @openspec ui/stacks#a-stack-with-a-slug-of-its-own
   it("shows a slug someone chose beside the stack's name", async () => {
     routesWith({ [STACKS]: page([buildStackListItem({ name: "Payments EU", slug: "pay-eu", slug_is_derived: false })]) });
     renderStacks();
@@ -150,6 +167,7 @@ describe("StacksListScreen", () => {
     expect(stackRow("Payments EU")).toHaveTextContent("pay-eu");
   });
 
+  // @openspec ui/stacks#one-stack-with-trouble
   it("chips a stack's row with the plans waiting on it", async () => {
     routesWith({ [ATTENTION]: page([buildAttention("waiting_approval", { stack: { id: "stack-2", name: "Staging", slug: "staging" } })]) });
     renderStacks();
@@ -160,6 +178,7 @@ describe("StacksListScreen", () => {
   const onStaging = { id: "stack-2", name: "Staging", slug: "staging" };
   const appliedThenFailed = buildRun({ operation: "apply", status: "failed", plan_summary: { add: 1, change: 0, destroy: 0 } });
 
+  // @openspec ui/stacks#one-stack-with-several-troubles
   it("chips a stack's row with its worst trouble, then how many more", async () => {
     // Two failed applies lead; the destroy and the two waiting plans make 3 more.
     routesWith({
@@ -202,6 +221,7 @@ describe("StacksListScreen", () => {
     buildAttention("destroy_failed", { stack: { id: "stack-2", name: "Staging", slug: "staging" }, stack_template: { id: "st-9", key: "dns", workspace_name: "dns", display_name: "", shares_name: false } })
   ]);
 
+  // @openspec ui/stacks#how-many-stacks-need-attention
   it("says how many stacks need attention, linking to the list of what does", async () => {
     routesWith({ [ATTENTION]: onTwoStacks });
 
@@ -210,6 +230,7 @@ describe("StacksListScreen", () => {
     expect(await screen.findByRole("link", { name: /^2 stacks need attention/ })).toHaveAttribute("href", "/stacks/attention");
   });
 
+  // @openspec ui/stacks#how-much-failed-and-how-much-waits
   it("says how many failed and how many plans wait", async () => {
     routesWith({ [ATTENTION]: onTwoStacks });
 
@@ -218,6 +239,7 @@ describe("StacksListScreen", () => {
     expect(await screen.findByText("1 failed, 1 plan to approve")).toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#something-failed
   it("marks the summary failed when anything failed", async () => {
     routesWith({ [ATTENTION]: onTwoStacks });
 
@@ -226,6 +248,7 @@ describe("StacksListScreen", () => {
     expect(await screen.findByRole("link", { name: /^2 stacks need attention/ })).toHaveAttribute("data-tone", "failed");
   });
 
+  // @openspec ui/stacks#plans-only-wait
   it("marks the summary waiting when nothing failed", async () => {
     routesWith({ [ATTENTION]: page([buildAttention("waiting_approval")]) });
 
@@ -234,6 +257,7 @@ describe("StacksListScreen", () => {
     expect(await screen.findByRole("link", { name: /^1 stack needs attention/ })).toHaveAttribute("data-tone", "attention");
   });
 
+  // @openspec ui/stacks#all-is-well
   it("shows no summary when nothing needs attention", async () => {
     routesWith();
     renderStacks();
@@ -243,6 +267,7 @@ describe("StacksListScreen", () => {
     expect(screen.queryByRole("link", { name: /needs? attention/ })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#attention-cant-be-read
   it("still lists the stacks when what needs attention fails to load", async () => {
     routesWith({ [ATTENTION]: serverError() });
     renderStacks();
@@ -250,6 +275,7 @@ describe("StacksListScreen", () => {
     expect(await screen.findByRole("list", { name: "Stacks" })).toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#someone-who-may-create-stacks
   it("tells someone who may create a stack that there are none yet, and how to make one", async () => {
     routesWith({ [STACKS]: page([]) });
 
@@ -258,6 +284,18 @@ describe("StacksListScreen", () => {
     expect(await screen.findByText("Create a stack for each environment you deploy to, such as prod or staging.")).toBeInTheDocument();
   });
 
+  // The header's, and the one under the message.
+  // @openspec ui/stacks#someone-who-may-create-stacks
+  it("offers Create stack when there are no stacks", async () => {
+    routesWith({ [STACKS]: page([]) });
+    renderStacks("/stacks", stackCreator);
+
+    await screen.findByRole("heading", { name: "No stacks yet" });
+
+    expect(screen.getAllByRole("link", { name: "Create stack" }).map((link) => link.getAttribute("href"))).toEqual(["/stacks/new", "/stacks/new"]);
+  });
+
+  // @openspec ui/stacks#a-platform-viewer
   it("tells a platform viewer, who sees every stack, when there will be one", async () => {
     routesWith({ [STACKS]: page([]) });
 
@@ -266,6 +304,7 @@ describe("StacksListScreen", () => {
     expect(await screen.findByText("Stacks appear here once someone creates one.")).toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#someone-with-no-role
   it("tells someone with no role anywhere that they have no access, in place of the empty state", async () => {
     routesWith({ [STACKS]: page([]) });
 
@@ -293,6 +332,7 @@ describe("StacksListScreen", () => {
     expect(screen.queryByRole("link", { name: "Create stack" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#filter-by-name
   it("sends the filter to the server", async () => {
     const requests = routesWith({ [STACKS]: inTurn(page([payments, staging]), page([staging])) });
     renderStacks();
@@ -306,6 +346,7 @@ describe("StacksListScreen", () => {
     expect(requests.map((request) => request.url)).toContain(`${STACKS}?q=stag`);
   });
 
+  // @openspec ui/stacks#filter-by-name
   it("lists only the stacks the server matched to the filter", async () => {
     routesWith({ [STACKS]: inTurn(page([payments, staging]), page([staging])) });
     renderStacks();
@@ -318,6 +359,7 @@ describe("StacksListScreen", () => {
     expect(within(screen.getByRole("list", { name: "Stacks" })).getAllByRole("link")).toHaveLength(1);
   });
 
+  // @openspec ui/stacks#no-match
   it("says when no stack matches the filter, rather than that there are none", async () => {
     routesWith({ [STACKS]: inTurn(page([payments, staging]), page([])) });
     renderStacks();
@@ -338,6 +380,7 @@ describe("StacksListScreen", () => {
     expect(requests.map((request) => request.url)).toContain(`${STACKS}?cursor=cursor-2`);
   });
 
+  // @openspec ui/stacks#more-stacks-than-one-page
   it("adds the next page under the stacks already shown", async () => {
     routesWith({ [STACKS]: inTurn(page([payments], "cursor-2"), page([staging])) });
     renderStacks();
@@ -360,6 +403,7 @@ describe("StacksListScreen", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#the-next-page-fails
   it("offers to try again when the next page fails", async () => {
     routesWith({ [STACKS]: inTurn(page([payments], "cursor-2"), serverError()) });
     renderStacks();
@@ -370,6 +414,7 @@ describe("StacksListScreen", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#the-next-page-fails
   it("keeps the stacks already shown when the next page fails", async () => {
     routesWith({ [STACKS]: inTurn(page([payments], "cursor-2"), serverError()) });
     renderStacks();
@@ -426,6 +471,7 @@ describe("StacksListScreen with a link to a stack beyond the loaded pages", () =
     return routesWith({ [STACKS]: page([payments], "cursor-2"), [ARCHIVE]: archiveRead });
   }
 
+  // @openspec ui/stacks#a-stack-the-list-hasnt-loaded
   it("previews the stack the URL names", async () => {
     routesBeyond();
 
@@ -434,6 +480,7 @@ describe("StacksListScreen with a link to a stack beyond the loaded pages", () =
     expect(await screen.findByRole("heading", { level: 2, name: "Archive" })).toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#a-stack-the-list-hasnt-loaded
   it("selects no row in the list", async () => {
     routesBeyond();
     renderStacks("/stacks?stack=stack-3");
@@ -528,6 +575,7 @@ describe("StacksListScreen's preview", () => {
     expect(within(table).getByRole("link", { name: "network" })).toHaveAttribute("href", "/stacks/stack-1/templates/st-1");
   });
 
+  // @openspec ui/stacks#a-plan-that-waits
   it("makes a waiting plan's status the link to review it", async () => {
     routesWith({
       [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ id: "st-1", pending_plan_run_id: "run-4" })]),
@@ -542,6 +590,7 @@ describe("StacksListScreen's preview", () => {
     expect(status).toHaveAttribute("title", "Review plan #4");
   });
 
+  // @openspec ui/stacks#a-run-that-failed
   it("makes a failed run's status the link to that run", async () => {
     routesWith({
       [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ id: "st-1" })]),
@@ -556,6 +605,7 @@ describe("StacksListScreen's preview", () => {
     expect(status).toHaveAttribute("title", "View run #3");
   });
 
+  // @openspec ui/stacks#a-status-that-needs-nobody
   it("leaves a status that needs nobody as plain text", async () => {
     routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ last_applied_at: "2026-11-28T08:40:12Z", live_state: "matches" })]) });
     renderStacks();
@@ -577,7 +627,8 @@ describe("StacksListScreen's preview", () => {
     expect(within(table).getByText("destroy failed").closest("a")).toBeNull();
   });
 
-  it("names a template's repository and folder under its name, linking to the folder at the ref the stack runs", async () => {
+  // @openspec ui/stacks#where-a-templates-code-is
+  it("names a template's repository and folder under its name, linking to the folder at the ref of the revision it is set to", async () => {
     // A browser on https has a clipboard; jsdom has none, as plain http.
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: () => Promise.resolve() } });
     routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, {}, [buildStackTemplate({ root_path: "modules/vm", source_ref: "main" })]) });
@@ -621,6 +672,7 @@ describe("StacksListScreen's preview", () => {
     expect(within(table).queryByRole("button", { name: /^Copy/ })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#when-it-was-applied
   it("says how long ago a template was applied", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.parse("2026-12-02T17:29:00Z"));
@@ -684,6 +736,7 @@ describe("StacksListScreen's preview", () => {
     expect(screen.queryByRole("link", { name: "Add template" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#someone-who-manages-the-stacks-access
   it("links to the stack's Environment and Access for someone who manages its access", async () => {
     routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, { can_manage_access: true }) });
     renderStacks();
@@ -694,6 +747,7 @@ describe("StacksListScreen's preview", () => {
     expect(screen.getByRole("link", { name: "Access" })).toHaveAttribute("href", "/stacks/stack-1/access");
   });
 
+  // @openspec ui/stacks#settings
   it("leaves the stack's Settings to its own page", async () => {
     routesWith({ [`${STACKS}/stack-1`]: stackRead(payments, { can_manage_access: true }) });
     renderStacks();
@@ -703,15 +757,26 @@ describe("StacksListScreen's preview", () => {
     expect(screen.queryByRole("link", { name: "Settings" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#someone-who-only-views-the-stack
+  it("links to the stack's Cloud credentials for anyone who can view it", async () => {
+    routesWith();
+    renderStacks();
+
+    expect(await screen.findByRole("link", { name: "Cloud credentials" })).toHaveAttribute("href", "/stacks/stack-1/cloud-credentials");
+  });
+
+  // @openspec ui/stacks#someone-who-only-views-the-stack
   it("does not link to Environment or Access for someone who cannot manage the stack's access", async () => {
     routesWith();
     renderStacks();
 
     await screen.findByRole("heading", { level: 4, name: "No templates in this stack yet" });
 
+    expect(screen.queryByRole("link", { name: "Environment" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Access" })).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#open-the-stack
   it("opens the stack's own page", async () => {
     routesWith();
 

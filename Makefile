@@ -32,9 +32,13 @@ GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v
 # module actually calls, and CI runs this exact command.
 GOVULNCHECK := go run golang.org/x/vuln/cmd/govulncheck@v1.1.4
 
+# Pinned like Redocly, and run only for its validator, with its usage tracking
+# off. It is a tool for this check, never a dependency of anything that ships.
+OPENSPEC := @fission-ai/openspec@2.4.2
+
 .DEFAULT_GOAL := help
 
-.PHONY: help check api-docs-preview api-docs-lint postman-collection lint vulncheck differential-test sandbox-test workflow-replay
+.PHONY: help check specs-check api-docs-preview api-docs-lint postman-collection lint vulncheck differential-test sandbox-test workflow-replay
 
 help: ## List the available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -44,6 +48,13 @@ help: ## List the available targets
 # pushed. See scripts/check.sh for what it covers and what it leaves out.
 check: ## Run the CI checks locally (needs only Docker)
 	scripts/check.sh
+
+# openspec/ says what the product must do (AGENTS.md). Three checks: the format,
+# that a test proves every scenario, and that check's own tests.
+specs-check: ## Check the specs in openspec/ and the tests that prove them
+	OPENSPEC_TELEMETRY=0 npx $(OPENSPEC) validate --all --strict
+	node scripts/spec-links.mjs
+	node --test scripts/spec-links.test.mjs
 
 api-docs-preview: ## Build and serve the API reference (docs/openapi.yaml)
 	npx $(REDOCLY) build-docs $(SPEC) -o tmp/api-docs/index.html

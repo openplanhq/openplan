@@ -194,6 +194,7 @@ func TestLoadAPIConfigRefusesAFirstAdminDexCannotIssue(t *testing.T) {
 	}
 }
 
+// @openspec auth/sign-in-and-sessions#other-lengths
 func TestLoadAPIConfigReadsTheSessionLifetimes(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
 		with("OPENPLAN_SESSION_ABSOLUTE_TTL", "12h").

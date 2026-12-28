@@ -114,6 +114,7 @@ func TestMiddlewareGivesTheHandlerThePrincipalOfALiveSession(t *testing.T) {
 	}, principal)
 }
 
+// @openspec auth/sign-in-and-sessions#no-session
 func TestMiddlewareRefusesARequestWithoutAUsableSession(t *testing.T) {
 	// docs/authentication.md: a missing, unknown, expired or revoked cookie
 	// all get the same 401, and the handler never runs.
@@ -143,6 +144,7 @@ func TestMiddlewareRefusesARequestWithoutAUsableSession(t *testing.T) {
 	}
 }
 
+// @openspec auth/sign-in-and-sessions#in-use-all-day
 func TestMiddlewareRefusesASessionPastItsAbsoluteBound(t *testing.T) {
 	// Seen a minute ago, so the idle bound alone would let it through.
 	session := signedInSession(requestTime.Add(-time.Minute))
@@ -154,6 +156,7 @@ func TestMiddlewareRefusesASessionPastItsAbsoluteBound(t *testing.T) {
 	assert.False(t, authenticated)
 }
 
+// @openspec auth/sign-in-and-sessions#the-sessions-cant-be-read
 func TestMiddlewareRefusesAsUnavailableWhenTheSessionLookupFails(t *testing.T) {
 	// A database outage must fail closed, not wave the request through; and
 	// not as a 401 either, which sends the browser to sign-in although the
@@ -191,6 +194,7 @@ func TestMiddlewareDoesNotAcceptABearerTokenAsACredential(t *testing.T) {
 	assert.False(t, authenticated)
 }
 
+// @openspec auth/sign-in-and-sessions#no-session
 func TestMiddlewareAnswersUnauthorizedWithTheProblemDocument(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/v1/stacks", nil)
 
@@ -211,6 +215,8 @@ func TestMiddlewareLetsAPublicPathThroughWithoutAPrincipal(t *testing.T) {
 	assert.False(t, authenticated)
 }
 
+// @openspec auth/sign-in-and-sessions#requests-close-together
+// @openspec auth/sign-in-and-sessions#still-in-use
 func TestMiddlewareSlidesTheIdleBoundOnceTheSessionIsFiveMinutesStale(t *testing.T) {
 	// Seen exactly SessionTouchInterval ago: this request writes LastSeenAt
 	// and reports the idle bound it just moved, 11:00 + 1h.
@@ -222,6 +228,7 @@ func TestMiddlewareSlidesTheIdleBoundOnceTheSessionIsFiveMinutesStale(t *testing
 	assert.Equal(t, requestTime.Add(time.Hour), principal.ExpiresAt)
 }
 
+// @openspec auth/sign-in-and-sessions#requests-close-together
 func TestMiddlewareDoesNotWriteASessionSeenUnderFiveMinutesAgo(t *testing.T) {
 	sessions := storeHolding(signedInSession(requestTime.Add(-5*time.Minute + time.Second)))
 

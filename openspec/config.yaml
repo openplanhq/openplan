@@ -1,0 +1,3 @@
+# openplan uses OpenSpec's format and its validator, not its workflow. How to
+# read and write what is here: AGENTS.md, "What the product must do".
+schema: spec-driven

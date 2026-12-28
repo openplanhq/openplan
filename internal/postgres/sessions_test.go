@@ -103,6 +103,20 @@ func TestTouchingASessionMovesItsIdleBoundButNotItsAbsoluteOne(t *testing.T) {
 		seen, signIn.Add(8*time.Hour)))
 }
 
+// @openspec auth/sign-in-and-sessions#one-browsers-session
+func TestRevokingByAnIDPSessionIDRevokesOnlyTheSessionFromIt(t *testing.T) {
+	t.Parallel()
+	f := sessionStore(t)
+	f.createSession(session("hash-laptop", "alice", "sid-1"))
+	f.createSession(session("hash-phone", "alice", "sid-2"))
+
+	revoked, err := f.store.RevokeSessionsByIDPSessionID(t.Context(), "sid-1", signIn.Add(time.Hour))
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, revoked)
+	assert.Equal(t, 1, f.count(`select count(*) from sessions where id_hash = 'hash-phone' and revoked_at is null`))
+}
+
 func TestRevokingBySubjectRevokesThatSubjectsLiveSessionsOnly(t *testing.T) {
 	t.Parallel()
 	f := sessionStore(t)
@@ -240,6 +254,7 @@ func authenticated(store authentication.SessionStore, cookie string) *httptest.R
 	return response
 }
 
+// @openspec auth/sign-in-and-sessions#the-encryption-key-was-changed
 func TestACookieWhoseSessionWasSealedUnderAnotherKeyIsSentToSignIn(t *testing.T) {
 	t.Parallel()
 	f := sessionStore(t)

@@ -28,6 +28,52 @@ has the commands. The tests in `internal/api` hold the server to the spec:
 routes, permissions, statuses and bodies. They check only the bodies they get, so
 a new field needs a test that sends it.
 
+## What the Product Must Do
+
+`openspec/specs/` says what the product does and must keep doing: one spec per
+page of the web app (`ui/`) and per area of the backend. A spec has
+requirements, each with scenarios, and a test in this repo proves every
+scenario.
+
+**Before you change a page or an area, read its spec.** Keep every requirement
+met. To drop or reword one, the owner decides. Change the spec, its tests and
+the code in the same PR. A page or an area with no spec yet gets one with
+the first change to it, covering what that change touches.
+
+`openspec/changes/` holds drafts: requirements a page or an area should meet and
+doesn't yet, one folder each. A draft is a proposal, not a decision to build it.
+The PR that builds one moves its requirement into the spec and deletes the
+draft.
+
+**The link to the test** is a comment right above it, with the spec's path and
+the scenario's name in lower case, without apostrophes, hyphens for the rest:
+
+```go
+// @openspec auth/sign-in-and-sessions#a-copied-cookie
+func TestLogout_EndsTheSession(t *testing.T) {
+```
+
+`make specs-check` fails when no test names a scenario, or a comment names a
+scenario that isn't there. It can't tell whether that test is skipped from inside
+(`t.Skip`, `describe.skip`), whether it proves what its scenario says, or whether
+a spec's words are still right: check all three when you write or review a
+change.
+
+**Writing a spec:**
+
+- Say what a person or a caller can see happen, never how the code does it. No
+  endpoints: those are in `docs/openapi.yaml`.
+- Plain words. One thing per requirement, with MUST. Name a scenario for its
+  case, and no two in one spec alike.
+- Only what is true today and proven by a test. What should be true is a draft.
+- A decision's reason goes in "Why These Decisions" at the end of the spec, with
+  whose it was and the date.
+- This repo is public: never put a security weakness in a spec or a draft. Report
+  it the way `CONTRIBUTING.md` ("Security") says.
+
+The format is [OpenSpec](https://github.com/Fission-AI/OpenSpec)'s. We use its
+validator, not its workflow or its agent skills.
+
 ## Build, Test, and Development Commands
 
 Run backend tests and formatting from the repository root:

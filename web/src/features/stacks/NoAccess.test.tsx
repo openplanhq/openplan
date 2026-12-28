@@ -13,6 +13,7 @@ function openServerPart() {
 }
 
 describe("NoAccess", () => {
+  // @openspec ui/stacks#someone-with-no-role
   it("says there is no access, and whom to ask", () => {
     renderPage(<NoAccess me={buildMe({ email: "ada@example.com" })} />);
 

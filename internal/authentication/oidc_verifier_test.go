@@ -32,6 +32,29 @@ func TestVerifyReturnsTheIdentityAndNonceOfAValidIDToken(t *testing.T) {
 	}, verified)
 }
 
+// @openspec auth/sign-in-and-sessions#a-token-that-claims-roles
+func TestVerifyTakesNoRolesOrGroupsFromTheToken(t *testing.T) {
+	// Roles live only in openplan. A provider that names someone an admin, by
+	// any of the claims providers use, must change nothing about who they are.
+	provider := newIdentityProvider(t)
+	claims := idTokenClaims()
+	claims["roles"] = []string{"admin"}
+	claims["groups"] = []string{"openplan-admins"}
+	claims["realm_access"] = map[string]any{"roles": []string{"admin"}}
+
+	verified, err := provider.verifier(t).Verify(context.Background(), provider.sign(t, claims))
+
+	require.NoError(t, err)
+	assert.Equal(t, authentication.VerifiedToken{
+		Subject:   "user-1",
+		Name:      "Ada Lovelace",
+		Email:     "ada@example.com",
+		Nonce:     "nonce-example",
+		SessionID: "idp-session-1",
+		ExpiresAt: verifierNow.Add(5 * time.Minute),
+	}, verified)
+}
+
 func TestVerifyRefusesAnInvalidIDToken(t *testing.T) {
 	// The callback turns an ID token into a session, so each of these would
 	// otherwise sign someone in.
@@ -62,6 +85,7 @@ func TestVerifyRefusesAnInvalidIDToken(t *testing.T) {
 	}
 }
 
+// @openspec auth/sign-in-and-sessions#a-sign-in-the-provider-didnt-confirm
 func TestVerifyRefusesAnIDTokenSignedByAnotherKey(t *testing.T) {
 	provider := newIdentityProvider(t)
 	attacker := newSigningKey(t, testKeyID)

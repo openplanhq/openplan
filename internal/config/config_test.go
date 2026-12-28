@@ -117,6 +117,8 @@ func TestLoadAPIConfigLoadsTheDevelopmentExample(t *testing.T) {
 
 // The defaults are spelled out rather than taken from the constants, so a
 // changed default shows up here as a failing test.
+// @openspec auth/sign-in-and-sessions#left-idle
+// @openspec auth/sign-in-and-sessions#in-use-all-day
 func TestLoadAPIConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(developmentAPIEnv().getenv)
 
