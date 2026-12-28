@@ -314,6 +314,7 @@ func (f *credentialsFixture) sealWith(control *activities.ControlActivities, inp
 	return credentials, nil
 }
 
+// @openspec environment/handling#from-the-stack
 func TestSealRunCredentialsInheritsTheStacksCredentials(t *testing.T) {
 	f := newCredentialsFixture(t)
 	f.stack("AWS_REGION", "eu-west-1", false)
@@ -328,6 +329,7 @@ func TestSealRunCredentialsInheritsTheStacksCredentials(t *testing.T) {
 	}, credentials)
 }
 
+// @openspec environment/handling#the-same-name-in-both
 func TestSealRunCredentialsLetsTheTemplatesOverrideWinWhicheverIsListedFirst(t *testing.T) {
 	f := newCredentialsFixture(t)
 	f.template("AWS_REGION", "us-east-1", false)
@@ -341,6 +343,7 @@ func TestSealRunCredentialsLetsTheTemplatesOverrideWinWhicheverIsListedFirst(t *
 
 // The override changes sensitivity along with the value: a sensitive
 // template value under a name the stack keeps plain must still be redacted.
+// @openspec environment/handling#the-same-name-in-both
 func TestSealRunCredentialsMarksANameSensitiveWhenItsWinningOverrideIs(t *testing.T) {
 	f := newCredentialsFixture(t)
 	f.stack("TF_VAR_db_password", "placeholder", false)
@@ -352,6 +355,7 @@ func TestSealRunCredentialsMarksANameSensitiveWhenItsWinningOverrideIs(t *testin
 	assert.Empty(t, credentials.Plain)
 }
 
+// @openspec environment/handling#the-same-name-in-both
 func TestSealRunCredentialsMarksANamePlainWhenItsWinningOverrideIs(t *testing.T) {
 	f := newCredentialsFixture(t)
 	f.stack("TF_VAR_environment", "staging-example", true)

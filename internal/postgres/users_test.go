@@ -37,6 +37,22 @@ func TestSearchingUsersForAPercentSignMatchesOnlyALiteralOne(t *testing.T) {
 	assert.Equal(t, []app.UserProfile{{Sub: "ops", DisplayName: "100% ops", Email: "ops@example.com"}}, users)
 }
 
+// @openspec auth/visibility#someone-with-no-role-yet
+func TestSearchingUsersFindsPartOfANameOrAnEmailWhateverTheCase(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	alice := app.UserProfile{Sub: "alice", DisplayName: "Alice Reed", Email: "ar@example.com"}
+	bob := app.UserProfile{Sub: "bob", DisplayName: "Bob", Email: "robert@reedy.example"}
+	require.NoError(t, f.store.UpsertUser(t.Context(), alice, signIn))
+	require.NoError(t, f.store.UpsertUser(t.Context(), bob, signIn))
+	require.NoError(t, f.store.UpsertUser(t.Context(), app.UserProfile{Sub: "cy", DisplayName: "Cy", Email: "cy@example.com"}, signIn))
+
+	users, err := f.store.SearchUsers(t.Context(), "REED", nil, 10)
+	require.NoError(t, err)
+
+	assert.Equal(t, []app.UserProfile{alice, bob}, users)
+}
+
 func TestResolvingSubjectsLeavesOutOnesThatNeverSignedIn(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -114,6 +114,7 @@ func TestInstallingARevisionThatWasDeletedIsNotFound(t *testing.T) {
 	assert.ErrorIs(t, err, app.ErrNotFound)
 }
 
+// @openspec templates/catalogue#on-a-stack
 func TestDeletingATemplateAStackStillHasInstalledIsRefused(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -170,6 +171,7 @@ func TestRegisteringAnotherRefOfARegisteredPathReturnsThatTemplate(t *testing.T)
 	assert.Equal(t, 1, f.count(`select count(*) from templates`))
 }
 
+// @openspec templates/catalogue#another-branch-or-tag
 func TestRegisteringAnotherRefOfATemplateWithALatestKeepsItsRef(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

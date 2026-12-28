@@ -29,7 +29,7 @@ const (
 // tenantARows arranges one of each of tenant A's main rows: a stack with a
 // credential, a template with a revision, and st-web installed in the stack
 // with a credential and a waiting AWS connection of its own and a run waiting
-// for approval as its pending plan.
+// for approval as its pending plan, with a log.
 func tenantARows(t *testing.T) fixture {
 	t.Helper()
 	f := newFixture(t)
@@ -55,9 +55,12 @@ func tenantARows(t *testing.T) fixture {
 		status: domain.TemplateRunWaitingApproval, revision: desiredRevision, config: desiredConfig, number: 1})
 	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded)
 	f.pendingPlan(webTemplate, webRun)
+	f.exec(`insert into template_run_logs (tenant_id, run_id, run_phase, seq, command, state)
+		values ($1, $2, 'plan', 1, 'plan', 'live')`, tenantA, webRun)
 	return f
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotReadATenantsRow(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -97,6 +100,10 @@ func TestAnotherTenantCannotReadATenantsRow(t *testing.T) {
 			_, err := store.GetTemplateRunByNumber(ctx, tenantB, webTemplate, 1)
 			return err
 		}},
+		{"run log", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetTemplateRunLog(ctx, tenantB, webRun, "plan-1")
+			return err
+		}},
 		{"plan key", func(ctx context.Context, store *postgres.Store) error {
 			_, err := store.PlanKey(ctx, tenantB, webRun)
 			return err
@@ -109,6 +116,7 @@ func TestAnotherTenantCannotReadATenantsRow(t *testing.T) {
 	}
 }
 
+// @openspec auth/visibility#a-list
 func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -152,9 +160,21 @@ func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 			revisions, err := store.ListTemplateRevisionsByID(ctx, tenantB, []domain.TemplateRevisionID{desiredRevision})
 			return len(revisions), err
 		}},
+		{"template revisions page", func(ctx context.Context, store *postgres.Store) (int, error) {
+			revisions, err := store.ListTemplateRevisionsBySourcePage(ctx, tenantB, tenantTemplate, nil, 10)
+			return len(revisions), err
+		}},
 		{"runs", func(ctx context.Context, store *postgres.Store) (int, error) {
 			runs, err := store.ListTemplateRuns(ctx, tenantB, webTemplate)
 			return len(runs), err
+		}},
+		{"runs page", func(ctx context.Context, store *postgres.Store) (int, error) {
+			runs, err := store.ListTemplateRunsPage(ctx, tenantB, webTemplate, 0, 10)
+			return len(runs), err
+		}},
+		{"run logs", func(ctx context.Context, store *postgres.Store) (int, error) {
+			logs, err := store.ListTemplateRunLogs(ctx, tenantB, webRun)
+			return len(logs), err
 		}},
 		{"runs waiting for approval", func(ctx context.Context, store *postgres.Store) (int, error) {
 			runs, err := store.ListTemplateRunsByStatus(ctx, tenantB, domain.TemplateRunWaitingApproval)
@@ -174,6 +194,7 @@ func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 	}
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotChangeATenantsStackTemplateConfig(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -184,6 +205,7 @@ func TestAnotherTenantCannotChangeATenantsStackTemplateConfig(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from stack_templates where id = $1 and desired_config_json = $2::jsonb`, webTemplate, desiredConfig))
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotChangeATenantsStackTemplateRevision(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -194,6 +216,7 @@ func TestAnotherTenantCannotChangeATenantsStackTemplateRevision(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from stack_templates where id = $1 and desired_template_revision_id = $2`, webTemplate, desiredRevision))
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotDeleteATenantsCredential(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -204,6 +227,7 @@ func TestAnotherTenantCannotDeleteATenantsCredential(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from scoped_credentials where id = $1`, tenantCredential))
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotDeleteATenantsTemplate(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -214,6 +238,7 @@ func TestAnotherTenantCannotDeleteATenantsTemplate(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from templates where id = $1`, tenantTemplate))
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotMoveATenantsTemplateToAnotherRef(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -224,6 +249,7 @@ func TestAnotherTenantCannotMoveATenantsTemplateToAnotherRef(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from templates where id = $1 and source_ref = 'main'`, tenantTemplate))
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotInstallIntoATenantsStack(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -237,6 +263,7 @@ func TestAnotherTenantCannotInstallIntoATenantsStack(t *testing.T) {
 	assert.Equal(t, 0, f.count(`select count(*) from stack_templates where id = 'st-intruder'`))
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotApproveATenantsRun(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -250,6 +277,7 @@ func TestAnotherTenantCannotApproveATenantsRun(t *testing.T) {
 	assert.Equal(t, 0, f.count(`select count(*) from template_run_approvals`))
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotDiscardATenantsPlan(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -267,6 +295,7 @@ func TestAnotherTenantCannotDiscardATenantsPlan(t *testing.T) {
 	assert.Equal(t, string(webRun), f.snapshots(webTemplate).pendingRunID)
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotEndATenantsRun(t *testing.T) {
 	t.Parallel()
 	// st-web's apply is running and still its pending plan.

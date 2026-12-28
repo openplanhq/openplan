@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,6 +30,7 @@ func soleOwnerWorld(t *testing.T) *apptest.World {
 	return w
 }
 
+// @openspec auth/changing-access#the-only-owner
 func TestAssignStackRole_DemotingTheLastOwnerIsRefused(t *testing.T) {
 	w := soleOwnerWorld(t)
 	grants := w.StackGrants()
@@ -49,6 +51,7 @@ func TestAssignStackRole_DemotingTheLastOwnerIsAuditedAsLastOwner(t *testing.T) 
 	assert.Equal(t, domain.AuditReasonLastOwner, w.Store.Audit[0].Reason)
 }
 
+// @openspec auth/changing-access#the-only-owner
 func TestRevokeStackRole_RemovingTheLastOwnerIsRefused(t *testing.T) {
 	w := soleOwnerWorld(t)
 	grants := w.StackGrants()
@@ -191,6 +194,7 @@ var lastAdminRefusals = map[string]struct {
 	},
 }
 
+// @openspec auth/changing-access#the-only-admin
 func TestPlatformRoles_TakingTheLastAdminsRoleIsRefused(t *testing.T) {
 	for name, tc := range lastAdminRefusals {
 		t.Run(name, func(t *testing.T) {
@@ -204,6 +208,7 @@ func TestPlatformRoles_TakingTheLastAdminsRoleIsRefused(t *testing.T) {
 	}
 }
 
+// @openspec audit/trail#the-only-owner-or-the-only-admin
 func TestPlatformRoles_TakingTheLastAdminsRoleIsAuditedAsLastAdmin(t *testing.T) {
 	for name, tc := range lastAdminRefusals {
 		t.Run(name, func(t *testing.T) {
@@ -250,6 +255,7 @@ func TestAssignPlatformRole_TheLastAdminCanBeGivenAdminAgain(t *testing.T) {
 	assert.Equal(t, []string{"ada=admin"}, w.PlatformGrants())
 }
 
+// @openspec auth/changing-access#an-owner-beside-another
 func TestRevokeStackRole_OwnerWithAnotherOwnerBesideThemCanBeRemoved(t *testing.T) {
 	w := soleOwnerWorld(t)
 	w.GrantStack("oscar", authorization.RelationOwner)
@@ -260,6 +266,7 @@ func TestRevokeStackRole_OwnerWithAnotherOwnerBesideThemCanBeRemoved(t *testing.
 	assert.ElementsMatch(t, []string{"oscar=owner", "pat=viewer"}, w.StackGrants())
 }
 
+// @openspec auth/changing-access#someone-who-has-never-signed-in
 func TestAssignStackRole_PersonWhoNeverSignedInCannotBeGranted(t *testing.T) {
 	w := soleOwnerWorld(t)
 
@@ -270,6 +277,7 @@ func TestAssignStackRole_PersonWhoNeverSignedInCannotBeGranted(t *testing.T) {
 	assert.ElementsMatch(t, []string{"olive=owner", "pat=viewer"}, w.StackGrants())
 }
 
+// @openspec auth/changing-access#another-role-on-a-stack
 func TestAssignStackRole_ReplacesThePersonsRoleRatherThanAddingOne(t *testing.T) {
 	// One grant per person is enough on a ladder, and a stale lower role
 	// left behind would survive a later demotion.
@@ -330,5 +338,233 @@ func TestAssignPlatformRole_StackRoleIsNotAPlatformRole(t *testing.T) {
 
 	require.ErrorIs(t, err, app.ErrInvalidCommand)
 	assert.Equal(t, []fieldProblem{{Path: []string{"role"}, Issue: app.IssueUnsupported}}, fieldProblems(err))
+	assert.Equal(t, []string{"ada=admin"}, w.PlatformGrants())
+}
+
+// Whoever manages access changes anyone's role. On a stack that is its owners,
+// and the platform's admins, who need no role on it.
+// @openspec auth/changing-access#someone-who-manages-a-stacks-access
+func TestStackRoles_WhoeverManagesAccessChangesAnyones(t *testing.T) {
+	changes := map[string]struct {
+		change func(context.Context, *app.Service) error
+		held   []string
+	}{
+		"giving a role": {
+			func(ctx context.Context, s *app.Service) error {
+				_, err := s.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "nora", Role: "viewer"})
+				return err
+			},
+			[]string{"nora=viewer", "olive=owner", "oscar=owner", "pat=viewer"},
+		},
+		"giving the owner role": {
+			func(ctx context.Context, s *app.Service) error {
+				_, err := s.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "nora", Role: "owner"})
+				return err
+			},
+			[]string{"nora=owner", "olive=owner", "oscar=owner", "pat=viewer"},
+		},
+		"changing an owner's role": {
+			func(ctx context.Context, s *app.Service) error {
+				_, err := s.AssignStackRole(ctx, app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "oscar", Role: "viewer"})
+				return err
+			},
+			[]string{"olive=owner", "oscar=viewer", "pat=viewer"},
+		},
+		"taking an owner's role away": {
+			func(ctx context.Context, s *app.Service) error {
+				return s.RevokeStackRole(ctx, app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: "oscar"})
+			},
+			[]string{"olive=owner", "pat=viewer"},
+		},
+	}
+	for name, tc := range changes {
+		for _, sub := range []string{owner, admin} {
+			t.Run(name+" as "+sub, func(t *testing.T) {
+				w := soleOwnerWorld(t)
+				w.SignedIn("nora", "Nora")
+				w.SignedIn("oscar", "Oscar")
+				w.GrantStack("oscar", authorization.RelationOwner)
+				w.GrantPlatform(admin, authorization.RelationAdmin)
+
+				err := tc.change(apptest.As(sub), w.Service)
+
+				require.NoError(t, err)
+				assert.Equal(t, tc.held, w.StackGrants())
+			})
+		}
+	}
+}
+
+// On the platform that is its admins, and they change another admin's role too.
+// @openspec auth/changing-access#someone-who-manages-the-platforms-access
+func TestPlatformRoles_AnAdminChangesAnyones(t *testing.T) {
+	changes := map[string]struct {
+		change func(*app.Service) error
+		held   []string
+	}{
+		"giving the admin role": {
+			func(s *app.Service) error {
+				_, err := s.AssignPlatformRole(apptest.As("ada"), app.AssignPlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "pat", Role: "admin"})
+				return err
+			},
+			[]string{"ada=admin", "bea=admin", "pat=admin"},
+		},
+		"changing an admin's role": {
+			func(s *app.Service) error {
+				_, err := s.AssignPlatformRole(apptest.As("ada"), app.AssignPlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "bea", Role: "viewer"})
+				return err
+			},
+			[]string{"ada=admin", "bea=viewer"},
+		},
+		"taking an admin's role away": {
+			func(s *app.Service) error {
+				return s.RevokePlatformRole(apptest.As("ada"), app.RevokePlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "bea"})
+			},
+			[]string{"ada=admin"},
+		},
+	}
+	for name, tc := range changes {
+		t.Run(name, func(t *testing.T) {
+			w := soleAdminWorld(t)
+			w.SignedIn("bea", "Bea")
+			w.GrantPlatform("bea", authorization.RelationAdmin)
+
+			err := tc.change(w.Service)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.held, w.PlatformGrants())
+		})
+	}
+}
+
+// Someone who doesn't manage access can't change their own role either.
+
+// @openspec auth/changing-access#their-own-role
+func TestRevokeStackRole_SomeoneWhoDoesNotManageAccessKeepsTheirOwnRole(t *testing.T) {
+	for _, role := range []string{"viewer", "operator", "approver"} {
+		t.Run(role, func(t *testing.T) {
+			w := soleOwnerWorld(t)
+			w.GrantStack(refused, roleNamed(t, role))
+
+			err := w.Service.RevokeStackRole(apptest.As(refused), app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: refused})
+
+			require.ErrorIs(t, err, app.ErrForbidden)
+			assert.Equal(t, []string{"olive=owner", "pat=viewer", "rae=" + role}, w.StackGrants())
+		})
+	}
+}
+
+// @openspec auth/changing-access#their-own-role
+func TestRevokePlatformRole_SomeoneWhoDoesNotManageAccessKeepsTheirOwnRole(t *testing.T) {
+	for _, role := range []string{"viewer", "editor"} {
+		t.Run(role, func(t *testing.T) {
+			w := soleAdminWorld(t)
+			w.GrantPlatform(refused, roleNamed(t, role))
+
+			err := w.Service.RevokePlatformRole(apptest.As(refused), app.RevokePlatformRoleCommand{TenantID: apptest.Tenant, UserSub: refused})
+
+			require.ErrorIs(t, err, app.ErrForbidden)
+			assert.Equal(t, []string{"ada=admin", "rae=" + role}, w.PlatformGrants())
+		})
+	}
+}
+
+func roleNamed(t *testing.T, name string) authorization.Relation {
+	t.Helper()
+	role, err := authorization.GrantRelation(name)
+	require.NoError(t, err)
+	return role
+}
+
+// @openspec auth/changing-access#the-only-owner
+func TestStackRoles_APlatformAdminCannotTakeTheLastOwnersRole(t *testing.T) {
+	changes := map[string]func(*app.Service) error{
+		"demoting": func(s *app.Service) error {
+			_, err := s.AssignStackRole(apptest.As(admin), app.AssignStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: owner, Role: "viewer"})
+			return err
+		},
+		"removing": func(s *app.Service) error {
+			return s.RevokeStackRole(apptest.As(admin), app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, UserSub: owner})
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			w := soleOwnerWorld(t)
+			w.GrantPlatform(admin, authorization.RelationAdmin)
+
+			err := change(w.Service)
+
+			require.ErrorIs(t, err, app.ErrLastOwner)
+			assert.Equal(t, []string{"olive=owner", "pat=viewer"}, w.StackGrants())
+		})
+	}
+}
+
+// createdByEd is a stack ed, a platform editor, created and shares with olive,
+// another owner. ada is an admin.
+func createdByEd(t *testing.T) (*apptest.World, domain.StackID) {
+	t.Helper()
+	w := apptest.NewWorld(t)
+	w.SignedIn("ed", "Ed")
+	w.GrantPlatform(admin, authorization.RelationAdmin)
+	w.GrantPlatform("ed", authorization.RelationEditor)
+	stack, err := w.Service.CreateStack(apptest.As("ed"), app.CreateStackCommand{TenantID: apptest.Tenant, Name: "Billing"})
+	require.NoError(t, err)
+	w.GrantOn(owner, stack.ID, authorization.RelationOwner)
+	return w, stack.ID
+}
+
+// @openspec auth/changing-access#another-owner-removes-the-creator
+func TestRevokeStackRole_AnotherOwnerCanRemoveTheStacksCreator(t *testing.T) {
+	w, stack := createdByEd(t)
+
+	err := w.Service.RevokeStackRole(apptest.As(owner), app.RevokeStackRoleCommand{TenantID: apptest.Tenant, StackID: stack, UserSub: "ed"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"olive=owner"}, w.GrantsOn(apptest.StackObjectOf(t, stack)))
+}
+
+// @openspec auth/changing-access#another-role-on-the-platform
+// @openspec auth/changing-access#a-creator-who-is-no-longer-an-editor
+func TestPlatformRoles_ACreatorWhoLosesEditorStillOwnsTheirStack(t *testing.T) {
+	changes := map[string]struct {
+		change   func(*app.Service) error
+		platform []string
+	}{
+		"demoted": {
+			func(s *app.Service) error {
+				_, err := s.AssignPlatformRole(apptest.As(admin), app.AssignPlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "ed", Role: "viewer"})
+				return err
+			},
+			[]string{"ada=admin", "ed=viewer"},
+		},
+		"removed": {
+			func(s *app.Service) error {
+				return s.RevokePlatformRole(apptest.As(admin), app.RevokePlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "ed"})
+			},
+			[]string{"ada=admin"},
+		},
+	}
+	for name, tc := range changes {
+		t.Run(name, func(t *testing.T) {
+			w, stack := createdByEd(t)
+
+			err := tc.change(w.Service)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.platform, w.PlatformGrants())
+			assert.Equal(t, []string{"ed=owner", "olive=owner"}, w.GrantsOn(apptest.StackObjectOf(t, stack)))
+		})
+	}
+}
+
+// @openspec auth/changing-access#someone-who-has-never-signed-in
+func TestAssignPlatformRole_PersonWhoNeverSignedInCannotBeGranted(t *testing.T) {
+	w := soleAdminWorld(t)
+
+	_, err := w.Service.AssignPlatformRole(apptest.As("ada"), app.AssignPlatformRoleCommand{TenantID: apptest.Tenant, UserSub: "ghost", Role: "viewer"})
+
+	require.ErrorIs(t, err, app.ErrUserNotProvisioned)
+	assert.Equal(t, []fieldProblem{{Path: []string{"user_sub"}, Issue: app.IssueNotSignedIn}}, fieldProblems(err))
 	assert.Equal(t, []string{"ada=admin"}, w.PlatformGrants())
 }

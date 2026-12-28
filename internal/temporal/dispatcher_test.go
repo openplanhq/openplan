@@ -215,6 +215,7 @@ func TestDescribeAsksForEachWorkflowsLatestRun(t *testing.T) {
 	assert.Equal(t, []string{"", ""}, fake.describedRun)
 }
 
+// @openspec runs/approving#a-run-still-at-work
 func TestDescribeOfAnAbsentPlanStillReportsARunningApply(t *testing.T) {
 	// Once the plan's history passes Temporal's retention it reads as
 	// absent while its apply may still be running; missing the apply would
@@ -234,6 +235,7 @@ func TestDescribeOfAnAbsentPlanStillReportsARunningApply(t *testing.T) {
 	}, workflows)
 }
 
+// @openspec runs/approving#a-run-nothing-will-finish
 func TestDescribeReportsAWorkflowTemporalHasNeverHeardOfAsAbsent(t *testing.T) {
 	// Absence is the fact an operator ending a stuck run acts on, so it is
 	// an answer, not an error.
@@ -252,6 +254,7 @@ func TestDescribeReportsAWorkflowTemporalHasNeverHeardOfAsAbsent(t *testing.T) {
 	}, workflows)
 }
 
+// @openspec runs/approving#openplan-cant-find-out
 func TestDescribeThatCannotReachTemporalFailsRatherThanReportAbsence(t *testing.T) {
 	// An unreachable Temporal read as an absent workflow would let an
 	// operator end a run that is still running.

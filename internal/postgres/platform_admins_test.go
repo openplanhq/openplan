@@ -56,6 +56,8 @@ func lostAdmin(sub string) domain.SecurityAuditEvent {
 	}
 }
 
+// @openspec audit/trail#from-the-server
+// @openspec auth/first-admin#someone-with-other-roles
 func TestMakeAdminReplacesALowerPlatformRole(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -68,6 +70,8 @@ func TestMakeAdminReplacesALowerPlatformRole(t *testing.T) {
 	assert.Equal(t, []domain.SecurityAuditEvent{madeAdmin("pat", "viewer")}, a.recorded())
 }
 
+// @openspec auth/first-admin#someone-with-other-roles
+// @openspec auth/first-admin#someone-else-who-isnt-an-admin
 func TestMakeAdminLeavesRolesOnStacksAsTheyAre(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -89,6 +93,8 @@ func TestMakeAdminForAnAdminIsRecordedAgain(t *testing.T) {
 	assert.Equal(t, []domain.SecurityAuditEvent{madeAdmin("ada", "admin")}, a.recorded())
 }
 
+// @openspec audit/trail#from-the-server
+// @openspec auth/first-admin#there-are-other-admins
 func TestMakeOnlyAdminTakesTheRoleFromEveryoneElse(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -102,6 +108,7 @@ func TestMakeOnlyAdminTakesTheRoleFromEveryoneElse(t *testing.T) {
 	assert.Equal(t, []domain.SecurityAuditEvent{madeAdmin("pat", ""), lostAdmin("ada"), lostAdmin("bea")}, a.recorded())
 }
 
+// @openspec auth/first-admin#someone-else-who-isnt-an-admin
 func TestMakeOnlyAdminLeavesOtherPlatformRolesAlone(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -128,6 +135,7 @@ func TestMakeOnlyAdminWorksPastTheRolesOneWriteTakes(t *testing.T) {
 	assert.Equal(t, []string{"pat"}, a.admins())
 }
 
+// @openspec audit/trail#the-entry-cant-be-saved
 func TestMakeAdminThatCannotBeAuditedChangesNothing(t *testing.T) {
 	t.Parallel()
 	for name, only := range map[string]bool{"make-admin": false, "make-admin --only": true} {
@@ -177,6 +185,8 @@ func madeFirstAdmin(sub, oldRole string) domain.SecurityAuditEvent {
 	return event
 }
 
+// @openspec audit/trail#from-the-server
+// @openspec auth/first-admin#named-and-nobody-is-an-admin
 func TestMakeFirstMakesEveryoneNamedAnAdminWhereNobodyIs(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t).noAdmins()
@@ -190,6 +200,7 @@ func TestMakeFirstMakesEveryoneNamedAnAdminWhereNobodyIs(t *testing.T) {
 	assert.Equal(t, []domain.SecurityAuditEvent{madeFirstAdmin("vera", "viewer"), madeFirstAdmin("never-signed-in", "")}, a.recorded())
 }
 
+// @openspec auth/first-admin#someone-is-an-admin-already
 func TestMakeFirstChangesNobodyWhereSomeoneIsAnAdmin(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -202,6 +213,7 @@ func TestMakeFirstChangesNobodyWhereSomeoneIsAnAdmin(t *testing.T) {
 	assert.Empty(t, a.recorded())
 }
 
+// @openspec auth/first-admin#someone-named-who-was-removed
 func TestMakeFirstDoesNotBringBackARemovedAdmin(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t).noAdmins()
@@ -216,6 +228,7 @@ func TestMakeFirstDoesNotBringBackARemovedAdmin(t *testing.T) {
 	assert.Equal(t, []string{"ada"}, a.admins())
 }
 
+// @openspec auth/first-admin#nobody-is-named
 func TestMakeFirstWithNobodyNamedSaysNobodyIsAnAdmin(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t).noAdmins()
@@ -226,10 +239,12 @@ func TestMakeFirstWithNobodyNamedSaysNobodyIsAnAdmin(t *testing.T) {
 	assert.Equal(t, app.FirstAdmins{}, first)
 }
 
+// @openspec auth/first-admin#it-cant-be-saved
 func TestMakeFirstThatCannotBeAuditedMakesNobodyAnAdmin(t *testing.T) {
+	// ada's role is written before pat's entry is refused, and goes with it.
 	t.Parallel()
 	a := withAccess(t).noAdmins()
-	a.exec(`alter table security_audit_log rename to security_audit_log_gone`)
+	a.exec(`alter table security_audit_log add constraint not_pat check (target_user <> 'pat')`)
 
 	_, err := a.platformAdmins(a.store).MakeFirst(t.Context(), []string{"ada", "pat"})
 

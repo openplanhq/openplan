@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/domain"
 )
 
@@ -70,6 +71,34 @@ func TestDeletingATemplateOnlyDestroyedInstallsUsedLeavesThoseInstallsWithoutIts
 	require.NoError(t, f.store.DeleteTemplate(t.Context(), tenantA, "tmpl-1"))
 
 	assert.Equal(t, domain.TemplateRevisionID(""), f.seen(tenantA, webTemplate).DesiredTemplateRevisionID)
+}
+
+// @openspec templates/catalogue#destroyed-on-every-stack
+func TestATemplateItsOnlyStackDestroyedCanBeDeletedAndItsRunsStay(t *testing.T) {
+	t.Parallel()
+	f := destroying(t, domain.StackTemplateDestroying)
+	require.NoError(t, f.store.RecordTemplateRunEvent(t.Context(), domain.TemplateRunEventActivityInput{
+		RunID: webRun, TenantID: tenantA, StackTemplateID: webTemplate, Operation: domain.OperationDestroy, Event: domain.TemplateRunDestroyed,
+	}))
+
+	require.NoError(t, f.store.DeleteTemplate(t.Context(), tenantA, "tmpl-1"))
+
+	_, err := f.store.GetTemplateRun(t.Context(), tenantA, webRun)
+	assert.NoError(t, err)
+}
+
+// @openspec templates/catalogue#a-destroy-that-stopped-partway
+func TestDeletingATemplateWhoseDestroyStoppedPartwayIsRefused(t *testing.T) {
+	t.Parallel()
+	// Some of what it made may still be up, and destroying that takes the
+	// template.
+	f := destroying(t, domain.StackTemplateDestroying)
+	require.NoError(t, failDestroy(f))
+
+	err := f.store.DeleteTemplate(t.Context(), tenantA, "tmpl-1")
+
+	require.ErrorIs(t, err, app.ErrTemplateInUse)
+	assert.Equal(t, 1, f.count(`select count(*) from templates`))
 }
 
 func TestEveryForeignKeyHoldsForRowsWrittenBeforeIt(t *testing.T) {

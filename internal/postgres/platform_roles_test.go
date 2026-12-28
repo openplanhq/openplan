@@ -105,6 +105,8 @@ func (a access) onIsolation(level string) access {
 	return a
 }
 
+// @openspec auth/changing-access#someone-who-manages-the-platforms-access
+// @openspec auth/changing-access#another-role-on-the-platform
 func TestTwoRolesForOnePersonAtOnceLeaveOne(t *testing.T) {
 	t.Parallel()
 	for _, isolation := range []string{"read committed", "repeatable read"} {
@@ -128,6 +130,8 @@ func TestTwoRolesForOnePersonAtOnceLeaveOne(t *testing.T) {
 
 // Whoever goes first wins, so the test holds for either order: one change is
 // saved, the other is refused, and an admin is left.
+// @openspec auth/changing-access#someone-who-manages-the-platforms-access
+// @openspec auth/changing-access#two-admins-who-remove-each-other
 func TestTwoAdminsTakingEachOthersRoleAtOnceLeaveOne(t *testing.T) {
 	t.Parallel()
 	changes := map[string]func(a access, actor, sub string) func(context.Context, *postgres.Store) error{
@@ -157,6 +161,7 @@ func TestTwoAdminsTakingEachOthersRoleAtOnceLeaveOne(t *testing.T) {
 
 // make-admin --only takes ada's role while a change of hers is on its way, past
 // the permission check: it must not go through, or she could put herself back.
+// @openspec auth/changing-access#someone-who-has-just-lost-the-admin-role
 func TestSomeoneWhoJustLostAdminCannotChangePlatformRoles(t *testing.T) {
 	t.Parallel()
 	changes := map[string]struct {

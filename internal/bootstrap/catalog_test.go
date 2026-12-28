@@ -16,6 +16,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 )
 
+// @openspec auth/visibility#a-stack-from-an-older-version
 func TestSeedCatalogOpensTheTemplatesToAStackFromBeforeTheUpgrade(t *testing.T) {
 	auth := newAuthorization(t)
 	viewStack(t, auth, "vera", "stack-1")

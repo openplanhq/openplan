@@ -51,6 +51,7 @@ func TestDeleteStack_CallerWhoCannotSeeItIsToldItIsNotThere(t *testing.T) {
 	assert.Len(t, w.Store.Stacks, 1)
 }
 
+// @openspec stacks/deleting#its-roles
 func TestDeleteStack_NobodyHoldsARoleOnItAfterwards(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenIdleStackTemplate()

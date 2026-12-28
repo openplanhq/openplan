@@ -158,6 +158,7 @@ func TestPlanWorkflowForAPlanRunCompletesWithoutSavingAPlan(t *testing.T) {
 	assert.Zero(t, h.attempts(domain.UploadPlanActivityName))
 }
 
+// @openspec runs/approving#a-plan-with-changes
 func TestPlanWorkflowForAnApplyRunWithChangesSavesThePlanAndLeavesTheRunWaitingForApproval(t *testing.T) {
 	// The approval gate: the workflow ends with the run running, as
 	// FinishPlan moved it to waiting, and nothing but an approval starts the
@@ -173,6 +174,7 @@ func TestPlanWorkflowForAnApplyRunWithChangesSavesThePlanAndLeavesTheRunWaitingF
 	assert.Zero(t, h.attempts(domain.BeginApplyActivityName))
 }
 
+// @openspec runs/approving#a-plan-with-changes
 func TestPlanWorkflowForADestroyRunPlansADestroyAndSavesItForApproval(t *testing.T) {
 	// A destroy goes through the same gate as an apply.
 	h := newHarness(t)
@@ -204,6 +206,7 @@ func TestPlanWorkflowSavesThePlanUnderANewlyCreatedPlanKey(t *testing.T) {
 	}, inputsOf[domain.PlanArtifactActivityInput](h, domain.UploadPlanActivityName))
 }
 
+// @openspec runs/approving#a-plan-with-no-changes
 func TestPlanWorkflowForAnApplyRunWithNoChangesSavesNoPlanAndCompletes(t *testing.T) {
 	h := newHarness(t)
 	h.terraformAnswers(domain.RunTerraformActivityOutput{HasChanges: false})
@@ -217,6 +220,7 @@ func TestPlanWorkflowForAnApplyRunWithNoChangesSavesNoPlanAndCompletes(t *testin
 	assert.Empty(t, h.events())
 }
 
+// @openspec runs/approving#a-plan-with-no-changes
 func TestPlanWorkflowForADestroyWithNothingLeftRecordsTheTemplateDestroyedThenCompletes(t *testing.T) {
 	// Nothing left to destroy means the stack template is gone: the event is
 	// what moves it, and it must land before the run reads as completed.
@@ -302,6 +306,7 @@ func TestPlanWorkflowStatusWritesCarryThePlanPhaseAndItsWorkflowID(t *testing.T)
 
 // --- The apply workflow ---
 
+// @openspec runs/approving#a-plan-that-waits
 func TestApplyWorkflowRestoresTheSavedPlanBeforeInitThenAppliesIt(t *testing.T) {
 	// An approval applies exactly the reviewed plan: it is put back before
 	// init, so init installs the providers its lock file names, and the
@@ -337,6 +342,7 @@ func TestApplyWorkflowRestoresThePlanThisRunSavedUnderItsExistingKey(t *testing.
 	}, inputsOf[domain.PlanArtifactActivityInput](h, domain.DownloadPlanActivityName))
 }
 
+// @openspec runs/approving#an-apply-that-skips-the-approval
 func TestApplyWorkflowForAnAutoApprovedRunPlansThenAppliesThatPlan(t *testing.T) {
 	h := newHarness(t)
 
@@ -521,6 +527,7 @@ func TestApplyWorkflowClaimsTheRunUnderItsOwnWorkflowID(t *testing.T) {
 	}, inputsOf[domain.BeginApplyActivityInput](h, domain.BeginApplyActivityName))
 }
 
+// @openspec runs/approving#a-plan-that-was-approved
 func TestApplyWorkflowThatLosesItsClaimEndsQuietlyWithoutRunningAnything(t *testing.T) {
 	// A discard won the run first and already recorded its end: the apply
 	// must neither touch an executor nor overwrite that status.
@@ -692,6 +699,20 @@ func TestFailedStepRecordFailsTheStepWithoutRunningItsActivity(t *testing.T) {
 	require.ErrorContains(t, err, "database unavailable")
 	assert.Zero(t, h.attempts(domain.FetchSourceActivityName))
 	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunRunning, domain.TemplateRunFailed}, h.statuses())
+}
+
+// @openspec stacks/deleting#a-template-that-was-applied
+func TestApplyWhoseApplyingStepCannotBeRecordedAppliesNothing(t *testing.T) {
+	// Deleting a stack asks whether a run on it ever got this far, so nothing
+	// is applied before that is recorded.
+	h := newHarness(t)
+	h.env.OnActivity(domain.RecordTemplateRunStepActivityName, mock.Anything, mock.Anything).Return(
+		failStepRecord(domain.TemplateRunStepApplying, errors.New("database unavailable")))
+
+	err := h.run(domain.TemplateApplyWorkflowName, runInput(domain.OperationApply))
+
+	require.ErrorContains(t, err, "database unavailable")
+	assert.Equal(t, []domain.TerraformCommandType{domain.TerraformCommandInit, domain.TerraformCommandSelectWorkspace}, h.commands())
 }
 
 func TestRunWhoseFailureCannotBeRecordedSurfacesBothErrors(t *testing.T) {

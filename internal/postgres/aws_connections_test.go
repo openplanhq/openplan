@@ -194,6 +194,7 @@ func TestARunSeesItsStacksConnection(t *testing.T) {
 	assert.Nil(t, template)
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantsConnectionIsInvisible(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -293,6 +294,7 @@ func TestAWaitingRowWithSomeoneWhoConfirmedItIsRefused(t *testing.T) {
 // Each query filters by tenant on its own; Get's test above doesn't cover
 // these, and dropping any one filter would let tenant B act on A's row.
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotConfirmAConnection(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -304,6 +306,7 @@ func TestAnotherTenantCannotConfirmAConnection(t *testing.T) {
 	assert.ErrorIs(t, err, app.ErrNotFound)
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotDisconnectAConnection(t *testing.T) {
 	t.Parallel()
 	f := installable(t)

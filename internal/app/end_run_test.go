@@ -29,6 +29,7 @@ func runningRunWorld(t *testing.T, held ...domain.TemplateRunWorkflow) *apptest.
 	return w
 }
 
+// @openspec runs/approving#a-run-still-at-work
 func TestEndRun_RunWhoseWorkflowStillRunsIsNotEnded(t *testing.T) {
 	w := runningRunWorld(t, domain.TemplateRunWorkflow{Phase: domain.RunPhasePlan, WorkflowID: "wf-plan", State: domain.TemplateRunWorkflowRunning})
 
@@ -40,6 +41,7 @@ func TestEndRun_RunWhoseWorkflowStillRunsIsNotEnded(t *testing.T) {
 	assert.Equal(t, domain.TemplateRunRunning, w.Store.Runs[apptest.RunID].Status)
 }
 
+// @openspec runs/approving#openplan-cant-find-out
 func TestEndRun_TemporalNotAnsweringEndsNothing(t *testing.T) {
 	w := runningRunWorld(t)
 	w.Workflows.Unreachable = errors.New("connection refused")
@@ -50,6 +52,7 @@ func TestEndRun_TemporalNotAnsweringEndsNothing(t *testing.T) {
 	assert.Equal(t, domain.TemplateRunRunning, w.Store.Runs[apptest.RunID].Status)
 }
 
+// @openspec runs/approving#a-run-nothing-will-finish
 func TestEndRun_RunWhoseWorkflowIsGoneEndsFailedByTheOperator(t *testing.T) {
 	w := runningRunWorld(t)
 
@@ -61,6 +64,19 @@ func TestEndRun_RunWhoseWorkflowIsGoneEndsFailedByTheOperator(t *testing.T) {
 	assert.Equal(t, "temporal restored from backup", w.Store.Ends[0].Reason)
 }
 
+// @openspec runs/approving#a-run-nothing-will-finish
+func TestEndRun_RunWhoseWorkflowEndedWithoutItEndsFailed(t *testing.T) {
+	// Terminated in Temporal, say: the workflow is there, and will never end
+	// the run.
+	w := runningRunWorld(t, domain.TemplateRunWorkflow{Phase: domain.RunPhasePlan, WorkflowID: "wf-plan", State: domain.TemplateRunWorkflowClosed, CloseStatus: "terminated"})
+
+	err := w.Service.EndRun(apptest.As(operator), app.EndRunCommand{TenantID: apptest.Tenant, RunID: apptest.RunID})
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.TemplateRunFailed, w.Store.Runs[apptest.RunID].Status)
+}
+
+// @openspec runs/approving#an-apply-that-was-ended
 func TestEndRun_EndedApplyTellsPeopleToPlanAgain(t *testing.T) {
 	// An apply that may have started can have changed infrastructure, so
 	// nothing about the stack should be trusted until a new plan.
@@ -70,9 +86,10 @@ func TestEndRun_EndedApplyTellsPeopleToPlanAgain(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, w.Store.Ends, 1)
-	assert.Contains(t, w.Store.Ends[0].Summary, "plan again")
+	assert.Contains(t, w.Store.Ends[0].Summary, "If its apply had started, the infrastructure may have changed: plan again")
 }
 
+// @openspec runs/approving#ending-a-plan-that-waits
 func TestEndRun_RunWaitingForApprovalIsNotEndable(t *testing.T) {
 	// A waiting plan has no workflow carrying it; it is discarded, not ended.
 	w := runningRunWorld(t)

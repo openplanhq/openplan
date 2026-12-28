@@ -33,6 +33,7 @@ func queuedSyncRef(t *testing.T, w *apptest.World) string {
 	return payload.SourceRef
 }
 
+// @openspec templates/catalogue#another-branch-or-tag
 func TestRegisteringAnotherRefSyncsThatRefIntoTheTemplate(t *testing.T) {
 	t.Parallel()
 	w := apptest.NewWorld(t)

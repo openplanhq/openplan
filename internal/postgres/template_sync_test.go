@@ -89,6 +89,7 @@ func TestSyncingTheTemplatesRefOntoACommitAFeatureSyncRecordedMovesLatest(t *tes
 	assert.Equal(t, "main", got.LatestSync.SourceRef)
 }
 
+// @openspec templates/catalogue#another-branch-or-tag
 func TestSyncingAnotherRefLeavesLatestAndNamesThatRef(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -145,6 +146,7 @@ func TestATemplatesLatestCommitSubjectIsItsLatestRevisionsSubject(t *testing.T) 
 	assert.Equal(t, "Add the network", got.LatestCommitSubject)
 }
 
+// @openspec templates/catalogue#a-commit-that-cant-be-read
 func TestATemplateWhoseLatestSyncFailedKeepsItsLatestRevisionsCommit(t *testing.T) {
 	t.Parallel()
 	// The failed sync recorded no revision, so aaa is still what stacks get.
@@ -160,6 +162,39 @@ func TestATemplateWhoseLatestSyncFailedKeepsItsLatestRevisionsCommit(t *testing.
 	got := f.template("tmpl-1")
 
 	assert.Equal(t, "aaa", got.LatestCommitSHA)
+}
+
+// A stack moves to another revision only when someone moves it, so what
+// happens to its template leaves it alone, the plan it has waiting included.
+// @openspec templates/catalogue#a-new-revision
+func TestANewRevisionLeavesTheStacksThatHaveTheTemplateAsTheyWere(t *testing.T) {
+	t.Parallel()
+	changes := map[string]func(fixture){
+		"its branch moved": func(f fixture) { f.recordSync("sync-1", "main", "ccc") },
+		"it follows another branch": func(f fixture) {
+			_, err := f.store.ChangeTemplateRef(f.t.Context(), tenantA, "tmpl-1", "release")
+			require.NoError(f.t, err)
+			f.recordSync("sync-1", "release", "ccc")
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.stackTemplate(tenantA, webTemplate)
+			f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
+				status: domain.TemplateRunWaitingApproval, revision: desiredRevision, config: desiredConfig, number: 1})
+			f.pendingPlan(webTemplate, webRun)
+			before := f.seen(tenantA, webTemplate)
+
+			change(f)
+
+			require.Equal(t, "ccc", f.template("tmpl-1").LatestCommitSHA)
+			assert.Equal(t, before, f.seen(tenantA, webTemplate))
+			assert.Equal(t, 1, f.count(`select count(*) from template_runs where status = 'waiting_approval'`), "the plan still waits")
+			assert.Equal(t, 1, f.count(`select count(*) from template_runs`), "no run started")
+		})
+	}
 }
 
 func TestATemplateWithNoRevisionHasNoLatestCommit(t *testing.T) {
@@ -565,6 +600,7 @@ func (f fixture) inLatestHistory() map[string]*bool {
 	return answers
 }
 
+// @openspec templates/catalogue#another-branch-or-tag
 func TestRevisionsFromOtherRefsLeavesOutTheTemplatesOwn(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

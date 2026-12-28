@@ -112,6 +112,7 @@ func onEachDatastore(t *testing.T, claim func(*testing.T, storage.OpenFGADatasto
 	t.Run("on Postgres", func(t *testing.T) { claim(t, newTestDatastore(t, sizedPool(t, 4))) })
 }
 
+// @openspec auth/first-admin#people-who-were-root
 func TestNewRemovesRootRecordsAndNamesEachPerson(t *testing.T) {
 	onEachDatastore(t, func(t *testing.T, datastore storage.OpenFGADatastore) {
 		name := newTestStoreName(t)

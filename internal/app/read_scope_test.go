@@ -1,9 +1,14 @@
 package app_test
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
+	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -54,6 +59,7 @@ func TestListStacks_ListsOnlyTheStacksTheCallerCanView(t *testing.T) {
 	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
 }
 
+// @openspec auth/roles#a-platform-viewer
 func TestListStacks_PlatformViewerSeesEveryStackOfTheTenantAndNoOther(t *testing.T) {
 	// Newest first: stack-2 was created a day after stack-1.
 	w := apptest.NewWorld(t)
@@ -133,6 +139,7 @@ func TestGetTemplateRunByNumber_NumberOnlyAnotherTemplateHasIsNotFound(t *testin
 
 // The log is looked up under the run the caller was authorized on, so a run
 // they can view is no way into the logs of one they can't.
+// @openspec auth/visibility#through-a-run-or-a-stack-they-can-see
 func TestGetTemplateRunLog_LogOfARunTheCallerCannotViewIsNotFoundThroughOneTheyCan(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenAnotherStacksRun(w)
@@ -143,6 +150,7 @@ func TestGetTemplateRunLog_LogOfARunTheCallerCannotViewIsNotFoundThroughOneTheyC
 	require.ErrorIs(t, err, app.ErrNotFound)
 }
 
+// @openspec auth/visibility#a-list
 func TestListTemplateRunLogs_ListsOnlyThatRunsLogs(t *testing.T) {
 	// run-other's plan-1 shares a name with run-7's; the other tenant's row
 	// shares run-7's id.
@@ -176,6 +184,7 @@ func TestListTemplates_ListsOnlyTheTenantsTemplates(t *testing.T) {
 	assert.Equal(t, apptest.TemplateID, page.Items[0].ID)
 }
 
+// @openspec auth/visibility#a-list
 func TestListTemplateRevisionsForTemplate_ListsOnlyThatTemplatesRevisions(t *testing.T) {
 	// rev-other is another template's; rev-elsewhere is another tenant's,
 	// filed under the same template id.
@@ -281,6 +290,23 @@ func TestSearchUsers_StackOperatorFindsEveryoneSignedInWithTheirEmails(t *testin
 	}, page.Items)
 }
 
+// An owner gives people roles, so they find whoever has signed in: sid, whose
+// role is on another stack, and nora, who has none anywhere.
+// @openspec auth/visibility#someone-with-no-role-yet
+func TestSearchUsers_StackOwnerFindsSomeoneWithNoRoleOnTheStack(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenPeople(w)
+	signedIn(w, "nora", "Nora", "nora@example.com")
+
+	byName, err := w.Service.SearchUsers(apptest.As(owner), app.SearchUsersCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, Query: "nor", Page: firstPage})
+	require.NoError(t, err)
+	byEmail, err := w.Service.SearchUsers(apptest.As(owner), app.SearchUsersCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, Query: "sid@", Page: firstPage})
+	require.NoError(t, err)
+
+	assert.Equal(t, []app.UserProfile{{Sub: "nora", DisplayName: "Nora", Email: "nora@example.com"}}, byName.Items)
+	assert.Equal(t, []app.UserProfile{{Sub: "sid", DisplayName: "Sid", Email: "sid@example.com"}}, byEmail.Items)
+}
+
 // givenStacksByAge is stack-1, then stack-2, then stack-4, each a day
 // newer than the last; reader views stack-1 and stack-4, not stack-2.
 func givenStacksByAge(w *apptest.World, names ...string) {
@@ -293,6 +319,7 @@ func givenStacksByAge(w *apptest.World, names ...string) {
 
 // The walk resumes after the last stack handed out and keeps checking: the
 // stack between the two pages is skipped, not handed out.
+// @openspec auth/visibility#the-next-page-and-a-search
 func TestListStacks_NextPageHoldsOnlyStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenStacksByAge(w, "Payments", "Billing", "Ledger")
@@ -306,8 +333,24 @@ func TestListStacks_NextPageHoldsOnlyStacksTheCallerCanView(t *testing.T) {
 	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(next.Items))
 }
 
+// A cursor to a page with nothing on it would say that something is hidden.
+// @openspec auth/visibility#stacks-and-what-needs-attention
+func TestListStacks_ThereIsNoNextPageWhenOnlyStacksTheCallerCannotViewAreLeft(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenStackIn(apptest.Tenant, "stack-1", "Payments", apptest.Now)
+	w.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
+	w.GrantOn(reader, "stack-1", authorization.RelationViewer)
+
+	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 1}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
+	assert.Empty(t, page.NextCursor)
+}
+
 // q matches name or slug whatever the case, and a match the caller can't
 // view is still left out.
+// @openspec auth/visibility#the-next-page-and-a-search
 func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenStacksByAge(w, "Payments", "Payroll", "Billing")
@@ -316,6 +359,51 @@ func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
+}
+
+// stackUnreadable is an engine that can't read who holds a role on one stack.
+type stackUnreadable struct {
+	storage.OpenFGADatastore
+	stack string
+}
+
+func (store stackUnreadable) ReadUserTuple(ctx context.Context, storeID string, filter storage.ReadUserTupleFilter, options storage.ReadUserTupleOptions) (*openfgav1.Tuple, error) {
+	if filter.Object == store.stack {
+		return nil, errors.New("connection reset")
+	}
+	return store.OpenFGADatastore.ReadUserTuple(ctx, storeID, filter, options)
+}
+
+// Leaving the stack out would say that the caller can't see it. reader views
+// both stacks, and only stack-2 can't be checked.
+// @openspec auth/visibility#a-stack-that-cant-be-checked
+func TestLists_AStackThatCannotBeCheckedFailsTheWholeList(t *testing.T) {
+	lists := map[string]read{
+		"stacks": func(ctx context.Context, s *app.Service) error {
+			_, err := s.ListStacks(ctx, app.ListStacksCommand{TenantID: apptest.Tenant, Page: firstPage})
+			return err
+		},
+		"attention": func(ctx context.Context, s *app.Service) error {
+			_, err := s.ListAttention(ctx, app.ListAttentionCommand{TenantID: apptest.Tenant})
+			return err
+		},
+	}
+	for name, list := range lists {
+		t.Run(name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			auth, err := authorization.NewWithDatastore(t.Context(), stackUnreadable{memory.New(), "stack:stack-2"}, "openplan")
+			require.NoError(t, err)
+			t.Cleanup(auth.Close)
+			w.Auth, w.Service.Authorization = auth, auth
+			givenThreeStacks(w)
+			w.GrantStack(reader, authorization.RelationViewer)
+			w.GrantOn(reader, "stack-2", authorization.RelationViewer)
+
+			err = list(apptest.As(reader), w.Service)
+
+			require.ErrorContains(t, err, "connection reset")
+		})
+	}
 }
 
 // anotherTenantsTargets are reads of another tenant's rows filed under ids a
@@ -377,6 +465,7 @@ func givenAnotherTenantsStackTemplateOnStack1(w *apptest.World) {
 	w.Store.StackTemplates["st-x"] = domain.StackTemplate{ID: "st-x", TenantID: otherTenant, StackID: apptest.StackID, Lifecycle: domain.StackTemplateActive}
 }
 
+// @openspec auth/visibility#something-of-another-tenants
 func TestRead_AnotherTenantsRowIsNotFoundEvenToAPlatformAdmin(t *testing.T) {
 	for _, tc := range anotherTenantsTargets {
 		t.Run(tc.name, func(t *testing.T) {
@@ -492,6 +581,7 @@ func attentionRuns(items []app.AttentionItem) []string {
 }
 
 // Waiting plans first, then failures, each newest first.
+// @openspec auth/visibility#stacks-and-what-needs-attention
 func TestListAttention_ListsOnlyWhatIsOnStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenAttention(w)

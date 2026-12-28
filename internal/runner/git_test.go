@@ -215,6 +215,7 @@ func TestBranchHeadsAsksForExactlyTheBranchesWithTheTokenOnlyInTheEnvironment(t 
 	}}, executor.calls)
 }
 
+// @openspec templates/catalogue#no-such-branch
 func TestBranchHeadsReadsOnlyTheAskedBranchesFromStdout(t *testing.T) {
 	// ls-remote matches a pattern against a ref's tail, so a branch named
 	// feature/refs/heads/main answers for main too: only the exact name

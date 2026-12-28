@@ -22,6 +22,7 @@ import (
 // approver can approve on the fixture's stack and nothing more.
 const approver = "ann"
 
+// @openspec runs/approving#a-plan-that-waits
 func TestApproveRun_PlanMatchingDesiredStateIsApproved(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenPlanWaitingApproval()
@@ -34,6 +35,7 @@ func TestApproveRun_PlanMatchingDesiredStateIsApproved(t *testing.T) {
 	assert.Equal(t, []domain.TemplateRunApproval{{RunID: apptest.RunID, TenantID: apptest.Tenant, ApprovedBy: approver, ApprovedAt: apptest.Now}}, w.Store.Approvals)
 }
 
+// @openspec runs/approving#a-plan-that-waits
 func TestApproveRun_QueuesTheApplyOfTheApprovedRunsSnapshot(t *testing.T) {
 	// The apply must run the snapshot that was planned, so the intent carries
 	// the run's own commit and config.
@@ -108,6 +110,7 @@ var stalePlans = []struct {
 	},
 }
 
+// @openspec runs/approving#a-plan-that-no-longer-matches
 func TestApproveRun_RefusesAPlanThatNoLongerDescribesDesiredState(t *testing.T) {
 	for _, tc := range stalePlans {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,6 +131,7 @@ func TestApproveRun_RefusesAPlanThatNoLongerDescribesDesiredState(t *testing.T) 
 	}
 }
 
+// @openspec runs/approving#a-plan-that-no-longer-matches
 func TestApproveRun_RefusedStalePlanStartsNothing(t *testing.T) {
 	for _, tc := range stalePlans {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,6 +151,7 @@ func TestApproveRun_RefusedStalePlanStartsNothing(t *testing.T) {
 	}
 }
 
+// @openspec audit/trail#an-approval-that-comes-too-late
 func TestApproveRun_RefusedStalePlanIsAuditedAsPlanStale(t *testing.T) {
 	for _, tc := range stalePlans {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,6 +190,7 @@ func approvedRunWorld(t *testing.T) *apptest.World {
 	return w
 }
 
+// @openspec runs/approving#a-plan-someone-got-to-first
 func TestApproveRun_RunNotWaitingForApprovalIsRefused(t *testing.T) {
 	w := approvedRunWorld(t)
 
@@ -193,6 +199,7 @@ func TestApproveRun_RunNotWaitingForApprovalIsRefused(t *testing.T) {
 	require.ErrorIs(t, err, app.ErrRunNotApprovable)
 }
 
+// @openspec runs/approving#a-plan-someone-got-to-first
 func TestApproveRun_RunNotWaitingForApprovalStartsNothing(t *testing.T) {
 	w := approvedRunWorld(t)
 	before := w.Store.WithoutAudit()

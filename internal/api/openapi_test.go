@@ -153,6 +153,9 @@ func onPlatform(role authorization.Relation) func(*apptest.World, string) {
 // this says nothing about roles. Two permissions the same people hold, as
 // can_manage_access and can_manage_credentials are today, look alike here.
 // Whoever is let in succeeds, so serve checks a success of every route.
+// @openspec auth/visibility#a-stack-they-cant-see
+// @openspec auth/visibility#a-stack-they-can-see
+// @openspec auth/visibility#no-role
 func TestSpec_ARouteLetsInExactlyWhoHoldsThePermissionItNames(t *testing.T) {
 	for _, operation := range specOperations(t) {
 		for _, way := range operation.ways {

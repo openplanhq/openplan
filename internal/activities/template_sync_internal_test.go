@@ -1119,6 +1119,7 @@ func TestSyncTemplateRetriesACloneWhoseTokenGitHubRefused(t *testing.T) {
 
 // A clone failing for a cause the sync does not know, such as GitHub out of
 // reach, says nothing about the template and may clear by itself (#916).
+// @openspec templates/catalogue#a-sync-that-failed-on-the-way
 func TestSyncTemplateRetriesACloneThatCouldNotReachGitHub(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitConnectionRefused})
 
@@ -1162,6 +1163,33 @@ func TestSyncTemplateOfAModuleThatDoesNotParseIsModuleInvalid(t *testing.T) {
 	_, err := f.sync(syncInput)
 
 	assert.Equal(t, domain.TemplateSyncModuleInvalid, invalidCode(t, err))
+}
+
+// A commit no template can be read from gives nothing to install, and the sync
+// is recorded invalid with what is wrong.
+// @openspec templates/catalogue#a-commit-that-cant-be-read
+func TestAnInvalidSyncRecordsItsReasonAndNoRevision(t *testing.T) {
+	repositories := map[string]struct {
+		files  map[string]string
+		reason string
+	}{
+		"no such folder":      {map[string]string{"modules/network/main.tf": ``}, `root path "modules/vpc": directory does not exist`},
+		"an error in a file":  {map[string]string{"modules/vpc/main.tf": `variable "region" {`}, "infer template variables: main.tf: "},
+		"a bad template.yaml": {map[string]string{"modules/vpc/main.tf": ``, "modules/vpc/template.yaml": "name: ["}, "read template metadata: "},
+	}
+	for name, repository := range repositories {
+		t.Run(name, func(t *testing.T) {
+			f := newSyncFixture(t, &fakeGit{files: repository.files})
+
+			f.syncThroughWorkflow(t, syncInput)
+
+			assert.Empty(t, f.store.revisions)
+			require.NotEmpty(t, f.store.statuses)
+			last := f.store.statuses[len(f.store.statuses)-1]
+			assert.Equal(t, domain.TemplateSyncStateInvalid, last.Status)
+			assert.Contains(t, last.ErrorSummary, repository.reason)
+		})
+	}
 }
 
 // template.yaml is openplan's, not the module's, and not among the common
