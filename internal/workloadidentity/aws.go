@@ -45,12 +45,13 @@ type AWSRole struct {
 // the same Environment doesn't stop it: the AWS SDK reads keys before the
 // token, so the key wins and the run has the key's rights (owner, 2026-12-08).
 func AWSRoleFor(environment map[string]string, phase domain.RunPhase) (AWSRole, bool, error) {
-	switch auth := environment[AWSProviderAuthVariable]; auth {
+	switch environment[AWSProviderAuthVariable] {
 	case "", "false":
 		return AWSRole{}, false, nil
 	case "true":
 	default:
-		return AWSRole{}, false, fmt.Errorf("%s is %q; set it to true or false", AWSProviderAuthVariable, auth)
+		// Names the entry, never its value: it may be kept as a secret.
+		return AWSRole{}, false, fmt.Errorf("%s is neither true nor false: set it to one of them", AWSProviderAuthVariable)
 	}
 	phaseVariable := AWSPlanRoleVariable
 	if phase == domain.RunPhaseApply {
