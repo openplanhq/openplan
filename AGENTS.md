@@ -35,6 +35,8 @@ page of the web app (`ui/`) and per area of the backend. A spec has
 requirements, each with scenarios, and a test in this repo proves every
 scenario.
 
+**To learn how a page or an area behaves, read its spec before the code.**
+
 **Before you change a page or an area, read its spec.** Keep every requirement
 met. To drop or reword one, the owner decides. Change the spec, its tests and
 the code in the same PR. A page or an area with no spec yet gets one with
