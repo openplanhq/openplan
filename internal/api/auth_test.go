@@ -181,7 +181,7 @@ func newAuthHarnessLasting(t *testing.T, verifier api.LogoutTokenVerifier, absol
 	require.NoError(t, err)
 	provider := &idp{subject: "uma", sid: "sid-1"}
 	store := &sessions{rows: map[string]authentication.Session{}}
-	server := api.NewAuthenticatedServer(world.Service, apptest.Tenant, append(options, fixedRequestID, api.WithVersion(runningVersion), withDependencies(minute, up, up, up), api.WithAuth(api.AuthConfig{
+	server := api.NewAuthenticatedServer(world.Service, apptest.Tenant, append(options, fixedRequestID, api.WithVersion(runningVersion), withDependencies(up, up, up), api.WithAuth(api.AuthConfig{
 		Flow:                provider,
 		Verifier:            provider,
 		Sealer:              sealer,
