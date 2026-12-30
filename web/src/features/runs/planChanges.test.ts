@@ -176,6 +176,33 @@ describe("changeReason", () => {
     expect(changeReason(change)).toBe("password (sensitive) → (known after apply)");
   });
 
+  // @openspec ui/run#a-sensitive-value-that-changes
+  it("says that a sensitive value changes, showing neither value", () => {
+    const change = buildPlanChange({ before: { password: "(sensitive)" }, after: { password: "(sensitive, changed)" } });
+
+    expect(changeReason(change)).toBe("password (sensitive, changed)");
+  });
+
+  // @openspec ui/run#one-of-the-runs-secrets-for-another
+  it("still shows what can be shown of a value whose secret changes", () => {
+    const change = buildPlanChange({ before: { url: "db://******@host" }, after: { url: "(sensitive, changed)" } });
+
+    expect(changeReason(change)).toBe('url "db://******@host" → (sensitive, changed)');
+  });
+
+  // @openspec ui/run#values-too-large-to-show
+  it.each([
+    ["both sides are", "(too large to show)", "(too large to show)"],
+    ["the side before is", "(too large to show)", { size: "large" }],
+    ["the side after is", { size: "small" }, "(too large to show)"]
+  ])("says that an update is too large to show when %s", (_, before, after) => {
+    expect(changeReason(buildPlanChange({ before, after }))).toBe("too large to show");
+  });
+
+  it("says that a resource is replaced when the paths that force it are too large to show", () => {
+    expect(changeReason(buildPlanChange({ action: "replace", replace_paths: "(too large to show)" }))).toBe("");
+  });
+
   it("names an attribute going from unset without its values", () => {
     expect(changeReason(buildPlanChange({ before: { name: null }, after: { name: "web" } }))).toBe("name");
   });

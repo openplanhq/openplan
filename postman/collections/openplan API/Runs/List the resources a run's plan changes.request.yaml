@@ -10,6 +10,8 @@ description: |-
   sandbox and replaces every sensitive value with `(sensitive)` there,
   and every credential value the run's log masks with `******`,
   wherever it appears; the plan JSON itself never leaves the executor.
+  Where that would leave a value the plan changes reading the same in
+  `before` and `after`, `after` has `(sensitive, changed)` instead.
   Unknown values read `(known after apply)`, and a value over 16 KiB
   reads `(too large to show)`.
 

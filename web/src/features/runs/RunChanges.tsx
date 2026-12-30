@@ -9,7 +9,7 @@ import LoadingLine from "../../shared/LoadingLine";
 import DataTable from "../../shared/DataTable";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { ACTION_ORDER, actionLook, changeReason, changesNote, diffLines, isApplied } from "./planChanges";
+import { ACTION_ORDER, actionLook, changeReason, changesNote, diffLines, isApplied, isTooLarge } from "./planChanges";
 
 // Every cell sets its text in meta itself, as the runs table's do, so the
 // three share one baseline: the table's own body size would put a meta cell
@@ -269,7 +269,7 @@ function ChangeDetail({ id, change }: { id: string; change: PlanResourceChange }
   const { lines, unchanged } = diffLines(change);
   return (
     <div id={id} className="py-3 pr-4 pl-39 font-mono text-meta whitespace-pre-wrap text-code-foreground">
-      {lines.length === 0 && unchanged === 0 && <p>No attributes to show.</p>}
+      {lines.length === 0 && unchanged === 0 && <p>{isTooLarge(change) ? "Too large to show. The plan's log has what changes." : "No attributes to show."}</p>}
       {lines.map((line) => (
         <p key={line.key} className="wrap-anywhere">
           <span aria-hidden="true">{line.sign} </span>

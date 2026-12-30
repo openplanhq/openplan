@@ -129,6 +129,16 @@ function pathText(path: (string | number)[]): string {
   return path.map((step) => (typeof step === "number" ? `[${step}]` : step)).join(".").replace(/\.\[/g, "[");
 }
 
+/** The attributes that force a replace; none when there are too many to show. */
+function forcingPaths(change: PlanResourceChange): (string | number)[][] {
+  return Array.isArray(change.replace_paths) ? change.replace_paths : [];
+}
+
+/** Whether a side was too large to keep, which leaves nothing to compare. */
+export function isTooLarge(change: PlanResourceChange): boolean {
+  return change.before === TOO_LARGE || change.after === TOO_LARGE;
+}
+
 /**
  * Why a resource changes, from the plan: what forces a replace, why something
  * is destroyed, which attributes an update changes. A create says nothing:
@@ -137,13 +147,15 @@ function pathText(path: (string | number)[]): string {
  */
 export function changeReason(change: PlanResourceChange): string {
   const parts: string[] = [];
-  if (change.action === "replace" && change.replace_paths && change.replace_paths.length > 0) {
-    const paths = change.replace_paths.map(pathText);
-    parts.push(`${paths.join(", ")} ${pluralWord(paths.length, "forces", "force")} replacement`);
+  const forcing = forcingPaths(change).map(pathText);
+  if (change.action === "replace" && forcing.length > 0) {
+    parts.push(`${forcing.join(", ")} ${pluralWord(forcing.length, "forces", "force")} replacement`);
+  } else if (change.action === "update" && isTooLarge(change)) {
+    parts.push("too large to show");
   } else if (change.action === "update") {
     const changed = changedAttributes(change);
     if (changed.length === 1 && isShortScalar(changed[0].before) && isShortScalar(changed[0].after)) {
-      parts.push(`${changed[0].key} ${valueText(changed[0].before)} → ${valueText(changed[0].after)}`);
+      parts.push(`${changed[0].key} ${changeText(changed[0].before, changed[0].after, "→")}`);
     } else if (changed.length > 0) {
       const names = changed.map((attribute) => attribute.key);
       parts.push(names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", "));
@@ -189,8 +201,12 @@ function isShortScalar(value: unknown): boolean {
   return (typeof value === "string" && value.length <= 24) || typeof value === "number" || typeof value === "boolean";
 }
 
-// Masks the executor put in place of values read as words, not strings.
-const MASKS = new Set(["(sensitive)", "(known after apply)", "(too large to show)"]);
+// Masks the executor put in place of values read as words, not strings. A
+// value is SENSITIVE_CHANGED in after when it changes though it can't show how.
+const SENSITIVE = "(sensitive)";
+const SENSITIVE_CHANGED = "(sensitive, changed)";
+const TOO_LARGE = "(too large to show)";
+const MASKS = new Set([SENSITIVE, SENSITIVE_CHANGED, TOO_LARGE, "(known after apply)"]);
 
 /** One value as tofu writes it: strings quoted, masks and absent values bare. */
 function valueText(value: unknown): string {
@@ -201,6 +217,11 @@ function valueText(value: unknown): string {
     return MASKS.has(value) ? value : JSON.stringify(value);
   }
   return JSON.stringify(value);
+}
+
+/** What a value changes from and to, or only that it does when both are hidden. */
+function changeText(before: unknown, after: unknown, arrow: string): string {
+  return before === SENSITIVE && after === SENSITIVE_CHANGED ? after : `${valueText(before)} ${arrow} ${valueText(after)}`;
 }
 
 interface DiffLine {
@@ -218,9 +239,12 @@ interface DiffLine {
  * included.
  */
 export function diffLines(change: PlanResourceChange): { lines: DiffLine[]; unchanged: number } {
+  if (isTooLarge(change)) {
+    return { lines: [], unchanged: 0 };
+  }
   const before = asObject(change.before);
   const after = asObject(change.after);
-  const forcing = new Set((change.replace_paths ?? []).map((path) => String(path[0])));
+  const forcing = new Set(forcingPaths(change).map((path) => String(path[0])));
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
   const lines: DiffLine[] = [];
   let unchanged = 0;
@@ -232,7 +256,7 @@ export function diffLines(change: PlanResourceChange): { lines: DiffLine[]; unch
     } else if (inBefore && !inAfter) {
       lines.push({ sign: "-", key, text: `${valueText(before[key])} -> null`, forcesReplacement: forcing.has(key) });
     } else if (!same(before[key], after[key])) {
-      lines.push({ sign: "~", key, text: `${valueText(before[key])} -> ${valueText(after[key])}`, forcesReplacement: forcing.has(key) });
+      lines.push({ sign: "~", key, text: changeText(before[key], after[key], "->"), forcesReplacement: forcing.has(key) });
     } else if (inBefore) {
       unchanged++;
     }

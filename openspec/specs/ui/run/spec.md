@@ -120,7 +120,22 @@ The page MUST list every resource a plan changes, with what goes away at the top
 #### Scenario: A sensitive value
 
 - **WHEN** the plan marks a value of a resource as sensitive
-- **THEN** the list of changes says (sensitive) where that value would be
+- **THEN** the list of changes says that it is sensitive where that value would be
+
+#### Scenario: A sensitive value that changes
+
+- **WHEN** a plan changes a value that it marks as sensitive, in a resource that is in the list and isn't too large to show
+- **THEN** the list of changes says that it changes, and shows it neither before nor after
+
+#### Scenario: One of the run's secrets for another
+
+- **WHEN** a plan changes a value from one of the run's secrets to another, in a resource that is in the list and isn't too large to show
+- **THEN** the list of changes says that it changes
+
+#### Scenario: Values too large to show
+
+- **WHEN** the values of a resource in the list are too large for openplan to show, before or after
+- **THEN** the list of changes says so, and that the plan's log has what changes
 
 #### Scenario: Once it is applied
 
@@ -436,6 +451,8 @@ The page MUST say when the run, its changes or its logs are loading or couldn't 
 - **THEN** its row says so
 
 ## Why These Decisions
+
+**The list says that a sensitive value changes** (owner, 2026-12-30): whoever approves a plan reads the list, and the log is not where they look.
 
 **The list of changes is the whole review** (owner, 2026-10-19): what goes away comes first in it, so the page adds no warning about it, and nothing to tick for each resource.
 
