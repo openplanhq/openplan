@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -160,12 +161,13 @@ func resourceChange(resource *tfjson.ResourceChange, scrub scrubber) (domain.Pla
 	}
 	var err error
 	if len(change.ReplacePaths) > 0 {
-		if row.ReplacePaths, err = scrub.encodeValue(change.ReplacePaths); err != nil {
+		if row.ReplacePaths, err = encodeValue(scrub.value(change.ReplacePaths)); err != nil {
 			return domain.PlanResourceChange{}, false, err
 		}
 	}
+	shownBefore := scrub.value(mask(change.Before, change.BeforeSensitive))
 	if change.Before != nil {
-		if row.Before, err = scrub.encodeValue(mask(change.Before, change.BeforeSensitive)); err != nil {
+		if row.Before, err = encodeValue(shownBefore); err != nil {
 			return domain.PlanResourceChange{}, false, err
 		}
 	}
@@ -174,7 +176,11 @@ func resourceChange(resource *tfjson.ResourceChange, scrub scrubber) (domain.Pla
 	// it is put back, marked, before anything is masked.
 	if change.After != nil || anyMarked(change.AfterUnknown) {
 		after := markUnknown(change.After, change.AfterUnknown)
-		if row.After, err = scrub.encodeValue(mask(after, change.AfterSensitive)); err != nil {
+		shownAfter := scrub.value(mask(after, change.AfterSensitive))
+		if change.Before != nil {
+			shownAfter = scrub.sayChanged(change.Before, after, shownBefore, shownAfter)
+		}
+		if row.After, err = encodeValue(shownAfter); err != nil {
 			return domain.PlanResourceChange{}, false, err
 		}
 	}
@@ -255,12 +261,16 @@ func mask(value, sensitive any) any {
 	}
 }
 
+// unknownValue is markUnknown's mark until it is scrubbed: a type of its own,
+// so that a template's text that spells the mark isn't taken for one.
+type unknownValue string
+
 // markUnknown puts back, as PlanValueKnownAfter, every value after_unknown
 // marks: tofu leaves those out of after, which would read as removed.
 func markUnknown(value, unknown any) any {
 	if marked, ok := unknown.(bool); ok {
 		if marked {
-			return domain.PlanValueKnownAfter
+			return unknownValue(domain.PlanValueKnownAfter)
 		}
 		return value
 	}
@@ -327,6 +337,8 @@ func (scrub scrubber) value(value any) any {
 	switch typed := value.(type) {
 	case string:
 		return scrub.text(typed)
+	case unknownValue:
+		return scrub.text(string(typed))
 	case json.Number:
 		// The log shows a number as text, so a secret in one is masked as
 		// in any text; masked, it is no number, and is kept as a string.
@@ -351,11 +363,51 @@ func (scrub scrubber) value(value any) any {
 	}
 }
 
-// encodeValue encodes a value for storage, scrubbed, or the too-large mark
+// sayChanged is shownAfter with every value that differs from the one before
+// it, but reads the same once both are masked, replaced by the mark that says
+// so. Whoever approves the plan reads only what is shown, and would otherwise
+// take the value for unchanged. The marks go on last, so nothing scrubs them.
+func (scrub scrubber) sayChanged(before, after, shownBefore, shownAfter any) any {
+	if reflect.DeepEqual(before, after) {
+		return shownAfter
+	}
+	switch shown := shownAfter.(type) {
+	case map[string]any:
+		was, _ := shownBefore.(map[string]any)
+		old, _ := before.(map[string]any)
+		current, _ := after.(map[string]any)
+		out := maps.Clone(shown)
+		for key, child := range current {
+			name := scrub.text(key)
+			oldChild, had := old[key]
+			wasChild, hadShown := was[name]
+			nowChild, shows := out[name]
+			if had && hadShown && shows && !reflect.DeepEqual(oldChild, child) {
+				out[name] = scrub.sayChanged(oldChild, child, wasChild, nowChild)
+			}
+		}
+		shownAfter = out
+	case []any:
+		was, _ := shownBefore.([]any)
+		old, _ := before.([]any)
+		current, _ := after.([]any)
+		out := slices.Clone(shown)
+		for i := range min(len(was), len(old), len(current), len(out)) {
+			out[i] = scrub.sayChanged(old[i], current[i], was[i], out[i])
+		}
+		shownAfter = out
+	}
+	if reflect.DeepEqual(shownBefore, shownAfter) {
+		return domain.PlanValueSensitiveChanged
+	}
+	return shownAfter
+}
+
+// encodeValue encodes a scrubbed value for storage, or the too-large mark
 // when it is over the per-value limit, which a mask longer than the secret it
 // replaces can push it past.
-func (scrub scrubber) encodeValue(value any) (json.RawMessage, error) {
-	encoded, err := json.Marshal(scrub.value(value))
+func encodeValue(value any) (json.RawMessage, error) {
+	encoded, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}

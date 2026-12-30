@@ -366,6 +366,8 @@ export type PlanChangeAction = "create" | "update" | "replace" | "destroy" | "fo
 
 // One resource a run's plan changes. before and after are its values with
 // sensitive ones already "(sensitive)" and unknown ones "(known after apply)".
+// after has "(sensitive, changed)" where those would hide that a value changes.
+// before, after and replace_paths are each "(too large to show)" when they are.
 export interface PlanResourceChange {
   address: string;
   previous_address: string;
@@ -379,7 +381,7 @@ export interface PlanResourceChange {
   create_before_destroy: boolean;
   action_reason: string;
   importing_id: string;
-  replace_paths: (string | number)[][] | null;
+  replace_paths: (string | number)[][] | string | null;
   before: unknown;
   after: unknown;
 }

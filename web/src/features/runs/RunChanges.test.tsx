@@ -380,6 +380,33 @@ describe("RunChanges: a change opened", () => {
     expect(screen.getByText("password = (sensitive)")).toBeInTheDocument();
   });
 
+  // @openspec ui/run#a-sensitive-value-that-changes
+  it("shows a sensitive value that changes beside the rest, and doesn't count it as unchanged", async () => {
+    renderChanges([
+      buildPlanChange({
+        address: "aws_db_instance.main",
+        action: "update",
+        before: { size: "small", password: "(sensitive)", token: "(sensitive)" },
+        after: { size: "large", password: "(sensitive, changed)", token: "(sensitive)" }
+      })
+    ]);
+
+    fireEvent.click(await resource("aws_db_instance.main"));
+
+    expect(screen.getByText("password = (sensitive, changed)")).toBeInTheDocument();
+    expect(screen.getByText("# (1 unchanged attribute hidden)")).toBeInTheDocument();
+  });
+
+  // @openspec ui/run#values-too-large-to-show
+  it("points to the log for a resource too large to show, rather than call its values removed", async () => {
+    renderChanges([buildPlanChange({ address: "aws_instance.web", action: "update", before: { size: "small" }, after: "(too large to show)" })]);
+
+    fireEvent.click(await resource("aws_instance.web"));
+
+    expect(await screen.findByText("Too large to show. The plan's log has what changes.")).toBeInTheDocument();
+    expect(screen.queryByText(/-> null/)).not.toBeInTheDocument();
+  });
+
   it("says when a resource has no attributes to show", async () => {
     renderChanges([buildPlanChange({ address: "aws_instance.web", action: "update", before: {}, after: {} })]);
 

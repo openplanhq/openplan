@@ -25,9 +25,10 @@ import (
 // The masks and action words are stored and shown, so they are spelled out
 // here rather than taken from domain: a renamed one fails a test.
 const (
-	sensitive  = `"(sensitive)"`
-	knownAfter = `"(known after apply)"`
-	tooLarge   = `"(too large to show)"`
+	sensitive        = `"(sensitive)"`
+	sensitiveChanged = `"(sensitive, changed)"`
+	knownAfter       = `"(known after apply)"`
+	tooLarge         = `"(too large to show)"`
 )
 
 // secret is the value every masking test hides; it must never appear in
@@ -330,7 +331,7 @@ func TestRead_MasksEverySensitiveValue(t *testing.T) {
 		{
 			name: "a top-level attribute on both sides",
 			change: `"before":{"user":"admin","password":"` + secret + `"},` +
-				`"after":{"user":"admin","password":"` + secret + `x"},"after_unknown":{},` +
+				`"after":{"user":"admin","password":"` + secret + `"},"after_unknown":{},` +
 				`"before_sensitive":{"password":true},"after_sensitive":{"password":true}`,
 			wantBefore: `{"user":"admin","password":` + sensitive + `}`,
 			wantAfter:  `{"user":"admin","password":` + sensitive + `}`,
@@ -410,6 +411,95 @@ func assertValue(t *testing.T, want string, got json.RawMessage) {
 		return
 	}
 	assert.JSONEq(t, want, string(got))
+}
+
+// Both sides of a value are masked before anyone compares them, so what the
+// masks hide would read as unchanged: the list says so itself. secret-a and
+// secret-b are two of the run's own secrets, which are masked wherever they
+// appear, though nothing in the plan marks them.
+func TestRead_SaysThatAMaskedValueChanges(t *testing.T) {
+	cases := []struct {
+		name      string
+		change    string
+		wantAfter string
+	}{
+		// @openspec ui/run#a-sensitive-value-that-changes
+		{
+			name: "beside one that changes in the clear",
+			change: `"before":{"size":"small","password":"` + secret + `"},"after":{"size":"large","password":"` + secret + `x"},` +
+				`"after_unknown":{},"before_sensitive":{"password":true},"after_sensitive":{"password":true}`,
+			wantAfter: `{"size":"large","password":` + sensitiveChanged + `}`,
+		},
+		{
+			name: "from unset",
+			change: `"before":{"password":null},"after":{"password":"` + secret + `"},` +
+				`"after_unknown":{},"before_sensitive":{"password":true},"after_sensitive":{"password":true}`,
+			wantAfter: `{"password":` + sensitiveChanged + `}`,
+		},
+		{
+			name: "to one known only after the apply",
+			change: `"before":{"password":"` + secret + `"},"after":{},` +
+				`"after_unknown":{"password":true},"before_sensitive":{"password":true},"after_sensitive":{"password":true}`,
+			wantAfter: `{"password":` + sensitiveChanged + `}`,
+		},
+		{
+			// A template's own text can spell openplan's mark for an unknown value.
+			name: "from the words of the unknown mark to an unknown value",
+			change: `"before":{"password":"(known after apply)"},"after":{},` +
+				`"after_unknown":{"password":true},"before_sensitive":{"password":true},"after_sensitive":{"password":true}`,
+			wantAfter: `{"password":` + sensitiveChanged + `}`,
+		},
+		{
+			name: "nested in an object",
+			change: `"before":{"auth":{"user":"u","token":"` + secret + `"}},"after":{"auth":{"user":"u","token":"` + secret + `x"}},` +
+				`"after_unknown":{},"before_sensitive":{"auth":{"token":true}},"after_sensitive":{"auth":{"token":true}}`,
+			wantAfter: `{"auth":{"user":"u","token":` + sensitiveChanged + `}}`,
+		},
+		{
+			name: "one element of a list",
+			change: `"before":{"keys":["` + secret + `","` + secret + `"]},"after":{"keys":["` + secret + `","` + secret + `x"]},` +
+				`"after_unknown":{},"before_sensitive":{"keys":[true,true]},"after_sensitive":{"keys":[true,true]}`,
+			wantAfter: `{"keys":[` + sensitive + `,` + sensitiveChanged + `]}`,
+		},
+		// @openspec ui/run#one-of-the-runs-secrets-for-another
+		{
+			name: "from one of the run's secrets to another",
+			change: `"before":{"url":"db://secret-a@host"},"after":{"url":"db://secret-b@host"},` +
+				`"after_unknown":{},"before_sensitive":{},"after_sensitive":{}`,
+			wantAfter: `{"url":` + sensitiveChanged + `}`,
+		},
+		{
+			// The run's secrets are masked in keys too, where two of them
+			// become one name.
+			name: "by a key that reads as another does",
+			change: `"before":{"tags":{"secret-a":"1"}},"after":{"tags":{"secret-a":"1","secret-b":"1"}},` +
+				`"after_unknown":{},"before_sensitive":{},"after_sensitive":{}`,
+			wantAfter: `{"tags":` + sensitiveChanged + `}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			changes := readChanges(t, plan(resource("null_resource.x", `["update"]`, tc.change)), "secret-a", "secret-b")
+
+			assertNoSecret(t, changes)
+			require.Len(t, changes.Changes, 1)
+			assertValue(t, tc.wantAfter, changes.Changes[0].After)
+		})
+	}
+}
+
+// Two keys that hold secrets become one, and which of the two is kept is up
+// to Go's map order, so this reads the plan until both have been.
+func TestRead_AddsNoValueWhereTwoKeysBecomeOne(t *testing.T) {
+	body := plan(resource("null_resource.x", `["update"]`,
+		`"before":{"tags":{"secret-b":{"id":"x"}}},"after":{"tags":{"secret-a":{},"secret-b":{"id":"y"}}},`+
+			`"after_unknown":{},"before_sensitive":{},"after_sensitive":{}`))
+
+	for range 200 {
+		row := onlyRow(t, body, "secret-a", "secret-b")
+
+		require.NotContains(t, string(row.After), "null")
+	}
 }
 
 func TestRead_MasksSensitiveValuesOnImportAndMoveRows(t *testing.T) {

@@ -1984,6 +1984,8 @@ paths:
         sandbox and replaces every sensitive value with `(sensitive)` there,
         and every credential value the run's log masks with `******`,
         wherever it appears; the plan JSON itself never leaves the executor.
+        Where that would leave a value the plan changes reading the same in
+        `before` and `after`, `after` has `(sensitive, changed)` instead.
         Unknown values read `(known after apply)`, and a value over 16 KiB
         reads `(too large to show)`.
 
@@ -2871,7 +2873,7 @@ components:
             A display hint: treat a value you don't know as no reason.
         importing_id: { type: string, description: The ID an import reads the resource by. Empty otherwise. }
         replace_paths:
-          description: The attribute paths that force a `replace`, each a list of keys and indexes. Null otherwise.
+          description: The attribute paths that force a `replace`, each a list of keys and indexes, or `(too large to show)` when they are over 16 KiB. Null otherwise.
         before:
           description: The resource's values before, sensitive ones masked. Null for a create.
         after:

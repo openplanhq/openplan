@@ -58,9 +58,12 @@ func (action PlanChangeAction) rank() int {
 // Masks put in place of a value the plan must not show. They replace the
 // value itself, so nothing downstream can display it by mistake.
 const (
-	PlanValueSensitive      = "(sensitive)"
-	PlanValueKnownAfter     = "(known after apply)"
-	PlanValueTooLargeToShow = "(too large to show)"
+	PlanValueSensitive = "(sensitive)"
+	// PlanValueSensitiveChanged is an after value the plan changes, where
+	// masking would leave it reading as the one before.
+	PlanValueSensitiveChanged = "(sensitive, changed)"
+	PlanValueKnownAfter       = "(known after apply)"
+	PlanValueTooLargeToShow   = "(too large to show)"
 )
 
 // Limits on one run's resource changes. The changes come from a sandbox that
@@ -88,7 +91,8 @@ const (
 // Changes view shows it. Before and After are the resource's values with every
 // sensitive leaf replaced by PlanValueSensitive and every unknown one shown as
 // PlanValueKnownAfter, and every field has the run's secrets replaced by
-// RedactedValue, so they are safe to store and show as they are.
+// RedactedValue, so they are safe to store and show as they are. After has
+// PlanValueSensitiveChanged where those would hide that a value changes.
 type PlanResourceChange struct {
 	// Position is the change's place in its run's reading order, set when
 	// it is read back from the database; the API pages by it.
