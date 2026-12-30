@@ -133,6 +133,19 @@ func TestAWSAuthWithoutAnIssuerFailsTheCommand(t *testing.T) {
 	assert.ErrorContains(t, err, "OPENPLAN_AWS_PROVIDER_AUTH is true but this openplan has no workload identity issuer")
 }
 
+// The entry may be kept as a secret, so the reason a run failed names it and
+// not what it holds.
+// @openspec backend/environment/handling#a-switch-that-is-neither-true-nor-false
+func TestASwitchThatIsNeitherTrueNorFalseIsNamedWithoutItsValue(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.stack("OPENPLAN_AWS_PROVIDER_AUTH", "hunter2", true)
+
+	_, err := f.sealPhase(domain.RunPhasePlan)
+
+	require.ErrorContains(t, err, "OPENPLAN_AWS_PROVIDER_AUTH")
+	assert.NotContains(t, err.Error(), "hunter2")
+}
+
 // A failed read must stop the mint: a token naming no stack or install,
 // stack::install::phase:plan, matches a wildcard trust policy.
 func TestAWSAuthFailsWhenTheInstallCannotBeRead(t *testing.T) {

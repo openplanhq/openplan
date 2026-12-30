@@ -785,6 +785,19 @@ func TestPlanWhosePlanKeyCannotBeSealedSavesNothingAndFails(t *testing.T) {
 	assert.Equal(t, []domain.TemplateRunStatus{domain.TemplateRunRunning, domain.TemplateRunFailed}, h.statuses())
 }
 
+// @openspec backend/environment/handling#a-switch-that-is-neither-true-nor-false
+func TestRunWhoseCredentialsCannotBeSealedRunsNoCommandAndFailsWithTheReason(t *testing.T) {
+	h := newHarness(t)
+	h.env.OnActivity(domain.SealRunCredentialsActivityName, mock.Anything, mock.Anything).Return(
+		domain.SealRunCredentialsActivityOutput{}, errors.New("the switch is neither true nor false"))
+
+	err := h.run(domain.TemplatePlanWorkflowName, runInput(domain.OperationApply))
+
+	require.Error(t, err)
+	assert.Zero(t, h.attempts(domain.RunTerraformActivityName))
+	assert.Contains(t, h.statusWrite(domain.TemplateRunFailed).ErrorSummary, "the switch is neither true nor false")
+}
+
 func TestApplyWhoseClaimCannotBeMadeFailsTheRunWithoutRunningAnything(t *testing.T) {
 	// A swallowed claim error would leave the run approved with nothing
 	// carrying it.

@@ -34,7 +34,7 @@ func TestAWSAuthIsOffWhenUnsetOrFalse(t *testing.T) {
 func TestAWSAuthRefusesAValueOtherThanTrueOrFalse(t *testing.T) {
 	_, _, err := workloadidentity.AWSRoleFor(map[string]string{"OPENPLAN_AWS_PROVIDER_AUTH": "yes"}, domain.RunPhasePlan)
 
-	assert.EqualError(t, err, `OPENPLAN_AWS_PROVIDER_AUTH is "yes"; set it to true or false`)
+	assert.EqualError(t, err, "OPENPLAN_AWS_PROVIDER_AUTH is neither true nor false: set it to one of them")
 }
 
 // @openspec ui/cloud-credentials#two-roles-in-one-environment

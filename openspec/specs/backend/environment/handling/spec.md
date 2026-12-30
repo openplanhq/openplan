@@ -87,6 +87,15 @@ In what a step of a run prints, and in the texts and numbers of the resources it
 - **WHEN** a run prints a variable's value, and no secret's value is in it
 - **THEN** its log shows the variable's value
 
+### Requirement: Name a wrong AWS switch, and not what it holds
+
+When the entry that turns signing in to AWS on or off fails a run, because it is neither true nor false, the reason the run gives MUST name the entry, and MUST NOT show what it holds.
+
+#### Scenario: A switch that is neither true nor false
+
+- **WHEN** the entry a run gets that turns signing in to AWS on or off is neither true nor false
+- **THEN** the run fails, and the reason names the entry and not what it holds
+
 ### Requirement: Close a live log to someone who may no longer see it
 
 The system MUST close a run's live log to someone who is following it and may no longer see it.
