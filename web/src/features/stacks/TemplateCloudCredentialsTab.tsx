@@ -3,7 +3,7 @@ import { useId } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { useAwsConnectionQuery, useCredentials, useStackQuery } from "../../api/queries";
-import type { AWSConnection } from "../../api/types";
+import type { AWSConnection, CredentialMetadata } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import { useTenantID } from "../../auth/useTenantID";
 import { buttonClass } from "../../shared/buttonClass";
@@ -21,6 +21,7 @@ import AwsConnectionStatus, {
   EnvironmentNote,
   environmentAWS,
   HandSet,
+  notReplaced,
   RaceNotice,
   useConnectFlow,
   useFocusOnMount,
@@ -89,8 +90,12 @@ export default function TemplateCloudCredentialsTab() {
     }
 
     // An Environment that failed to load says nothing, as on the stack's page.
-    const aws = environmentAWS(environment.data ?? []);
-    const stackAws = environmentAWS(stackEnvironment.data ?? []);
+    const ofTemplate = environment.data ?? [];
+    const ofStack = notReplaced(stackEnvironment.data ?? [], ofTemplate);
+    const aws = environmentAWS(ofTemplate);
+    const stackAws = environmentAWS(ofStack);
+    // The roles set by hand that this template's runs get, from either one.
+    const { handSet } = environmentAWS([...ofStack, ...ofTemplate]);
     const whose = `${label}'s`;
     const stackWhose = `${stackName}'s`;
     const inherited = stacks.data?.status === "connected" ? stacks.data : null;
@@ -127,8 +132,9 @@ export default function TemplateCloudCredentialsTab() {
           headingLevel={3}
           scope={`Only ${label}.${inherited ? ` The other templates keep signing in with ${stackWhose} connection.` : ""}`}
           account={inherited?.account_id}
-          // Roles set by hand in either Environment mean openplan is registered.
-          registered={(aws.handSet ?? stackAws.handSet) !== null}
+          // Roles set by hand in either Environment mean openplan is
+          // registered, the stack's too where this template doesn't use them.
+          registered={(handSet ?? environmentAWS(stackEnvironment.data ?? []).handSet) !== null}
           // The stack's connection registered openplan in its account.
           registeredIn={inherited ? [inherited.account_id] : []}
           issuer={stackTemplate.workload_identity?.issuer ?? ""}
@@ -146,7 +152,7 @@ export default function TemplateCloudCredentialsTab() {
       );
     }
     // The stack's connection, connected or on its way: it covers this template.
-    const stackConnection = inherited ?? (stacks.data?.status === "waiting" && !(aws.handSet || stackAws.handSet) ? stacks.data : null);
+    const stackConnection = inherited ?? (stacks.data?.status === "waiting" && !handSet ? stacks.data : null);
     if (stackConnection) {
       return (
         <StackConnection
@@ -166,16 +172,17 @@ export default function TemplateCloudCredentialsTab() {
         />
       );
     }
-    // Roles set by hand in this template's Environment, or else in the stack's.
-    // Only the template's win over a connection started here.
-    if (aws.handSet || stackAws.handSet) {
+    if (handSet) {
+      const setIn = (entries: CredentialMetadata[]) => [handSet.plan, handSet.apply].some((role) => role && entries.includes(role));
+      const where = setIn(ofTemplate) ? (setIn(ofStack) ? `${whose} and ${stackWhose} Environments` : `${whose} Environment`) : `${stackWhose} Environment`;
       return (
         <HandSet
-          whose={aws.handSet ? whose : stackWhose}
-          where={`${aws.handSet ? whose : stackWhose} Environment`}
-          environmentPath={aws.handSet ? stackTemplatePath(stackId, stackTemplate.id, "environment") : `/stacks/${stackId}/environment`}
-          roles={aws.handSet ?? stackAws.handSet!}
-          winning={aws.handSet !== null && aws.roles.length > 0}
+          whose={whose}
+          where={where}
+          environmentPath={stackTemplatePath(stackId, stackTemplate.id, "environment")}
+          roles={handSet}
+          // Only the template's win over a connection started here.
+          winning={!setIn(ofStack)}
           headingLevel={3}
           onConnect={flow.connect}
           focusOnMount={flow.moved}

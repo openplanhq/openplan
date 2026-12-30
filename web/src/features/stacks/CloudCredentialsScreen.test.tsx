@@ -1182,33 +1182,33 @@ describe("CloudCredentialsScreen", () => {
     expect(await screen.findByRole("row", { name: "network the Environment's key the Environment's key" })).toBeInTheDocument();
   });
 
-  // A role for one phase wins over one for both, wherever each is set.
-  // @openspec ui/cloud-credentials#one-role-for-both-and-one-for-plans-or-applies-alone
-  it("says a plan role in the stack's Environment wins over a template's role for both", async () => {
+  // The roles the stack's Environment sets, those the template's sets, and
+  // which sign its plans and its applies in.
+  const stackPlanRole = buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-read" });
+  const stackApplyRole = buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-deploy" });
+  const stackRunRole = buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-terraform" });
+  const networkPlanRole = buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { stack_template_id: "st-1", scope: "stack_template", value: "arn:aws:iam::777788889999:role/network-read" });
+  const networkApplyRole = buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { stack_template_id: "st-1", scope: "stack_template", value: "arn:aws:iam::777788889999:role/network-deploy" });
+  it.each([
+    // @openspec ui/cloud-credentials#one-role-for-both-set-on-the-template
+    ["a template's role for both wins over the stack's for plans and for applies", [stackPlanRole, stackApplyRole], [networkRunRole], "network its Environment's role its Environment's role 444455556666"],
+    // @openspec ui/cloud-credentials#a-role-for-plans-or-applies-alone
+    ["a template's role for plans leaves applies to the stack's role for both", [stackRunRole], [networkPlanRole], "network its Environment's role the Environment's role 777788889999 210987654321"],
+    // @openspec ui/cloud-credentials#a-role-for-plans-or-applies-alone
+    ["a template's role for applies leaves plans to the stack's role for both", [stackRunRole], [networkApplyRole], "network the Environment's role its Environment's role 210987654321 777788889999"],
+    // @openspec ui/cloud-credentials#two-roles-in-one-environment
+    ["a role for plans wins over one for both in the same Environment", [], [networkPlanRole, networkRunRole], "network its Environment's role its Environment's role 777788889999 444455556666"]
+  ])("says %s", async (_, ofStack, ofTemplate, row) => {
     routesWith({
       connection: json(connected),
-      credentials: [buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-read" })],
+      credentials: ofStack,
       templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [TEMPLATE_CREDENTIALS]: list([networkRunRole]) }
+      more: { [TEMPLATE_CREDENTIALS]: list(ofTemplate) }
     });
 
     renderCloudCredentials();
 
-    expect(await screen.findByRole("row", { name: "network the Environment's role its Environment's role 210987654321 444455556666" })).toBeInTheDocument();
-  });
-
-  // @openspec ui/cloud-credentials#one-role-for-both-and-one-for-plans-or-applies-alone
-  it("says an apply role in the stack's Environment wins over a template's role for both", async () => {
-    routesWith({
-      connection: json(connected),
-      credentials: [buildCredential("OPENPLAN_AWS_APPLY_ROLE_ARN", { value: "arn:aws:iam::210987654321:role/payments-deploy" })],
-      templates: [buildStackTemplate({ id: "st-1", workspace_name: "network" })],
-      more: { [TEMPLATE_CREDENTIALS]: list([networkRunRole]) }
-    });
-
-    renderCloudCredentials();
-
-    expect(await screen.findByRole("row", { name: "network its Environment's role the Environment's role 444455556666 210987654321" })).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: row })).toBeInTheDocument();
   });
 
   // @openspec ui/cloud-credentials#something-set-on-another-page

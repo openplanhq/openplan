@@ -648,7 +648,8 @@ func redactedValues(credentials domain.RunCredentials) []string {
 // layers are, lowest first: the stack's connection, the stack's entries, the
 // template's connection, the template's entries. Anything set by hand in an
 // Environment wins over a connection, as a static key does (owner,
-// 2026-12-08).
+// 2026-12-08), and a template's own role wins over its stack's (owner,
+// 2026-12-30).
 func resolveCredentialEnvironment(ctx context.Context, reader CredentialReader, decryptor CredentialDecryptor, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) (domain.RunCredentials, error) {
 	credentials, err := reader.ListCredentialsForStackTemplate(ctx, tenantID, stackTemplateID)
 	if err != nil {
@@ -658,63 +659,62 @@ func resolveCredentialEnvironment(ctx context.Context, reader CredentialReader, 
 	if err != nil {
 		return domain.RunCredentials{}, fmt.Errorf("read aws connections: %w", err)
 	}
-	layers := newRunEnvironment()
+	var ofStack, ofTemplate []domain.Credential
+	for _, credential := range credentials {
+		if credential.StackTemplateID == "" {
+			ofStack = append(ofStack, credential)
+		} else {
+			ofTemplate = append(ofTemplate, credential)
+		}
+	}
+	layers := runEnvironment{values: map[string]string{}, sensitive: map[string]bool{}}
 	for _, scope := range []struct {
-		connection   *domain.AWSConnection
-		fromTemplate bool
-	}{{stackConnection, false}, {templateConnection, true}} {
+		connection *domain.AWSConnection
+		entries    []domain.Credential
+	}{{stackConnection, ofStack}, {templateConnection, ofTemplate}} {
 		if scope.connection != nil {
 			layers.connect(*scope.connection)
 		}
-		for _, credential := range credentials {
-			if (credential.StackTemplateID != "") != scope.fromTemplate {
-				continue
-			}
-			value, err := decryptor.Decrypt(credential.Ciphertext)
-			if err != nil {
-				return domain.RunCredentials{}, fmt.Errorf("decrypt %q: %w", credential.Name, err)
-			}
-			layers.set(credential.Name, value, credential.Sensitive)
+		if err := layers.lay(scope.entries, decryptor); err != nil {
+			return domain.RunCredentials{}, err
 		}
 	}
 	return layers.credentials(), nil
 }
 
 // runEnvironment is a run's Environment as its layers are laid on, lowest
-// first: what each name holds, whether that value is sensitive, and whether
-// an AWS connection put it there.
+// first: what each name holds, and whether that value is sensitive.
 type runEnvironment struct {
-	values         map[string]string
-	sensitive      map[string]bool
-	fromConnection map[string]bool
-}
-
-func newRunEnvironment() runEnvironment {
-	return runEnvironment{values: map[string]string{}, sensitive: map[string]bool{}, fromConnection: map[string]bool{}}
+	values    map[string]string
+	sensitive map[string]bool
 }
 
 // connect lays a connection's settings on. Role ARNs are no secret, and an
 // AWS error naming the role is useless with it redacted, so they are plain.
 func (layers runEnvironment) connect(connection domain.AWSConnection) {
 	for name, value := range workloadidentity.ConnectionEnvironment(connection) {
-		layers.values[name], layers.sensitive[name], layers.fromConnection[name] = value, false, true
+		layers.values[name], layers.sensitive[name] = value, false
 	}
 }
 
-// set lays one entry set by hand on. A hand-set run role is one role for
-// both phases, so it also clears the phase roles a connection beneath it
-// brought, which AWSRoleFor would otherwise prefer.
-func (layers runEnvironment) set(name, value string, sensitive bool) {
-	layers.values[name], layers.sensitive[name], layers.fromConnection[name] = value, sensitive, false
-	if name != workloadidentity.AWSRunRoleVariable {
-		return
-	}
-	for _, phaseRole := range []string{workloadidentity.AWSPlanRoleVariable, workloadidentity.AWSApplyRoleVariable} {
-		if layers.fromConnection[phaseRole] {
+// lay lays one scope's own entries on. A run role is one role for both
+// phases, so it first clears every phase role beneath it, which AWSRoleFor
+// would otherwise prefer. A phase role among the same entries stays.
+func (layers runEnvironment) lay(entries []domain.Credential, decryptor CredentialDecryptor) error {
+	if slices.ContainsFunc(entries, func(entry domain.Credential) bool { return entry.Name == workloadidentity.AWSRunRoleVariable }) {
+		for _, phaseRole := range []string{workloadidentity.AWSPlanRoleVariable, workloadidentity.AWSApplyRoleVariable} {
 			delete(layers.values, phaseRole)
 			delete(layers.sensitive, phaseRole)
 		}
 	}
+	for _, entry := range entries {
+		value, err := decryptor.Decrypt(entry.Ciphertext)
+		if err != nil {
+			return fmt.Errorf("decrypt %q: %w", entry.Name, err)
+		}
+		layers.values[entry.Name], layers.sensitive[entry.Name] = value, entry.Sensitive
+	}
+	return nil
 }
 
 func (layers runEnvironment) credentials() domain.RunCredentials {

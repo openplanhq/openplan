@@ -80,6 +80,20 @@ export function environmentAWS(credentials: CredentialMetadata[]): EnvironmentAW
   };
 }
 
+/**
+ * What a template's runs still use of its stack's Environment: not a name the
+ * template sets too, nor a role where the template's own covers its phases.
+ */
+export function notReplaced(stackEnvironment: CredentialMetadata[], templateEnvironment: CredentialMetadata[]): CredentialMetadata[] {
+  const replaced = new Set(templateEnvironment.map((credential) => credential.name));
+  if (replaced.has(RUN_ROLE)) {
+    replaced.add(PLAN_ROLE).add(APPLY_ROLE);
+  } else if (replaced.has(PLAN_ROLE) && replaced.has(APPLY_ROLE)) {
+    replaced.add(RUN_ROLE);
+  }
+  return stackEnvironment.filter((credential) => !replaced.has(credential.name));
+}
+
 /** Where one phase of a template's runs signs in to AWS from. */
 export type PhaseSignIn =
   /** Static keys, from the template's Environment or the stack's: they win over any role. */
@@ -115,8 +129,8 @@ interface Layered {
  * it out (resolveCredentialEnvironment, then AWSRoleFor): the stack's
  * connection, the stack's Environment, the template's connection and the
  * template's Environment, each laid over the one before, name by name; a
- * run role set by hand clears the phase roles a connection beneath it
- * brought. A key, from either Environment, wins over the role, but not
+ * run role set by hand first clears the phase roles beneath it, whatever
+ * brought them. A key, from either Environment, wins over the role, but not
  * over a switch or a missing role that fails the run first.
  */
 export function templateSignIn({ stackConnection, stackEnvironment, templateConnection, templateEnvironment }: SignInLayers): { plan: PhaseSignIn; apply: PhaseSignIn } {
@@ -135,15 +149,12 @@ export function templateSignIn({ stackConnection, stackEnvironment, templateConn
         run.set(name, { value, sensitive: false, from, connection });
       }
     }
+    if (environment.some((credential) => credential.name === RUN_ROLE)) {
+      run.delete(PLAN_ROLE);
+      run.delete(APPLY_ROLE);
+    }
     for (const credential of environment) {
       run.set(credential.name, { value: credential.value ?? "", sensitive: credential.sensitive, from });
-      if (credential.name === RUN_ROLE) {
-        for (const name of [PLAN_ROLE, APPLY_ROLE]) {
-          if (run.get(name)?.connection) {
-            run.delete(name);
-          }
-        }
-      }
     }
   };
   lay("stack", stackConnection, stackEnvironment);
@@ -828,7 +839,7 @@ export function HandSet({
   focusOnMount
 }: {
   whose: string;
-  /** Which Environment, where more than one could be meant: "staging's Environment". */
+  /** Which Environment, where more than one could be meant: "staging's Environment", or both. */
   where?: string;
   environmentPath: string;
   roles: NonNullable<EnvironmentAWS["handSet"]>;
@@ -844,11 +855,13 @@ export function HandSet({
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-7">
       <div className="flex items-start justify-between gap-6">
-        <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <Heading id={headingId} className="text-section-title">
             AWS
           </Heading>
-          <StatusLabel icon={KeyRound} tone="settled" className="self-start">
+          {/* It names a template or a stack, so it can be long: it wraps
+              rather than push the button out of a narrow panel. */}
+          <StatusLabel icon={KeyRound} tone="settled" className="self-start whitespace-normal [&>svg]:h-lh [&>svg]:self-start">
             signs in with roles set by hand in {where}
           </StatusLabel>
         </div>
