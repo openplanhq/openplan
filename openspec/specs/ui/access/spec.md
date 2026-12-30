@@ -102,6 +102,11 @@ The page MUST let you give someone a role, change it and take it away without le
 - **WHEN** you pick someone and choose Grant access
 - **THEN** they are given the role shown beside them, which is viewer, the lowest, until you choose another, and join the list
 
+#### Scenario: The next person
+
+- **WHEN** you have given someone a role, or cleared the person you picked
+- **THEN** the role for the next person is viewer again, until you choose another
+
 #### Scenario: Nobody is picked
 
 - **WHEN** you haven't picked anyone
@@ -110,7 +115,7 @@ The page MUST let you give someone a role, change it and take it away without le
 #### Scenario: Giving someone a role is refused
 
 - **WHEN** openplan refuses to give someone the role
-- **THEN** the page says why, and the person stays picked, so you can try again
+- **THEN** the page says why, and the person and the role stay picked, so you can try again
 
 #### Scenario: Changing someone's role
 
@@ -171,6 +176,8 @@ The page MUST NOT offer to change or take away the role of a stack's only owner 
 - **THEN** openplan refuses, their row says to make someone else an owner or an admin first, and the list is brought up to date
 
 ## Why These Decisions
+
+**The role goes back to viewer after each person** (owner, 2026-12-30): a role chosen for one person must not reach the next by accident.
 
 **"(you)" follows your own name** (owner, 2026-10-19): it is how other products mark you in a list of people something is shared with.
 
