@@ -83,7 +83,7 @@ func TestSyncTemplatePollScheduleJittersEachPollByAFifthOfTheInterval(t *testing
 	assert.Equal(t, time.Minute, schedules.created[0].Spec.Jitter)
 }
 
-// @openspec templates/catalogue#set-otherwise
+// @openspec backend/templates/catalogue#set-otherwise
 func TestSyncTemplatePollScheduleUpdatesTheIntervalOfOneThatExists(t *testing.T) {
 	// Every replica runs this at startup, so an existing schedule is the
 	// usual case: it takes the configured interval and stays paused if an

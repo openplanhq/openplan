@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Say what one registered template is, keep it in step with its repository, and show what it asks of whoever adds it to a stack. A sync reads the template's code from GitHub again, at the commit its branch or tag points at now, and keeps that commit as a revision. Commits in between aren't kept. Which revision is the latest is in [The templates openplan has](../../templates/catalogue/spec.md). openplan also syncs a template by itself when the branch it follows has a new commit, unless automatic sync is off.
+Say what one registered template is, keep it in step with its repository, and show what it asks of whoever adds it to a stack. A sync reads the template's code from GitHub again, at the commit its branch or tag points at now, and keeps that commit as a revision. Commits in between aren't kept. Which revision is the latest is in [The templates openplan has](../../backend/templates/catalogue/spec.md). openplan also syncs a template by itself when the branch it follows has a new commit, unless automatic sync is off.
 
 The page is `/templates/<id>`, with a Variables and a Revisions tab, and opens on Variables. Anyone with a role on the platform or on any stack can open it, and only platform editors and admins can change the template there.
 

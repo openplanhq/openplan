@@ -96,7 +96,7 @@ func TestStackOperation_AnotherTenantsStackIsNotFoundToItsOwner(t *testing.T) {
 // A platform admin reaches every stack through OpenFGA's parent link, and the
 // platform is one per deployment, so it spans tenants: the tenant lookup is
 // what stops them.
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestStackOperation_AnotherTenantsStackIsNotFoundToAPlatformAdmin(t *testing.T) {
 	for _, op := range stackOperations {
 		t.Run(op.name, func(t *testing.T) {
@@ -115,7 +115,7 @@ func TestStackOperation_AnotherTenantsStackIsNotFoundToAPlatformAdmin(t *testing
 // even for a platform viewer whom OpenFGA lets see every stack, so no id in
 // another tenant can be told to exist. Checking before the tenant lookup
 // answered ErrForbidden here, and ErrNotFound for the missing one.
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestStackOperation_AnotherTenantsStackAnswersLikeAMissingOne(t *testing.T) {
 	for _, op := range stackOperations {
 		t.Run(op.name, func(t *testing.T) {
@@ -134,7 +134,7 @@ func TestStackOperation_AnotherTenantsStackAnswersLikeAMissingOne(t *testing.T) 
 
 // A role on one stack is no role on another in the same tenant: each
 // operation authorizes the stack it was given, not one the caller can reach.
-// @openspec auth/changing-access#someone-who-doesnt-manage-a-stacks-access
+// @openspec backend/auth/changing-access#someone-who-doesnt-manage-a-stacks-access
 func TestStackOperation_ARoleOnASiblingStackIsNoRoleHere(t *testing.T) {
 	for _, op := range stackOperations {
 		t.Run(op.name, func(t *testing.T) {
@@ -162,7 +162,7 @@ func TestGuardedStackWrite_RefusalRecordsTheStackItWasAimedAt(t *testing.T) {
 	assert.Equal(t, apptest.StackID, w.Store.Audit[0].StackID)
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAssignStackRole_OnAnotherTenantsStackGrantsNothing(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenAnotherTenantsStack(w)
@@ -174,7 +174,7 @@ func TestAssignStackRole_OnAnotherTenantsStackGrantsNothing(t *testing.T) {
 
 // The role revoked is pat's, not the owner's: revoking the last owner is
 // refused for its own reason, which would pass this test whatever the tenant.
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestRevokeStackRole_OnAnotherTenantsStackRevokesNothing(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenAnotherTenantsStack(w)
@@ -185,7 +185,7 @@ func TestRevokeStackRole_OnAnotherTenantsStackRevokesNothing(t *testing.T) {
 	assert.ElementsMatch(t, []authorization.Subject{apptest.SubjectOf(t, ledgerOwner), apptest.SubjectOf(t, "pat")}, granteesOf(t, w, "stack-3"))
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestCreateCredential_OnAnotherTenantsStackStoresNothing(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenAnotherTenantsStack(w)

@@ -61,7 +61,7 @@ func (idle) Start() error            { return nil }
 func (idle) Stop()                   {}
 func (idle) Run(ctx context.Context) { <-ctx.Done() }
 
-// @openspec templates/catalogue#set-otherwise
+// @openspec backend/templates/catalogue#set-otherwise
 func TestControlPlane_LooksForMovedBranchesAsOftenAsTheSettingSays(t *testing.T) {
 	cases := map[string]struct {
 		setting string

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What openplan shows to whom, and what it says about things a person can't see: the server's answers, whatever page they are on. Which role allows what is in `auth/roles`.
+What openplan shows to whom, and what it says about things a person can't see: the server's answers, whatever page they are on. Which role allows what is in `backend/auth/roles`.
 
 ## Requirements
 
@@ -98,7 +98,7 @@ The system MUST let a platform admin, and an owner of a stack, search everyone w
 
 ### Requirement: Show a template's variables to everyone on its stack
 
-The system MUST show the values given to a template's variables on a stack to everyone who can see that stack, and MUST refuse one for a variable marked sensitive. The secrets and variables in the Environment aren't among them: who may list those is in `auth/roles`.
+The system MUST show the values given to a template's variables on a stack to everyone who can see that stack, and MUST refuse one for a variable marked sensitive. The secrets and variables in the Environment aren't among them: who may list those is in `backend/auth/roles`.
 
 #### Scenario: A variable's value
 

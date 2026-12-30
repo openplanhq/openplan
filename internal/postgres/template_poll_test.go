@@ -78,7 +78,7 @@ func (f followed) startedByItself() []string {
 	return commits
 }
 
-// @openspec templates/catalogue#the-branch-has-moved
+// @openspec backend/templates/catalogue#the-branch-has-moved
 func TestABranchThatMovedIsSyncedOnceWhileTheSyncIsUnderWay(t *testing.T) {
 	t.Parallel()
 	f := followingMain(t)
@@ -89,7 +89,7 @@ func TestABranchThatMovedIsSyncedOnceWhileTheSyncIsUnderWay(t *testing.T) {
 	assert.Equal(t, []string{"bbb"}, f.startedByItself())
 }
 
-// @openspec templates/catalogue#a-commit-that-cant-be-used
+// @openspec backend/templates/catalogue#a-commit-that-cant-be-used
 func TestACommitWhoseSyncFoundItInvalidWaitsForTheBranchToMove(t *testing.T) {
 	t.Parallel()
 	f := followingMain(t)
@@ -102,7 +102,7 @@ func TestACommitWhoseSyncFoundItInvalidWaitsForTheBranchToMove(t *testing.T) {
 	assert.Equal(t, []string{"bbb", "ccc"}, f.startedByItself())
 }
 
-// @openspec templates/catalogue#a-sync-that-failed-on-the-way
+// @openspec backend/templates/catalogue#a-sync-that-failed-on-the-way
 func TestACommitWhoseSyncFailedOnTheWayIsSyncedAgain(t *testing.T) {
 	t.Parallel()
 	// GitHub couldn't be reached, say, which is not the commit's doing.

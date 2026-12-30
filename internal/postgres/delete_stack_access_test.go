@@ -123,9 +123,9 @@ func deleteAsOlive(ctx context.Context, service *app.Service) error {
 	return service.DeleteStack(as(ctx, "olive"), app.DeleteStackCommand{TenantID: tenantA, StackID: "stack-1"})
 }
 
-// @openspec stacks/deleting#the-stack-and-its-runs
-// @openspec stacks/deleting#the-list-of-stacks
-// @openspec stacks/deleting#its-runs-and-their-logs
+// @openspec backend/stacks/deleting#the-stack-and-its-runs
+// @openspec backend/stacks/deleting#the-list-of-stacks
+// @openspec backend/stacks/deleting#its-runs-and-their-logs
 func TestADeletedStackIsNotThereForAnyone(t *testing.T) {
 	t.Parallel()
 	reads := map[string]func(context.Context, *app.Service) error{
@@ -170,7 +170,7 @@ func TestADeletedStackIsNotThereForAnyone(t *testing.T) {
 	}
 }
 
-// @openspec auth/visibility#their-last-role-goes
+// @openspec backend/auth/visibility#their-last-role-goes
 func TestADeletedStacksPeopleLoseTheTemplates(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -188,7 +188,7 @@ func TestADeletedStacksPeopleLoseTheTemplates(t *testing.T) {
 	assert.Zero(t, a.catalogPlaces())
 }
 
-// @openspec stacks/deleting#a-part-that-cant-be-saved
+// @openspec backend/stacks/deleting#a-part-that-cant-be-saved
 func TestADeleteThatCannotBeAuditedChangesNothing(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -205,7 +205,7 @@ func TestADeleteThatCannotBeAuditedChangesNothing(t *testing.T) {
 	assert.True(t, adminStillViews)
 }
 
-// @openspec stacks/deleting#a-change-at-the-same-moment
+// @openspec backend/stacks/deleting#a-change-at-the-same-moment
 func TestARoleGrantedAsTheStackIsDeletedIsNotFoundAndLeavesNoAccess(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -238,8 +238,8 @@ func TestARoleRevokedAsTheStackIsDeletedIsNotFound(t *testing.T) {
 	assert.ErrorIs(t, outcome(), app.ErrNotFound)
 }
 
-// @openspec stacks/deleting#a-change-at-the-same-moment
-// @openspec stacks/deleting#its-roles
+// @openspec backend/stacks/deleting#a-change-at-the-same-moment
+// @openspec backend/stacks/deleting#its-roles
 func TestADeleteWaitsForARoleBeingGrantedAndTakesItToo(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -259,7 +259,7 @@ func TestADeleteWaitsForARoleBeingGrantedAndTakesItToo(t *testing.T) {
 	assert.Empty(t, a.roles())
 }
 
-// @openspec stacks/deleting#a-new-stack-with-the-same-name
+// @openspec backend/stacks/deleting#a-new-stack-with-the-same-name
 func TestANewStackWithADeletedOnesNameHasNothingOfIt(t *testing.T) {
 	t.Parallel()
 	// stack-1 is called web, holds st-web and its secret, and is olive's.
@@ -281,7 +281,7 @@ func TestANewStackWithADeletedOnesNameHasNothingOfIt(t *testing.T) {
 	assert.Equal(t, []authorization.Grant{a.grant("ada", stackTwoObject(t), authorization.RelationOwner)}, grants)
 }
 
-// @openspec stacks/deleting#its-part-of-the-audit-trail
+// @openspec backend/stacks/deleting#its-part-of-the-audit-trail
 func TestDeletingAStackKeepsWhatTheTrailSaysAboutIt(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)

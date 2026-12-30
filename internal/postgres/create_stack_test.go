@@ -34,7 +34,7 @@ func stackTwoObject(t *testing.T) authorization.Object {
 	return object
 }
 
-// @openspec auth/changing-access#a-new-stack
+// @openspec backend/auth/changing-access#a-new-stack
 func TestACreatedStackIsOwnedByItsCreator(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -47,7 +47,7 @@ func TestACreatedStackIsOwnedByItsCreator(t *testing.T) {
 	assert.Equal(t, []authorization.Grant{a.grant("ada", stackTwoObject(t), authorization.RelationOwner)}, grants)
 }
 
-// @openspec auth/changing-access#the-owner-cant-be-saved
+// @openspec backend/auth/changing-access#the-owner-cant-be-saved
 func TestAStackWhoseOwnerCannotBeSavedIsNotCreated(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)

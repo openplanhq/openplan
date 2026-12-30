@@ -128,7 +128,7 @@ func runWith(ctx context.Context, env map[string]string, open openAdmins, words 
 	return ran{code, stdout.String(), stderr.String()}
 }
 
-// @openspec auth/first-admin#others-are-admins
+// @openspec backend/auth/first-admin#others-are-admins
 func TestMakeAdmin_SaysWhoIsAnAdminNow(t *testing.T) {
 	t.Parallel()
 	i := startedInstall(t)
@@ -141,7 +141,7 @@ If openplan is open in their browser, they need to reload the page.
 	assert.Equal(t, []string{"ada=admin", "pat=admin"}, i.roles())
 }
 
-// @openspec auth/first-admin#nobody-is-an-admin-yet
+// @openspec backend/auth/first-admin#nobody-is-an-admin-yet
 func TestMakeAdmin_MakesTheFirstAdminOfAnInstall(t *testing.T) {
 	t.Parallel()
 	i := startedInstall(t)
@@ -231,7 +231,7 @@ func TestShippedAccounts_AreTheOnesInDexsConfig(t *testing.T) {
 	}
 }
 
-// @openspec auth/first-admin#someone-who-has-never-signed-in
+// @openspec backend/auth/first-admin#someone-who-has-never-signed-in
 func TestMakeAdmin_SomeoneWhoNeverSignedInChangesNothing(t *testing.T) {
 	t.Parallel()
 	typed := map[string]struct{ id, shown string }{
@@ -274,7 +274,7 @@ func TestMakeAdmin_SaysWhenAnIDCannotHoldARole(t *testing.T) {
 	assert.Contains(t, got.stderr, "make-admin didn't finish: openplan can't give a role to that id\n")
 }
 
-// @openspec auth/first-admin#there-are-other-admins
+// @openspec backend/auth/first-admin#there-are-other-admins
 func TestMakeOnlyAdmin_ListsWhoLostTheRole(t *testing.T) {
 	t.Parallel()
 	i := startedInstall(t)

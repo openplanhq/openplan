@@ -59,7 +59,7 @@ func TestListStacks_ListsOnlyTheStacksTheCallerCanView(t *testing.T) {
 	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
 }
 
-// @openspec auth/roles#a-platform-viewer
+// @openspec backend/auth/roles#a-platform-viewer
 func TestListStacks_PlatformViewerSeesEveryStackOfTheTenantAndNoOther(t *testing.T) {
 	// Newest first: stack-2 was created a day after stack-1.
 	w := apptest.NewWorld(t)
@@ -139,7 +139,7 @@ func TestGetTemplateRunByNumber_NumberOnlyAnotherTemplateHasIsNotFound(t *testin
 
 // The log is looked up under the run the caller was authorized on, so a run
 // they can view is no way into the logs of one they can't.
-// @openspec auth/visibility#through-a-run-or-a-stack-they-can-see
+// @openspec backend/auth/visibility#through-a-run-or-a-stack-they-can-see
 func TestGetTemplateRunLog_LogOfARunTheCallerCannotViewIsNotFoundThroughOneTheyCan(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenAnotherStacksRun(w)
@@ -150,7 +150,7 @@ func TestGetTemplateRunLog_LogOfARunTheCallerCannotViewIsNotFoundThroughOneTheyC
 	require.ErrorIs(t, err, app.ErrNotFound)
 }
 
-// @openspec auth/visibility#a-list
+// @openspec backend/auth/visibility#a-list
 func TestListTemplateRunLogs_ListsOnlyThatRunsLogs(t *testing.T) {
 	// run-other's plan-1 shares a name with run-7's; the other tenant's row
 	// shares run-7's id.
@@ -184,7 +184,7 @@ func TestListTemplates_ListsOnlyTheTenantsTemplates(t *testing.T) {
 	assert.Equal(t, apptest.TemplateID, page.Items[0].ID)
 }
 
-// @openspec auth/visibility#a-list
+// @openspec backend/auth/visibility#a-list
 func TestListTemplateRevisionsForTemplate_ListsOnlyThatTemplatesRevisions(t *testing.T) {
 	// rev-other is another template's; rev-elsewhere is another tenant's,
 	// filed under the same template id.
@@ -296,7 +296,7 @@ func TestSearchUsers_StackOperatorFindsEveryoneSignedInWithTheirEmails(t *testin
 
 // An owner gives people roles, so they find whoever has signed in: sid, whose
 // role is on another stack, and nora, who has none anywhere.
-// @openspec auth/visibility#someone-with-no-role-yet
+// @openspec backend/auth/visibility#someone-with-no-role-yet
 func TestSearchUsers_StackOwnerFindsSomeoneWithNoRoleOnTheStack(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenPeople(w)
@@ -323,7 +323,7 @@ func givenStacksByAge(w *apptest.World, names ...string) {
 
 // The walk resumes after the last stack handed out and keeps checking: the
 // stack between the two pages is skipped, not handed out.
-// @openspec auth/visibility#the-next-page-and-a-search
+// @openspec backend/auth/visibility#the-next-page-and-a-search
 func TestListStacks_NextPageHoldsOnlyStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenStacksByAge(w, "Payments", "Billing", "Ledger")
@@ -338,7 +338,7 @@ func TestListStacks_NextPageHoldsOnlyStacksTheCallerCanView(t *testing.T) {
 }
 
 // A cursor to a page with nothing on it would say that something is hidden.
-// @openspec auth/visibility#stacks-and-what-needs-attention
+// @openspec backend/auth/visibility#stacks-and-what-needs-attention
 func TestListStacks_ThereIsNoNextPageWhenOnlyStacksTheCallerCannotViewAreLeft(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenStackIn(apptest.Tenant, "stack-1", "Payments", apptest.Now)
@@ -354,7 +354,7 @@ func TestListStacks_ThereIsNoNextPageWhenOnlyStacksTheCallerCannotViewAreLeft(t 
 
 // q matches name or slug whatever the case, and a match the caller can't
 // view is still left out.
-// @openspec auth/visibility#the-next-page-and-a-search
+// @openspec backend/auth/visibility#the-next-page-and-a-search
 func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenStacksByAge(w, "Payments", "Payroll", "Billing")
@@ -380,7 +380,7 @@ func (store stackUnreadable) ReadUserTuple(ctx context.Context, storeID string, 
 
 // Leaving the stack out would say that the caller can't see it. reader views
 // both stacks, and only stack-2 can't be checked.
-// @openspec auth/visibility#a-stack-that-cant-be-checked
+// @openspec backend/auth/visibility#a-stack-that-cant-be-checked
 func TestLists_AStackThatCannotBeCheckedFailsTheWholeList(t *testing.T) {
 	lists := map[string]read{
 		"stacks": func(ctx context.Context, s *app.Service) error {
@@ -469,7 +469,7 @@ func givenAnotherTenantsStackTemplateOnStack1(w *apptest.World) {
 	w.Store.StackTemplates["st-x"] = domain.StackTemplate{ID: "st-x", TenantID: otherTenant, StackID: apptest.StackID, Lifecycle: domain.StackTemplateActive}
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestRead_AnotherTenantsRowIsNotFoundEvenToAPlatformAdmin(t *testing.T) {
 	for _, tc := range anotherTenantsTargets {
 		t.Run(tc.name, func(t *testing.T) {
@@ -585,7 +585,7 @@ func attentionRuns(items []app.AttentionItem) []string {
 }
 
 // Waiting plans first, then failures, each newest first.
-// @openspec auth/visibility#stacks-and-what-needs-attention
+// @openspec backend/auth/visibility#stacks-and-what-needs-attention
 // @openspec ui/needs-attention#whose-stacks
 // @openspec ui/needs-attention#something-failed
 // @openspec ui/needs-attention#a-template-that-ran-again

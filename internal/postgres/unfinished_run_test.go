@@ -48,8 +48,8 @@ func (a access) assertWebIsAsItWas(t *testing.T) {
 	assert.JSONEq(t, desiredConfig, string(wants.DesiredConfigJSON))
 }
 
-// @openspec runs/approving#a-second-run
-// @openspec runs/approving#a-change-during-a-run
+// @openspec backend/runs/approving#a-second-run
+// @openspec backend/runs/approving#a-change-during-a-run
 // @openspec ui/change-revision#a-run-in-the-way
 func TestWhileARunIsUnfinishedNoOtherStartsAndItsSettingsStay(t *testing.T) {
 	t.Parallel()
@@ -76,8 +76,8 @@ func TestWhileARunIsUnfinishedNoOtherStartsAndItsSettingsStay(t *testing.T) {
 
 // A destroy that is taking the template down, or that waits to be approved
 // after an earlier one failed, holds the template as any other run does.
-// @openspec runs/approving#a-second-run
-// @openspec runs/approving#a-change-during-a-run
+// @openspec backend/runs/approving#a-second-run
+// @openspec backend/runs/approving#a-change-during-a-run
 func TestWhileADestroyTakesATemplateDownNoOtherRunStartsAndItsSettingsStay(t *testing.T) {
 	t.Parallel()
 	destroys := map[string]struct {
@@ -107,8 +107,8 @@ func TestWhileADestroyTakesATemplateDownNoOtherRunStartsAndItsSettingsStay(t *te
 
 // The same three asks go through once the run is over, so what refuses them
 // above is the run.
-// @openspec templates/catalogue#someone-moves-a-stack
-// @openspec runs/approving#a-second-run
+// @openspec backend/templates/catalogue#someone-moves-a-stack
+// @openspec backend/runs/approving#a-second-run
 func TestOnceARunIsOverTheNextStartsAndTheSettingsCanChange(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)

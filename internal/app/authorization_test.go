@@ -249,8 +249,8 @@ func givenEveryTarget(w *apptest.World) {
 	w.GrantStack("oscar", authorization.RelationOwner)
 }
 
-// @openspec auth/changing-access#someone-who-doesnt-manage-a-stacks-access
-// @openspec auth/changing-access#someone-who-doesnt-manage-the-platforms-access
+// @openspec backend/auth/changing-access#someone-who-doesnt-manage-a-stacks-access
+// @openspec backend/auth/changing-access#someone-who-doesnt-manage-the-platforms-access
 // @openspec ui/runs#someone-who-may-not-approve
 func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
 	for _, tc := range guardedWrites {
@@ -267,10 +267,10 @@ func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
 	}
 }
 
-// @openspec auth/roles#what-a-higher-role-on-the-stack-adds
-// @openspec auth/roles#what-a-higher-role-on-the-platform-adds
-// @openspec auth/changing-access#someone-who-doesnt-manage-a-stacks-access
-// @openspec auth/changing-access#someone-who-doesnt-manage-the-platforms-access
+// @openspec backend/auth/roles#what-a-higher-role-on-the-stack-adds
+// @openspec backend/auth/roles#what-a-higher-role-on-the-platform-adds
+// @openspec backend/auth/changing-access#someone-who-doesnt-manage-a-stacks-access
+// @openspec backend/auth/changing-access#someone-who-doesnt-manage-the-platforms-access
 func TestGuardedWrite_RefusalChangesNothing(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,7 +290,7 @@ func TestGuardedWrite_RefusalChangesNothing(t *testing.T) {
 	}
 }
 
-// @openspec audit/trail#a-role-that-doesnt-allow-it
+// @openspec backend/audit/trail#a-role-that-doesnt-allow-it
 func TestGuardedWrite_RefusalIsAuditedAsAFailedAccessAttempt(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
@@ -313,7 +313,7 @@ func TestGuardedWrite_RefusalIsAuditedAsAFailedAccessAttempt(t *testing.T) {
 	}
 }
 
-// @openspec audit/trail#an-entry-from-a-request
+// @openspec backend/audit/trail#an-entry-from-a-request
 func TestGuardedWrite_RefusalIsAuditedWithTheRequestsID(t *testing.T) {
 	for _, tc := range guardedWrites {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,7 +343,7 @@ func TestGuardedWrite_NextRungUpIsAllowed(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// @openspec audit/trail#a-stack-they-cant-see
+// @openspec backend/audit/trail#a-stack-they-cant-see
 func TestStackWrite_CallerWhoCannotSeeTheStackIsToldItIsNotThere(t *testing.T) {
 	// A refused write must not confirm that a stack the caller can't see
 	// exists, so it answers as for a stack that doesn't.

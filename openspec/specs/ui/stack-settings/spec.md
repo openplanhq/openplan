@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Delete a stack, or say what is in the way. When a stack can be deleted is in [Deleting a stack](../../stacks/deleting/spec.md). The page is `/stacks/<id>/settings`, open to those who manage the stack's access: its owners and platform admins.
+Delete a stack, or say what is in the way. When a stack can be deleted is in [Deleting a stack](../../backend/stacks/deleting/spec.md). The page is `/stacks/<id>/settings`, open to those who manage the stack's access: its owners and platform admins.
 
 ## Requirements
 

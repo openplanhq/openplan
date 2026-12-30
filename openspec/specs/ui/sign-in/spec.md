@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Get someone in through the identity provider (the service that checks who people are, by itself or with an account such as GitHub's), and back to the page they wanted. The page is `/signin`, open to anyone. How long a session lasts is in [Signing in and sessions](../../auth/sign-in-and-sessions/spec.md).
+Get someone in through the identity provider (the service that checks who people are, by itself or with an account such as GitHub's), and back to the page they wanted. The page is `/signin`, open to anyone. How long a session lasts is in [Signing in and sessions](../../backend/auth/sign-in-and-sessions/spec.md).
 
 ## Requirements
 

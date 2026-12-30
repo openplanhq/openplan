@@ -445,7 +445,7 @@ func TestRead_MasksASensitiveValueTooLargeToShowAsSensitive(t *testing.T) {
 // run's own secrets are masked by value as well, wherever they appear (#920).
 const redacted = `"******"`
 
-// @openspec environment/handling#in-its-planned-changes
+// @openspec backend/environment/handling#in-its-planned-changes
 func TestRead_MasksARunSecretWhereverItAppears(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -498,7 +498,7 @@ func TestRead_MasksARunSecretWhereverItAppears(t *testing.T) {
 
 // An address carries for_each keys and an import its ID, and either can come
 // from a value that holds a secret.
-// @openspec environment/handling#in-its-planned-changes
+// @openspec backend/environment/handling#in-its-planned-changes
 func TestRead_MasksARunSecretInEveryTextField(t *testing.T) {
 	row := onlyRow(t, plan(`{"address":"null_resource.x[\"`+secret+`\"]","previous_address":"null_resource.y[\"`+secret+`\"]",`+
 		`"module_address":"module.m[\"`+secret+`\"]","mode":"managed","type":"null_resource","name":"x",`+
@@ -529,7 +529,7 @@ func TestRead_MasksARunSecretTofuWritesEscaped(t *testing.T) {
 // A number variable's value is a JSON number in the plan, and the log shows
 // it as text like any other value, so it is masked the same: as a string,
 // since the mask is no number.
-// @openspec environment/handling#in-its-planned-changes
+// @openspec backend/environment/handling#in-its-planned-changes
 func TestRead_MasksARunSecretInANumber(t *testing.T) {
 	row := onlyRow(t, plan(resource("null_resource.x", `["create"]`,
 		`"before":null,"after":{"pin":482913,"port":5432},"after_unknown":{}`)), "482913")
@@ -539,7 +539,7 @@ func TestRead_MasksARunSecretInANumber(t *testing.T) {
 
 // A value tofu marks sensitive keeps tofu's mark, whether or not it is also
 // one of the run's secrets.
-// @openspec environment/handling#in-its-planned-changes
+// @openspec backend/environment/handling#in-its-planned-changes
 func TestRead_KeepsTofusMarkOnASensitiveValueThatIsARunSecret(t *testing.T) {
 	row := onlyRow(t, plan(resource("null_resource.x", `["create"]`,
 		`"before":null,"after":{"password":"`+secret+`"},"after_unknown":{},`+

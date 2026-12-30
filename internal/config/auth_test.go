@@ -14,7 +14,7 @@ import (
 
 // A retired setting left in an environment is refused by name, so whoever
 // relied on it learns that it does nothing.
-// @openspec auth/first-admin#the-setting-that-named-root
+// @openspec backend/auth/first-admin#the-setting-that-named-root
 func TestLoadAPIConfigRefusesARetiredSetting(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -172,7 +172,7 @@ func TestLoadAPIConfigNeedsNoFirstAdmins(t *testing.T) {
 // Whoever this names becomes an admin, and then the setting is used up. An id
 // nobody can sign in with would use it up for good, so what Dex can't issue
 // stops the start: its ids are base64url.
-// @openspec auth/first-admin#something-that-cant-be-an-id
+// @openspec backend/auth/first-admin#something-that-cant-be-an-id
 func TestLoadAPIConfigRefusesAFirstAdminDexCannotIssue(t *testing.T) {
 	tooLong := strings.Repeat("a", 508) // with "user:", one byte past OpenFGA's 512
 	cases := map[string]struct{ value, shown string }{
@@ -196,7 +196,7 @@ func TestLoadAPIConfigRefusesAFirstAdminDexCannotIssue(t *testing.T) {
 	}
 }
 
-// @openspec auth/sign-in-and-sessions#other-lengths
+// @openspec backend/auth/sign-in-and-sessions#other-lengths
 func TestLoadAPIConfigReadsTheSessionLifetimes(t *testing.T) {
 	cfg, err := config.LoadAPIConfig(developmentAPIEnv().
 		with("OPENPLAN_SESSION_ABSOLUTE_TTL", "12h").

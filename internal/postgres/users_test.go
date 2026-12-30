@@ -10,7 +10,7 @@ import (
 	"github.com/vishu42/openplan/internal/app"
 )
 
-// @openspec auth/sign-in-and-sessions#a-changed-name-or-email
+// @openspec backend/auth/sign-in-and-sessions#a-changed-name-or-email
 func TestUpsertingAReturningUserKeepsWhenTheyFirstAppearedAndRefreshesTheRest(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -38,7 +38,7 @@ func TestSearchingUsersForAPercentSignMatchesOnlyALiteralOne(t *testing.T) {
 	assert.Equal(t, []app.UserProfile{{Sub: "ops", DisplayName: "100% ops", Email: "ops@example.com"}}, users)
 }
 
-// @openspec auth/visibility#someone-with-no-role-yet
+// @openspec backend/auth/visibility#someone-with-no-role-yet
 // @openspec ui/access#finding-someone
 func TestSearchingUsersFindsPartOfANameOrAnEmailWhateverTheCase(t *testing.T) {
 	t.Parallel()

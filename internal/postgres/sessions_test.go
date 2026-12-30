@@ -103,7 +103,7 @@ func TestTouchingASessionMovesItsIdleBoundButNotItsAbsoluteOne(t *testing.T) {
 		seen, signIn.Add(8*time.Hour)))
 }
 
-// @openspec auth/sign-in-and-sessions#one-browsers-session
+// @openspec backend/auth/sign-in-and-sessions#one-browsers-session
 func TestRevokingByAnIDPSessionIDRevokesOnlyTheSessionFromIt(t *testing.T) {
 	t.Parallel()
 	f := sessionStore(t)
@@ -254,7 +254,7 @@ func authenticated(store authentication.SessionStore, cookie string) *httptest.R
 	return response
 }
 
-// @openspec auth/sign-in-and-sessions#the-encryption-key-was-changed
+// @openspec backend/auth/sign-in-and-sessions#the-encryption-key-was-changed
 func TestACookieWhoseSessionWasSealedUnderAnotherKeyIsSentToSignIn(t *testing.T) {
 	t.Parallel()
 	f := sessionStore(t)

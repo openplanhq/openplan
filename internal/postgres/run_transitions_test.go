@@ -37,7 +37,7 @@ func approve(f fixture) error {
 	})
 }
 
-// @openspec runs/approving#a-plan-that-waits
+// @openspec backend/runs/approving#a-plan-that-waits
 func TestApprovingAWaitingRunApprovesItAndRecordsTheApprover(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunWaitingApproval)
@@ -48,7 +48,7 @@ func TestApprovingAWaitingRunApprovesItAndRecordsTheApprover(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from template_run_approvals where run_id = $1 and approved_by = 'approver-1'`, webRun))
 }
 
-// @openspec runs/approving#a-plan-someone-got-to-first
+// @openspec backend/runs/approving#a-plan-someone-got-to-first
 func TestApprovingARunTwiceIsRefusedTheSecondTime(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunWaitingApproval)
@@ -60,8 +60,8 @@ func TestApprovingARunTwiceIsRefusedTheSecondTime(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from template_run_approvals`))
 }
 
-// @openspec runs/approving#a-plan-someone-got-to-first
-// @openspec runs/approving#a-plan-someone-else-started
+// @openspec backend/runs/approving#a-plan-someone-got-to-first
+// @openspec backend/runs/approving#a-plan-someone-else-started
 func TestApprovingARunThatIsNotWaitingIsRefusedAndRecordsNoApproval(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunCanceled)
@@ -93,7 +93,7 @@ func TestClaimingAnApprovedRunStartsItsApplyAsTheApprover(t *testing.T) {
 		where run_id = $1 and phase = 'apply' and status = 'running' and actor = 'approver-1'`, webRun))
 }
 
-// @openspec runs/approving#a-plan-that-was-approved
+// @openspec backend/runs/approving#a-plan-that-was-approved
 // @openspec ui/run#discarding-a-plan
 func TestClaimingADiscardedRunLosesAndStartsNothing(t *testing.T) {
 	t.Parallel()
@@ -107,7 +107,7 @@ func TestClaimingADiscardedRunLosesAndStartsNothing(t *testing.T) {
 	assert.Equal(t, 0, f.count(`select count(*) from template_run_workflow_executions where phase = 'apply'`))
 }
 
-// @openspec runs/approving#a-plan-with-changes
+// @openspec backend/runs/approving#a-plan-with-changes
 // @openspec ui/template-settings#a-destroy-with-something-to-remove
 func TestClaimingARunWaitingForApprovalLoses(t *testing.T) {
 	t.Parallel()
@@ -133,7 +133,7 @@ func TestClaimingARunAgainAfterALostAcknowledgementReportsTheClaimOnce(t *testin
 	assert.Equal(t, 1, f.count(`select count(*) from template_run_workflow_executions where phase = 'apply'`))
 }
 
-// @openspec runs/approving#a-plan-someone-else-started
+// @openspec backend/runs/approving#a-plan-someone-else-started
 // @openspec ui/run#who-discarded-it
 func TestADiscardedRunReadsWhoDiscardedIt(t *testing.T) {
 	t.Parallel()
@@ -175,7 +175,7 @@ func end(f fixture) (bool, error) {
 	return ended, err
 }
 
-// @openspec runs/approving#ending-a-plan-that-waits
+// @openspec backend/runs/approving#ending-a-plan-that-waits
 func TestEndingARunWaitingForApprovalLeavesItToBeDiscarded(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunWaitingApproval)
@@ -187,8 +187,8 @@ func TestEndingARunWaitingForApprovalLeavesItToBeDiscarded(t *testing.T) {
 	assert.Equal(t, "waiting_approval", f.runStatus(webRun))
 }
 
-// @openspec runs/approving#a-run-nothing-will-finish
-// @openspec runs/approving#an-apply-that-was-ended
+// @openspec backend/runs/approving#a-run-nothing-will-finish
+// @openspec backend/runs/approving#an-apply-that-was-ended
 func TestEndingAQueuedRunNoWorkflowClaimedRecordsItsFailedPlan(t *testing.T) {
 	t.Parallel()
 	// No workflow ever claimed the run, so its error needs an execution to
@@ -410,7 +410,7 @@ func TestStartingARunAfterTheLastOneEndedTakesTheNextNumber(t *testing.T) {
 	assert.Equal(t, 2, number)
 }
 
-// @openspec runs/approving#another-template-on-the-stack
+// @openspec backend/runs/approving#another-template-on-the-stack
 func TestARunInFlightOnOneStackTemplateDoesNotHoldUpAnother(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunRunning)

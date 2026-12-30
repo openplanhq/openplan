@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What happens to a template once it is registered: how it keeps up with its repository, which of its revisions a stack can use, and when it can be deleted. A revision is a commit of the template that openplan has read. A template's latest revision is the one last synced from the branch or tag it followed at the time. Who may change templates is in `auth/roles`, and who can read them is in `auth/visibility`.
+What happens to a template once it is registered: how it keeps up with its repository, which of its revisions a stack can use, and when it can be deleted. A revision is a commit of the template that openplan has read. A template's latest revision is the one last synced from the branch or tag it followed at the time. Who may change templates is in `backend/auth/roles`, and who can read them is in `backend/auth/visibility`.
 
 ## Requirements
 

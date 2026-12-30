@@ -105,7 +105,7 @@ func TestSpec_ListsExactlyTheRoutesTheServerRegisters(t *testing.T) {
 	assert.ElementsMatch(t, registered, listed)
 }
 
-// @openspec auth/sign-in-and-sessions#what-needs-no-session
+// @openspec backend/auth/sign-in-and-sessions#what-needs-no-session
 func TestSpec_OnlyTheRoutesItMarksAreOpenWithoutASession(t *testing.T) {
 	for _, operation := range specOperations(t) {
 		t.Run(operation.String(), func(t *testing.T) {
@@ -153,9 +153,9 @@ func onPlatform(role authorization.Relation) func(*apptest.World, string) {
 // this says nothing about roles. Two permissions the same people hold, as
 // can_manage_access and can_manage_credentials are today, look alike here.
 // Whoever is let in succeeds, so serve checks a success of every route.
-// @openspec auth/visibility#a-stack-they-cant-see
-// @openspec auth/visibility#a-stack-they-can-see
-// @openspec auth/visibility#no-role
+// @openspec backend/auth/visibility#a-stack-they-cant-see
+// @openspec backend/auth/visibility#a-stack-they-can-see
+// @openspec backend/auth/visibility#no-role
 func TestSpec_ARouteLetsInExactlyWhoHoldsThePermissionItNames(t *testing.T) {
 	for _, operation := range specOperations(t) {
 		for _, way := range operation.ways {

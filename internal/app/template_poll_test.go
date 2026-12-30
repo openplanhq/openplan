@@ -61,7 +61,7 @@ func syncedAt(sha string) *domain.LatestTemplateSync {
 	return &domain.LatestTemplateSync{Status: domain.TemplateSyncStateCompleted, SourceRef: "main", ResolvedCommitSHA: sha, RequestedAt: apptest.Now.Add(-time.Hour)}
 }
 
-// @openspec templates/catalogue#the-branch-has-moved
+// @openspec backend/templates/catalogue#the-branch-has-moved
 func TestSyncMovedTemplatesQueuesASyncOfTheCommitTheBranchMovedTo(t *testing.T) {
 	t.Parallel()
 	w := apptest.NewWorld(t)
@@ -159,7 +159,7 @@ func TestSyncMovedTemplatesStaggersTheSyncsItQueues(t *testing.T) {
 	assert.Equal(t, 4*time.Second, w.Store.Enqueued[2].Delay)
 }
 
-// @openspec templates/catalogue#a-repository-that-cant-be-reached
+// @openspec backend/templates/catalogue#a-repository-that-cant-be-reached
 func TestSyncMovedTemplatesGoesOnPastARepositoryItCannotReach(t *testing.T) {
 	t.Parallel()
 	w := apptest.NewWorld(t)
@@ -192,7 +192,7 @@ func TestSyncMovedTemplatesStopsOnceItIsCancelled(t *testing.T) {
 	assert.Equal(t, []asked{{"acme/infra", []string{"main"}}}, r.asked)
 }
 
-// @openspec templates/catalogue#no-such-branch
+// @openspec backend/templates/catalogue#no-such-branch
 func TestSyncMovedTemplatesLeavesATemplateWhoseBranchIsGone(t *testing.T) {
 	t.Parallel()
 	w := apptest.NewWorld(t)

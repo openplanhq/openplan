@@ -113,7 +113,7 @@ func TestListStackTemplateAWSConnections_IsNotFoundForSomeoneWhoCantSeeTheStack(
 	assert.ErrorIs(t, err, app.ErrNotFound)
 }
 
-// @openspec environment/handling#a-variable
+// @openspec backend/environment/handling#a-variable
 func TestListStackTemplateCredentials_AManagerReadsEachInstallsWithTheValuesThatAreNotSensitive(t *testing.T) {
 	w := templateListsWorld(t)
 	w.GivenStackTemplateCredential("cred-region", "TF_VAR_region", "eu-west-1", false)

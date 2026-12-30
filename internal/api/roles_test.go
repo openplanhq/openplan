@@ -172,14 +172,14 @@ func harnessFor(t *testing.T, action roleAction, shared *harness) *harness {
 	return specHarness(t)
 }
 
-// @openspec auth/roles#a-viewer
-// @openspec auth/roles#an-operator
-// @openspec auth/roles#an-approver
-// @openspec auth/roles#an-owner
-// @openspec auth/roles#a-platform-viewer
-// @openspec auth/roles#a-platform-editor
-// @openspec auth/roles#a-platform-editor-on-someone-elses-stack
-// @openspec auth/roles#a-platform-admin
+// @openspec backend/auth/roles#a-viewer
+// @openspec backend/auth/roles#an-operator
+// @openspec backend/auth/roles#an-approver
+// @openspec backend/auth/roles#an-owner
+// @openspec backend/auth/roles#a-platform-viewer
+// @openspec backend/auth/roles#a-platform-editor
+// @openspec backend/auth/roles#a-platform-editor-on-someone-elses-stack
+// @openspec backend/auth/roles#a-platform-admin
 func TestRole_DoesWhatItAddsAndWhatTheRolesBelowItDo(t *testing.T) {
 	shared := specHarness(t)
 	for _, ladder := range ladders {
@@ -195,12 +195,12 @@ func TestRole_DoesWhatItAddsAndWhatTheRolesBelowItDo(t *testing.T) {
 	}
 }
 
-// @openspec auth/roles#a-viewer
-// @openspec auth/roles#what-a-higher-role-on-the-stack-adds
-// @openspec auth/roles#a-platform-viewer
-// @openspec auth/roles#a-platform-editor-on-someone-elses-stack
-// @openspec auth/roles#what-a-higher-role-on-the-platform-adds
-// @openspec auth/visibility#a-stack-they-can-see
+// @openspec backend/auth/roles#a-viewer
+// @openspec backend/auth/roles#what-a-higher-role-on-the-stack-adds
+// @openspec backend/auth/roles#a-platform-viewer
+// @openspec backend/auth/roles#a-platform-editor-on-someone-elses-stack
+// @openspec backend/auth/roles#what-a-higher-role-on-the-platform-adds
+// @openspec backend/auth/visibility#a-stack-they-can-see
 func TestRole_IsRefusedWhatOnlyARoleAboveItAddsAndChangesNothing(t *testing.T) {
 	h := specHarness(t)
 	for _, ladder := range ladders {
@@ -221,7 +221,7 @@ func TestRole_IsRefusedWhatOnlyARoleAboveItAddsAndChangesNothing(t *testing.T) {
 	}
 }
 
-// @openspec auth/roles#someone-with-no-role
+// @openspec backend/auth/roles#someone-with-no-role
 func TestRole_WithoutOneNothingARoleAddsIsAllowed(t *testing.T) {
 	h := specHarness(t)
 	for _, ladder := range ladders {
@@ -238,9 +238,9 @@ func TestRole_WithoutOneNothingARoleAddsIsAllowed(t *testing.T) {
 }
 
 // olga owns stack-2, and knows the ID of everything on stack-1.
-// @openspec auth/roles#another-stack
-// @openspec auth/visibility#a-stack-they-cant-see
-// @openspec auth/visibility#the-id-of-something-on-another-stack
+// @openspec backend/auth/roles#another-stack
+// @openspec backend/auth/visibility#a-stack-they-cant-see
+// @openspec backend/auth/visibility#the-id-of-something-on-another-stack
 func TestRole_OnAnotherStackOpensNothingOnThisOne(t *testing.T) {
 	h := specHarness(t)
 	h.world.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now)
@@ -255,7 +255,7 @@ func TestRole_OnAnotherStackOpensNothingOnThisOne(t *testing.T) {
 	}
 }
 
-// @openspec auth/roles#the-platform
+// @openspec backend/auth/roles#the-platform
 func TestRole_OnAStackIsNoneOnThePlatform(t *testing.T) {
 	h := specHarness(t)
 	for _, action := range all(editThePlatform, administerThePlatform) {
@@ -270,9 +270,9 @@ func TestRole_OnAStackIsNoneOnThePlatform(t *testing.T) {
 
 // Besides the other place's roles, these are names that the authorization model
 // uses for something else, and one that it doesn't have.
-// @openspec auth/roles#a-platform-role-on-a-stack
-// @openspec auth/roles#a-stacks-role-on-the-platform
-// @openspec auth/roles#a-made-up-role
+// @openspec backend/auth/roles#a-platform-role-on-a-stack
+// @openspec backend/auth/roles#a-stacks-role-on-the-platform
+// @openspec backend/auth/roles#a-made-up-role
 func TestRole_ThePlaceDoesNotHaveCannotBeGiven(t *testing.T) {
 	places := map[string]struct {
 		giver, grants string
@@ -299,7 +299,7 @@ func TestRole_ThePlaceDoesNotHaveCannotBeGiven(t *testing.T) {
 	}
 }
 
-// @openspec auth/roles#someone-with-no-role
+// @openspec backend/auth/roles#someone-with-no-role
 func TestMe_SomeoneWithNoRoleIsNamedAndMayDoNothing(t *testing.T) {
 	h := newHarness(t)
 
@@ -311,7 +311,7 @@ func TestMe_SomeoneWithNoRoleIsNamedAndMayDoNothing(t *testing.T) {
 		`"tenant_id":"tenant-1"}`, response.Body.String())
 }
 
-// @openspec auth/roles#a-lower-role-beside-a-higher-one
+// @openspec backend/auth/roles#a-lower-role-beside-a-higher-one
 func TestRoles_ALowerRoleBesideAHigherOneTakesNothingAway(t *testing.T) {
 	for _, action := range all(operateAStack, approveOnAStack, ownAStack) {
 		t.Run(action.operation+" "+action.body, func(t *testing.T) {
@@ -327,7 +327,7 @@ func TestRoles_ALowerRoleBesideAHigherOneTakesNothingAway(t *testing.T) {
 
 // Only the role on the platform lets them see stack-2, and only the one on
 // stack-1 lets them start a run there.
-// @openspec auth/roles#two-roles-that-differ
+// @openspec backend/auth/roles#two-roles-that-differ
 func TestRoles_TwoThatDifferGiveWhatEitherDoes(t *testing.T) {
 	h := specHarness(t)
 	h.world.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now)
@@ -341,7 +341,7 @@ func TestRoles_TwoThatDifferGiveWhatEitherDoes(t *testing.T) {
 }
 
 // A session holds no roles, so one from before the role was given is enough.
-// @openspec auth/roles#a-role-is-given
+// @openspec backend/auth/roles#a-role-is-given
 func TestRole_CountsInASessionFromBeforeItWasGiven(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.world.GivenStack()
@@ -358,9 +358,9 @@ func TestRole_CountsInASessionFromBeforeItWasGiven(t *testing.T) {
 
 // Who can't see stack-1 is answered the same (openapi_test.go), so an answer
 // never says which of the two it is.
-// @openspec auth/roles#another-stack
-// @openspec auth/visibility#a-stack-they-cant-see
-// @openspec auth/visibility#the-id-of-something-on-another-stack
+// @openspec backend/auth/roles#another-stack
+// @openspec backend/auth/visibility#a-stack-they-cant-see
+// @openspec backend/auth/visibility#the-id-of-something-on-another-stack
 func TestStackAction_OnSomethingThatIsNotThereIsTheSame404(t *testing.T) {
 	h := specHarness(t)
 	gone := strings.NewReplacer("{stack_id}", "stack-missing", "{stack_template_id}", "st-missing", "{run_id}", "run-missing")
@@ -375,7 +375,7 @@ func TestStackAction_OnSomethingThatIsNotThereIsTheSame404(t *testing.T) {
 }
 
 // An admin, who may do everything, asks while no permission can be looked up.
-// @openspec auth/roles#a-check-that-fails
+// @openspec backend/auth/roles#a-check-that-fails
 func TestPermission_ThatCannotBeCheckedIsAFaultAndChangesNothing(t *testing.T) {
 	h := specHarness(t)
 	h.world.GivenRunStatus(domain.TemplateRunCanceled)

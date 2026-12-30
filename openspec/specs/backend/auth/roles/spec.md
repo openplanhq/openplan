@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What each role allows on a stack and on the platform, and how roles work together. The platform is openplan as a whole: every stack and every template. What an action needs besides the role, such as a plan that still waits for approval, isn't here. What people can see is in `auth/visibility`, and who may give a role is in `auth/changing-access`.
+What each role allows on a stack and on the platform, and how roles work together. The platform is openplan as a whole: every stack and every template. What an action needs besides the role, such as a plan that still waits for approval, isn't here. What people can see is in `backend/auth/visibility`, and who may give a role is in `backend/auth/changing-access`.
 
 ## Requirements
 

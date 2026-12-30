@@ -88,7 +88,7 @@ func TestSyncingTheTemplatesRefOntoACommitAFeatureSyncRecordedMovesLatest(t *tes
 	assert.Equal(t, "main", got.LatestSync.SourceRef)
 }
 
-// @openspec templates/catalogue#another-branch-or-tag
+// @openspec backend/templates/catalogue#another-branch-or-tag
 // @openspec ui/register-template#another-branch-or-tag-of-it
 func TestSyncingAnotherRefLeavesLatestAndNamesThatRef(t *testing.T) {
 	t.Parallel()
@@ -177,7 +177,7 @@ func TestATemplatesLatestCommitSubjectIsItsLatestRevisionsSubject(t *testing.T) 
 	assert.Equal(t, "Add the network", got.LatestCommitSubject)
 }
 
-// @openspec templates/catalogue#a-commit-that-cant-be-read
+// @openspec backend/templates/catalogue#a-commit-that-cant-be-read
 // @openspec ui/templates#the-commit-it-is-on
 // @openspec ui/registered-template#a-commit-that-cant-be-read
 func TestATemplateWhoseLatestSyncFailedKeepsItsLatestRevisionsCommit(t *testing.T) {
@@ -199,7 +199,7 @@ func TestATemplateWhoseLatestSyncFailedKeepsItsLatestRevisionsCommit(t *testing.
 
 // A stack moves to another revision only when someone moves it, so what
 // happens to its template leaves it alone, the plan it has waiting included.
-// @openspec templates/catalogue#a-new-revision
+// @openspec backend/templates/catalogue#a-new-revision
 func TestANewRevisionLeavesTheStacksThatHaveTheTemplateAsTheyWere(t *testing.T) {
 	t.Parallel()
 	changes := map[string]func(fixture){
@@ -624,7 +624,7 @@ func (f fixture) inLatestHistory() map[string]*bool {
 	return answers
 }
 
-// @openspec templates/catalogue#another-branch-or-tag
+// @openspec backend/templates/catalogue#another-branch-or-tag
 func TestRevisionsFromOtherRefsLeavesOutTheTemplatesOwn(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

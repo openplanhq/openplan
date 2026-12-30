@@ -29,7 +29,7 @@ func runningRunWorld(t *testing.T, held ...domain.TemplateRunWorkflow) *apptest.
 	return w
 }
 
-// @openspec runs/approving#a-run-still-at-work
+// @openspec backend/runs/approving#a-run-still-at-work
 // @openspec ui/run#ending-a-run-that-still-works
 func TestEndRun_RunWhoseWorkflowStillRunsIsNotEnded(t *testing.T) {
 	w := runningRunWorld(t, domain.TemplateRunWorkflow{Phase: domain.RunPhasePlan, WorkflowID: "wf-plan", State: domain.TemplateRunWorkflowRunning})
@@ -42,7 +42,7 @@ func TestEndRun_RunWhoseWorkflowStillRunsIsNotEnded(t *testing.T) {
 	assert.Equal(t, domain.TemplateRunRunning, w.Store.Runs[apptest.RunID].Status)
 }
 
-// @openspec runs/approving#openplan-cant-find-out
+// @openspec backend/runs/approving#openplan-cant-find-out
 func TestEndRun_TemporalNotAnsweringEndsNothing(t *testing.T) {
 	w := runningRunWorld(t)
 	w.Workflows.Unreachable = errors.New("connection refused")
@@ -53,7 +53,7 @@ func TestEndRun_TemporalNotAnsweringEndsNothing(t *testing.T) {
 	assert.Equal(t, domain.TemplateRunRunning, w.Store.Runs[apptest.RunID].Status)
 }
 
-// @openspec runs/approving#a-run-nothing-will-finish
+// @openspec backend/runs/approving#a-run-nothing-will-finish
 // @openspec ui/run#ending-a-run-that-has-died
 func TestEndRun_RunWhoseWorkflowIsGoneEndsFailedByTheOperator(t *testing.T) {
 	w := runningRunWorld(t)
@@ -66,7 +66,7 @@ func TestEndRun_RunWhoseWorkflowIsGoneEndsFailedByTheOperator(t *testing.T) {
 	assert.Equal(t, "temporal restored from backup", w.Store.Ends[0].Reason)
 }
 
-// @openspec runs/approving#a-run-nothing-will-finish
+// @openspec backend/runs/approving#a-run-nothing-will-finish
 func TestEndRun_RunWhoseWorkflowEndedWithoutItEndsFailed(t *testing.T) {
 	// Terminated in Temporal, say: the workflow is there, and will never end
 	// the run.
@@ -78,7 +78,7 @@ func TestEndRun_RunWhoseWorkflowEndedWithoutItEndsFailed(t *testing.T) {
 	assert.Equal(t, domain.TemplateRunFailed, w.Store.Runs[apptest.RunID].Status)
 }
 
-// @openspec runs/approving#an-apply-that-was-ended
+// @openspec backend/runs/approving#an-apply-that-was-ended
 // @openspec ui/run#ending-a-run-that-has-died
 func TestEndRun_EndedApplyOrDestroyTellsPeopleToPlanAgain(t *testing.T) {
 	// An apply that may have started can have changed infrastructure, so
@@ -99,7 +99,7 @@ func TestEndRun_EndedApplyOrDestroyTellsPeopleToPlanAgain(t *testing.T) {
 	}
 }
 
-// @openspec runs/approving#ending-a-plan-that-waits
+// @openspec backend/runs/approving#ending-a-plan-that-waits
 func TestEndRun_RunWaitingForApprovalIsNotEndable(t *testing.T) {
 	// A waiting plan has no workflow carrying it; it is discarded, not ended.
 	w := runningRunWorld(t)

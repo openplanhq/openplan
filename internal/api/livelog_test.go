@@ -352,7 +352,7 @@ const endedLive = "event: log_end\ndata: {\"state\":\"live\"}\n\n"
 // The tick is sent while the stream waits on its next entry; the comment it
 // writes after the check is what shows the stream went on, until it is
 // closed.
-// @openspec environment/handling#they-may-still-see-it
+// @openspec backend/environment/handling#they-may-still-see-it
 func TestLogEvents_ViewerWhoMayStillViewIsStreamedPastACheck(t *testing.T) {
 	ticks := make(chan time.Time)
 	h := liveViewing(t, &liveStream{entries: []logsink.Entry{piece("1-0", 0, "hello\n")}, staysOpen: true}, ticks)
@@ -375,7 +375,7 @@ func TestLogEvents_ViewerWhoMayStillViewIsStreamedPastACheck(t *testing.T) {
 	assert.Equal(t, "\n:\n\n"+endedLive, string(rest))
 }
 
-// @openspec environment/handling#their-access-ends
+// @openspec backend/environment/handling#their-access-ends
 func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewersRoleIsRevoked(t *testing.T) {
 	stream := &liveStream{staysOpen: true}
 	h := liveViewing(t, stream, oneTick())
@@ -396,7 +396,7 @@ func (h *authHarness) umaLosesHerRole(t *testing.T) {
 
 // The other tests send the checks' ticks by hand. This one leaves them to the
 // server, on a clock of the test's own, and gives it a minute.
-// @openspec environment/handling#their-access-ends
+// @openspec backend/environment/handling#their-access-ends
 func TestLogEvents_AnOpenStreamChecksItsViewerByItself(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stream := &liveStream{staysOpen: true}
@@ -413,7 +413,7 @@ func TestLogEvents_AnOpenStreamChecksItsViewerByItself(t *testing.T) {
 	})
 }
 
-// @openspec environment/handling#their-session-ends
+// @openspec backend/environment/handling#their-session-ends
 func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewerLogsOut(t *testing.T) {
 	stream := &liveStream{staysOpen: true}
 	h := liveViewing(t, stream, oneTick())
@@ -428,7 +428,7 @@ func TestLogEvents_StreamEndsAtTheNextCheckOnceTheViewerLogsOut(t *testing.T) {
 
 // uma's session was last seen when the stream opened, and idles out after
 // an hour; an hour on, with no request since, it has.
-// @openspec environment/handling#their-session-ends
+// @openspec backend/environment/handling#their-session-ends
 func TestLogEvents_StreamEndsAtTheNextCheckOnceTheSessionIdlesOut(t *testing.T) {
 	stream := &liveStream{staysOpen: true}
 	h := liveViewing(t, stream, oneTick())
@@ -442,7 +442,7 @@ func TestLogEvents_StreamEndsAtTheNextCheckOnceTheSessionIdlesOut(t *testing.T) 
 // A check that can't be made is no answer, but the stream can't vouch for
 // its viewer either, so it ends; the reconnect meets 503 while the outage
 // lasts.
-// @openspec environment/handling#it-cant-be-checked
+// @openspec backend/environment/handling#it-cant-be-checked
 func TestLogEvents_StreamEndsAtTheNextCheckWhenTheSessionCannotBeRead(t *testing.T) {
 	stream := &liveStream{staysOpen: true}
 	h := liveViewing(t, stream, oneTick())
