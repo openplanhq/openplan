@@ -21,7 +21,7 @@ import (
 // session store: no request can authenticate against it.
 func authenticatedServer(t *testing.T) http.Handler {
 	t.Helper()
-	return api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, fixedRequestID, withDependencies(minute, up, up, up))
+	return api.NewAuthenticatedServer(apptest.NewWorld(t).Service, apptest.Tenant, fixedRequestID, withDependencies(up, up, up))
 }
 
 func TestAuthenticatedServer_TenantRouteWithoutASessionIs401(t *testing.T) {

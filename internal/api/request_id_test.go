@@ -101,7 +101,7 @@ func TestRequestID_ALineTheRequestLogsCarriesIt(t *testing.T) {
 func lineLoggedWithInboundID(t *testing.T, inbound string) map[string]any {
 	t.Helper()
 	logs := captureLogs(t)
-	h := newHarness(t, withDependencies(minute, down, up, up))
+	h := newHarness(t, withDependencies(down, up, up))
 	request := newRequest(http.MethodGet, "/readyz", "")
 	if inbound != "" {
 		request.Header.Set(api.RequestIDHeader, inbound)
