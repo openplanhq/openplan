@@ -228,6 +228,8 @@ export default function AccessList({
         return next;
       });
       setPicked(null);
+      // A role chosen for one person must not reach the next (owner, 2026-12-30).
+      setNewRole(lowest);
       // Back to the search, ready for the next person.
       requestAnimationFrame(() => document.getElementById(searchId)?.focus());
       setAnnounce(`Granted ${person.display_name} the ${newRole} role ${copy.where}.`);
@@ -257,8 +259,9 @@ export default function AccessList({
               onPick={(user) => {
                 setPicked(user);
                 setAddError("");
+                if (!user) return setNewRole(lowest);
                 // Next: their role.
-                if (user) requestAnimationFrame(() => document.getElementById(roleFieldId)?.focus());
+                requestAnimationFrame(() => document.getElementById(roleFieldId)?.focus());
               }}
               disabled={!ready || granting}
               inputId={searchId}

@@ -461,14 +461,39 @@ describe("PlatformAccessScreen", () => {
       expect(await screen.findByRole("combobox", { name: "Linus’s role: viewer" })).toBeInTheDocument();
     });
 
+    // @openspec ui/access#the-next-person
+    it("goes back to the lowest role for the next person once someone is granted another", async () => {
+      routesWith(page([adaAdmin]), { [SEARCH]: page([linus]), [`${GRANTS}/user-3`]: json(linusViewer) });
+      renderAccess();
+      await pick("li", "Linus");
+      await chooseRole("Role for the new person: viewer", "admin");
+
+      fireEvent.click(screen.getByRole("button", { name: "Grant access" }));
+
+      expect(await screen.findByRole("combobox", { name: "Role for the new person: viewer" })).toBeInTheDocument();
+    });
+
+    // @openspec ui/access#the-next-person
+    it("goes back to the lowest role when the person picked is cleared", async () => {
+      routesWith(page([adaAdmin]), { [SEARCH]: page([linus]) });
+      renderAccess();
+      await pick("li", "Linus");
+      await chooseRole("Role for the new person: viewer", "admin");
+
+      fireEvent.click(screen.getByRole("button", { name: "Clear Linus" }));
+
+      expect(await screen.findByRole("combobox", { name: "Role for the new person: viewer" })).toBeInTheDocument();
+    });
+
     it("announces the grant, naming the role", async () => {
       routesWith(page([adaAdmin]), { [SEARCH]: page([linus]), [`${GRANTS}/user-3`]: json(linusViewer) });
       renderAccess();
       await pick("li", "Linus");
+      await chooseRole("Role for the new person: viewer", "editor");
 
       fireEvent.click(screen.getByRole("button", { name: "Grant access" }));
 
-      expect(await screen.findByText("Granted Linus the viewer role on the platform.")).toHaveAttribute("role", "status");
+      expect(await screen.findByText("Granted Linus the editor role on the platform.")).toHaveAttribute("role", "status");
     });
 
     it("returns to the search, ready for the next person, once granted", async () => {
@@ -505,15 +530,17 @@ describe("PlatformAccessScreen", () => {
 
     // @openspec ui/every-page#a-form-that-is-refused
     // @openspec ui/access#giving-someone-a-role-is-refused
-    it("keeps the person picked when the grant is refused, to try again", async () => {
+    it("keeps the person and the role picked when the grant is refused, to try again", async () => {
       routesWith(page([adaAdmin]), { [SEARCH]: page([linus]), [`${GRANTS}/user-3`]: refusal("Linus is not in this tenant.") });
       renderAccess();
       await pick("li", "Linus");
+      await chooseRole("Role for the new person: viewer", "editor");
 
       fireEvent.click(screen.getByRole("button", { name: "Grant access" }));
 
       await screen.findByRole("alert");
       expect(screen.getByRole("button", { name: "Grant access" })).toBeEnabled();
+      expect(screen.getByRole("combobox", { name: "Role for the new person: editor" })).toBeInTheDocument();
     });
   });
 
