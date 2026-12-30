@@ -93,10 +93,10 @@ func TestAStacksTemplateCredentialsLeaveOutAnotherStacksInstalls(t *testing.T) {
 
 // What a run of st-web is given: its stack's entries and its own, a name both
 // have twice, and nothing of st-api beside it or of stack-2.
-// @openspec environment/handling#from-the-stack
-// @openspec environment/handling#from-the-template
-// @openspec environment/handling#the-same-name-in-both
-// @openspec environment/handling#someone-elses
+// @openspec backend/environment/handling#from-the-stack
+// @openspec backend/environment/handling#from-the-template
+// @openspec backend/environment/handling#the-same-name-in-both
+// @openspec backend/environment/handling#someone-elses
 func TestARunIsGivenItsStacksCredentialsAndItsOwnTemplatesAlone(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -122,7 +122,7 @@ func TestARunIsGivenItsStacksCredentialsAndItsOwnTemplatesAlone(t *testing.T) {
 
 // Deleting one through a stack goes by this list (app.DeleteCredential), so an
 // owner of stack-1 can't delete stack-2's.
-// @openspec auth/visibility#through-a-run-or-a-stack-they-can-see
+// @openspec backend/auth/visibility#through-a-run-or-a-stack-they-can-see
 func TestAStacksCredentialsLeaveOutAnotherStacks(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -138,7 +138,7 @@ func TestAStacksCredentialsLeaveOutAnotherStacks(t *testing.T) {
 
 // An api started without the key has a store like this one. The service over it
 // has to refuse, not keep the value as it came.
-// @openspec environment/handling#no-encryption-key
+// @openspec backend/environment/handling#no-encryption-key
 func TestWithoutAnEncryptionKeyNothingIsAdded(t *testing.T) {
 	t.Parallel()
 	f := installable(t)
@@ -166,9 +166,9 @@ func TestWithoutAnEncryptionKeyNothingIsAdded(t *testing.T) {
 
 // What an entry is added as is kept with it: every later list, and what a run
 // shows, go by that. Nobody says which of the two API_KEY is.
-// @openspec environment/handling#a-secret
-// @openspec environment/handling#a-variable
-// @openspec environment/handling#nobody-says-which-it-is
+// @openspec backend/environment/handling#a-secret
+// @openspec backend/environment/handling#a-variable
+// @openspec backend/environment/handling#nobody-says-which-it-is
 func TestAnEntryIsKeptAsWhatItWasAddedAs(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -196,8 +196,8 @@ func TestAnEntryIsKeptAsWhatItWasAddedAs(t *testing.T) {
 // A template's variables are kept in the clear, for everyone who can see the
 // stack. st-web's size is m until it moves to a revision that marks size
 // sensitive. vera only views the stack.
-// @openspec auth/visibility#a-variables-value
-// @openspec auth/visibility#a-variable-that-becomes-sensitive
+// @openspec backend/auth/visibility#a-variables-value
+// @openspec backend/auth/visibility#a-variable-that-becomes-sensitive
 func TestAVariableThatBecomesSensitiveKeepsNoValue(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)

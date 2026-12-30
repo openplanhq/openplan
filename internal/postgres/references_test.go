@@ -74,7 +74,7 @@ func TestDeletingATemplateOnlyDestroyedInstallsUsedLeavesThoseInstallsWithoutIts
 	assert.Equal(t, domain.TemplateRevisionID(""), f.seen(tenantA, webTemplate).DesiredTemplateRevisionID)
 }
 
-// @openspec templates/catalogue#destroyed-on-every-stack
+// @openspec backend/templates/catalogue#destroyed-on-every-stack
 func TestATemplateItsOnlyStackDestroyedCanBeDeletedAndItsRunsStay(t *testing.T) {
 	t.Parallel()
 	f := destroying(t, domain.StackTemplateDestroying)
@@ -88,7 +88,7 @@ func TestATemplateItsOnlyStackDestroyedCanBeDeletedAndItsRunsStay(t *testing.T) 
 	assert.NoError(t, err)
 }
 
-// @openspec templates/catalogue#a-destroy-that-stopped-partway
+// @openspec backend/templates/catalogue#a-destroy-that-stopped-partway
 func TestDeletingATemplateWhoseDestroyStoppedPartwayIsRefused(t *testing.T) {
 	t.Parallel()
 	// Some of what it made may still be up, and destroying that takes the

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Who may give, change and take away roles, on a stack and on the platform, and what openplan refuses whoever asks. This is what the server does, whatever page or program the change comes from. Making someone an admin from the server is in `auth/first-admin`.
+Who may give, change and take away roles, on a stack and on the platform, and what openplan refuses whoever asks. This is what the server does, whatever page or program the change comes from. Making someone an admin from the server is in `backend/auth/first-admin`.
 
 ## Requirements
 

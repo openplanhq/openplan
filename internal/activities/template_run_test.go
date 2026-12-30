@@ -181,8 +181,8 @@ var awsCredentials = domain.RunCredentials{
 	Plain:       []string{"AWS_REGION"},
 }
 
-// @openspec environment/handling#from-the-stack
-// @openspec environment/handling#from-the-template
+// @openspec backend/environment/handling#from-the-stack
+// @openspec backend/environment/handling#from-the-template
 func TestRunTerraformGivesTheCommandTheRunsCredentials(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 	var environment map[string]string
@@ -215,7 +215,7 @@ func TestRunTerraformGivesTheCommandItsIdentityToken(t *testing.T) {
 
 // A sandbox's own error text can quote what the command printed, and it
 // becomes the run's error summary, which every viewer of the stack reads.
-// @openspec environment/handling#in-the-reason-it-failed
+// @openspec backend/environment/handling#in-the-reason-it-failed
 func TestRunTerraformRedactsTheSandboxsErrorText(t *testing.T) {
 	r := newTerraformRun(t, domain.RunCredentials{
 		Environment:   map[string]string{"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI-example"},
@@ -242,7 +242,7 @@ func TestRunTerraformRedactsTheIdentityTokenFromTheLog(t *testing.T) {
 	assert.Equal(t, "token ******\n", r.log())
 }
 
-// @openspec environment/handling#in-its-log
+// @openspec backend/environment/handling#in-its-log
 func TestRunTerraformRedactsEverySensitiveValueFromTheLog(t *testing.T) {
 	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{
 		"AWS_ACCESS_KEY_ID":     "AKIAEXAMPLE",
@@ -272,7 +272,7 @@ func (*liveOutput) ExpireNX(ctx context.Context, _ string, _ time.Duration) *red
 }
 
 // Those who follow a run while it goes read this copy of its log.
-// @openspec environment/handling#in-its-log
+// @openspec backend/environment/handling#in-its-log
 func TestRunTerraformRedactsEverySensitiveValueFromTheLiveLog(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 	live := &liveOutput{}
@@ -285,7 +285,7 @@ func TestRunTerraformRedactsEverySensitiveValueFromTheLiveLog(t *testing.T) {
 	assert.NotContains(t, live.published.String(), "wJalrXUtnFEMI-example")
 }
 
-// @openspec environment/handling#a-variable-in-its-log
+// @openspec backend/environment/handling#a-variable-in-its-log
 func TestRunTerraformKeepsValuesWhoseNameIsMarkedPlainInTheLog(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 
@@ -324,7 +324,7 @@ func TestRunTerraformSkipsEmptyValuesWhenRedacting(t *testing.T) {
 // A failed command's own error: the first block it printed, read back from
 // the spool, so it is redacted like the log is.
 
-// @openspec environment/handling#in-the-reason-it-failed
+// @openspec backend/environment/handling#in-the-reason-it-failed
 func TestRunTerraformFailsWithTheCommandsFirstErrorRedacted(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 
@@ -352,7 +352,7 @@ func TestRunTerraformFailureMessageKeepsTheErrorsAfterTheFirst(t *testing.T) {
 
 // Every error the message keeps comes from the redacted spool, so a
 // credential in a later one is masked as in the first.
-// @openspec environment/handling#in-the-reason-it-failed
+// @openspec backend/environment/handling#in-the-reason-it-failed
 func TestRunTerraformFailureMessageMasksACredentialInALaterError(t *testing.T) {
 	r := newTerraformRun(t, awsCredentials)
 
@@ -547,7 +547,7 @@ func TestRunTerraformDropsAnEarlierAttemptsChangesBeforeRunning(t *testing.T) {
 
 // The issue's case: a Secret TF_VAR_ for a variable the template doesn't
 // declare sensitive.
-// @openspec environment/handling#in-its-planned-changes
+// @openspec backend/environment/handling#in-its-planned-changes
 func TestPlanChangesUploadMasksAnEnvironmentSecretTofuDoesNotMarkSensitive(t *testing.T) {
 	r := newTerraformRun(t, domain.RunCredentials{Environment: map[string]string{"TF_VAR_db_password": "correct-horse-battery"}})
 	require.NoError(t, r.planShowing(creating(`{"password":"correct-horse-battery"}`)))

@@ -31,7 +31,7 @@ func discardWorld(t *testing.T, status domain.TemplateRunStatus) *apptest.World 
 	return w
 }
 
-// @openspec runs/approving#a-plan-someone-else-started
+// @openspec backend/runs/approving#a-plan-someone-else-started
 func TestDiscardRun_DiscardIsAudited(t *testing.T) {
 	w := discardWorld(t, domain.TemplateRunWaitingApproval)
 
@@ -58,7 +58,7 @@ func TestDiscardRun_DiscardIsAuditedWithTheRequestsID(t *testing.T) {
 	assert.Equal(t, "req-1", w.Store.Audit[0].CorrelationID)
 }
 
-// @openspec runs/approving#an-apply-that-has-started
+// @openspec backend/runs/approving#an-apply-that-has-started
 func TestDiscardRun_RunWithNothingLeftToDiscardRecordsNoDiscard(t *testing.T) {
 	cases := map[string]domain.TemplateRunStatus{
 		"its apply claimed it first":      domain.TemplateRunRunning,

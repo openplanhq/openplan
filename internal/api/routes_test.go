@@ -17,7 +17,7 @@ import (
 // written out: ids are minted "new-<kind>-<n>" in order, and every timestamp
 // is the fixed clock's 2026-11-29T12:00:00Z.
 
-// @openspec auth/changing-access#a-new-stack
+// @openspec backend/auth/changing-access#a-new-stack
 // @openspec ui/create-stack#what-you-may-do-there
 // @openspec ui/create-stack#a-name-too-close-to-another-stacks
 func TestCreateStack_Is201AtItsLocationWithTheCreatorsCapabilities(t *testing.T) {
@@ -48,7 +48,7 @@ func TestCreateStack_WithoutANameIsValidationFailedOnName(t *testing.T) {
 }
 
 // Not even an admin renames a stack: there is nothing to send a new name to.
-// @openspec stacks/deleting#another-name
+// @openspec backend/stacks/deleting#another-name
 func TestStack_KeepsTheNameItWasCreatedWith(t *testing.T) {
 	for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodPost} {
 		t.Run(method, func(t *testing.T) {
@@ -64,7 +64,7 @@ func TestStack_KeepsTheNameItWasCreatedWith(t *testing.T) {
 	}
 }
 
-// @openspec stacks/deleting#the-stack-and-its-runs
+// @openspec backend/stacks/deleting#the-stack-and-its-runs
 func TestDeleteStack_Is204AndTheStackIsGone(t *testing.T) {
 	h := newHarness(t)
 	h.world.GivenIdleStackTemplate()
@@ -77,7 +77,7 @@ func TestDeleteStack_Is204AndTheStackIsGone(t *testing.T) {
 	assert.JSONEq(t, notFoundBody, h.call("olive", http.MethodGet, tenantRoot+"/stacks/stack-1", "").Body.String())
 }
 
-// @openspec stacks/deleting#an-unfinished-run
+// @openspec backend/stacks/deleting#an-unfinished-run
 func TestDeleteStack_WithSomethingInTheWayIsStackInUse(t *testing.T) {
 	h := waitingPlanHarness(t)
 	h.world.GrantStack("olive", authorization.RelationOwner)
@@ -93,7 +93,7 @@ func TestDeleteStack_WithSomethingInTheWayIsStackInUse(t *testing.T) {
 
 // A credential has no read of its own, so its 201 carries no Location, and a
 // value defaults to sensitive and never comes back.
-// @openspec environment/handling#nobody-says-which-it-is
+// @openspec backend/environment/handling#nobody-says-which-it-is
 func TestCreateCredential_SensitiveByDefaultAndItsValueIsNotReturned(t *testing.T) {
 	h := ownerHarness(t)
 
@@ -105,7 +105,7 @@ func TestCreateCredential_SensitiveByDefaultAndItsValueIsNotReturned(t *testing.
 		`"created_at":"2026-11-29T12:00:00Z"}`, response.Body.String())
 }
 
-// @openspec environment/handling#a-variable
+// @openspec backend/environment/handling#a-variable
 func TestCreateCredential_NotSensitiveReturnsItsValue(t *testing.T) {
 	h := ownerHarness(t)
 
@@ -125,7 +125,7 @@ func TestCreateCredential_ValueIsListedExactlyAsSent(t *testing.T) {
 	assert.Contains(t, response.Body.String(), `"value":"  line one\nline two \n"`)
 }
 
-// @openspec environment/handling#a-variable
+// @openspec backend/environment/handling#a-variable
 // @openspec ui/environment#a-saved-secret
 func TestListCredentials_ShowsOnlyValuesThatAreNotSensitive(t *testing.T) {
 	h := ownerHarness(t)
@@ -196,7 +196,7 @@ func TestStartRun_UnknownOperationIsValidationFailed(t *testing.T) {
 }
 
 // Run #7's plan is waiting, so it is the run in the way, named in the detail.
-// @openspec runs/approving#a-second-run
+// @openspec backend/runs/approving#a-second-run
 func TestStartRun_WhileAPlanWaitsIsRunInFlightNamingIt(t *testing.T) {
 	h := waitingPlanHarness(t)
 	h.world.GrantStack("otis", authorization.RelationOperator)
@@ -236,7 +236,7 @@ func TestApproveRun_RunNoLongerWaitingIsRunNotApprovable(t *testing.T) {
 
 // The trail is down, and the answer is still no; the log keeps what the trail
 // couldn't.
-// @openspec audit/trail#a-refusal-that-cant-be-recorded
+// @openspec backend/audit/trail#a-refusal-that-cant-be-recorded
 func TestApproveRun_RefusalTheTrailCannotRecordStandsAndIsLogged(t *testing.T) {
 	logs := captureLogs(t)
 	h := waitingPlanHarness(t)
@@ -264,7 +264,7 @@ func TestDiscardRun_Is204WithAReason(t *testing.T) {
 }
 
 // The fixture's run #7 was created at 10:00, and discarded at the clock's 12:00.
-// @openspec runs/approving#a-plan-someone-else-started
+// @openspec backend/runs/approving#a-plan-someone-else-started
 func TestGetRun_DiscardedRunNamesWhoDiscardedIt(t *testing.T) {
 	h := waitingPlanHarness(t)
 	h.world.SignedIn("ann", "Ann Lee")
@@ -291,7 +291,7 @@ func TestDiscardRun_FinishedRunIsRunNotDiscardable(t *testing.T) {
 		`"detail":"The run has no plan waiting to discard.","request_id":"req-1"}`, response.Body.String())
 }
 
-// @openspec runs/approving#ending-a-plan-that-waits
+// @openspec backend/runs/approving#ending-a-plan-that-waits
 func TestEndRun_PlanWaitingForApprovalIsRunNotEndable(t *testing.T) {
 	h := waitingPlanHarness(t)
 	h.world.GrantStack("otis", authorization.RelationOperator)
@@ -393,7 +393,7 @@ func TestAssignStackRole_UserSubInTheBodyIsMalformed(t *testing.T) {
 	assert.JSONEq(t, schemaMismatchBody, response.Body.String())
 }
 
-// @openspec auth/changing-access#someone-who-has-never-signed-in
+// @openspec backend/auth/changing-access#someone-who-has-never-signed-in
 func TestAssignRole_PersonWhoNeverSignedInIsValidationFailed(t *testing.T) {
 	grants := map[string]string{
 		"on a stack":      patsStackGrant,
@@ -460,7 +460,7 @@ func TestRevokeStackRole_LastOwnerIsRefused(t *testing.T) {
 		`"detail":"This is the stack's last owner. Make someone else owner first.","request_id":"req-1"}`, response.Body.String())
 }
 
-// @openspec auth/changing-access#the-only-admin
+// @openspec backend/auth/changing-access#the-only-admin
 func TestPlatformRoles_TakingTheLastAdminsRoleIsAConflict(t *testing.T) {
 	requests := map[string]struct{ method, body string }{
 		"demoting": {http.MethodPut, `{"role":"viewer"}`},

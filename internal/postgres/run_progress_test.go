@@ -139,7 +139,7 @@ func TestARunsLogsListThePlansBeforeTheApplysEachInCommandOrder(t *testing.T) {
 	assert.Equal(t, []string{"plan-1", "plan-2", "apply-1"}, keys(logs, func(log domain.TemplateRunLog) string { return log.Name }))
 }
 
-// @openspec auth/visibility#through-a-run-or-a-stack-they-can-see
+// @openspec backend/auth/visibility#through-a-run-or-a-stack-they-can-see
 func TestALogIsFoundOnlyUnderTheRunItBelongsTo(t *testing.T) {
 	t.Parallel()
 	// run-other, of the same install, has an apply-1 that run-web doesn't.

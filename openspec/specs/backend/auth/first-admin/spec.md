@@ -2,7 +2,7 @@
 
 ## Purpose
 
-How an install gets its first admin, and how whoever runs the server makes someone an admin at any time after that. How admins give roles in the app is in `auth/changing-access`.
+How an install gets its first admin, and how whoever runs the server makes someone an admin at any time after that. How admins give roles in the app is in `backend/auth/changing-access`.
 
 ## Requirements
 

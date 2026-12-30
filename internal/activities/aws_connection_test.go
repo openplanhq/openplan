@@ -278,7 +278,7 @@ func TestTheTemplatesRoleForOnePhaseLeavesTheOtherToTheStacksRunRole(t *testing.
 	}
 }
 
-// @openspec environment/handling#an-aws-role-of-the-templates-own
+// @openspec backend/environment/handling#an-aws-role-of-the-templates-own
 func TestARunIsNotGivenTheStacksPhaseRolesThatItsTemplatesRunRoleReplaces(t *testing.T) {
 	f := newCredentialsFixture(t)
 	f.stack("OPENPLAN_AWS_PLAN_ROLE_ARN", "arn:aws:iam::111111111111:role/stack-plan", false)

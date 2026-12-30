@@ -106,7 +106,7 @@ func startsAPlan(a access, service *app.Service, sub string) error {
 	return err
 }
 
-// @openspec audit/trail#on-a-stack
+// @openspec backend/audit/trail#on-a-stack
 func TestTheTrailSaysWhoChangedAPersonsRoleOnAStackAndFromWhichToWhich(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -123,7 +123,7 @@ func TestTheTrailSaysWhoChangedAPersonsRoleOnAStackAndFromWhichToWhich(t *testin
 	}, a.recorded())
 }
 
-// @openspec audit/trail#on-the-platform
+// @openspec backend/audit/trail#on-the-platform
 func TestTheTrailSaysWhoChangedAPersonsRoleOnThePlatformAndFromWhichToWhich(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -142,8 +142,8 @@ func TestTheTrailSaysWhoChangedAPersonsRoleOnThePlatformAndFromWhichToWhich(t *t
 
 // pat has no role at first, so taking hers away and giving her the same one
 // twice both ask for what is already so.
-// @openspec auth/changing-access#the-role-they-already-have
-// @openspec auth/changing-access#no-role-to-take-away
+// @openspec backend/auth/changing-access#the-role-they-already-have
+// @openspec backend/auth/changing-access#no-role-to-take-away
 func TestTheTrailSaysWhoAskedForARoleThatWasAlreadySo(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -168,7 +168,7 @@ func TestTheTrailSaysWhoAskedForARoleThatWasAlreadySo(t *testing.T) {
 	assert.Equal(t, []string{"editor"}, a.platformRolesOf("pat"))
 }
 
-// @openspec audit/trail#a-new-stack
+// @openspec backend/audit/trail#a-new-stack
 func TestTheTrailSaysWhoCreatedAStackAndOwnsIt(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -181,7 +181,7 @@ func TestTheTrailSaysWhoCreatedAStackAndOwnsIt(t *testing.T) {
 }
 
 // olive's and vera's roles go with the stack, and have no entry of their own.
-// @openspec audit/trail#a-deleted-stack
+// @openspec backend/audit/trail#a-deleted-stack
 func TestTheTrailSaysWhoDeletedAStackInOneEntry(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -200,7 +200,7 @@ func decided(sub string, action domain.AuditAction, runID domain.TemplateRunID) 
 	}
 }
 
-// @openspec audit/trail#an-approval
+// @openspec backend/audit/trail#an-approval
 func TestTheTrailSaysWhoApprovedAPlan(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -211,7 +211,7 @@ func TestTheTrailSaysWhoApprovedAPlan(t *testing.T) {
 	assert.Equal(t, []domain.SecurityAuditEvent{decided("olive", domain.AuditActionApprovalGranted, waitingRun)}, a.recorded())
 }
 
-// @openspec audit/trail#an-apply-that-skips-the-approval
+// @openspec backend/audit/trail#an-apply-that-skips-the-approval
 func TestTheTrailSaysWhoStartedAnApplyThatSkipsTheApproval(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -221,7 +221,7 @@ func TestTheTrailSaysWhoStartedAnApplyThatSkipsTheApproval(t *testing.T) {
 	assert.Equal(t, []domain.SecurityAuditEvent{decided("olive", domain.AuditActionApprovalGranted, "run-new")}, a.recorded())
 }
 
-// @openspec audit/trail#a-discarded-plan
+// @openspec backend/audit/trail#a-discarded-plan
 func TestTheTrailSaysWhoDiscardedAPlan(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -232,8 +232,8 @@ func TestTheTrailSaysWhoDiscardedAPlan(t *testing.T) {
 	assert.Equal(t, []domain.SecurityAuditEvent{decided("olive", domain.AuditActionRunDiscarded, waitingRun)}, a.recorded())
 }
 
-// @openspec runs/approving#a-plan-that-was-approved
-// @openspec audit/trail#a-plan-approved-and-then-discarded
+// @openspec backend/runs/approving#a-plan-that-was-approved
+// @openspec backend/audit/trail#a-plan-approved-and-then-discarded
 func TestTheTrailSaysWhoApprovedAPlanThatWasThenDiscarded(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -249,7 +249,7 @@ func TestTheTrailSaysWhoApprovedAPlanThatWasThenDiscarded(t *testing.T) {
 	}, a.recorded())
 }
 
-// @openspec audit/trail#an-entry-from-a-request
+// @openspec backend/audit/trail#an-entry-from-a-request
 func TestTheTrailSaysWhenAChangeWasMade(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -263,7 +263,7 @@ func TestTheTrailSaysWhenAChangeWasMade(t *testing.T) {
 
 // vera's role is taken away in one request, and pat, who has no role, is refused
 // in another.
-// @openspec audit/trail#an-entry-from-a-request
+// @openspec backend/audit/trail#an-entry-from-a-request
 func TestTheTrailSaysWhichRequestMadeAChangeOrWasRefusedOne(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -279,8 +279,8 @@ func TestTheTrailSaysWhichRequestMadeAChangeOrWasRefusedOne(t *testing.T) {
 	assert.Equal(t, "req-made", recorded[1].CorrelationID)
 }
 
-// @openspec audit/trail#a-role-that-doesnt-allow-it
-// @openspec audit/trail#a-stack-they-cant-see
+// @openspec backend/audit/trail#a-role-that-doesnt-allow-it
+// @openspec backend/audit/trail#a-stack-they-cant-see
 func TestTheTrailSaysWhoWasRefusedWhichChange(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
@@ -306,8 +306,8 @@ func TestTheTrailSaysWhoWasRefusedWhichChange(t *testing.T) {
 }
 
 // olive is the stack's only owner, and ada the platform's only admin.
-// @openspec audit/trail#the-only-owner-or-the-only-admin
-// @openspec audit/trail#an-approval-that-comes-too-late
+// @openspec backend/audit/trail#the-only-owner-or-the-only-admin
+// @openspec backend/audit/trail#an-approval-that-comes-too-late
 func TestTheTrailSaysWhoWasStoppedByWhatAndWhy(t *testing.T) {
 	t.Parallel()
 	planWas := func(status domain.TemplateRunStatus) func(access) {
@@ -393,7 +393,7 @@ func (a access) saved() saved {
 	}
 }
 
-// @openspec audit/trail#the-entry-cant-be-saved
+// @openspec backend/audit/trail#the-entry-cant-be-saved
 func TestAChangeTheTrailCannotRecordIsNotMade(t *testing.T) {
 	t.Parallel()
 	planWaits := access.planWaits
@@ -434,7 +434,7 @@ func TestAChangeTheTrailCannotRecordIsNotMade(t *testing.T) {
 	}
 }
 
-// @openspec audit/trail#the-change-cant-be-made
+// @openspec backend/audit/trail#the-change-cant-be-made
 func TestAChangeThatFailsLeavesNothingInTheTrail(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {

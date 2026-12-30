@@ -2,7 +2,7 @@
 
 ## Purpose
 
-When a stack can be deleted, what goes with it and what stays. Who may delete one is in `auth/roles`. That a stack keeps its name is here too.
+When a stack can be deleted, what goes with it and what stays. Who may delete one is in `backend/auth/roles`. That a stack keeps its name is here too.
 
 ## Requirements
 

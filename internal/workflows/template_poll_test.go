@@ -12,7 +12,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 )
 
-// @openspec templates/catalogue#the-branch-has-moved
+// @openspec backend/templates/catalogue#the-branch-has-moved
 func TestTemplatePollWorkflowSyncsMovedTemplatesOnce(t *testing.T) {
 	h := newHarness(t)
 

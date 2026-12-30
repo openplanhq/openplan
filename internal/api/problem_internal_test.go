@@ -126,7 +126,7 @@ func TestWriteAppError_SpecificSentinelWinsOverInvalidCommandItIsJoinedWith(t *t
 		`"detail":"The template is being torn down, or has no revision to run. One whose destroy failed can only be destroyed again.","request_id":"req-1"}`, response.Body.String())
 }
 
-// @openspec stacks/deleting#what-is-in-the-way
+// @openspec backend/stacks/deleting#what-is-in-the-way
 func TestWriteAppError_StackInUseSaysWhatToDoAboutEachInstallInTheWay(t *testing.T) {
 	response := renderAppError(&app.StackInUseError{Blockers: []domain.StackBlocker{
 		{StackTemplateID: "st-1", Key: "vpc", Reason: domain.StackBlockedByInfrastructure},
@@ -282,7 +282,7 @@ var runInFlightDetails = []struct {
 	{domain.TemplateRunCompleted, "Another run on this template is still in progress. Wait for it to finish or discard it."},
 }
 
-// @openspec runs/approving#a-change-during-a-run
+// @openspec backend/runs/approving#a-change-during-a-run
 // @openspec ui/change-revision#a-run-in-the-way
 func TestWriteAppError_RunInFlightDetailNamesTheRunAndWhatToDo(t *testing.T) {
 	for _, tc := range runInFlightDetails {

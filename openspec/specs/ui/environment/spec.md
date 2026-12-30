@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Hold the secrets and variables runs get: a stack's go to every template on it, and a template's own to that template alone. Each Environment has two tabs: Secrets, for values to keep hidden, and Variables, for values that can be read back. A stack's Environment is at `/stacks/<id>/environment`. A template's is the Environment tab of an installed template, `/stacks/<id>/templates/<id>/environment`. Both are open to those who manage the stack's access: its owners and platform admins. Which entries a run gets, and what it shows of them, is in [Handling secrets and variables](../../environment/handling/spec.md).
+Hold the secrets and variables runs get: a stack's go to every template on it, and a template's own to that template alone. Each Environment has two tabs: Secrets, for values to keep hidden, and Variables, for values that can be read back. A stack's Environment is at `/stacks/<id>/environment`. A template's is the Environment tab of an installed template, `/stacks/<id>/templates/<id>/environment`. Both are open to those who manage the stack's access: its owners and platform admins. Which entries a run gets, and what it shows of them, is in [Handling secrets and variables](../../backend/environment/handling/spec.md).
 
 ## Requirements
 

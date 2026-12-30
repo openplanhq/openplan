@@ -6,7 +6,7 @@
 // path and the scenario's name in lower case, without apostrophes, hyphens for
 // the rest:
 //
-//   // @openspec auth/sign-in-and-sessions#a-copied-cookie
+//   // @openspec backend/auth/sign-in-and-sessions#a-copied-cookie
 //   func TestLogout_EndsTheSession(t *testing.T) {
 //
 // It fails for a scenario no test names, a comment that names no scenario, and

@@ -135,7 +135,7 @@ func TestAWSAuthWithoutAnIssuerFailsTheCommand(t *testing.T) {
 
 // The entry may be kept as a secret, so the reason a run failed names it and
 // not what it holds.
-// @openspec environment/handling#a-switch-that-is-neither-true-nor-false
+// @openspec backend/environment/handling#a-switch-that-is-neither-true-nor-false
 func TestASwitchThatIsNeitherTrueNorFalseIsNamedWithoutItsValue(t *testing.T) {
 	f := newCredentialsFixture(t)
 	f.stack("OPENPLAN_AWS_PROVIDER_AUTH", "hunter2", true)

@@ -89,8 +89,8 @@ func TestUnauthorized_MiddlewaresBodyEqualsTheAPIs(t *testing.T) {
 }
 
 // Anyone signed in may ask, uma with no role included.
-// @openspec auth/roles#someone-with-no-role
-// @openspec auth/visibility#someone-who-is-signed-in
+// @openspec backend/auth/roles#someone-with-no-role
+// @openspec backend/auth/visibility#someone-who-is-signed-in
 func TestVersion_ASessionIsToldTheApisOwn(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.givenSession("cookie-1", "uma", "sid-1")
@@ -114,7 +114,7 @@ func TestVersion_WithoutAPrincipalIs401(t *testing.T) {
 
 // The exact version tells a stranger which known holes to try, so no answer
 // that needs no session says it.
-// @openspec auth/visibility#nobody-is-signed-in
+// @openspec backend/auth/visibility#nobody-is-signed-in
 func TestVersion_NoAnswerWithoutASessionHoldsIt(t *testing.T) {
 	requests := map[string]struct{ method, path string }{
 		"the caller's identity":      {http.MethodGet, "/v1/me"},

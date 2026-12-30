@@ -1129,7 +1129,7 @@ func TestSyncTemplateRetriesACloneWhoseTokenGitHubRefused(t *testing.T) {
 
 // A clone failing for a cause the sync does not know, such as GitHub out of
 // reach, says nothing about the template and may clear by itself (#916).
-// @openspec templates/catalogue#a-sync-that-failed-on-the-way
+// @openspec backend/templates/catalogue#a-sync-that-failed-on-the-way
 func TestSyncTemplateRetriesACloneThatCouldNotReachGitHub(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{cloneErr: errExit128, cloneOutput: gitConnectionRefused})
 
@@ -1181,7 +1181,7 @@ func TestSyncTemplateOfAModuleThatDoesNotParseIsModuleInvalid(t *testing.T) {
 
 // A commit no template can be read from gives nothing to install, and the sync
 // is recorded invalid with what is wrong.
-// @openspec templates/catalogue#a-commit-that-cant-be-read
+// @openspec backend/templates/catalogue#a-commit-that-cant-be-read
 func TestAnInvalidSyncRecordsItsReasonAndNoRevision(t *testing.T) {
 	repositories := map[string]struct {
 		files  map[string]string

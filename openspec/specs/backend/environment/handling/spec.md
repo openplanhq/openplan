@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What openplan does with the secrets and variables in the Environment of a stack, or of a template on it: what it shows of them, which ones a run gets, and what a run shows. A secret is a value to keep hidden, and a variable is one that can be read back. Who may see, add and delete them is in `auth/roles`. The variables that a template's own code asks for are something else: who sees those is in `auth/visibility`.
+What openplan does with the secrets and variables in the Environment of a stack, or of a template on it: what it shows of them, which ones a run gets, and what a run shows. A secret is a value to keep hidden, and a variable is one that can be read back. Who may see, add and delete them is in `backend/auth/roles`. The variables that a template's own code asks for are something else: who sees those is in `backend/auth/visibility`.
 
 ## Requirements
 

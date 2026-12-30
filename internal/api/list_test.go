@@ -76,8 +76,8 @@ const (
 
 const queuePath = tenantRoot + "/queue"
 
-// @openspec auth/roles#someone-with-no-role
-// @openspec auth/visibility#what-someone-asked-openplan-to-do
+// @openspec backend/auth/roles#someone-with-no-role
+// @openspec backend/auth/visibility#what-someone-asked-openplan-to-do
 func TestListQueue_OnePageListsOnlyTheCallersItemsWithANullCursor(t *testing.T) {
 	h := newHarness(t, quinnsQueue())
 

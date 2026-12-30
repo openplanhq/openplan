@@ -444,7 +444,7 @@ const (
 	olga = "olga"
 )
 
-// @openspec auth/visibility#a-role-on-one-stack
+// @openspec backend/auth/visibility#a-role-on-one-stack
 func TestTemplateRead_AnyStackRoleMayRead(t *testing.T) {
 	for _, tc := range templateReads {
 		for _, role := range []authorization.Relation{
@@ -479,7 +479,7 @@ func TestTemplateRead_PlatformViewerMayRead(t *testing.T) {
 
 // Anyone the identity provider lets in can sign in, so a session alone opens
 // nothing, and the refusal says nothing about what exists.
-// @openspec auth/visibility#no-role
+// @openspec backend/auth/visibility#no-role
 func TestTemplateRead_SomeoneWithNoRoleIsRefusedWhetherOrNotTheTargetExists(t *testing.T) {
 	for _, tc := range templateReads {
 		t.Run(tc.name, func(t *testing.T) {
@@ -496,7 +496,7 @@ func TestTemplateRead_SomeoneWithNoRoleIsRefusedWhetherOrNotTheTargetExists(t *t
 	}
 }
 
-// @openspec auth/visibility#their-last-role-goes
+// @openspec backend/auth/visibility#their-last-role-goes
 func TestTemplateRead_LosingTheLastStackRoleEndsIt(t *testing.T) {
 	for _, tc := range templateReads {
 		t.Run(tc.name, func(t *testing.T) {
@@ -528,7 +528,7 @@ func TestTemplateRead_DeletingTheOnlyStackHeldEndsIt(t *testing.T) {
 	require.ErrorIs(t, err, app.ErrForbidden)
 }
 
-// @openspec auth/visibility#one-of-two-roles-goes
+// @openspec backend/auth/visibility#one-of-two-roles-goes
 func TestTemplateRead_LosingOneOfTwoStackRolesKeepsIt(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenEveryReadTarget(w)
@@ -579,7 +579,7 @@ func TestTemplateRead_RoleHereCountsBesideOneInAnotherTenant(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// @openspec auth/visibility#a-role-on-one-stack
+// @openspec backend/auth/visibility#a-role-on-one-stack
 func TestTemplateRead_CreatingAStackLetsItsPeopleRead(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenEveryReadTarget(w)

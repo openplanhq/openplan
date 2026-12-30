@@ -291,7 +291,7 @@ func TestBackchannelLogout_TokenThatFailsVerificationIs400(t *testing.T) {
 	assert.Equal(t, "invalid request\n", response.Body.String())
 }
 
-// @openspec auth/sign-in-and-sessions#a-message-that-isnt-the-providers
+// @openspec backend/auth/sign-in-and-sessions#a-message-that-isnt-the-providers
 func TestBackchannelLogout_TokenThatFailsVerificationEndsNoSession(t *testing.T) {
 	h := newAuthHarness(t, umasTokens)
 	h.givenSession("cookie-1", "uma", "sid-1")
@@ -314,7 +314,7 @@ func TestBackchannelLogout_BodyOver64KiBIsRefusedAndEndsNoSession(t *testing.T) 
 }
 
 // A sid names one browser: the user's other browser stays signed in.
-// @openspec auth/sign-in-and-sessions#one-browsers-session
+// @openspec backend/auth/sign-in-and-sessions#one-browsers-session
 func TestBackchannelLogout_SidEndsOnlyThatBrowsersSession(t *testing.T) {
 	h := newAuthHarness(t, umasTokens)
 	h.givenSession("laptop", "uma", "sid-1")
@@ -341,7 +341,7 @@ func TestBackchannelLogout_MatchedSidLeavesTheSubjectsSessionsWithoutASid(t *tes
 
 // A sid that matches nothing falls back to the subject's sessions that carry
 // no sid, which a sid can never reach, and leaves the ones that do alone.
-// @openspec auth/sign-in-and-sessions#a-provider-session-openplan-doesnt-know
+// @openspec backend/auth/sign-in-and-sessions#a-provider-session-openplan-doesnt-know
 func TestBackchannelLogout_UnmatchedSidEndsOnlyTheSubjectsSessionsWithoutASid(t *testing.T) {
 	h := newAuthHarness(t, umasTokens)
 	h.givenSession("no-sid", "uma", "")
@@ -353,7 +353,7 @@ func TestBackchannelLogout_UnmatchedSidEndsOnlyTheSubjectsSessionsWithoutASid(t 
 	assert.Equal(t, http.StatusOK, h.meWithSession("phone").Code)
 }
 
-// @openspec auth/sign-in-and-sessions#all-of-a-persons-sessions
+// @openspec backend/auth/sign-in-and-sessions#all-of-a-persons-sessions
 func TestBackchannelLogout_NoSidEndsEverySessionOfTheSubjectOnly(t *testing.T) {
 	h := newAuthHarness(t, umasTokens)
 	h.givenSession("laptop", "uma", "sid-1")
@@ -461,7 +461,7 @@ func TestCallback_SealedReturnToAnotherOriginLandsOnTheRoot(t *testing.T) {
 	assert.Equal(t, "/", response.Header().Get("Location"))
 }
 
-// @openspec auth/sign-in-and-sessions#someone-new
+// @openspec backend/auth/sign-in-and-sessions#someone-new
 func TestCallback_SessionCookieItSetsAuthenticatesTheSignedInUser(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	transaction, state := h.login(t, "/")
@@ -475,8 +475,8 @@ func TestCallback_SessionCookieItSetsAuthenticatesTheSignedInUser(t *testing.T) 
 		`"tenant_id":"tenant-1","session_expires_at":"2026-11-29T13:00:00Z"}`, response.Body.String())
 }
 
-// @openspec auth/sign-in-and-sessions#in-use-all-day
-// @openspec auth/sign-in-and-sessions#other-lengths
+// @openspec backend/auth/sign-in-and-sessions#in-use-all-day
+// @openspec backend/auth/sign-in-and-sessions#other-lengths
 func TestCallback_SessionEndsAtTheLengthsTheServerIsGiven(t *testing.T) {
 	// Signed in at 12:00, so the shorter length says when it ends.
 	for name, tc := range map[string]struct {
@@ -498,7 +498,7 @@ func TestCallback_SessionEndsAtTheLengthsTheServerIsGiven(t *testing.T) {
 	}
 }
 
-// @openspec auth/sign-in-and-sessions#a-provider-token-sent-with-a-request
+// @openspec backend/auth/sign-in-and-sessions#a-provider-token-sent-with-a-request
 func TestSession_TheProvidersTokenIsNoWayIn(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	request := newRequest(http.MethodGet, "/v1/me", "")
@@ -535,7 +535,7 @@ func TestCallback_StateThatIsNotTheLoginsIsTheSignInFailedPage(t *testing.T) {
 // The state check is the only defence against login CSRF: an attacker's
 // callback, carrying their own code and state, must not sign the victim's
 // browser in. It fails silently if it regresses, since logins keep working.
-// @openspec auth/sign-in-and-sessions#a-sign-in-the-provider-didnt-confirm
+// @openspec backend/auth/sign-in-and-sessions#a-sign-in-the-provider-didnt-confirm
 func TestCallback_StateThatIsNotTheLoginsCreatesNoSession(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	transaction, _ := h.login(t, "/")
@@ -603,7 +603,7 @@ func TestCallback_TokenWithoutANonceIsTheSignInFailedPage(t *testing.T) {
 	assert.Empty(t, h.sessions.rows)
 }
 
-// @openspec auth/sign-in-and-sessions#a-sign-in-the-provider-didnt-confirm
+// @openspec backend/auth/sign-in-and-sessions#a-sign-in-the-provider-didnt-confirm
 func TestCallback_TokenWithAnotherNonceIsTheSignInFailedPage(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	transaction, state := h.login(t, "/")
@@ -647,7 +647,7 @@ func (h *authHarness) signInAgain(t *testing.T, held string) *httptest.ResponseR
 	return h.callback("code=code-1&state="+url.QueryEscape(state), transaction, sessionCookie(held))
 }
 
-// @openspec auth/sign-in-and-sessions#signing-in-again
+// @openspec backend/auth/sign-in-and-sessions#signing-in-again
 func TestCallback_EndsTheSessionTheBrowserAlreadyHeld(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.givenSession("ottos-cookie", "otto", "sid-5")
@@ -657,7 +657,7 @@ func TestCallback_EndsTheSessionTheBrowserAlreadyHeld(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, h.meWithSession("ottos-cookie").Code)
 }
 
-// @openspec auth/sign-in-and-sessions#other-browsers
+// @openspec backend/auth/sign-in-and-sessions#other-browsers
 func TestCallback_LeavesSessionsInOtherBrowsers(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.givenSession("laptop", "uma", "sid-1")
@@ -682,7 +682,7 @@ func TestCallback_CookieOfAnUnknownSessionDoesNotStopTheSignIn(t *testing.T) {
 
 // Anyone can send a browser to the callback, so one that fails must not sign
 // the person out of the session they have.
-// @openspec auth/sign-in-and-sessions#a-sign-in-that-fails
+// @openspec backend/auth/sign-in-and-sessions#a-sign-in-that-fails
 func TestCallback_FailedSignInLeavesTheSessionTheBrowserHeld(t *testing.T) {
 	now := time.Now().Unix()
 	for name, failed := range map[string]struct {
@@ -720,7 +720,7 @@ func TestCallback_SignInThatCannotBeStoredLeavesTheSessionTheBrowserHeld(t *test
 
 // The new session is stored by then. Failing the sign-in would leave the
 // person with a session they never got the cookie for.
-// @openspec auth/sign-in-and-sessions#the-earlier-session-cant-be-ended
+// @openspec backend/auth/sign-in-and-sessions#the-earlier-session-cant-be-ended
 func TestCallback_HeldSessionThatCannotBeEndedDoesNotStopTheSignIn(t *testing.T) {
 	h := newAuthHarness(t, nil)
 	h.givenSession("cookie-1", "uma", "sid-1")
@@ -743,7 +743,7 @@ func TestCallback_HeldSessionThatCannotBeEndedIsLogged(t *testing.T) {
 	assert.Subset(t, logLine(t, logs, "auth callback: failed to revoke the previous session"), map[string]any{"level": "ERROR", "error": "connection refused"})
 }
 
-// @openspec auth/sign-in-and-sessions#a-copied-cookie
+// @openspec backend/auth/sign-in-and-sessions#a-copied-cookie
 // @openspec ui/every-page#logging-out
 func TestLogout_EndsTheSession(t *testing.T) {
 	h := newAuthHarness(t, nil)

@@ -79,7 +79,7 @@ func TestADeletedStackIsNotFound(t *testing.T) {
 	assert.ErrorIs(t, err, app.ErrNotFound)
 }
 
-// @openspec stacks/deleting#the-list-of-stacks
+// @openspec backend/stacks/deleting#the-list-of-stacks
 func TestADeletedStackIsInNoList(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -108,7 +108,7 @@ func TestADeletedStacksRowSaysWhoDeletedItAndWhen(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from stacks where id = 'stack-1' and deleted_by = 'deleter' and deleted_at = $1`, deletedAt))
 }
 
-// @openspec stacks/deleting#its-runs-and-their-logs
+// @openspec backend/stacks/deleting#its-runs-and-their-logs
 func TestDeletingAStackKeepsWhatItsRunsDid(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -133,7 +133,7 @@ func TestDeletingAStackKeepsWhatItsRunsDid(t *testing.T) {
 		where s.id = 'stack-1' and r.id = $1`, webRun))
 }
 
-// @openspec stacks/deleting#secrets-and-aws-connections
+// @openspec backend/stacks/deleting#secrets-and-aws-connections
 func TestDeletingAStackErasesItsSecretsAndItsInstalls(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -149,7 +149,7 @@ func TestDeletingAStackErasesItsSecretsAndItsInstalls(t *testing.T) {
 	assert.Equal(t, 0, f.count(`select count(*) from scoped_credentials`))
 }
 
-// @openspec stacks/deleting#secrets-and-aws-connections
+// @openspec backend/stacks/deleting#secrets-and-aws-connections
 func TestDeletingAStackErasesItsAWSConnectionsAndItsInstalls(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -164,7 +164,7 @@ func TestDeletingAStackErasesItsAWSConnectionsAndItsInstalls(t *testing.T) {
 	assert.Equal(t, 0, f.connections())
 }
 
-// @openspec stacks/deleting#another-stacks
+// @openspec backend/stacks/deleting#another-stacks
 func TestDeletingAStackLeavesAnotherStacksSecretsAlone(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -199,7 +199,7 @@ func TestTwoDeletedStacksMayHaveHadOneSlug(t *testing.T) {
 	assert.NoError(t, f.deleteStack())
 }
 
-// @openspec templates/catalogue#its-stack-was-deleted
+// @openspec backend/templates/catalogue#its-stack-was-deleted
 func TestATemplateOnlyADeletedStackHadInstalledCanBeDeleted(t *testing.T) {
 	t.Parallel()
 	// st-web was never applied, so it goes with its stack. If it kept hold of
@@ -213,7 +213,7 @@ func TestATemplateOnlyADeletedStackHadInstalledCanBeDeleted(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// @openspec stacks/deleting#a-template-that-was-never-applied
+// @openspec backend/stacks/deleting#a-template-that-was-never-applied
 func TestAnInstallNothingWasEverAppliedOnIsNotInTheWay(t *testing.T) {
 	t.Parallel()
 	cases := map[string]func(fixture){
@@ -246,8 +246,8 @@ func TestAnInstallNothingWasEverAppliedOnIsNotInTheWay(t *testing.T) {
 	}
 }
 
-// @openspec stacks/deleting#a-template-that-was-applied
-// @openspec stacks/deleting#an-apply-with-no-record-of-how-far-it-got
+// @openspec backend/stacks/deleting#a-template-that-was-applied
+// @openspec backend/stacks/deleting#an-apply-with-no-record-of-how-far-it-got
 // @openspec ui/stack-settings#a-template-in-the-way
 func TestAnInstallThatMayHaveSomethingRunningIsInTheWay(t *testing.T) {
 	t.Parallel()
@@ -295,8 +295,8 @@ func TestAnInstallThatMayHaveSomethingRunningIsInTheWay(t *testing.T) {
 	}
 }
 
-// @openspec stacks/deleting#a-template-that-was-applied
-// @openspec stacks/deleting#a-template-that-was-destroyed
+// @openspec backend/stacks/deleting#a-template-that-was-applied
+// @openspec backend/stacks/deleting#a-template-that-was-destroyed
 func TestAStackWhoseAppliedTemplateWasDestroyedCanBeDeleted(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -322,7 +322,7 @@ func TestAStackWhoseAppliedTemplateWasDestroyedCanBeDeleted(t *testing.T) {
 	assert.NoError(t, f.deleteStack())
 }
 
-// @openspec stacks/deleting#a-destroy-with-nothing-to-remove
+// @openspec backend/stacks/deleting#a-destroy-with-nothing-to-remove
 func TestADestroyThatFoundNothingToRemoveCountsAsDestroyed(t *testing.T) {
 	t.Parallel()
 	// The template may have lost its state (#573), so what the apply made can
@@ -354,7 +354,7 @@ func TestADestroyThatFoundNothingToRemoveCountsAsDestroyed(t *testing.T) {
 	assert.NoError(t, f.deleteStack())
 }
 
-// @openspec stacks/deleting#an-unfinished-run
+// @openspec backend/stacks/deleting#an-unfinished-run
 // @openspec ui/stack-settings#a-template-in-the-way
 func TestAnUnfinishedRunIsInTheWay(t *testing.T) {
 	t.Parallel()
@@ -376,7 +376,7 @@ func TestAnUnfinishedRunIsInTheWay(t *testing.T) {
 	}
 }
 
-// @openspec stacks/deleting#what-is-in-the-way
+// @openspec backend/stacks/deleting#what-is-in-the-way
 // @openspec ui/stack-settings#several-templates-in-the-way
 func TestARefusedDeleteNamesEveryInstallInTheWayByKey(t *testing.T) {
 	t.Parallel()
@@ -395,7 +395,7 @@ func TestARefusedDeleteNamesEveryInstallInTheWayByKey(t *testing.T) {
 	}, blockers(t, err))
 }
 
-// @openspec stacks/deleting#a-template-that-was-applied
+// @openspec backend/stacks/deleting#a-template-that-was-applied
 // @openspec ui/stack-settings#a-template-in-the-way
 func TestARefusedDeleteLeavesTheStackAsItWas(t *testing.T) {
 	t.Parallel()
@@ -457,7 +457,7 @@ func (f fixture) holdOpen(write func(context.Context, app.TxRepo) error) (commit
 	}
 }
 
-// @openspec stacks/deleting#a-change-at-the-same-moment
+// @openspec backend/stacks/deleting#a-change-at-the-same-moment
 func TestNothingChangesInAStackBeingDeleted(t *testing.T) {
 	t.Parallel()
 	writes := map[string]func(context.Context, *postgres.Store) error{
@@ -518,7 +518,7 @@ func TestNothingChangesInAStackBeingDeleted(t *testing.T) {
 	}
 }
 
-// @openspec stacks/deleting#a-change-at-the-same-moment
+// @openspec backend/stacks/deleting#a-change-at-the-same-moment
 func TestADeleteWaitsForARunBeingStartedAndIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -536,7 +536,7 @@ func TestADeleteWaitsForARunBeingStartedAndIsRefused(t *testing.T) {
 	}}, blockers(t, outcome()))
 }
 
-// @openspec stacks/deleting#a-change-at-the-same-moment
+// @openspec backend/stacks/deleting#a-change-at-the-same-moment
 func TestADeleteWaitsForASecretBeingAddedAndErasesIt(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

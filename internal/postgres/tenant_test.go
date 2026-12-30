@@ -60,7 +60,7 @@ func tenantARows(t *testing.T) fixture {
 	return f
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotReadATenantsRow(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -116,7 +116,7 @@ func TestAnotherTenantCannotReadATenantsRow(t *testing.T) {
 	}
 }
 
-// @openspec auth/visibility#a-list
+// @openspec backend/auth/visibility#a-list
 func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -194,7 +194,7 @@ func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 	}
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotChangeATenantsStackTemplateConfig(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -205,7 +205,7 @@ func TestAnotherTenantCannotChangeATenantsStackTemplateConfig(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from stack_templates where id = $1 and desired_config_json = $2::jsonb`, webTemplate, desiredConfig))
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotChangeATenantsStackTemplateRevision(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -216,7 +216,7 @@ func TestAnotherTenantCannotChangeATenantsStackTemplateRevision(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from stack_templates where id = $1 and desired_template_revision_id = $2`, webTemplate, desiredRevision))
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotDeleteATenantsCredential(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -227,7 +227,7 @@ func TestAnotherTenantCannotDeleteATenantsCredential(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from scoped_credentials where id = $1`, tenantCredential))
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotDeleteATenantsTemplate(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -238,7 +238,7 @@ func TestAnotherTenantCannotDeleteATenantsTemplate(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from templates where id = $1`, tenantTemplate))
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotMoveATenantsTemplateToAnotherRef(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -249,7 +249,7 @@ func TestAnotherTenantCannotMoveATenantsTemplateToAnotherRef(t *testing.T) {
 	assert.Equal(t, 1, f.count(`select count(*) from templates where id = $1 and source_ref = 'main'`, tenantTemplate))
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotInstallIntoATenantsStack(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -263,7 +263,7 @@ func TestAnotherTenantCannotInstallIntoATenantsStack(t *testing.T) {
 	assert.Equal(t, 0, f.count(`select count(*) from stack_templates where id = 'st-intruder'`))
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotApproveATenantsRun(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -277,7 +277,7 @@ func TestAnotherTenantCannotApproveATenantsRun(t *testing.T) {
 	assert.Equal(t, 0, f.count(`select count(*) from template_run_approvals`))
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotDiscardATenantsPlan(t *testing.T) {
 	t.Parallel()
 	f := tenantARows(t)
@@ -295,7 +295,7 @@ func TestAnotherTenantCannotDiscardATenantsPlan(t *testing.T) {
 	assert.Equal(t, string(webRun), f.snapshots(webTemplate).pendingRunID)
 }
 
-// @openspec auth/visibility#something-of-another-tenants
+// @openspec backend/auth/visibility#something-of-another-tenants
 func TestAnotherTenantCannotEndATenantsRun(t *testing.T) {
 	t.Parallel()
 	// st-web's apply is running and still its pending plan.

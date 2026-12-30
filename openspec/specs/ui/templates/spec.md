@@ -2,7 +2,7 @@
 
 ## Purpose
 
-List every registered template, and say which ones openplan couldn't sync. A sync reads a template's code from GitHub again, at the commit its branch or tag points at now, and keeps that commit as a revision, which stacks can then add. Commits in between aren't kept. Which revision is the latest is in [The templates openplan has](../../templates/catalogue/spec.md). The page is `/templates`, open to anyone with a role on the platform or on any stack.
+List every registered template, and say which ones openplan couldn't sync. A sync reads a template's code from GitHub again, at the commit its branch or tag points at now, and keeps that commit as a revision, which stacks can then add. Commits in between aren't kept. Which revision is the latest is in [The templates openplan has](../../backend/templates/catalogue/spec.md). The page is `/templates`, open to anyone with a role on the platform or on any stack.
 
 ## Requirements
 

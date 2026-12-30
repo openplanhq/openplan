@@ -54,7 +54,7 @@ func TestReleaseDexConfigIsTheDevOne(t *testing.T) {
 // openplan never comes with an admin: nobody is one until someone runs
 // make-admin, or .env names them. Compared on their own, because environment
 // drops an empty value, so a file that forgot the setting would pass there.
-// @openspec auth/first-admin#the-compose-files-as-they-come
+// @openspec backend/auth/first-admin#the-compose-files-as-they-come
 func TestNeitherStackComesWithAnAdmin(t *testing.T) {
 	for _, path := range []string{devCompose, releaseCompose} {
 		t.Run(path, func(t *testing.T) {
@@ -67,7 +67,7 @@ func TestNeitherStackComesWithAnAdmin(t *testing.T) {
 	}
 }
 
-// @openspec auth/first-admin#the-compose-files-as-they-come
+// @openspec backend/auth/first-admin#the-compose-files-as-they-come
 func TestTheExampleSettingsNameNoAdmin(t *testing.T) {
 	example, err := os.ReadFile("../../.env.example")
 

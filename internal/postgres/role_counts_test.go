@@ -31,7 +31,7 @@ func (a access) assignOnStackOne(sub, role string) {
 	require.NoError(a.t, err)
 }
 
-// @openspec auth/roles#a-role-is-given
+// @openspec backend/auth/roles#a-role-is-given
 func TestARoleOnAStackCountsFromTheNextRequest(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -42,7 +42,7 @@ func TestARoleOnAStackCountsFromTheNextRequest(t *testing.T) {
 	assert.NoError(t, a.getsStackOne("pat"))
 }
 
-// @openspec auth/roles#a-role-is-given
+// @openspec backend/auth/roles#a-role-is-given
 func TestARoleOnThePlatformCountsFromTheNextRequest(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -53,7 +53,7 @@ func TestARoleOnThePlatformCountsFromTheNextRequest(t *testing.T) {
 	assert.NoError(t, a.getsStackOne("pat"))
 }
 
-// @openspec auth/roles#a-stack-created-later
+// @openspec backend/auth/roles#a-stack-created-later
 func TestARoleOnThePlatformCountsOnAStackCreatedLater(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -64,7 +64,7 @@ func TestARoleOnThePlatformCountsOnAStackCreatedLater(t *testing.T) {
 	assert.NoError(t, a.getsStack("pat", "stack-2"))
 }
 
-// @openspec auth/roles#a-role-is-taken-away
+// @openspec backend/auth/roles#a-role-is-taken-away
 func TestARoleTakenAwayOnAStackStopsCountingAtTheNextRequest(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -75,7 +75,7 @@ func TestARoleTakenAwayOnAStackStopsCountingAtTheNextRequest(t *testing.T) {
 	assert.ErrorIs(t, a.getsStackOne("vera"), app.ErrNotFound)
 }
 
-// @openspec auth/roles#a-role-is-taken-away
+// @openspec backend/auth/roles#a-role-is-taken-away
 func TestARoleTakenAwayOnThePlatformStopsCountingAtTheNextRequest(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -87,7 +87,7 @@ func TestARoleTakenAwayOnThePlatformStopsCountingAtTheNextRequest(t *testing.T) 
 	assert.ErrorIs(t, a.getsStackOne("pat"), app.ErrNotFound)
 }
 
-// @openspec auth/roles#a-role-is-lowered
+// @openspec backend/auth/roles#a-role-is-lowered
 func TestALoweredRoleAllowsOnlyWhatTheNewOneDoesFromTheNextRequest(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)

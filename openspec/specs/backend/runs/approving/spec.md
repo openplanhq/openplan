@@ -2,7 +2,7 @@
 
 ## Purpose
 
-When openplan carries out what a run planned, and when someone can approve a plan, discard it or end a run: what the server does, whatever page it is asked from. Which role each of these takes is in `auth/roles`.
+When openplan carries out what a run planned, and when someone can approve a plan, discard it or end a run: what the server does, whatever page it is asked from. Which role each of these takes is in `backend/auth/roles`.
 
 ## Requirements
 

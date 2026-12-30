@@ -32,7 +32,7 @@ func TestVerifyReturnsTheIdentityAndNonceOfAValidIDToken(t *testing.T) {
 	}, verified)
 }
 
-// @openspec auth/sign-in-and-sessions#a-token-that-claims-roles
+// @openspec backend/auth/sign-in-and-sessions#a-token-that-claims-roles
 func TestVerifyTakesNoRolesOrGroupsFromTheToken(t *testing.T) {
 	// Roles live only in openplan. A provider that names someone an admin, by
 	// any of the claims providers use, must change nothing about who they are.
@@ -85,7 +85,7 @@ func TestVerifyRefusesAnInvalidIDToken(t *testing.T) {
 	}
 }
 
-// @openspec auth/sign-in-and-sessions#a-sign-in-the-provider-didnt-confirm
+// @openspec backend/auth/sign-in-and-sessions#a-sign-in-the-provider-didnt-confirm
 func TestVerifyRefusesAnIDTokenSignedByAnotherKey(t *testing.T) {
 	provider := newIdentityProvider(t)
 	attacker := newSigningKey(t, testKeyID)

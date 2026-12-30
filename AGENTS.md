@@ -31,7 +31,7 @@ a new field needs a test that sends it.
 ## What the Product Must Do
 
 `openspec/specs/` says what the product does and must keep doing: one spec per
-page of the web app (`ui/`) and per area of the backend. A spec has
+page of the web app (`ui/`) and per area of the backend (`backend/`). A spec has
 requirements, each with scenarios, and a test in this repo proves every
 scenario.
 
@@ -51,7 +51,7 @@ draft.
 the scenario's name in lower case, without apostrophes, hyphens for the rest:
 
 ```go
-// @openspec auth/sign-in-and-sessions#a-copied-cookie
+// @openspec backend/auth/sign-in-and-sessions#a-copied-cookie
 func TestLogout_EndsTheSession(t *testing.T) {
 ```
 
