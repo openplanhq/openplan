@@ -204,8 +204,9 @@ func TestARunWhoseConnectionsCannotBeReadIsNotSealed(t *testing.T) {
 	assert.ErrorContains(t, err, "connection refused")
 }
 
-// The run role clears only what a connection brought: a phase role set by
-// hand beside it keeps its phase.
+// The run role clears only what lies beneath it: a phase role set by hand
+// beside it keeps its phase.
+// @openspec ui/cloud-credentials#two-roles-in-one-environment
 func TestAHandSetPlanRoleKeepsItsPhaseBesideAHandSetRunRole(t *testing.T) {
 	f := newCredentialsFixture(t)
 	f.db.stackConnection = connection("111111111111", domain.AWSConnectionConnected)
@@ -235,11 +236,12 @@ func TestATemplateConnectionBeatsTheStacksHandSetRunRole(t *testing.T) {
 	assert.Equal(t, "arn:aws:iam::222222222222:role/openplan-web-1a2b3c4d-apply", credentials.Environment["AWS_ROLE_ARN"])
 }
 
-// @openspec ui/cloud-credentials#one-role-for-both-and-one-for-plans-or-applies-alone
-func TestTheStacksOwnPlanRoleBeatsTheTemplatesOwnRunRole(t *testing.T) {
+// @openspec ui/cloud-credentials#one-role-for-both-set-on-the-template
+func TestTheTemplatesOwnRunRoleBeatsTheStacksPhaseRoles(t *testing.T) {
 	f := newCredentialsFixture(t)
 	f.stack("OPENPLAN_AWS_PROVIDER_AUTH", "true", false)
 	f.stack("OPENPLAN_AWS_PLAN_ROLE_ARN", "arn:aws:iam::111111111111:role/stack-plan", false)
+	f.stack("OPENPLAN_AWS_APPLY_ROLE_ARN", "arn:aws:iam::111111111111:role/stack-apply", false)
 	f.template("OPENPLAN_AWS_RUN_ROLE_ARN", "arn:aws:iam::222222222222:role/template-both", false)
 
 	plan, err := f.sealPhase(domain.RunPhasePlan)
@@ -247,6 +249,56 @@ func TestTheStacksOwnPlanRoleBeatsTheTemplatesOwnRunRole(t *testing.T) {
 	apply, err := f.sealPhase(domain.RunPhaseApply)
 	require.NoError(t, err)
 
-	assert.Equal(t, "arn:aws:iam::111111111111:role/stack-plan", plan.Environment["AWS_ROLE_ARN"])
+	assert.Equal(t, "arn:aws:iam::222222222222:role/template-both", plan.Environment["AWS_ROLE_ARN"])
 	assert.Equal(t, "arn:aws:iam::222222222222:role/template-both", apply.Environment["AWS_ROLE_ARN"])
+}
+
+// The other way round nothing is cleared: a template that names a role for
+// one phase says nothing about the other, which keeps the stack's.
+// @openspec ui/cloud-credentials#a-role-for-plans-or-applies-alone
+func TestTheTemplatesRoleForOnePhaseLeavesTheOtherToTheStacksRunRole(t *testing.T) {
+	for variable, phase := range map[string]struct{ own, other domain.RunPhase }{
+		"OPENPLAN_AWS_PLAN_ROLE_ARN":  {own: domain.RunPhasePlan, other: domain.RunPhaseApply},
+		"OPENPLAN_AWS_APPLY_ROLE_ARN": {own: domain.RunPhaseApply, other: domain.RunPhasePlan},
+	} {
+		t.Run(variable, func(t *testing.T) {
+			f := newCredentialsFixture(t)
+			f.stack("OPENPLAN_AWS_PROVIDER_AUTH", "true", false)
+			f.stack("OPENPLAN_AWS_RUN_ROLE_ARN", "arn:aws:iam::111111111111:role/stack-both", false)
+			f.template(variable, "arn:aws:iam::222222222222:role/template-one", false)
+
+			own, err := f.sealPhase(phase.own)
+			require.NoError(t, err)
+			other, err := f.sealPhase(phase.other)
+			require.NoError(t, err)
+
+			assert.Equal(t, "arn:aws:iam::222222222222:role/template-one", own.Environment["AWS_ROLE_ARN"])
+			assert.Equal(t, "arn:aws:iam::111111111111:role/stack-both", other.Environment["AWS_ROLE_ARN"])
+		})
+	}
+}
+
+// @openspec environment/handling#an-aws-role-of-the-templates-own
+func TestARunIsNotGivenTheStacksPhaseRolesThatItsTemplatesRunRoleReplaces(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.stack("OPENPLAN_AWS_PLAN_ROLE_ARN", "arn:aws:iam::111111111111:role/stack-plan", false)
+	f.stack("OPENPLAN_AWS_APPLY_ROLE_ARN", "arn:aws:iam::111111111111:role/stack-apply", false)
+	f.template("OPENPLAN_AWS_RUN_ROLE_ARN", "arn:aws:iam::222222222222:role/template-both", false)
+
+	credentials, err := f.seal()
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"OPENPLAN_AWS_RUN_ROLE_ARN": "arn:aws:iam::222222222222:role/template-both"}, credentials.Environment)
+}
+
+// @openspec ui/cloud-credentials#more-than-one-thing-could-sign-it-in
+func TestTheTemplatesOwnRoleBeatsItsOwnConnection(t *testing.T) {
+	f := newCredentialsFixture(t)
+	f.db.templateConnection = connection("222222222222", domain.AWSConnectionConnected)
+	f.template("OPENPLAN_AWS_PLAN_ROLE_ARN", "arn:aws:iam::222222222222:role/set-by-hand", false)
+
+	credentials, err := f.sealPhase(domain.RunPhasePlan)
+
+	require.NoError(t, err)
+	assert.Equal(t, "arn:aws:iam::222222222222:role/set-by-hand", credentials.Environment["AWS_ROLE_ARN"])
 }

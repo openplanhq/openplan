@@ -36,11 +36,11 @@ The system MUST refuse to save a secret or a variable when it has no key to encr
 
 ### Requirement: Give a run what its stack and its template have
 
-A run MUST get the secrets and variables of its stack and those of its template. Where both set the same name, the template's MUST count.
+A run MUST get the secrets and variables of its stack and those of its template. Where both set the same name, or both set the AWS role a run signs in with, the template's MUST count.
 
 #### Scenario: From the stack
 
-- **WHEN** a stack has a secret or a variable, and nothing of a template's on that stack sets the same name
+- **WHEN** a stack has a secret or a variable, nothing of a template's on that stack sets the same name, and it isn't an AWS role that the template's own takes the place of
 - **THEN** the template's runs get it
 
 #### Scenario: From the template
@@ -52,6 +52,11 @@ A run MUST get the secrets and variables of its stack and those of its template.
 
 - **WHEN** a stack, and a template on it, each have a secret or a variable of the same name
 - **THEN** the template's runs get the template's value, and it is a secret only if the template's is one
+
+#### Scenario: An AWS role of the template's own
+
+- **WHEN** a template sets one AWS role for both plans and applies, and its stack sets one for plans alone, for applies alone, or one for each
+- **THEN** the template's runs get the template's, and not the stack's
 
 #### Scenario: Someone else's
 

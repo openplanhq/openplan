@@ -285,9 +285,10 @@ every installed template in it):
 | `OPENPLAN_AWS_RUN_ROLE_ARN` | optional: one role for any phase without its own |
 | `OPENPLAN_AWS_WORKLOAD_IDENTITY_AUDIENCE` | optional: an audience other than `sts.amazonaws.com` |
 
-They follow HCP Terraform's `TFC_AWS_*` variables. Set by hand, a phase role
-wins over the run role wherever each is set, so a plan role on the stack beats
-a run role on one installed template.
+They follow HCP Terraform's `TFC_AWS_*` variables. In one Environment, a phase
+role wins over the run role. An installed template's own role wins over its
+stack's, so a run role on the installed template covers both phases there,
+whatever phase roles the stack sets.
 
 **A static AWS key wins over the role.** The AWS SDK reads
 `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` before the token file, so when

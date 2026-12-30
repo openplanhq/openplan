@@ -311,6 +311,29 @@ describe("TemplateCloudCredentialsTab", () => {
     expect(screen.queryByText(/OPENPLAN_AWS_RUN_ROLE_ARN/)).not.toBeInTheDocument();
   });
 
+  // The roles the stack's Environment sets, and the template's own that replace them.
+  const PLAN = "OPENPLAN_AWS_PLAN_ROLE_ARN";
+  const APPLY = "OPENPLAN_AWS_APPLY_ROLE_ARN";
+  const RUN = "OPENPLAN_AWS_RUN_ROLE_ARN";
+  // @openspec ui/cloud-credentials#on-a-template
+  it.each([
+    ["for plans and for applies", "for both", [PLAN, APPLY], [RUN]],
+    ["for both", "for plans and for applies", [RUN], [PLAN, APPLY]],
+    ["for plans", "for plans", [PLAN], [PLAN]]
+  ])("says nothing of the stack's role %s where the template sets its own %s", async (_, __, ofStack, ofTemplate) => {
+    const role = (name: string) => buildCredential(name, { value: "arn:aws:iam::444455556666:role/set-by-hand" });
+    routesWith({
+      stackConnection: json(stackConnected),
+      credentials: ofTemplate.map(role),
+      more: { [`${STACK}/credentials`]: json({ items: ofStack.map(role), next_cursor: null }) }
+    });
+    renderTab();
+
+    await screen.findByText(/^network's Environment sets/);
+
+    expect(screen.queryByText(/^Payments's Environment sets/)).not.toBeInTheDocument();
+  });
+
   // @openspec ui/cloud-credentials#roles-set-by-hand-seen-from-a-template
   it("says the template signs in with roles set by hand in the stack's Environment", async () => {
     routesWith({ more: { [`${STACK}/credentials`]: json({ items: handSet, next_cursor: null }) } });
@@ -338,6 +361,52 @@ describe("TemplateCloudCredentialsTab", () => {
     expect(await findSentence("Entries in network's Environment win over a connection, so after you connect, runs keep these roles until you remove them there.")).toBeInTheDocument();
   });
 
+  // @openspec ui/cloud-credentials#roles-set-by-hand-on-a-template
+  it("shows a role the template's Environment sets for both over the stack's, though the stack's turns sign-in on", async () => {
+    routesWith({
+      credentials: [buildCredential("OPENPLAN_AWS_RUN_ROLE_ARN", { scope: "stack_template", value: "arn:aws:iam::444455556666:role/network-terraform" })],
+      more: {
+        [`${STACK}/credentials`]: json({
+          items: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { value: "true" }), buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { value: "arn:aws:iam::123456789012:role/payments-read" })],
+          next_cursor: null
+        })
+      }
+    });
+
+    renderTab();
+
+    expect(await screen.findByText("signs in with roles set by hand in network's Environment")).toBeInTheDocument();
+    expect(screen.getByRole("definition", { name: "Plan role" })).toHaveTextContent("arn:aws:iam::444455556666:role/network-terraform");
+  });
+
+  // @openspec ui/cloud-credentials#nothing-is-connected
+  it("says the template isn't connected when its own Environment turns off the stack's roles set by hand", async () => {
+    routesWith({
+      credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { scope: "stack_template", value: "false" })],
+      more: { [`${STACK}/credentials`]: json({ items: handSet, next_cursor: null }) }
+    });
+
+    renderTab();
+
+    expect(await screen.findByRole("heading", { name: "network isn't connected to AWS" })).toBeInTheDocument();
+  });
+
+  // @openspec ui/cloud-credentials#roles-set-by-hand-in-both
+  it("shows a role from each Environment when the template's sets one for plans alone", async () => {
+    routesWith({
+      credentials: [buildCredential("OPENPLAN_AWS_PLAN_ROLE_ARN", { scope: "stack_template", value: "arn:aws:iam::444455556666:role/network-read" })],
+      more: { [`${STACK}/credentials`]: json({ items: handSet, next_cursor: null }) }
+    });
+
+    renderTab();
+
+    expect(await screen.findByText("signs in with roles set by hand in network's and Payments's Environments")).toBeInTheDocument();
+    expect(screen.getByRole("definition", { name: "Plan role" })).toHaveTextContent("arn:aws:iam::444455556666:role/network-read");
+    expect(screen.getByRole("definition", { name: "Apply role" })).toHaveTextContent("arn:aws:iam::123456789012:role/payments-terraform");
+    // A connection started here would win over the stack's.
+    expect(screen.queryByText(/runs keep these roles/)).not.toBeInTheDocument();
+  });
+
   // @openspec ui/cloud-credentials#roles-already-set-by-hand
   it("starts “already registered” ticked over roles set by hand in the stack's Environment", async () => {
     routesWith({ more: { [`${STACK}/credentials`]: json({ items: handSet, next_cursor: null }) } });
@@ -346,6 +415,30 @@ describe("TemplateCloudCredentialsTab", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Connect AWS" }));
 
     expect(screen.getByRole("checkbox", { name: "openplan is already registered in this account" })).toBeChecked();
+  });
+
+  // The roles set by hand say that the stack's account trusts openplan, though
+  // this template's own switch is off.
+  // @openspec ui/cloud-credentials#roles-already-set-by-hand
+  it("starts “already registered” ticked over the stack's roles where the template turns sign-in off", async () => {
+    routesWith({
+      credentials: [buildCredential("OPENPLAN_AWS_PROVIDER_AUTH", { scope: "stack_template", value: "false" })],
+      more: { [`${STACK}/credentials`]: json({ items: handSet, next_cursor: null }) }
+    });
+    renderTab();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect only network" }));
+
+    expect(screen.getByRole("checkbox", { name: "openplan is already registered in this account" })).toBeChecked();
+  });
+
+  // @openspec ui/cloud-credentials#roles-set-by-hand-seen-from-a-template
+  it("says the template signs in with the stack's roles set by hand while the stack's connection waits", async () => {
+    routesWith({ stackConnection: json(stackWaiting), more: { [`${STACK}/credentials`]: json({ items: handSet, next_cursor: null }) } });
+
+    renderTab();
+
+    expect(await screen.findByText("signs in with roles set by hand in Payments's Environment")).toBeInTheDocument();
   });
 
   // @openspec ui/cloud-credentials#the-stacks-connection-still-waits

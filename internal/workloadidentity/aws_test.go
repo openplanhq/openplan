@@ -37,7 +37,7 @@ func TestAWSAuthRefusesAValueOtherThanTrueOrFalse(t *testing.T) {
 	assert.EqualError(t, err, `OPENPLAN_AWS_PROVIDER_AUTH is "yes"; set it to true or false`)
 }
 
-// @openspec ui/cloud-credentials#one-role-for-both-and-one-for-plans-or-applies-alone
+// @openspec ui/cloud-credentials#two-roles-in-one-environment
 func TestThePhaseRoleWinsOverTheRunRole(t *testing.T) {
 	environment := map[string]string{
 		"OPENPLAN_AWS_PROVIDER_AUTH":  "true",

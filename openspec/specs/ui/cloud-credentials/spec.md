@@ -43,13 +43,23 @@ While a stack is connected, and its Environment and its templates' have loaded, 
 
 #### Scenario: More than one thing could sign it in
 
-- **WHEN** several things could sign a template in, other than in the next scenario
+- **WHEN** several things could sign a template in
 - **THEN** the page names the one that wins: a key in either Environment, then a role in the template's Environment, then the template's own connection, then a role in the stack's Environment, then the stack's connection
 
-#### Scenario: One role for both, and one for plans or applies alone
+#### Scenario: One role for both, set on the template
 
-- **WHEN** neither Environment has a key, a template isn't connected on its own, its Environment names one role for both plans and applies, and the stack's names a role for plans alone, or for applies alone
-- **THEN** the page names the stack's role for that one, and the template's for the other
+- **WHEN** neither Environment has a key, a template's Environment names one role for both plans and applies, and the stack's names a role for plans alone, for applies alone, or one for each
+- **THEN** the page names the template's role for both
+
+#### Scenario: A role for plans or applies alone
+
+- **WHEN** neither Environment has a key, a template isn't connected on its own, its Environment names a role for plans alone, or for applies alone, and the stack's names one role for both
+- **THEN** the page names the template's role for that one, and the stack's for the other
+
+#### Scenario: Two roles in one Environment
+
+- **WHEN** neither Environment has a key, and a template's Environment names one role for both plans and applies, and another for plans alone, or for applies alone
+- **THEN** the page names the one for plans or applies alone for that one, and the one for both for the other
 
 #### Scenario: Signing in is turned off
 
@@ -299,13 +309,18 @@ Where nothing is connected, no connection waits and the Environment has loaded, 
 
 #### Scenario: Roles set by hand on a template
 
-- **WHEN** a template has no connection of its own, its stack isn't connected, and the template's Environment signs its runs in with roles set by hand
+- **WHEN** a template has no connection of its own, its stack isn't connected, and the roles that sign its runs in are set by hand in its own Environment
 - **THEN** the template's tab shows those roles, and says that they win over a connection until you remove them from there
 
 #### Scenario: Roles set by hand, seen from a template
 
-- **WHEN** a template has no connection of its own, its stack isn't connected, and only the stack's Environment signs runs in with roles set by hand
+- **WHEN** a template has no connection of its own, its stack isn't connected, and the roles that sign its runs in are set by hand in the stack's Environment
 - **THEN** the template's tab says that the template signs in with roles set by hand in the stack's Environment
+
+#### Scenario: Roles set by hand in both
+
+- **WHEN** a template has no connection of its own, its stack isn't connected, and of the roles that sign its plans and its applies in, one is set by hand in its own Environment and the other in the stack's
+- **THEN** the template's tab shows both roles, and says that they are set by hand in both Environments
 
 ### Requirement: Say what disconnecting does
 
@@ -390,6 +405,8 @@ The page MUST show the connection to everyone who can see the stack, and MUST of
 - **THEN** the page says nothing of what an Environment sets, and lists only connections as what templates sign in with, even where a key or a role in an Environment wins
 
 ## Why These Decisions
+
+**A template's own role wins over its stack's** (owner, 2026-12-30), even one role for both against a role for plans or applies alone.
 
 **Where you start decides whom a connection covers** (owner, 2026-12-08): the stack's page connects every template, a template's tab only that one.
 
