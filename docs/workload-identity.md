@@ -380,6 +380,6 @@ CloudFormation stack's Events tab.
 | `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The role ARN is wrong, or the trust policy's `aud` or `sub` doesn't match the token: compare it with the Environment tab, and check the phase. |
 | `InvalidClientTokenId`, or the check above prints an IAM user instead of `assumed-role/…` | A static key in the installed template's Environment or its stack's wins over the role, a state backend's key included: remove it, or pass the backend's with `-backend-config`. |
 | `OPENPLAN_AWS_PROVIDER_AUTH is true but no role is set for the plan phase` (or `apply`) | Set the phase's role, or `OPENPLAN_AWS_RUN_ROLE_ARN`. |
-| `OPENPLAN_AWS_PROVIDER_AUTH is "…"; set it to true or false` | The variable holds something else. |
+| `OPENPLAN_AWS_PROVIDER_AUTH is neither true nor false: set it to one of them` | The variable holds something else. |
 | `… this seal is from before them: start the run again` | The run was in flight while openplan was upgraded; start it again. |
 | The api won't start: `decrypt workload identity key (has CREDENTIAL_ENCRYPTION_KEY changed since it was stored?)` | Restore the credential key the signing key was stored with. |
