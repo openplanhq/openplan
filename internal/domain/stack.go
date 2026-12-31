@@ -28,6 +28,30 @@ type Stack struct {
 	CreatedAt time.Time         `json:"created_at"`
 }
 
+// StackActivityKind is what last happened on a stack. The API sends it to
+// clients, so a value is never renamed or reused.
+type StackActivityKind string
+
+const (
+	// StackRunning is a run on it in progress (TemplateRunStatus.InProgress).
+	StackRunning StackActivityKind = "running"
+	// StackRan is a run on it that ended, or stopped to wait for approval.
+	StackRan StackActivityKind = "ran"
+	// StackChanged is a template added to it, or given other variables or
+	// another revision.
+	StackChanged StackActivityKind = "changed"
+	// StackCreated is its creation, with nothing since.
+	StackCreated StackActivityKind = "created"
+)
+
+// StackActivity is what last happened on a stack, and when. While one is
+// running, that is when its run last got somewhere: it started, was approved,
+// or began to apply.
+type StackActivity struct {
+	Kind StackActivityKind
+	At   time.Time
+}
+
 // StackDelete deletes a stack: whose, and who asked for it when.
 type StackDelete struct {
 	TenantID  TenantID

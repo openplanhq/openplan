@@ -272,7 +272,6 @@ func TestListStacks_StrangerGetsAnEmptyList(t *testing.T) {
 	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, response.Body.String())
 }
 
-// @openspec ui/stacks#filter-by-name
 func TestListStacks_AFilterNoStackMatchesListsNone(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantStack("vic", authorization.RelationViewer)

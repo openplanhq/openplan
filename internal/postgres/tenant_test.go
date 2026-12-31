@@ -129,7 +129,7 @@ func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 			return len(stacks), err
 		}},
 		{"stack page", func(ctx context.Context, store *postgres.Store) (int, error) {
-			stacks, err := store.ListStacksPage(ctx, tenantB, nil, 10, "")
+			stacks, err := store.ListStacksPage(ctx, tenantB, nil, 10, nil)
 			return len(stacks), err
 		}},
 		{"stack templates", func(ctx context.Context, store *postgres.Store) (int, error) {

@@ -284,7 +284,7 @@ func (service *Service) ListStackSummaries(ctx context.Context, command ListStac
 		counts[stackTemplate.StackID]++
 	}
 	for _, stack := range stacks.Items {
-		page.Items = append(page.Items, StackSummary{Stack: stack, TemplateCount: counts[stack.ID]})
+		page.Items = append(page.Items, StackSummary{Stack: stack.Stack, TemplateCount: counts[stack.ID]})
 	}
 	return page, nil
 }

@@ -73,36 +73,200 @@ func TestATemplatesRevisionsPageStartsRightAfterItsCursor(t *testing.T) {
 	assert.Equal(t, []domain.TemplateRevisionID{"rev-2", "rev-1"}, keys(page, func(revision domain.TemplateRevision) domain.TemplateRevisionID { return revision.ID }))
 }
 
-// @openspec ui/stacks#the-order-of-the-list
+// lastActive is a stack as the list orders it: what last happened on it, at a
+// time on the morning of createdEarlier's day. With a run in progress it is
+// running.
+type lastActive struct {
+	id      domain.StackID
+	kind    string
+	minute  int
+	running bool
+}
+
+// lastActives arranges each stack in tenant A, named after its id.
+func (f fixture) lastActives(stacks ...lastActive) {
+	f.t.Helper()
+	for _, stack := range stacks {
+		f.exec(`insert into stacks (id, tenant_id, name, slug, created_by, created_at) values ($1, $2, $1, $1, 'user-1', $3)`,
+			stack.id, tenantA, createdEarlier)
+		if stack.running {
+			f.runOnStack(stack.id, domain.TemplateRunRunning)
+		}
+		f.exec(`update stack_activity set last_activity = $2, last_activity_at = $3::timestamptz + make_interval(mins => $4) where stack_id = $1`,
+			stack.id, stack.kind, createdEarlier, stack.minute)
+	}
+}
+
+// runOnStack installs a template on the stack and gives it one run in status.
+func (f fixture) runOnStack(stack domain.StackID, status domain.TemplateRunStatus) {
+	f.t.Helper()
+	install := domain.StackTemplateID("st-" + stack)
+	f.stackTemplate(tenantA, install)
+	f.exec(`update stack_templates set stack_id = $2 where id = $1`, install, stack)
+	// The fixture installs in stack-1, which these lists have no use for.
+	f.exec(`delete from stacks where id = 'stack-1'`)
+	f.run(run{tenant: tenantA, id: domain.TemplateRunID("run-" + stack), stackTemplate: install, operation: domain.OperationApply,
+		status: status, revision: desiredRevision, config: desiredConfig, number: 1})
+}
+
+func (f fixture) stackPage(after *app.StackPageCursor, limit int, words ...string) []app.ListedStack {
+	f.t.Helper()
+	page, err := f.store.ListStacksPage(f.t.Context(), tenantA, after, limit, words)
+	require.NoError(f.t, err)
+	return page
+}
+
+func listedID(stack app.ListedStack) domain.StackID { return stack.ID }
+
+// Its run began before anything else here happened.
+// @openspec ui/stacks#stacks-that-are-running
+func TestAStackThatIsRunningComesBeforeEveryStackThatIsNot(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.lastActives(lastActive{id: "just-ran", kind: "ran", minute: 59}, lastActive{id: "running", kind: "ran", minute: 1, running: true})
+
+	page := f.stackPage(nil, 10)
+
+	assert.Equal(t, []domain.StackID{"running", "just-ran"}, keys(page, listedID))
+}
+
+// The page's query names the statuses itself, for speed, so this is what holds
+// it to the one definition of a run in progress.
+// @openspec ui/stacks#stacks-that-are-running
+// @openspec ui/stacks#a-stack-whose-plan-waits
+func TestAStackIsRunningWhileARunOnItIsInProgress(t *testing.T) {
+	t.Parallel()
+	for _, status := range domain.AllTemplateRunStatuses {
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.lastActives(lastActive{id: "stack-2", kind: "created"})
+			f.runOnStack("stack-2", status)
+
+			page := f.stackPage(nil, 1)
+
+			require.Equal(t, []domain.StackID{"stack-2"}, keys(page, listedID))
+			assert.Equal(t, status.InProgress(), page[0].Activity.Kind == domain.StackRunning)
+		})
+	}
+}
+
+// @openspec ui/stacks#stacks-that-arent-running
+// @openspec ui/stacks#a-stack-where-nothing-has-happened
+// @openspec ui/stacks#a-stack-whose-plan-waits
+// @openspec ui/stacks#what-counts-as-a-change
+func TestStacksThatAreNotRunningComeByWhenTheyWereLastActiveWhateverItWas(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.lastActives(lastActive{id: "created", kind: "created", minute: 1}, lastActive{id: "ran", kind: "ran", minute: 2},
+		lastActive{id: "changed", kind: "changed", minute: 3}, lastActive{id: "created-last", kind: "created", minute: 4})
+
+	page := f.stackPage(nil, 10)
+
+	assert.Equal(t, []domain.StackID{"created-last", "changed", "ran", "created"}, keys(page, listedID))
+	assert.Equal(t, domain.StackActivity{Kind: domain.StackChanged, At: createdEarlier.Add(3 * time.Minute)}, utc(page[1].Activity))
+}
+
+func utc(activity domain.StackActivity) domain.StackActivity {
+	activity.At = activity.At.UTC()
+	return activity
+}
+
+// Two of the running stacks share their time, and two of the others, so a
+// cursor compared on the time alone would skip one.
+// @openspec ui/stacks#several-that-are-running
 func TestAStacksPageStartsRightAfterItsCursor(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.exec(`insert into stacks (id, tenant_id, name, slug, created_by, created_at)
-		values ('stack-1', $1, 'one', 'one', 'user-1', $2),
-			('stack-2', $1, 'two', 'two', 'user-1', $3),
-			('stack-3', $1, 'three', 'three', 'user-1', $3)`, tenantA, createdEarlier, createdLater)
-
-	page, err := f.store.ListStacksPage(t.Context(), tenantA, &app.StackPageCursor{CreatedAt: createdLater, ID: "stack-3"}, 10, "")
-
-	require.NoError(t, err)
-	assert.Equal(t, []domain.StackID{"stack-2", "stack-1"}, keys(page, func(stack domain.Stack) domain.StackID { return stack.ID }))
+	f.lastActives(
+		lastActive{id: "run-3", kind: "ran", minute: 2, running: true}, lastActive{id: "run-2", kind: "ran", minute: 2, running: true},
+		lastActive{id: "run-1", kind: "changed", minute: 1, running: true},
+		lastActive{id: "idle-3", kind: "ran", minute: 9}, lastActive{id: "idle-2", kind: "changed", minute: 9}, lastActive{id: "idle-1", kind: "created", minute: 0},
+	)
+	cursor := func(running bool, minute int, id domain.StackID) *app.StackPageCursor {
+		return &app.StackPageCursor{Running: running, LastActivityAt: createdEarlier.Add(time.Duration(minute) * time.Minute), ID: id}
+	}
+	cases := map[string]struct {
+		after *app.StackPageCursor
+		want  []domain.StackID
+	}{
+		"the first page":                {nil, []domain.StackID{"run-3", "run-2", "run-1"}},
+		"after the first running":       {cursor(true, 2, "run-3"), []domain.StackID{"run-2", "run-1", "idle-3"}},
+		"after the last running":        {cursor(true, 1, "run-1"), []domain.StackID{"idle-3", "idle-2", "idle-1"}},
+		"after the first of the others": {cursor(false, 9, "idle-3"), []domain.StackID{"idle-2", "idle-1"}},
+		"after the last there is":       {cursor(false, 0, "idle-1"), []domain.StackID{}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, keys(f.stackPage(tc.after, 3), listedID))
+		})
+	}
 }
 
-// No cursor here: the newest stack doesn't match, and the page holds two, so a
-// filter put on the page instead of on every stack would miss the oldest.
-// @openspec ui/stacks#filter-by-name
-func TestSearchingStacksFindsPartOfANameOrASlugWhateverTheCase(t *testing.T) {
+// Every word has to be somewhere in the name, the slug or a tag, each in any of
+// them, and a tag reads key:value. Atlas is what "100%" and "g_e" would find as
+// LIKE patterns.
+// @openspec ui/stacks#several-words
+// @openspec ui/stacks#part-of-a-word-in-capitals-or-not
+// @openspec ui/stacks#a-tag
+// @openspec ui/stacks#a-slug-that-isnt-shown
+func TestSearchingStacks(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.exec(`insert into stacks (id, tenant_id, name, slug, created_by, created_at)
-		values ('stack-1', $1, 'Payments', 'payments', 'user-1', $2),
-			('stack-2', $1, 'Billing', 'pay-eu', 'user-1', $3),
-			('stack-3', $1, 'Search', 'search', 'user-1', $3)`, tenantA, createdEarlier, createdLater)
+	f.exec(`insert into stacks (id, tenant_id, name, slug, tags_json, created_by, created_at) values
+		('network', $1, 'Shared networking', 'net-core', '{"env": "production", "team": "platform"}', 'user-1', $2),
+		('trial', $1, 'Production trial', 'production-trial', '{"env": "dev"}', 'user-1', $2),
+		('discounts', $1, 'Save 100%', 'save-100', '{}', 'user-1', $2),
+		('billing', $1, 'Billing_EU', 'billing-eu', '{"team": "payments"}', 'user-1', $2),
+		('atlas', $1, 'Atlas 1000', 'big-edge', '{}', 'user-1', $2)`, tenantA, createdEarlier)
+	cases := map[string]struct {
+		words []string
+		want  []domain.StackID
+	}{
+		"nothing typed":                                   {nil, []domain.StackID{"trial", "network", "discounts", "billing", "atlas"}},
+		"words of two tags, in any order":                 {[]string{"plat", "prod"}, []domain.StackID{"network"}},
+		"words of the name and a tag":                     {[]string{"shared", "platform"}, []domain.StackID{"network"}},
+		"a word one of them lacks":                        {[]string{"shared", "payments"}, []domain.StackID{}},
+		"part of a word, in capitals":                     {[]string{"PROD"}, []domain.StackID{"trial", "network"}},
+		"a slug":                                          {[]string{"net-core"}, []domain.StackID{"network"}},
+		"a slug its name gives, which its row leaves out": {[]string{"production-trial"}, []domain.StackID{"trial"}},
+		"a tag without its space":                         {[]string{"env:production"}, []domain.StackID{"network"}},
+		"a tag as shown, which is two words":              {[]string{"env:", "production"}, []domain.StackID{"trial", "network"}},
+		"a percent sign, which matches itself":            {[]string{"100%"}, []domain.StackID{"discounts"}},
+		"an underscore, which matches itself":             {[]string{"g_e"}, []domain.StackID{"billing"}},
+		"a word nobody has":                               {[]string{"zzz"}, []domain.StackID{}},
+		"half of one tag and half of the next":            {[]string{"productionteam"}, []domain.StackID{}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, keys(f.stackPage(nil, 10, tc.words...), listedID))
+		})
+	}
+}
 
-	found, err := f.store.ListStacksPage(t.Context(), tenantA, nil, 2, "PAY")
+func TestAnotherTenantsRunningStacksAreInNoPage(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.lastActives(lastActive{id: "running", kind: "ran", running: true})
+
+	page, err := f.store.ListStacksPage(t.Context(), tenantB, nil, 10, nil)
 
 	require.NoError(t, err)
-	assert.Equal(t, []domain.StackID{"stack-2", "stack-1"}, keys(found, func(stack domain.Stack) domain.StackID { return stack.ID }))
+	assert.Empty(t, page)
+}
+
+// The stacks that were active last don't match, and the page holds one of each
+// kind, so a search put on the page instead of on every stack would find none.
+// @openspec ui/stacks#a-stack-that-isnt-loaded-yet
+func TestSearchingStacksLooksPastThePage(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.lastActives(lastActive{id: "web-1", kind: "ran", minute: 9, running: true}, lastActive{id: "pay-1", kind: "ran", minute: 1, running: true},
+		lastActive{id: "web-2", kind: "ran", minute: 8}, lastActive{id: "pay-2", kind: "ran", minute: 0})
+
+	found := f.stackPage(nil, 2, "pay")
+
+	assert.Equal(t, []domain.StackID{"pay-1", "pay-2"}, keys(found, listedID))
 }
 
 func TestAnActorsQueuedWorkPageStartsRightAfterItsCursor(t *testing.T) {

@@ -267,23 +267,77 @@ func (s *Store) GetStackWithTemplates(ctx context.Context, tenantID domain.Tenan
 }
 
 func (s *Store) ListStacks(_ context.Context, tenantID domain.TenantID) ([]domain.Stack, error) {
-	return sortNewestFirst(s.tenantStacks(tenantID, ""), stackKey), nil
-}
-
-// ListStacksPage narrows to stacks whose name or slug contains query, case
-// folded, as the store's ilike does.
-func (s *Store) ListStacksPage(_ context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, query string) ([]domain.Stack, error) {
-	return newestFirst(s.tenantStacks(tenantID, query), stackKey, after, limit)
-}
-
-func (s *Store) tenantStacks(tenantID domain.TenantID, query string) []domain.Stack {
 	var stacks []domain.Stack
 	for _, stack := range s.Stacks {
-		if stack.TenantID == tenantID && (containsFold(stack.Name, query) || containsFold(stack.Slug, query)) {
+		if stack.TenantID == tenantID {
 			stacks = append(stacks, stack)
 		}
 	}
-	return stacks
+	return sortNewestFirst(stacks, stackKey), nil
+}
+
+func (s *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
+	if limit <= 0 {
+		return nil, errors.New("fake: page limit must be positive")
+	}
+	stacks, err := s.ListStacks(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	page := []app.ListedStack{}
+	for _, stack := range stacks {
+		listed := app.ListedStack{Stack: stack, Activity: s.stackActivity(stack)}
+		if hasWords(stack, words) && (after == nil || after.Before(listed.Position())) {
+			page = append(page, listed)
+		}
+	}
+	slices.SortFunc(page, func(a, b app.ListedStack) int {
+		if a.Position().Before(b.Position()) {
+			return -1
+		}
+		return 1
+	})
+	return page[:min(limit, len(page))], nil
+}
+
+// stackActivity works out what last happened on a stack from its runs, as
+// migration 0066 did for the stacks there were. Nothing here records when a
+// template changed, so it never says one did.
+func (s *Store) stackActivity(stack domain.Stack) domain.StackActivity {
+	activity := domain.StackActivity{Kind: domain.StackCreated, At: stack.CreatedAt}
+	running := false
+	for _, run := range s.Runs {
+		if s.StackTemplates[run.StackTemplateID].StackID != stack.ID || run.TenantID != stack.TenantID {
+			continue
+		}
+		at := run.CompletedAt
+		if at.IsZero() {
+			at = run.CreatedAt
+		}
+		if activity.Kind == domain.StackCreated || at.After(activity.At) {
+			activity = domain.StackActivity{Kind: domain.StackRan, At: at}
+		}
+		running = running || run.Status.InProgress()
+	}
+	if running {
+		activity.Kind = domain.StackRunning
+	}
+	return activity
+}
+
+// hasWords is the store's search: every word somewhere in the name, the slug or
+// a tag.
+func hasWords(stack domain.Stack, words []string) bool {
+	texts := []string{stack.Name, stack.Slug}
+	for key, value := range stack.Tags {
+		texts = append(texts, key+":"+value)
+	}
+	for _, word := range words {
+		if !slices.ContainsFunc(texts, func(text string) bool { return containsFold(text, word) }) {
+			return false
+		}
+	}
+	return true
 }
 
 func stackKey(stack domain.Stack) (time.Time, domain.StackID) { return stack.CreatedAt, stack.ID }

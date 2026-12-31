@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/vishu42/openplan/internal/app"
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/queue"
@@ -891,21 +892,92 @@ func (store *Store) ListStacks(ctx context.Context, tenantID domain.TenantID) ([
 	`, tenantID)
 }
 
-func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, query string) ([]domain.Stack, error) {
-	afterCreatedAt, afterID, err := keysetAfter("stack", after, limit)
-	if err != nil {
-		return nil, err
+// stackHasWords keeps the stacks s that have every word of $7, each a LIKE
+// pattern, anywhere in the name, the slug or a tag.
+const stackHasWords = `
+				not exists (
+					select 1
+					from unnest($7::text[]) as word (pattern)
+					where not (
+						s.name ilike pattern escape '\'
+						or s.slug ilike pattern escape '\'
+						or exists (
+							select 1
+							from jsonb_each_text(s.tags_json) as tag
+							where tag.key || ':' || tag.value ilike pattern escape '\'
+						)
+					)
+				)`
+
+// ListStacksPage reads the two parts of the list, the stacks that are running
+// and then the others, each from where after puts it. One statement reads both,
+// so no stack moves from one to the other in between.
+//
+// Which stacks are running is read from the runs: there are few unfinished ones
+// among all there are, and template_runs_in_flight_idx holds those alone. The
+// statuses are written out so Postgres can see that. As a parameter, they made
+// the page 20 times slower with a million stacks.
+func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("stack page limit must be positive")
 	}
-	return queryRows(ctx, store.pool, "list stack page", scanStack, `
-		select`+stackColumns+`
+	start := pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
+	end := pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}
+	runningAfter, othersAfter := start, start
+	var runningAfterID, othersAfterID domain.StackID
+	switch {
+	case after == nil:
+	case after.Running:
+		runningAfter, runningAfterID = pgtype.Timestamptz{Time: after.LastActivityAt, Valid: true}, after.ID
+	default:
+		runningAfter = end
+		othersAfter, othersAfterID = pgtype.Timestamptz{Time: after.LastActivityAt, Valid: true}, after.ID
+	}
+	patterns := make([]string, 0, len(words))
+	for _, word := range words {
+		patterns = append(patterns, "%"+escapeLikePattern(word)+"%")
+	}
+	return queryRows(ctx, store.pool, "list stack page", scanListedStack, `
+		with running as materialized (
+			select distinct st.stack_id
+			from template_runs r
+			join stack_templates st on st.id = r.stack_template_id
+			where r.tenant_id = $1
+				and r.status not in ('completed', 'failed', 'canceled')
+				and r.status <> 'waiting_approval'
+		), page as (
+			(
+				select a.stack_id, true as is_running, a.last_activity, a.last_activity_at
+				from running
+				join stack_activity a on a.stack_id = running.stack_id
+				join stacks s on s.id = a.stack_id
+				where s.deleted_at is null
+					and (a.last_activity_at, a.stack_id) < ($2, $3)
+					and`+stackHasWords+`
+				order by a.last_activity_at desc, a.stack_id desc
+				limit $6
+			)
+			union all
+			(
+				select a.stack_id, false, a.last_activity, a.last_activity_at
+				from stack_activity a
+				join stacks s on s.id = a.stack_id
+				where a.tenant_id = $1
+					and s.deleted_at is null
+					and (a.last_activity_at, a.stack_id) < ($4, $5)
+					and a.stack_id not in (select stack_id from running)
+					and`+stackHasWords+`
+				order by a.last_activity_at desc, a.stack_id desc
+				limit $6
+			)
+			order by is_running desc, last_activity_at desc, stack_id desc
+			limit $6
+		)
+		select`+stackColumns+`, is_running, last_activity, last_activity_at
 		from stacks
-		where tenant_id = $1
-			and deleted_at is null
-			and ($2::timestamptz is null or (created_at, id) < ($2, $3))
-			and ($5::text = '' or name ilike $6 escape '\' or slug ilike $6 escape '\')
-		order by created_at desc, id desc
-		limit $4
-	`, tenantID, afterCreatedAt, afterID, limit, query, "%"+escapeLikePattern(query)+"%")
+		join (select stack_id, is_running, last_activity, last_activity_at from page) listed on listed.stack_id = stacks.id
+		order by is_running desc, last_activity_at desc, id desc
+	`, tenantID, runningAfter, runningAfterID, othersAfter, othersAfterID, limit, patterns)
 }
 
 func (store *Store) GetStackWithTemplates(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) (app.StackView, error) {
@@ -2041,11 +2113,28 @@ func decodeJSONObject[Value any](stored []byte) (map[string]Value, error) {
 }
 
 func scanStack(row pgx.Row) (domain.Stack, error) {
+	return scanStackAnd(row)
+}
+
+func scanListedStack(row pgx.Row) (app.ListedStack, error) {
+	var listed app.ListedStack
+	var running bool
+	stack, err := scanStackAnd(row, &running, &listed.Activity.Kind, &listed.Activity.At)
+	listed.Stack = stack
+	if running {
+		listed.Activity.Kind = domain.StackRunning
+	}
+	return listed, err
+}
+
+// scanStackAnd scans stackColumns, and whatever a query selects after them into
+// more.
+func scanStackAnd(row pgx.Row, more ...any) (domain.Stack, error) {
 	var stack domain.Stack
 	var tagsJSON []byte
 	var status string
 
-	if err := row.Scan(
+	if err := row.Scan(append([]any{
 		&stack.ID,
 		&stack.TenantID,
 		&stack.Name,
@@ -2054,7 +2143,7 @@ func scanStack(row pgx.Row) (domain.Stack, error) {
 		&tagsJSON,
 		&stack.CreatedBy,
 		&stack.CreatedAt,
-	); err != nil {
+	}, more...)...); err != nil {
 		return domain.Stack{}, err
 	}
 	stack.Status = domain.StackStatus(status)
