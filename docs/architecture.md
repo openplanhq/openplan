@@ -448,6 +448,7 @@ goes and what stays:
 |---|---|
 | The stack, from every list and read | Its row, its installed templates, their runs, plan changes and logs |
 | Its Environment entries and AWS connections, and its templates' | The audit trail |
+| Its last activity | |
 | Every role on it, and its link to the platform | The roles made in AWS for a connection |
 | Its hold on its slug, and its templates' on the registry's | The registry's templates |
 
@@ -1056,6 +1057,16 @@ Postgres stores product metadata and queryable state:
 - durable workflow-outbox entries and their dispatch state
 
 Run records should capture the selected template ref, resolved commit SHA, operation type, trigger source, trigger actor, workspace name, backend identity metadata, lifecycle status, started/completed timestamps, and error summary.
+
+One table is kept by the database, not by Go code: `stack_activity`, when each
+stack was last active and whether it ran, changed or was only created. The list of
+stacks is in that order. Three triggers write it (migration 0066): on a new stack,
+on a run that is created or gets another status, and on an installed template that
+is added or given other variables or another revision. So a new place that writes a
+run's status is covered without anyone remembering to. The same activity within a
+second is written once, which keeps a stack with hundreds of runs from locking one
+row. A later migration that changes a status, variables or a revision marks those
+stacks as active too, unless it disables the triggers.
 
 Object storage stores:
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -379,6 +380,64 @@ func TestAMigrationMayUpdateRowsADeferredTriggerWatchesThenAlterTheirTable(t *te
 	`)
 
 	assert.NoError(t, err)
+}
+
+const stackActivity = "0066_stack_activity"
+
+// What a stack did before openplan kept it is worked out from its runs. When
+// its templates changed was never recorded.
+func TestMigrationStartsEachStacksActivityFromItsLastRunOrItsCreation(t *testing.T) {
+	t.Parallel()
+	pool := installedBefore(t, stackActivity, "stack-1")
+	created := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	mustExec(t, pool, `update stacks set created_at = $1`, created)
+	mustExec(t, pool, `
+		insert into stacks (id, tenant_id, name, slug, created_by, created_at, deleted_at, deleted_by)
+		values ('stack-waits', 'tenant-a', 'waits', 'waits', 'user-1', $1, null, null),
+			('stack-installed', 'tenant-a', 'installed', 'installed', 'user-1', $1, null, null),
+			('stack-empty', 'tenant-a', 'empty', 'empty', 'user-1', $1, null, null),
+			('stack-deleted', 'tenant-a', 'deleted', 'deleted', 'user-1', $1, $1, 'user-1')
+	`, created)
+	mustExec(t, pool, `
+		insert into stack_templates (id, tenant_id, stack_id, key, template_id, workspace_name, lifecycle, desired_template_revision_id)
+		values ('st-waits', 'tenant-a', 'stack-waits', 'web', 'tmpl-1', 'default', 'active', 'rev-2'),
+			('st-installed', 'tenant-a', 'stack-installed', 'web', 'tmpl-1', 'default', 'active', 'rev-2')
+	`)
+	// stack-1's later run ended first, as two templates' runs can. The other's
+	// plan was ready an hour after its run was started.
+	mustExec(t, pool, `
+		insert into template_runs (id, tenant_id, stack_template_id, operation, status, template_revision_id,
+			run_number, source_ref, workspace_name, trigger_actor, created_at, completed_at)
+		values ('run-1', 'tenant-a', 'st-web', 'apply', 'completed', 'rev-2', 1, 'main', 'default', 'user-1', $1::timestamptz + interval '1 hour', $1::timestamptz + interval '5 hours'),
+			('run-2', 'tenant-a', 'st-web', 'apply', 'failed', 'rev-2', 2, 'main', 'default', 'user-1', $1::timestamptz + interval '2 hours', $1::timestamptz + interval '3 hours'),
+			('run-3', 'tenant-a', 'st-waits', 'apply', 'waiting_approval', 'rev-2', 1, 'main', 'default', 'user-1', $1::timestamptz + interval '1 hour', null)
+	`, created)
+	mustExec(t, pool, `
+		insert into template_run_workflow_executions (tenant_id, run_id, phase, workflow_id, actor, status, started_at, finished_at)
+		values ('tenant-a', 'run-3', 'plan', 'workflow-plan', 'user-1', 'succeeded', $1::timestamptz + interval '1 hour', $1::timestamptz + interval '2 hours')
+	`, created)
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	type activity struct {
+		Stack, Kind string
+		At          time.Time
+	}
+	rows, err := pool.Query(t.Context(), `select stack_id, last_activity, last_activity_at from stack_activity order by stack_id`)
+	require.NoError(t, err)
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (activity, error) {
+		var a activity
+		err := row.Scan(&a.Stack, &a.Kind, &a.At)
+		a.At = a.At.UTC()
+		return a, err
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []activity{
+		{"stack-1", "ran", created.Add(5 * time.Hour)},
+		{"stack-empty", "created", created},
+		{"stack-installed", "created", created},
+		{"stack-waits", "ran", created.Add(2 * time.Hour)},
+	}, stored)
 }
 
 func TestMigrateFromTwoReplicasAtOnceSucceedsForBothAndAppliesEachMigrationOnce(t *testing.T) {
