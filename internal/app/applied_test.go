@@ -64,6 +64,7 @@ func (tc appliedCase) given(t *testing.T, w *apptest.World) {
 	}
 }
 
+// @openspec ui/stacks#how-many-are-applied
 func TestListStackSummaries_CountsTheTemplatesTheirOwnPageCallsApplied(t *testing.T) {
 	for _, tc := range appliedCases(t) {
 		t.Run(tc.Name, func(t *testing.T) {

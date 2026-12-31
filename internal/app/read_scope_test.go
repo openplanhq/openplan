@@ -371,6 +371,7 @@ func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
 
 // One in three can be viewed, so a page takes more than one read of 50.
 // @openspec backend/auth/visibility#the-next-page-and-a-search
+// @openspec ui/stacks#few-stacks-you-can-see-among-many
 func TestListStacks_APageIsFullHoweverFewStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenManyStacks(w, 90)
@@ -391,6 +392,7 @@ func TestListStacks_APageIsFullHoweverFewStacksTheCallerCanView(t *testing.T) {
 // The first stack's run ends while the first 50 are being checked, so it moves
 // to the head of those that aren't running, where the next read finds it again.
 // It takes more than 50 running for that read to start above it.
+// @openspec ui/stacks#a-stack-that-moves-while-you-load-more
 func TestListStacks_AStackThatStopsRunningBetweenTwoReadsIsListedOnce(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenManyStacks(w, 60)

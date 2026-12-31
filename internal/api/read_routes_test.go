@@ -265,6 +265,8 @@ func TestListStacks_ViewerGetsOnlyTheStacksTheyCanView(t *testing.T) {
 
 // stack-1 has st-1, whose run started at 10:00 and waits, and two that are
 // applied. stack-2 has a run going, and stack-3 has nothing on it.
+// @openspec ui/stacks#how-many-are-applied
+// @openspec ui/stacks#a-run-that-is-going
 func TestListStacks_SaysHowManyTemplatesAreAppliedAndWhatLastHappened(t *testing.T) {
 	h := readHarness(t)
 	store := h.world.Store

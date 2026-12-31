@@ -28,24 +28,28 @@ describe("StackList", () => {
     vi.useRealTimers();
   });
 
+  // @openspec ui/stacks#choosing-a-stack
   it("links a stack's name to its page", () => {
     const row = renderRow({ id: "stack-7", name: "Payments" });
 
     expect(row.getByRole("link", { name: "Payments" })).toHaveAttribute("href", "/stacks/stack-7");
   });
 
+  // @openspec ui/stacks#what-a-row-says
   it("shows a slug someone chose", () => {
     const row = renderRow({ name: "Shared networking", slug: "net-core", slug_is_derived: false });
 
     expect(row.getByText("net-core")).toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#what-a-row-says
   it("leaves out a slug the name gives", () => {
     const row = renderRow({ name: "Payments", slug: "payments", slug_is_derived: true });
 
     expect(row.queryByText("payments")).not.toBeInTheDocument();
   });
 
+  // @openspec ui/stacks#what-a-row-says
   it("shows a stack's tags", () => {
     const row = renderRow({ tags: { env: "production", team: "platform" } });
 
@@ -53,6 +57,25 @@ describe("StackList", () => {
     expect(row.getByText("team: platform")).toBeInTheDocument();
   });
 
+  // As it is read: what the number counts comes after it, for screen readers,
+  // and the exact moment after the time.
+  // @openspec ui/stacks#what-a-row-says
+  it("says nothing else about a stack", () => {
+    renderRow({
+      name: "Shared networking",
+      slug: "net-core",
+      slug_is_derived: false,
+      tags: { env: "production" },
+      applied_template_count: 2,
+      ...at("ran", "2026-03-14T05:18:00Z")
+    });
+
+    expect(screen.getByRole("listitem").textContent).toBe(
+      "Shared networkingnet-core22 templates appliedRan 3 minutes agoRan Saturday, 14 March 2026, 05:18:00 UTCenv: production"
+    );
+  });
+
+  // @openspec ui/stacks#what-the-number-means
   it.each([
     [0, "0 templates applied"],
     [1, "1 template applied"],
@@ -65,6 +88,10 @@ describe("StackList", () => {
     expect(row.getByText(String(applied))).toHaveAttribute("aria-hidden", "true");
   });
 
+  // @openspec ui/stacks#a-run-that-is-going
+  // @openspec ui/stacks#a-stack-that-ran-last
+  // @openspec ui/stacks#a-stack-that-changed-last
+  // @openspec ui/stacks#a-stack-with-nothing-on-it-yet
   it.each([
     ["running", "2026-03-14T05:18:00Z", "Running now"],
     ["ran", "2026-03-14T05:18:00Z", "Ran 3 minutes ago"],
@@ -88,6 +115,7 @@ describe("StackList", () => {
     expect(row.getByText("Never ran")).toHaveAccessibleDescription("Created Friday, 13 March 2026, 05:18:00 UTC");
   });
 
+  // @openspec ui/stacks#where-it-matched
   it("marks what a search matched in the name, the slug and the tags", () => {
     renderRow({ name: "Shared networking", slug: "net-core", slug_is_derived: false, tags: { env: "production" } }, "net prod");
 

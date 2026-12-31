@@ -21,6 +21,7 @@ interface AppliedCase {
 const cases = JSON.parse(readFileSync("../testdata/applied_cases.json", "utf8")) as AppliedCase[];
 
 describe("a template's status, by the cases the server counts applied templates with", () => {
+  // @openspec ui/stacks#how-many-are-applied
   it.each(cases)("$name: applied is $applied", ({ lifecycle, live_state, latest_run, attention, applied }) => {
     const run = latest_run && buildRun({ operation: latest_run.operation });
     render(

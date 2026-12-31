@@ -95,6 +95,7 @@ func TestStartingARunIsActivity(t *testing.T) {
 // Every status is written where the run is, so a status added later has to
 // count too.
 // @openspec ui/stacks#several-that-are-running
+// @openspec ui/stacks#a-stack-that-ran-last
 func TestEveryNewStatusOfARunIsActivity(t *testing.T) {
 	t.Parallel()
 	for _, status := range domain.AllTemplateRunStatuses {
@@ -119,6 +120,7 @@ func TestEveryNewStatusOfARunIsActivity(t *testing.T) {
 }
 
 // @openspec ui/stacks#a-stack-whose-plan-waits
+// @openspec ui/stacks#a-stack-that-ran-last
 func TestAPlanThatStartsToWaitIsActivity(t *testing.T) {
 	t.Parallel()
 	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
@@ -133,6 +135,7 @@ func TestAPlanThatStartsToWaitIsActivity(t *testing.T) {
 
 // The install is gone in a transaction of its own, before the one that ends
 // its run.
+// @openspec ui/stacks#a-template-that-is-gone
 func TestARunThatDestroyedATemplateIsActivity(t *testing.T) {
 	t.Parallel()
 	f := destroying(t, domain.StackTemplateDestroying)
@@ -152,6 +155,7 @@ func TestARunThatDestroyedATemplateIsActivity(t *testing.T) {
 }
 
 // @openspec ui/stacks#what-counts-as-a-change
+// @openspec ui/stacks#a-stack-that-changed-last
 func TestAddingATemplateIsAChange(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -168,6 +172,7 @@ func TestAddingATemplateIsAChange(t *testing.T) {
 }
 
 // @openspec ui/stacks#what-counts-as-a-change
+// @openspec ui/stacks#a-stack-that-changed-last
 func TestOtherVariablesAreAChange(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -182,6 +187,7 @@ func TestOtherVariablesAreAChange(t *testing.T) {
 }
 
 // @openspec ui/stacks#what-counts-as-a-change
+// @openspec ui/stacks#a-stack-that-changed-last
 func TestAnotherRevisionIsAChange(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

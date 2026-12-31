@@ -176,7 +176,6 @@ describe("StackPage", () => {
     expect(screen.queryByRole("link", { name: "Access" })).not.toBeInTheDocument();
   });
 
-  // @openspec ui/stacks#settings
   // @openspec ui/stack-page#someone-who-manages-the-stacks-access
   // @openspec ui/stack-settings#on-the-stacks-own-page
   it("links to the stack's Settings for someone who manages its access", async () => {
