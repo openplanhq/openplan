@@ -136,6 +136,14 @@ func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 			stackTemplates, err := store.ListTenantStackTemplates(ctx, tenantB)
 			return len(stackTemplates), err
 		}},
+		{"stack page's templates", func(ctx context.Context, store *postgres.Store) (int, error) {
+			stackTemplates, err := store.ListStackTemplatesOn(ctx, tenantB, []domain.StackID{tenantStack})
+			return len(stackTemplates), err
+		}},
+		{"stack page's latest runs", func(ctx context.Context, store *postgres.Store) (int, error) {
+			runs, err := store.ListLatestTemplateRunsOn(ctx, tenantB, []domain.StackID{tenantStack})
+			return len(runs), err
+		}},
 		{"stack credentials", func(ctx context.Context, store *postgres.Store) (int, error) {
 			credentials, err := store.ListCredentials(ctx, tenantB, domain.CredentialScopeStack, string(tenantStack))
 			return len(credentials), err

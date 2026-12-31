@@ -1017,6 +1017,19 @@ func (store *Store) ListTenantStackTemplates(ctx context.Context, tenantID domai
 	`, tenantID, domain.StackTemplateDestroyed)
 }
 
+// ListStackTemplatesOn returns every installed template on the stacks named that
+// is not destroyed.
+func (store *Store) ListStackTemplatesOn(ctx context.Context, tenantID domain.TenantID, stackIDs []domain.StackID) ([]domain.StackTemplate, error) {
+	return queryRows(ctx, store.pool, "list templates on stacks", scanStackTemplate, `
+		select`+stackTemplateColumns+`
+		from stack_templates
+		where tenant_id = $1
+			and stack_id = any($2)
+			and lifecycle != $3
+		order by stack_id, id
+	`, tenantID, stackIDs, domain.StackTemplateDestroyed)
+}
+
 // ListTemplateRunsByStatus returns the tenant's runs in one status, across all
 // of its stack templates, most recent first.
 func (store *Store) ListTemplateRunsByStatus(ctx context.Context, tenantID domain.TenantID, status domain.TemplateRunStatus) ([]domain.TemplateRun, error) {
@@ -1026,15 +1039,12 @@ func (store *Store) ListTemplateRunsByStatus(ctx context.Context, tenantID domai
 	`, tenantID, status)
 }
 
-// ListLatestTemplateRuns returns each stack template's newest run in the
-// tenant, one per template that has run at all, whatever the template's
-// lifecycle. The attention list reads it to tell a failed plan or apply that
-// is still the template's last word from one a later run has superseded.
-func (store *Store) ListLatestTemplateRuns(ctx context.Context, tenantID domain.TenantID) ([]domain.TemplateRun, error) {
-	// A template's newest run is its highest run number, so each template is
-	// one probe of the run-number index rather than a read and sort of every
-	// run the tenant has had. A template with no runs finds none.
-	return queryRows(ctx, store.pool, "list latest template runs", scanTemplateRun, templateRunSelect+`
+// latestTemplateRunsSQL reads the newest run of each of tenant $1's stack
+// templates that has run; what follows says which templates, st. A template's
+// newest run is its highest run number, so each template is one probe of the
+// run-number index rather than a read and sort of every run the tenant has had.
+// A template with no runs finds none.
+const latestTemplateRunsSQL = templateRunSelect + `
 		where r.tenant_id = $1
 			and r.id in (
 				select newest.id
@@ -1046,11 +1056,28 @@ func (store *Store) ListLatestTemplateRuns(ctx context.Context, tenantID domain.
 						and n.stack_template_id = st.id
 					order by n.run_number desc
 					limit 1
-				) newest
+				) newest`
+
+// ListLatestTemplateRuns returns each stack template's newest run in the
+// tenant, one per template that has run at all, whatever the template's
+// lifecycle. The attention list reads it to tell a failed plan or apply that
+// is still the template's last word from one a later run has superseded.
+func (store *Store) ListLatestTemplateRuns(ctx context.Context, tenantID domain.TenantID) ([]domain.TemplateRun, error) {
+	return queryRows(ctx, store.pool, "list latest template runs", scanTemplateRun, latestTemplateRunsSQL+`
 				where st.tenant_id = $1
 			)
 		order by r.stack_template_id
 	`, tenantID)
+}
+
+// ListLatestTemplateRunsOn returns each stack template's newest run on the
+// stacks named, one per template that has run at all.
+func (store *Store) ListLatestTemplateRunsOn(ctx context.Context, tenantID domain.TenantID, stackIDs []domain.StackID) ([]domain.TemplateRun, error) {
+	return queryRows(ctx, store.pool, "list latest template runs on stacks", scanTemplateRun, latestTemplateRunsSQL+`
+				where st.tenant_id = $1 and st.stack_id = any($2)
+			)
+		order by r.stack_template_id
+	`, tenantID, stackIDs)
 }
 
 func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domain.StackTemplate) error {

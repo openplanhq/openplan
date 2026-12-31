@@ -661,6 +661,26 @@ func TestEveryStackTemplateThatHasRunHasItsNewestRunListed(t *testing.T) {
 	assert.ElementsMatch(t, []domain.TemplateRunID{"run-c", dbRun}, runIDs(runs))
 }
 
+// st-web has three runs, and its stack a template that was destroyed too. st-api
+// is in another stack, with a run of its own.
+func TestAPageOfStacksReadsOnlyWhatIsOnItsStacks(t *testing.T) {
+	t.Parallel()
+	f := history(t)
+	f.stackTemplate(tenantA, "st-gone")
+	f.exec(`update stack_templates set lifecycle = 'destroyed' where id = 'st-gone'`)
+	f.installInAnotherStack("st-api")
+	f.run(run{tenant: tenantA, id: "run-api", stackTemplate: "st-api", operation: domain.OperationApply,
+		status: domain.TemplateRunCompleted, revision: desiredRevision, config: desiredConfig, number: 1})
+
+	installs, err := f.store.ListStackTemplatesOn(t.Context(), tenantA, []domain.StackID{"stack-1"})
+	require.NoError(t, err)
+	runs, err := f.store.ListLatestTemplateRunsOn(t.Context(), tenantA, []domain.StackID{"stack-1"})
+	require.NoError(t, err)
+
+	assert.Equal(t, []domain.StackTemplateID{webTemplate}, keys(installs, func(install domain.StackTemplate) domain.StackTemplateID { return install.ID }))
+	assert.Equal(t, []domain.TemplateRunID{"run-c"}, runIDs(runs))
+}
+
 // @openspec ui/run#an-old-run
 // @openspec ui/run#a-number-no-run-has
 func TestARunsNumberIsLookedUpAmongItsOwnTemplatesRuns(t *testing.T) {

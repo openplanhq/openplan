@@ -1,0 +1,15 @@
+[
+  {"name": "applied, and its apply is the last thing that ran", "lifecycle": "active", "live_state": "matches", "latest_run": {"operation": "apply", "status": "completed"}, "attention": null, "applied": true},
+  {"name": "applied, then planned with nothing to change", "lifecycle": "active", "live_state": "matches", "latest_run": {"operation": "plan", "status": "completed"}, "attention": null, "applied": true},
+  {"name": "applied, then a plan was discarded", "lifecycle": "active", "live_state": "matches", "latest_run": {"operation": "apply", "status": "canceled"}, "attention": null, "applied": true},
+  {"name": "applied, and being applied again", "lifecycle": "active", "live_state": "matches", "latest_run": {"operation": "apply", "status": "running"}, "attention": null, "applied": true},
+  {"name": "applied, then a destroy failed before it began", "lifecycle": "active", "live_state": "matches", "latest_run": {"operation": "destroy", "status": "failed"}, "attention": null, "applied": true},
+  {"name": "applied, then a plan waits for approval", "lifecycle": "active", "live_state": "matches", "latest_run": {"operation": "apply", "status": "waiting_approval"}, "attention": "waiting_approval", "applied": false},
+  {"name": "applied, then a destroy waits for approval", "lifecycle": "active", "live_state": "matches", "latest_run": {"operation": "destroy", "status": "waiting_approval"}, "attention": "waiting_approval", "applied": false},
+  {"name": "applied, then an apply failed", "lifecycle": "active", "live_state": "matches", "latest_run": {"operation": "apply", "status": "failed"}, "attention": "run_failed", "applied": false},
+  {"name": "applied, then a plan failed", "lifecycle": "active", "live_state": "matches", "latest_run": {"operation": "plan", "status": "failed"}, "attention": "run_failed", "applied": false},
+  {"name": "changed since its last apply", "lifecycle": "active", "live_state": "differs", "latest_run": {"operation": "apply", "status": "completed"}, "attention": null, "applied": false},
+  {"name": "never run", "lifecycle": "active", "live_state": "never", "latest_run": null, "attention": null, "applied": false},
+  {"name": "being destroyed", "lifecycle": "destroying", "live_state": "matches", "latest_run": {"operation": "destroy", "status": "running"}, "attention": null, "applied": false},
+  {"name": "its destroy stopped partway", "lifecycle": "failed", "live_state": "matches", "latest_run": {"operation": "destroy", "status": "failed"}, "attention": "destroy_failed", "applied": false}
+]

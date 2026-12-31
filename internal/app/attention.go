@@ -17,12 +17,16 @@ type StackOverviewRepository interface {
 	// ListTenantStackTemplates returns every installed template in the
 	// tenant that is not destroyed.
 	ListTenantStackTemplates(ctx context.Context, tenantID domain.TenantID) ([]domain.StackTemplate, error)
+	// ListStackTemplatesOn is ListTenantStackTemplates for the stacks named.
+	ListStackTemplatesOn(ctx context.Context, tenantID domain.TenantID, stackIDs []domain.StackID) ([]domain.StackTemplate, error)
 	// ListTemplateRunsByStatus returns the tenant's runs in one status, most
 	// recent first.
 	ListTemplateRunsByStatus(ctx context.Context, tenantID domain.TenantID, status domain.TemplateRunStatus) ([]domain.TemplateRun, error)
 	// ListLatestTemplateRuns returns each stack template's newest run in the
 	// tenant, one per template that has run at all.
 	ListLatestTemplateRuns(ctx context.Context, tenantID domain.TenantID) ([]domain.TemplateRun, error)
+	// ListLatestTemplateRunsOn is ListLatestTemplateRuns for the stacks named.
+	ListLatestTemplateRunsOn(ctx context.Context, tenantID domain.TenantID, stackIDs []domain.StackID) ([]domain.TemplateRun, error)
 }
 
 // AttentionKind is why an installed template needs a person.
@@ -71,6 +75,9 @@ type StackSummary struct {
 	// TemplateCount counts the stack's installed templates that are not
 	// destroyed.
 	TemplateCount int
+	// AppliedTemplateCount counts those of them that are applied.
+	AppliedTemplateCount int
+	Activity             domain.StackActivity
 }
 
 // ListAttention returns the plans waiting for approval, the failed destroys
@@ -263,8 +270,8 @@ func (service *Service) failedDestroyItems(
 	return items, nil
 }
 
-// ListStackSummaries lists the page of stacks ListStacks lists, each with how
-// many templates it has installed.
+// ListStackSummaries lists the page of stacks ListStacks lists, each with what
+// its row says about it.
 func (service *Service) ListStackSummaries(ctx context.Context, command ListStacksCommand) (Page[StackSummary], error) {
 	stacks, err := service.ListStacks(ctx, command)
 	if err != nil {
@@ -275,16 +282,34 @@ func (service *Service) ListStackSummaries(ctx context.Context, command ListStac
 		return page, nil
 	}
 
-	templates, err := service.StackOverview.ListTenantStackTemplates(ctx, command.TenantID)
+	ids := make([]domain.StackID, 0, len(stacks.Items))
+	for _, stack := range stacks.Items {
+		ids = append(ids, stack.ID)
+	}
+	templates, err := service.StackOverview.ListStackTemplatesOn(ctx, command.TenantID, ids)
 	if err != nil {
 		return Page[StackSummary]{}, fmt.Errorf("list stacks: list templates: %w", err)
 	}
-	counts := make(map[domain.StackID]int, len(stacks.Items))
+	runs, err := service.StackOverview.ListLatestTemplateRunsOn(ctx, command.TenantID, ids)
+	if err != nil {
+		return Page[StackSummary]{}, fmt.Errorf("list stacks: list latest runs: %w", err)
+	}
+	latest := make(map[domain.StackTemplateID]*domain.TemplateRun, len(runs))
+	for i := range runs {
+		latest[runs[i].StackTemplateID] = &runs[i]
+	}
+	installed := make(map[domain.StackID]int, len(ids))
+	applied := make(map[domain.StackID]int, len(ids))
 	for _, stackTemplate := range templates {
-		counts[stackTemplate.StackID]++
+		installed[stackTemplate.StackID]++
+		if stackTemplate.Applied(latest[stackTemplate.ID]) {
+			applied[stackTemplate.StackID]++
+		}
 	}
 	for _, stack := range stacks.Items {
-		page.Items = append(page.Items, StackSummary{Stack: stack.Stack, TemplateCount: counts[stack.ID]})
+		page.Items = append(page.Items, StackSummary{
+			Stack: stack.Stack, TemplateCount: installed[stack.ID], AppliedTemplateCount: applied[stack.ID], Activity: stack.Activity,
+		})
 	}
 	return page, nil
 }

@@ -386,6 +386,12 @@ func (s *Store) ListTenantStackTemplates(_ context.Context, tenantID domain.Tena
 	return s.tenantStackTemplates(tenantID), nil
 }
 
+func (s *Store) ListStackTemplatesOn(_ context.Context, tenantID domain.TenantID, stackIDs []domain.StackID) ([]domain.StackTemplate, error) {
+	return slices.DeleteFunc(s.tenantStackTemplates(tenantID), func(stackTemplate domain.StackTemplate) bool {
+		return !slices.Contains(stackIDs, stackTemplate.StackID)
+	}), nil
+}
+
 func (s *Store) tenantStackTemplates(tenantID domain.TenantID) []domain.StackTemplate {
 	stackTemplates := []domain.StackTemplate{}
 	for _, stackTemplate := range s.StackTemplates {
@@ -424,6 +430,13 @@ func (s *Store) ListLatestTemplateRuns(_ context.Context, tenantID domain.Tenant
 		}
 	}
 	return append([]domain.TemplateRun{}, slices.Collect(maps.Values(latest))...), nil
+}
+
+func (s *Store) ListLatestTemplateRunsOn(ctx context.Context, tenantID domain.TenantID, stackIDs []domain.StackID) ([]domain.TemplateRun, error) {
+	runs, err := s.ListLatestTemplateRuns(ctx, tenantID)
+	return slices.DeleteFunc(runs, func(run domain.TemplateRun) bool {
+		return !slices.Contains(stackIDs, s.StackTemplates[run.StackTemplateID].StackID)
+	}), err
 }
 
 // Plan changes.
