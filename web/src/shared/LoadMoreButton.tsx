@@ -28,9 +28,10 @@ export default function LoadMoreButton({
       {failed && !loading && <ErrorLine>{`More ${noun} couldn't be loaded.`}</ErrorLine>}
       <button
         type="button"
-        className={cn(buttonClass("outline"), "pointer-coarse:h-11")}
-        onClick={onClick}
-        disabled={loading}
+        className={cn(buttonClass("outline"), "pointer-coarse:h-11 aria-disabled:pointer-events-none aria-disabled:opacity-50")}
+        // Not disabled, which would take the keyboard's focus from it.
+        onClick={loading ? undefined : onClick}
+        aria-disabled={loading || undefined}
         aria-busy={loading || undefined}
       >
         <BusyIcon busy={loading} />

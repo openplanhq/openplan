@@ -151,7 +151,12 @@ export default function StacksListScreen() {
       );
     }
     if (foundNothing && typed === asked && anyStackQuery.isFetchedAfterMount) {
-      return <p className="rounded-lg border bg-card px-4 py-3 text-meta text-muted-foreground">No stacks match.</p>;
+      // A status, as "Searching…" is, so a screen reader hears how it ended.
+      return (
+        <p role="status" className="rounded-lg border bg-card px-4 py-3 text-meta text-muted-foreground">
+          No stacks match.
+        </p>
+      );
     }
     return <LoadingLine>{typed === "" ? "Loading stacks…" : "Searching…"}</LoadingLine>;
   }

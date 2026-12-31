@@ -246,6 +246,26 @@ describe("StacksListScreen", () => {
     expect(listed()).toEqual(["Payments", "Staging"]);
   });
 
+  // A browser takes the focus from a disabled button, and Tab starts over at the
+  // top of the page. jsdom doesn't, so what shows is that it isn't disabled.
+  it("keeps Load more in the keyboard's reach while the next stacks load, and asks for them once", async () => {
+    let answer = () => {};
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    const requests = routesWith({ [STACKS]: (url) => (url.includes("cursor=2") ? slow.then(() => page([staging], "3")) : page([payments], "2")) });
+    renderStacks();
+    const more = await screen.findByRole("button", { name: "Load more" });
+
+    fireEvent.click(more);
+    await waitFor(() => expect(more).toHaveTextContent("Loading…"));
+    fireEvent.click(more);
+
+    expect(more).toBeEnabled();
+    expect(more).toHaveAttribute("aria-disabled", "true");
+    expect(requests.filter((request) => request.url.includes("cursor=2"))).toHaveLength(1);
+    answer();
+    expect(await screen.findByRole("link", { name: "Staging" })).toBeInTheDocument();
+  });
+
   // Payments stopped running between the two reads, so it is on both pages.
   // @openspec ui/stacks#a-stack-that-moves-while-you-load-more
   it("lists a stack that is on two pages once", async () => {
@@ -412,7 +432,7 @@ describe("StacksListScreen", () => {
 
     searchFor("zzz");
 
-    expect(await screen.findByText("No stacks match.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No stacks match."));
     expect(screen.queryByText("No stacks yet")).not.toBeInTheDocument();
   });
 

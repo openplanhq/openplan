@@ -19,10 +19,14 @@ import { cn } from "@/lib/utils";
  * the times each start at one place down the list. The name is the row's link,
  * stretched over the whole row. search is what the list was searched by, whose
  * words are marked wherever a row shows them.
+ *
+ * The list brings itself up to date while someone reads it. When a row on screen
+ * moves to the top, the browser's scroll anchoring would follow it and throw the
+ * window up there too, so the list has none.
  */
 export default function StackList({ stacks, search }: { stacks: StackListItem[]; search: string }) {
   return (
-    <ul aria-label="Stacks" className="grid grid-cols-stacks divide-y divide-divider overflow-hidden rounded-lg border bg-card">
+    <ul aria-label="Stacks" className="grid [overflow-anchor:none] grid-cols-stacks divide-y divide-divider overflow-hidden rounded-lg border bg-card">
       {stacks.map((stack) => (
         <StackRow key={stack.id} stack={stack} search={search} />
       ))}
@@ -59,10 +63,10 @@ function StackRow({ stack, search }: { stack: StackListItem; search: string }) {
       {stack.applied_template_count !== undefined && <AppliedTemplates count={stack.applied_template_count} />}
       {stack.activity !== undefined && <LastActivity activity={stack.activity} />}
       {tags.length > 0 && (
-        <span className="col-span-full flex flex-wrap items-center gap-2">
+        <span className="col-span-full flex min-w-0 flex-wrap items-center gap-2">
           {tags.map(([key, value]) => (
             <Tag key={key}>
-              <span className="whitespace-pre">
+              <span className="overflow-hidden text-ellipsis whitespace-pre">
                 <Highlighted text={`${key}: ${value}`} hits={tagHits(key, value, search)} markClassName="font-medium" />
               </span>
             </Tag>
