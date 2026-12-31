@@ -359,6 +359,28 @@ func TestMigrationKeepsAStacksSlugItsOwn(t *testing.T) {
 	assert.ErrorIs(t, err, app.ErrDuplicateStackSlug)
 }
 
+// A deferred trigger's events wait for the commit, and Postgres alters no table
+// that has some waiting. It has none when no row was updated, so without a row
+// here this would pass whatever Migrate did.
+func TestAMigrationMayUpdateRowsADeferredTriggerWatchesThenAlterTheirTable(t *testing.T) {
+	t.Parallel()
+	pool := postgrestest.MigratedPool(t)
+	mustExec(t, pool, `
+		create table watched (note text);
+		insert into watched values ('before');
+		create function watch() returns trigger language plpgsql as $$ begin return null; end $$;
+		create constraint trigger watch after update on watched
+			deferrable initially deferred for each row execute function watch();
+	`)
+
+	err := postgres.ApplyMigration(t.Context(), pool, "9999_test", `
+		update watched set note = 'after';
+		alter table watched add column more text;
+	`)
+
+	assert.NoError(t, err)
+}
+
 func TestMigrateFromTwoReplicasAtOnceSucceedsForBothAndAppliesEachMigrationOnce(t *testing.T) {
 	t.Parallel()
 	// Two replicas starting together: two pools on one schema. Without the
