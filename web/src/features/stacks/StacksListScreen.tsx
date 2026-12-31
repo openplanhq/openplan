@@ -100,7 +100,12 @@ export default function StacksListScreen() {
         <DeletedNote />
         <AttentionSummary items={attention} />
       </PageHeader>
-      <div className="flex flex-col gap-4">
+      {/* The list brings itself up to date while someone reads it. When a row on
+          screen moves to the top, the browser's scroll anchoring would follow it
+          and throw the window up there too, so there is none here. That takes in
+          Load more: held in place alone, it would push the window past the
+          stacks it brings. */}
+      <div className="flex flex-col gap-4 [overflow-anchor:none]">
         {showsSearch && (
           <div className="w-90 max-w-full">
             <SearchField
