@@ -9,11 +9,12 @@ import SearchField from "../../shared/SearchField";
 import StatusLabel from "../../shared/StatusLabel";
 import Tag from "../../shared/Tag";
 import TimeSince from "../../shared/TimeSince";
+import { filterHits } from "../../shared/searchHits";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { commitURL, moduleTreeURL, refURL, rootPathOf, templateSource } from "./templateLinks";
 import { templatePath } from "./templateRoutes";
-import { filterHits, matchesTemplateFilter, sharedNameTags, shortCommitSHA, templateDisplayName } from "./templateWorkflow";
+import { matchesTemplateFilter, sharedNameTags, shortCommitSHA, templateDisplayName } from "./templateWorkflow";
 
 // Last sync holds a fixed set of strings ("59 minutes ago" and "sync stalled"
 // are its widest, about 110px with their icon); Revision a third of the table
