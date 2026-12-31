@@ -75,9 +75,9 @@
   /* The list of stacks: which stack, how many of its templates are applied, a
      dot, and what last happened. The number is as wide as the longest one, so
      every icon, dot and time starts at one place down the list, and the last
-     track fits its longest words ("Changed 59 minutes ago", 150px), so nothing
-     moves as they change. grid-cols-stacks. */
-  --grid-template-columns-stacks: minmax(0, 1fr) auto auto 9.5rem;
+     track fits its longest words ("Changed 59 minutes ago", 153px) and the
+     row's 16 of padding, so nothing moves as they change. grid-cols-stacks. */
+  --grid-template-columns-stacks: minmax(0, 1fr) auto auto 10.75rem;
   /* A live log's dots, counting one to four, 300ms a step: a 4ch run of mono
      dots clipped to 1ch, 2ch, 3ch, then 4ch. animate-log-dots. */
   --animate-log-dots: log-dots 1.2s steps(4, jump-none) infinite;
