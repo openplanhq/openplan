@@ -10,9 +10,8 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 )
 
-// StackOverviewRepository reads every stack's templates and runs at once, for
-// the views that look across a tenant: the stacks index and the attention
-// page.
+// StackOverviewRepository reads the templates and runs of many stacks at once:
+// every stack's for attention, and the ones on its page for the list of stacks.
 type StackOverviewRepository interface {
 	// ListTenantStackTemplates returns every installed template in the
 	// tenant that is not destroyed.

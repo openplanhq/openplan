@@ -17,9 +17,7 @@ import (
 // A cursor also keeps pages stable while rows arrive at the head, which runs
 // and the queue do while someone reads them.
 const (
-	// DefaultPageLimit is stackBatch, so a default page of stacks is one round
-	// trip when the caller can view them all.
-	DefaultPageLimit = stackBatch
+	DefaultPageLimit = 50
 	// MaxPageLimit bounds the BatchCheck fan-out and the payload of one page.
 	MaxPageLimit = 100
 )

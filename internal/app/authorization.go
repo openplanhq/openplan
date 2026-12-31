@@ -621,11 +621,7 @@ func ResolveStacksCapabilities(ctx context.Context, auth *authorization.Authoriz
 	if len(stacks) == 0 {
 		return map[domain.StackID]StackCapabilities{}, nil
 	}
-	principal, err := requirePrincipalAndAuthorizer(ctx, auth)
-	if err != nil {
-		return nil, err
-	}
-	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationAdmin)
+	principal, administrator, err := stackReader(ctx, auth)
 	if err != nil {
 		return nil, err
 	}
