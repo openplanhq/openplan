@@ -92,13 +92,16 @@ describe("StacksListScreen", () => {
     expect(screen.queryByRole("link", { name: "Create stack" })).not.toBeInTheDocument();
   });
 
+  // Which is by neither their names nor their ids.
+  // @openspec ui/stacks#stacks-that-are-running
+  // @openspec ui/stacks#stacks-that-arent-running
   it("lists the stacks in the order the server gives them", async () => {
-    routesWith();
+    routesWith({ [STACKS]: page([staging, payments]) });
     renderStacks();
 
     await screen.findByRole("list", { name: "Stacks" });
 
-    expect(listed()).toEqual(["Payments", "Staging"]);
+    expect(listed()).toEqual(["Staging", "Payments"]);
   });
 
   // Two items on two stacks: one waiting plan on payments, one failed destroy on staging.
