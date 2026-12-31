@@ -65,8 +65,9 @@ func hold(ctx context.Context, exec pgxExecutor, sql string, args ...any) error 
 }
 
 // deleteStack marks the stack deleted and erases what has no reason to outlive
-// it: its Environment entries and AWS connections, and its installs'. Its
-// installs, their runs and what the runs left stay, as history.
+// it: its Environment entries and AWS connections, its installs' too, and when
+// it was last active, which only a list it is no longer in reads. Its installs,
+// their runs and what the runs left stay, as history.
 //
 // It is refused with a StackInUseError while an install isn't destroyed or has
 // a run unfinished. An install no apply ever started on is not in the way: it
@@ -103,6 +104,9 @@ func deleteStack(ctx context.Context, tx pgx.Tx, stack domain.StackDelete) error
 			delete from aws_connections
 			where tenant_id = $1 and (stack_id = $2
 				or stack_template_id in (select id from stack_templates where tenant_id = $1 and stack_id = $2))`},
+		{"erase the stack's activity", `
+			delete from stack_activity
+			where tenant_id = $1 and stack_id = $2`},
 	} {
 		if _, err := tx.Exec(ctx, write.sql, stack.TenantID, stack.StackID); err != nil {
 			return fmt.Errorf("%s: %w", write.label, err)

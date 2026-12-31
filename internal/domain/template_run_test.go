@@ -122,6 +122,25 @@ func TestTemplateRunStatus_Terminal(t *testing.T) {
 	}
 }
 
+func TestTemplateRunStatus_InProgress(t *testing.T) {
+	// openplan is at work on a run in progress, or about to be. One that waits
+	// for approval waits for a person.
+	cases := map[domain.TemplateRunStatus]bool{
+		domain.TemplateRunQueued:          true,
+		domain.TemplateRunRunning:         true,
+		domain.TemplateRunWaitingApproval: false,
+		domain.TemplateRunApproved:        true,
+		domain.TemplateRunCompleted:       false,
+		domain.TemplateRunFailed:          false,
+		domain.TemplateRunCanceled:        false,
+	}
+	for status, want := range cases {
+		t.Run(string(status), func(t *testing.T) {
+			assert.Equal(t, want, status.InProgress())
+		})
+	}
+}
+
 func TestTemplateRunStep_AllStepsListsEveryConstantInRunOrder(t *testing.T) {
 	// Valid checks against the list, so a constant missing from it would be
 	// refused everywhere; the list is documented to be in the order a run
