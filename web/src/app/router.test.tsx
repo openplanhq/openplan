@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { admin, buildMe, buildStackListItem, buildStackTemplate, buildStackView, editor, viewer } from "../test/builders";
+import { admin, buildMe, buildRun, buildStackListItem, buildStackTemplate, buildStackView, editor, viewer } from "../test/builders";
 import { inTurn, json, noContent, page, problem } from "../test/fetch";
+import { runPath, TEMPLATE_RUNS } from "../test/runPage";
 import { openApp, STACK, STACKS, TEMPLATES } from "./appTesting";
 import { router } from "./router";
 
@@ -209,7 +210,13 @@ describe("router", () => {
   describe("scrolling", () => {
     // jsdom scrolls nothing, so what it is asked is all there is to see.
     const scrollTo = vi.fn();
-    const stacks = { [STACKS]: () => page([payments]), [STACK]: json(buildStackView({}, [buildStackTemplate()])) };
+    const stacks = {
+      [STACKS]: () => page([payments]),
+      [STACK]: json(buildStackView({}, [buildStackTemplate()])),
+      [TEMPLATE_RUNS]: () => page([buildRun({ run_number: 7 })]),
+      [runPath()]: json(buildRun({ run_number: 7 })),
+      [runPath("logs")]: page([])
+    };
     beforeEach(() => void vi.stubGlobal("scrollTo", scrollTo));
     afterEach(() => {
       scrollTo.mockReset();
@@ -218,17 +225,18 @@ describe("router", () => {
 
     // @openspec ui/every-page#from-far-down-another-page
     it.each([
-      ["a stack, from the list", "/stacks", "Payments", "Back to stacks"],
-      ["the list, from a stack", "/stacks/stack-1", "Back to stacks", "Payments"],
-      ["another section, from the list", "/stacks", "Templates", "Register template"]
-    ])("opens %s at its top", async (_, from, link, there) => {
+      ["a stack, from the list", "/stacks", "Payments", "Payments"],
+      ["the list, from a stack", "/stacks/stack-1", "Back to stacks", "Stacks"],
+      ["another section, from the list", "/stacks", "Templates", "Templates"],
+      ["a run, from its template's runs", "/stacks/stack-1/templates/st-1/runs", "#7", "Run #7"]
+    ])("opens %s, at its top", async (_, from, link, heading) => {
       await openApp(from, editor, stacks);
       const opens = await screen.findByRole("link", { name: link });
       scrollTo.mockReset();
 
       fireEvent.click(opens);
 
-      await screen.findByRole("link", { name: there });
+      await screen.findByRole("heading", { name: heading });
       expect(scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
     });
 

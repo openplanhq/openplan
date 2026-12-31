@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import { NavLink, Outlet, useLocation, useMatches, useNavigationType } from "react-router";
+import { matchPath, NavLink, Outlet, useLocation, useMatches, useNavigationType } from "react-router";
 import { useVersionQuery } from "../api/queries";
 import { useAuth } from "../auth/AuthContext";
 import type { Me } from "../auth/types";
@@ -95,10 +95,13 @@ export default function AppShell() {
 // opened from far down a list would open halfway down. The browser's own Back
 // and Forward go back to where the person was, and moving about within a page
 // (a stack's templates and tabs, a template's tabs) moves nothing. Which page it
-// is, is the address's first two parts.
+// is, is the address's first two parts, but for a run: a page of its own, opened
+// from its template's runs.
 function usePagesOpenAtTheirTop() {
   const arrivedBy = useNavigationType();
-  const page = useLocation().pathname.split("/").slice(1, 3).join("/");
+  const { pathname } = useLocation();
+  const isRun = matchPath("/stacks/:stackId/templates/:stackTemplateId/runs/:runNumber", pathname) !== null;
+  const page = isRun ? pathname : pathname.split("/").slice(1, 3).join("/");
   // Only opening the page counts, not how a later move within it was made.
   useLayoutEffect(() => {
     if (arrivedBy !== "POP") {

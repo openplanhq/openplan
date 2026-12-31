@@ -134,6 +134,15 @@ describe("StackPage", () => {
     expect(await screen.findByText("env: prod")).toBeInTheDocument();
   });
 
+  // The line has room for about 28 characters of one at 1280, and nothing limits a tag.
+  it("gives a tag whole on hover, for one the line cuts", async () => {
+    routesWith(json({ ...buildStackView({}, [network]), stack: { ...buildStackView().stack, tags: { owner: "platform-team@example.com" } } }));
+
+    renderStackPage();
+
+    expect(await screen.findByTitle("owner: platform-team@example.com")).toBeInTheDocument();
+  });
+
   // @openspec ui/stack-page#a-stack-with-a-slug-of-its-own
   it("shows a slug someone chose under the stack's name", async () => {
     routesWith(json({ ...buildStackView({}, [network]), stack: { ...buildStackView().stack, slug: "pay-eu", slug_is_derived: false } }));
