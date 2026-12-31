@@ -367,6 +367,27 @@ func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
+	assert.Empty(t, page.NextCursor, "a cursor would say that something is hidden")
+}
+
+// As someone types them: the words are the server's to tell apart.
+// @openspec ui/stacks#several-words
+// @openspec ui/stacks#a-tag
+func TestListStacks_AQueryIsSearchedByItsWords(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenStacksByAge(w, "Payments", "Billing", "Ledger")
+	stack := w.Store.Stacks["stack-1"]
+	stack.Tags = map[string]string{"env": "production", "team": "platform"}
+	w.Store.Stacks["stack-1"] = stack
+
+	for _, query := range []string{"plat prod", "  prod   pay ", "env: production", "env:production"} {
+		t.Run(query, func(t *testing.T) {
+			page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Query: query, Page: firstPage})
+
+			require.NoError(t, err)
+			assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
+		})
+	}
 }
 
 // One in three can be viewed, so a page takes more than one read of 50.
