@@ -66,9 +66,7 @@ function StackRow({ stack, search }: { stack: StackListItem; search: string }) {
         <span className="col-span-full flex min-w-0 flex-wrap items-center gap-2">
           {tags.map(([key, value]) => (
             <Tag key={key}>
-              <span className="overflow-hidden text-ellipsis whitespace-pre">
-                <Highlighted text={`${key}: ${value}`} hits={tagHits(key, value, search)} markClassName="font-medium" />
-              </span>
+              <Highlighted text={`${key}: ${value}`} hits={tagHits(key, value, search)} markClassName="font-medium" />
             </Tag>
           ))}
         </span>
