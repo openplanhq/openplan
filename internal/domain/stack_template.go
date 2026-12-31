@@ -173,7 +173,12 @@ func (stackTemplate StackTemplate) LiveState() LiveState {
 // draws the status itself (StackTemplateStatusLabel.tsx), and
 // testdata/applied_cases.json holds the two together.
 func (stackTemplate StackTemplate) Applied(latest *TemplateRun) bool {
-	if stackTemplate.Lifecycle != StackTemplateActive || stackTemplate.LiveState() != LiveMatches {
+	switch stackTemplate.Lifecycle {
+	case StackTemplateDestroying, StackTemplateDestroyed, StackTemplateFailed:
+		return false
+	case StackTemplateActive, StackTemplateOrphaned:
+	}
+	if stackTemplate.LiveState() != LiveMatches {
 		return false
 	}
 	if latest == nil {

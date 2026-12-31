@@ -173,15 +173,16 @@ func utc(activity domain.StackActivity) domain.StackActivity {
 }
 
 // Two of the running stacks share their time, and two of the others, so a
-// cursor compared on the time alone would skip one.
+// cursor compared on the time alone would skip one. In each part the one that
+// was active first has the highest id, so an order by id alone shows.
 // @openspec ui/stacks#several-that-are-running
 func TestAStacksPageStartsRightAfterItsCursor(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.lastActives(
 		lastActive{id: "run-3", kind: "ran", minute: 2, running: true}, lastActive{id: "run-2", kind: "ran", minute: 2, running: true},
-		lastActive{id: "run-1", kind: "changed", minute: 1, running: true},
-		lastActive{id: "idle-3", kind: "ran", minute: 9}, lastActive{id: "idle-2", kind: "changed", minute: 9}, lastActive{id: "idle-1", kind: "created", minute: 0},
+		lastActive{id: "run-9", kind: "changed", minute: 1, running: true},
+		lastActive{id: "idle-3", kind: "ran", minute: 9}, lastActive{id: "idle-2", kind: "changed", minute: 9}, lastActive{id: "idle-9", kind: "created", minute: 0},
 	)
 	cursor := func(running bool, minute int, id domain.StackID) *app.StackPageCursor {
 		return &app.StackPageCursor{Running: running, LastActivityAt: createdEarlier.Add(time.Duration(minute) * time.Minute), ID: id}
@@ -190,11 +191,11 @@ func TestAStacksPageStartsRightAfterItsCursor(t *testing.T) {
 		after *app.StackPageCursor
 		want  []domain.StackID
 	}{
-		"the first page":                {nil, []domain.StackID{"run-3", "run-2", "run-1"}},
-		"after the first running":       {cursor(true, 2, "run-3"), []domain.StackID{"run-2", "run-1", "idle-3"}},
-		"after the last running":        {cursor(true, 1, "run-1"), []domain.StackID{"idle-3", "idle-2", "idle-1"}},
-		"after the first of the others": {cursor(false, 9, "idle-3"), []domain.StackID{"idle-2", "idle-1"}},
-		"after the last there is":       {cursor(false, 0, "idle-1"), []domain.StackID{}},
+		"the first page":                {nil, []domain.StackID{"run-3", "run-2", "run-9"}},
+		"after the first running":       {cursor(true, 2, "run-3"), []domain.StackID{"run-2", "run-9", "idle-3"}},
+		"after the last running":        {cursor(true, 1, "run-9"), []domain.StackID{"idle-3", "idle-2", "idle-9"}},
+		"after the first of the others": {cursor(false, 9, "idle-3"), []domain.StackID{"idle-2", "idle-9"}},
+		"after the last there is":       {cursor(false, 0, "idle-9"), []domain.StackID{}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

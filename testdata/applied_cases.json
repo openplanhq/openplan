@@ -11,5 +11,6 @@
   {"name": "changed since its last apply", "lifecycle": "active", "live_state": "differs", "latest_run": {"operation": "apply", "status": "completed"}, "attention": null, "applied": false},
   {"name": "never run", "lifecycle": "active", "live_state": "never", "latest_run": null, "attention": null, "applied": false},
   {"name": "being destroyed", "lifecycle": "destroying", "live_state": "matches", "latest_run": {"operation": "destroy", "status": "running"}, "attention": null, "applied": false},
-  {"name": "its destroy stopped partway", "lifecycle": "failed", "live_state": "matches", "latest_run": {"operation": "destroy", "status": "failed"}, "attention": "destroy_failed", "applied": false}
+  {"name": "its destroy stopped partway", "lifecycle": "failed", "live_state": "matches", "latest_run": {"operation": "destroy", "status": "failed"}, "attention": "destroy_failed", "applied": false},
+  {"name": "orphaned, which nothing writes yet", "lifecycle": "orphaned", "live_state": "matches", "latest_run": {"operation": "apply", "status": "completed"}, "attention": null, "applied": true}
 ]
