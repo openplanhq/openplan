@@ -45,8 +45,8 @@ const (
 )
 
 // StackActivity is what last happened on a stack, and when. While one is
-// running, that is when its run last got somewhere: it started, was approved,
-// or began to apply.
+// running, that is still the last thing to happen on it, whatever it was: a run
+// that started, was approved or began to apply, another that ended, a change.
 type StackActivity struct {
 	Kind StackActivityKind
 	At   time.Time
