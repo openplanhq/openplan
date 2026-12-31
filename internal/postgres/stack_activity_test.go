@@ -352,7 +352,8 @@ func TestARunASecondAfterTheLastMovesTheStackAgain(t *testing.T) {
 
 // A transaction does more than write a run's status or a template's variables.
 // The row is every such write's of that stack, so it is locked only as the
-// transaction commits.
+// transaction commits. Locked before that, saving a template's variables and
+// running it could each hold what the other waits for.
 func TestAStacksActivityIsNotLockedBeforeAWriteCommits(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunQueued)
