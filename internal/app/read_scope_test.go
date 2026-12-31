@@ -3,6 +3,8 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -631,6 +633,83 @@ func TestListAttention_PlatformViewerSeesEveryStacksItems(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"waiting_approval run-7", "waiting_approval run-2", "run_failed run-1b", "run_failed run-2b"}, attentionRuns(items))
+}
+
+// movingStacks is the store's stacks, with move run once, right after the first
+// time any of them are read: what someone else does while a list is being read.
+type movingStacks struct {
+	app.StackRepository
+	move *sync.Once
+	how  func()
+}
+
+func (stacks movingStacks) ListStacks(ctx context.Context, tenantID domain.TenantID) ([]domain.Stack, error) {
+	defer stacks.move.Do(stacks.how)
+	return stacks.StackRepository.ListStacks(ctx, tenantID)
+}
+
+func (stacks movingStacks) ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, query string) ([]domain.Stack, error) {
+	defer stacks.move.Do(stacks.how)
+	return stacks.StackRepository.ListStacksPage(ctx, tenantID, after, limit, query)
+}
+
+// whileListing has how happen once the service has first read any stacks.
+func whileListing(w *apptest.World, how func()) {
+	w.Service.Stacks = movingStacks{StackRepository: w.Service.Stacks, move: &sync.Once{}, how: how}
+}
+
+// givenManyStacks is n stacks, many-1 the newest, a minute apart. It is more
+// than the 50 a list of stacks is checked in, so one read never does.
+func givenManyStacks(w *apptest.World, n int) {
+	for i := 1; i <= n; i++ {
+		id := domain.StackID(fmt.Sprintf("many-%d", i))
+		w.GivenStackIn(apptest.Tenant, id, string(id), apptest.Now.Add(-time.Duration(i)*time.Minute))
+	}
+}
+
+// givenRunOn installs a template on the stack and gives it one run in status.
+func givenRunOn(w *apptest.World, stackID domain.StackID, status domain.TemplateRunStatus) domain.TemplateRunID {
+	install, id := domain.StackTemplateID("st-"+stackID), domain.TemplateRunID("run-"+stackID)
+	w.Store.StackTemplates[install] = domain.StackTemplate{ID: install, TenantID: apptest.Tenant, StackID: stackID, TemplateID: apptest.TemplateID, DesiredTemplateRevisionID: apptest.RevisionID, Lifecycle: domain.StackTemplateActive}
+	run := domain.TemplateRun{ID: id, TenantID: apptest.Tenant, StackTemplateID: install, Operation: domain.OperationApply, Status: status, CreatedAt: apptest.Now}
+	if status.Terminal() {
+		run.CompletedAt = apptest.Now
+	}
+	w.Store.Runs[id] = run
+	return id
+}
+
+// @openspec ui/needs-attention#whose-stacks
+func TestListAttention_ReadsPastTheFirstFiftyStacks(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenManyStacks(w, 60)
+	givenRunOn(w, "many-59", domain.TemplateRunFailed)
+	givenRunOn(w, "many-60", domain.TemplateRunFailed)
+	w.GrantOn(reader, "many-60", authorization.RelationViewer)
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"run_failed run-many-60"}, attentionRuns(items))
+}
+
+// Someone changes the last stack while the first ones are being checked, which
+// puts it ahead of them all. A list read a page at a time would be past it.
+func TestListAttention_AStackThatMovesUpMeanwhileIsStillListed(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenManyStacks(w, 60)
+	givenRunOn(w, "many-60", domain.TemplateRunFailed)
+	w.GrantPlatform(reader, authorization.RelationViewer)
+	whileListing(w, func() {
+		stack := w.Store.Stacks["many-60"]
+		stack.CreatedAt = apptest.Now
+		w.Store.Stacks["many-60"] = stack
+	})
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"run_failed run-many-60"}, attentionRuns(items))
 }
 
 // @openspec ui/run#who-started-it

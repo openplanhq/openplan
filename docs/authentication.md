@@ -665,6 +665,10 @@ discards the page and returns `500`; a short page is never returned in its
 place, because it would tell the caller they have access to less than they
 do.
 
+What needs attention covers every stack the caller can view, so it isn't a page:
+it reads the tenant's stacks in one query and checks them 50 at a time. Reading
+them page by page could miss one that moved while the pages were read.
+
 A target that is missing, or on a stack the caller can't view, returns
 `404 not_found`, for a write as for a read, so stack, stack-template and run
 identifiers cannot be enumerated by comparing statuses. Only a caller who can
