@@ -62,11 +62,6 @@
      the window below it (h-below-top-bar). */
   --spacing-top-bar: 3.3125rem;
   --spacing-below-top-bar: calc(100dvh - var(--spacing-top-bar));
-  /* The stacks preview's table at its narrowest: the template column's
-     minimum (a typical name, 136px, plus its 24 of padding: 160) with status
-     164 and time 120: 444px. A 1024 window leaves the table 501px, so it never
-     scrolls there (#789). min-w-preview-table. */
-  --container-preview-table: 27.75rem;
   /* The runs table at its narrowest: run 122, status 161, changes 112,
      started 111 and a name's minimum 104 (80 of name plus its 24 of
      padding): 610px. A 1024 window leaves the table 501px, so it scrolls

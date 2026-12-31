@@ -1,14 +1,14 @@
 import { screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StackActivity, StackListItem } from "../../api/types";
-import { buildStackView } from "../../test/builders";
+import { buildStackListItem } from "../../test/builders";
 import { renderPage } from "../../test/render";
 import StackList from "./StackList";
 
 const NOW = "2026-03-14T05:21:00Z";
 
 function renderRow(stack: Partial<StackListItem> = {}, search = "") {
-  renderPage(<StackList stacks={[{ ...buildStackView().stack, template_count: 0, applied_template_count: 0, ...stack }]} search={search} />);
+  renderPage(<StackList stacks={[buildStackListItem(stack)]} search={search} />);
   return within(screen.getByRole("listitem"));
 }
 

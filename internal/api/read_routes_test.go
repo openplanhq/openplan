@@ -259,7 +259,7 @@ func TestListStacks_ViewerGetsOnlyTheStacksTheyCanView(t *testing.T) {
 	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks", "")
 
 	assert.Equal(t, http.StatusOK, response.Code)
-	assert.JSONEq(t, `{"items":[{`+stack1+`,"template_count":1,"applied_template_count":0,`+
+	assert.JSONEq(t, `{"items":[{`+stack1+`,"applied_template_count":0,`+
 		`"activity":{"kind":"ran","at":"2026-11-29T10:00:00Z"}}],"next_cursor":null}`, response.Body.String())
 }
 

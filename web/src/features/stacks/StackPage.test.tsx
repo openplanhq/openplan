@@ -108,12 +108,12 @@ describe("StackPage", () => {
   });
 
   // @openspec ui/stack-page#back-to-stacks
-  it("leads back to the stacks with this stack selected", async () => {
+  it("leads back to the stacks", async () => {
     routesWith(stackRead([network]));
 
     renderStackPage();
 
-    expect(await screen.findByRole("link", { name: "Back to stacks" })).toHaveAttribute("href", "/stacks?stack=stack-1");
+    expect(await screen.findByRole("link", { name: "Back to stacks" })).toHaveAttribute("href", "/stacks");
   });
 
   it("has no breadcrumb", async () => {

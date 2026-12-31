@@ -221,7 +221,7 @@ describe("paged lists", () => {
 
     await act(() => result.current.fetchNextPage());
 
-    expect(requests[1].url).toBe("/v1/tenants/t1/stacks?q=pay&cursor=c1");
+    expect(requests[1].url).toBe("/v1/tenants/t1/stacks?q=pay&limit=20&cursor=c1");
   });
 
   it("reads the runs in the cache at click time", async () => {
