@@ -3,6 +3,9 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +40,7 @@ func givenThreeStacks(w *apptest.World) {
 	w.GivenStackIn(otherTenant, "stack-3", "Ledger", apptest.Now.Add(-12*time.Hour))
 }
 
-func stackIDs(stacks []domain.Stack) []domain.StackID {
+func stackIDs(stacks []app.ListedStack) []domain.StackID {
 	ids := []domain.StackID{}
 	for _, stack := range stacks {
 		ids = append(ids, stack.ID)
@@ -355,6 +358,7 @@ func TestListStacks_ThereIsNoNextPageWhenOnlyStacksTheCallerCannotViewAreLeft(t 
 // q matches name or slug whatever the case, and a match the caller can't
 // view is still left out.
 // @openspec backend/auth/visibility#the-next-page-and-a-search
+// @openspec ui/stacks#a-stack-you-cant-see
 func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenStacksByAge(w, "Payments", "Payroll", "Billing")
@@ -363,6 +367,107 @@ func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
+	assert.Empty(t, page.NextCursor, "a cursor would say that something is hidden")
+}
+
+// As someone types them: the words are the server's to tell apart.
+// @openspec ui/stacks#several-words
+// @openspec ui/stacks#a-tag
+func TestListStacks_AQueryIsSearchedByItsWords(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenStacksByAge(w, "Payments", "Billing", "Ledger")
+	stack := w.Store.Stacks["stack-1"]
+	stack.Tags = map[string]string{"env": "production", "team": "platform"}
+	w.Store.Stacks["stack-1"] = stack
+
+	for _, query := range []string{"plat prod", "  prod   pay ", "env: production", "env:production"} {
+		t.Run(query, func(t *testing.T) {
+			page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Query: query, Page: firstPage})
+
+			require.NoError(t, err)
+			assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
+		})
+	}
+}
+
+// One in three can be viewed, so a page takes more than one read of 50.
+// @openspec backend/auth/visibility#the-next-page-and-a-search
+func TestListStacks_APageIsFullHoweverFewStacksTheCallerCanView(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenManyStacks(w, 90)
+	for i := 3; i <= 90; i += 3 {
+		w.GrantOn(reader, domain.StackID(fmt.Sprintf("many-%d", i)), authorization.RelationViewer)
+	}
+
+	first, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 20}})
+	require.NoError(t, err)
+	second, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 20, Cursor: first.NextCursor}})
+	require.NoError(t, err)
+
+	assert.Len(t, first.Items, 20)
+	assert.Len(t, second.Items, 10)
+	assert.Empty(t, second.NextCursor)
+}
+
+// The first stack's run ends while the first 50 are being checked, so it moves
+// to the head of those that aren't running, where the next read finds it again.
+// It takes more than 50 running for that read to start above it.
+func TestListStacks_AStackThatStopsRunningBetweenTwoReadsIsListedOnce(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenManyStacks(w, 60)
+	for i := 1; i <= 55; i++ {
+		givenRunOn(w, domain.StackID(fmt.Sprintf("many-%d", i)), domain.TemplateRunRunning)
+	}
+	w.GrantPlatform(reader, authorization.RelationViewer)
+	// The runs started at one moment, so the stacks go by id, many-9 first.
+	whileListing(w, func() {
+		run := w.Store.Runs["run-many-9"]
+		run.Status, run.CompletedAt = domain.TemplateRunCompleted, apptest.Now.Add(time.Minute)
+		w.Store.Runs["run-many-9"] = run
+	})
+
+	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 100}})
+
+	require.NoError(t, err)
+	ids := stackIDs(page.Items)
+	require.Equal(t, domain.StackID("many-9"), ids[0])
+	assert.Len(t, ids, 60)
+	assert.NotContains(t, ids[1:], domain.StackID("many-9"))
+}
+
+// A tab that was open through the upgrade still holds one.
+func TestListStacks_ACursorFromBeforeTheOrderChangedIsRefused(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.GrantStack(reader, authorization.RelationViewer)
+	old := app.EncodeCursor("stacks", app.TemplateCursor{CreatedAt: apptest.Now, ID: "stack-1"})
+
+	_, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 20, Cursor: old}})
+
+	assert.ErrorIs(t, err, app.ErrInvalidQuery)
+}
+
+// 200 letters of Hindi are 600 bytes.
+func TestASearchIsLimitedByItsCharactersNotItsBytes(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenStack()
+	w.GrantStack(reader, authorization.RelationOwner)
+	searches := map[string]func(query string) error{
+		"stacks": func(query string) error {
+			_, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Query: query, Page: firstPage})
+			return err
+		},
+		"people": func(query string) error {
+			_, err := w.Service.SearchUsers(apptest.As(reader), app.SearchUsersCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, Query: query, Page: firstPage})
+			return err
+		},
+	}
+	for name, search := range searches {
+		t.Run(name, func(t *testing.T) {
+			assert.NoError(t, search(strings.Repeat("न", 200)))
+			assert.ErrorIs(t, search(strings.Repeat("न", 201)), app.ErrInvalidCommand)
+		})
+	}
 }
 
 // stackUnreadable is an engine that can't read who holds a role on one stack.
@@ -631,6 +736,85 @@ func TestListAttention_PlatformViewerSeesEveryStacksItems(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"waiting_approval run-7", "waiting_approval run-2", "run_failed run-1b", "run_failed run-2b"}, attentionRuns(items))
+}
+
+// movingStacks is the store's stacks, with move run once, right after the first
+// time any of them are read: what someone else does while a list is being read.
+type movingStacks struct {
+	app.StackRepository
+	move *sync.Once
+	how  func()
+}
+
+func (stacks movingStacks) ListStacks(ctx context.Context, tenantID domain.TenantID) ([]domain.Stack, error) {
+	defer stacks.move.Do(stacks.how)
+	return stacks.StackRepository.ListStacks(ctx, tenantID)
+}
+
+func (stacks movingStacks) ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
+	defer stacks.move.Do(stacks.how)
+	return stacks.StackRepository.ListStacksPage(ctx, tenantID, after, limit, words)
+}
+
+// whileListing has how happen once the service has first read any stacks.
+func whileListing(w *apptest.World, how func()) {
+	w.Service.Stacks = movingStacks{StackRepository: w.Service.Stacks, move: &sync.Once{}, how: how}
+}
+
+// givenManyStacks is n stacks, many-1 the newest, a minute apart. It is more
+// than the 50 a list of stacks is checked in, so one read never does.
+func givenManyStacks(w *apptest.World, n int) {
+	for i := 1; i <= n; i++ {
+		id := domain.StackID(fmt.Sprintf("many-%d", i))
+		w.GivenStackIn(apptest.Tenant, id, string(id), apptest.Now.Add(-time.Duration(i)*time.Minute))
+	}
+}
+
+// givenRunOn installs a template on the stack and gives it one run in status.
+func givenRunOn(w *apptest.World, stackID domain.StackID, status domain.TemplateRunStatus) domain.TemplateRunID {
+	install, id := domain.StackTemplateID("st-"+stackID), domain.TemplateRunID("run-"+stackID)
+	w.Store.StackTemplates[install] = domain.StackTemplate{ID: install, TenantID: apptest.Tenant, StackID: stackID, TemplateID: apptest.TemplateID, DesiredTemplateRevisionID: apptest.RevisionID, Lifecycle: domain.StackTemplateActive}
+	run := domain.TemplateRun{ID: id, TenantID: apptest.Tenant, StackTemplateID: install, Operation: domain.OperationApply, Status: status, CreatedAt: apptest.Now}
+	if status.Terminal() {
+		run.CompletedAt = apptest.Now
+	}
+	w.Store.Runs[id] = run
+	return id
+}
+
+// @openspec ui/needs-attention#whose-stacks
+func TestListAttention_ReadsPastTheFirstFiftyStacks(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenManyStacks(w, 60)
+	givenRunOn(w, "many-59", domain.TemplateRunFailed)
+	givenRunOn(w, "many-60", domain.TemplateRunFailed)
+	w.GrantOn(reader, "many-60", authorization.RelationViewer)
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"run_failed run-many-60"}, attentionRuns(items))
+}
+
+// A run starts on the last stack while the first ones are being checked, which
+// puts it ahead of them all. A list read a page at a time would be past it.
+func TestListAttention_AStackThatMovesUpMeanwhileIsStillListed(t *testing.T) {
+	w := apptest.NewWorld(t)
+	givenManyStacks(w, 60)
+	failed := givenRunOn(w, "many-60", domain.TemplateRunFailed)
+	run := w.Store.Runs[failed]
+	run.CreatedAt, run.CompletedAt = apptest.Now.Add(-24*time.Hour), apptest.Now.Add(-24*time.Hour)
+	w.Store.Runs[failed] = run
+	w.GrantPlatform(reader, authorization.RelationViewer)
+	whileListing(w, func() {
+		w.Store.StackTemplates["st-second"] = domain.StackTemplate{ID: "st-second", TenantID: apptest.Tenant, StackID: "many-60", TemplateID: apptest.TemplateID, Lifecycle: domain.StackTemplateActive}
+		w.Store.Runs["run-second"] = domain.TemplateRun{ID: "run-second", TenantID: apptest.Tenant, StackTemplateID: "st-second", Status: domain.TemplateRunRunning, CreatedAt: apptest.Now}
+	})
+
+	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"run_failed run-many-60"}, attentionRuns(items))
 }
 
 // @openspec ui/run#who-started-it

@@ -386,6 +386,7 @@ const stackActivity = "0066_stack_activity"
 
 // What a stack did before openplan kept it is worked out from its runs. When
 // its templates changed was never recorded.
+// @openspec ui/stacks#a-stack-from-an-older-version
 func TestMigrationStartsEachStacksActivityFromItsLastRunOrItsCreation(t *testing.T) {
 	t.Parallel()
 	pool := installedBefore(t, stackActivity, "stack-1")

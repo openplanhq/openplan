@@ -130,6 +130,10 @@ info:
     meanwhile neither repeats nor shifts what follows. There is no total and
     no page number.
 
+    Stacks are the exception, because they are listed by what happens on them:
+    one that runs or changes while you page can come again on a later page, or
+    be missed until you start again from the first.
+
     The small lists (a run's logs, a stack's grants and credentials, its
     installs' credentials and AWS connections, a revision's variables, and
     attention) are always one page: they take no `limit` or `cursor`, and
@@ -779,8 +783,9 @@ paths:
       tags: [Stacks]
       summary: List stacks
       description: |
-        Only the stacks the caller may view (`stack#can_view`), newest first,
-        a page at a time.
+        Only the stacks the caller may view (`stack#can_view`), a page at a
+        time: first those that are running, then the others, each part by its
+        latest `activity`, the latest first.
         Each carries its `effective_capabilities`, so a client renders the
         controls a person actually has rather than probing for them.
 
@@ -792,9 +797,10 @@ paths:
           in: query
           required: false
           description: |
-            Only stacks whose name or slug contains this, case-insensitively,
-            as typed: `%` and `_` match themselves. Trimmed; at most 200
-            characters.
+            Only stacks that have every word of this, in any order, each
+            anywhere in the name, the slug or a tag written `key:value`.
+            Case-insensitive, and as typed: `%` and `_` match themselves. At
+            most 200 characters.
           schema: { type: string, maxLength: 200 }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
@@ -2769,7 +2775,9 @@ components:
       required: [items, next_cursor]
     StackListItemList:
       type: object
-      description: One page of stacks the caller can view, newest first.
+      description: |
+        One page of stacks the caller can view: first those that are running,
+        then the others, each part by its latest activity, the latest first.
       properties:
         items:
           type: array
@@ -3385,7 +3393,36 @@ components:
               type: integer
               minimum: 0
               description: The stack's installed templates that are not destroyed.
-          required: [template_count]
+            applied_template_count:
+              type: integer
+              minimum: 0
+              description: |
+                Those of them that are applied: set to what was last applied,
+                not being destroyed or left by a destroy that failed, and whose
+                latest run neither waits for approval nor is a plan or an apply
+                that failed.
+            activity:
+              type: object
+              description: What last happened on the stack.
+              properties:
+                kind:
+                  type: string
+                  enum: [running, ran, changed, created]
+                  description: |
+                    `running`: a run on it has started, hasn't ended, and isn't
+                    waiting for approval. `ran`: a run on it ended, or stopped
+                    to wait for approval. `changed`: a template was added to it,
+                    or given other variables or another revision. `created`:
+                    nothing has happened on it yet.
+                at:
+                  type: string
+                  format: date-time
+                  description: |
+                    When something last happened on the stack. While one is
+                    running, that is the last of what its runs did (started,
+                    were approved, began to apply, ended) and of what changed.
+              required: [kind, at]
+          required: [template_count, applied_template_count, activity]
 
     AttentionItem:
       type: object

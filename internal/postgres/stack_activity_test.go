@@ -65,6 +65,7 @@ func stackEntry() domain.Credential {
 	return domain.Credential{ID: "cred-1", TenantID: tenantA, StackID: "stack-1", Name: "AWS_REGION", Ciphertext: "sealed", CreatedAt: startedAt}
 }
 
+// @openspec ui/stacks#a-stack-where-nothing-has-happened
 func TestANewStackIsAsActiveAsItsCreation(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -77,6 +78,7 @@ func TestANewStackIsAsActiveAsItsCreation(t *testing.T) {
 	assert.Equal(t, createdEarlier, at.UTC())
 }
 
+// @openspec ui/stacks#several-that-are-running
 func TestStartingARunIsActivity(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -92,6 +94,7 @@ func TestStartingARunIsActivity(t *testing.T) {
 
 // Every status is written where the run is, so a status added later has to
 // count too.
+// @openspec ui/stacks#several-that-are-running
 func TestEveryNewStatusOfARunIsActivity(t *testing.T) {
 	t.Parallel()
 	for _, status := range domain.AllTemplateRunStatuses {
@@ -115,6 +118,7 @@ func TestEveryNewStatusOfARunIsActivity(t *testing.T) {
 	}
 }
 
+// @openspec ui/stacks#a-stack-whose-plan-waits
 func TestAPlanThatStartsToWaitIsActivity(t *testing.T) {
 	t.Parallel()
 	f := planning(t, domain.OperationApply, desiredRevision, desiredConfig)
@@ -147,6 +151,7 @@ func TestARunThatDestroyedATemplateIsActivity(t *testing.T) {
 	assert.Equal(t, "ran", left)
 }
 
+// @openspec ui/stacks#what-counts-as-a-change
 func TestAddingATemplateIsAChange(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -162,6 +167,7 @@ func TestAddingATemplateIsAChange(t *testing.T) {
 	assert.Equal(t, "changed", left)
 }
 
+// @openspec ui/stacks#what-counts-as-a-change
 func TestOtherVariablesAreAChange(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -175,6 +181,7 @@ func TestOtherVariablesAreAChange(t *testing.T) {
 	assert.Equal(t, "changed", left)
 }
 
+// @openspec ui/stacks#what-counts-as-a-change
 func TestAnotherRevisionIsAChange(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -188,6 +195,7 @@ func TestAnotherRevisionIsAChange(t *testing.T) {
 	assert.Equal(t, "changed", left)
 }
 
+// @openspec ui/stacks#what-moves-nothing
 func TestWhatIsNoActivity(t *testing.T) {
 	t.Parallel()
 	cases := map[string]func(t *testing.T) (fixture, func() error){
@@ -256,6 +264,7 @@ func TestWhatIsNoActivity(t *testing.T) {
 
 // Temporal runs a write again when its acknowledgement was lost, which can be
 // minutes after the run got there.
+// @openspec ui/stacks#a-stack-whose-plan-waits
 func TestAWriteRetriedIsNoActivity(t *testing.T) {
 	t.Parallel()
 	cases := map[string]func(t *testing.T) (fixture, func() error){
@@ -287,6 +296,7 @@ func TestAWriteRetriedIsNoActivity(t *testing.T) {
 
 // Deleting a template takes its revisions, and the foreign key blanks them on
 // the installs that were destroyed long ago.
+// @openspec ui/stacks#what-moves-nothing
 func TestDeletingATemplateIsNoActivityWhereItsInstallWasDestroyed(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -337,6 +347,7 @@ func TestARunWithinASecondOfTheLastIsNotWrittenAgain(t *testing.T) {
 	assert.Equal(t, written, at)
 }
 
+// @openspec ui/stacks#several-that-are-running
 func TestARunASecondAfterTheLastMovesTheStackAgain(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunQueued)

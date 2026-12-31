@@ -8,17 +8,12 @@ Show the stacks you can reach and which need someone, and take you to the right 
 
 ### Requirement: List every stack you can see
 
-The page MUST list every stack you can see, newest first, a page at a time.
+The page MUST list every stack you can see, a page at a time.
 
 #### Scenario: Whose stacks
 
 - **WHEN** the stacks are listed
 - **THEN** only those you can see are there
-
-#### Scenario: The order of the list
-
-- **WHEN** the stacks are listed
-- **THEN** the newest comes first
 
 #### Scenario: More stacks than one page
 
@@ -39,6 +34,50 @@ The page MUST list every stack you can see, newest first, a page at a time.
 
 - **WHEN** a stack's slug isn't the one its name gives (a slug is a stack's short name, in small letters, digits and hyphens, which openplan makes from its name unless someone gives it another)
 - **THEN** its row shows the slug beside the name
+
+### Requirement: Put what is running first, then the latest activity
+
+The page MUST list the stacks that are running first, then the others by their latest activity, the latest first. A stack's activity is a run of one of its templates, a destroy included, or a change to one: it was added, or given other variables or another revision. A stack is running while a run on it has started, hasn't ended, and isn't waiting for approval.
+
+#### Scenario: Stacks that are running
+
+- **WHEN** a stack is running
+- **THEN** it comes before every stack that isn't, however long ago its run started
+
+#### Scenario: Several that are running
+
+- **WHEN** more than one stack is running
+- **THEN** the one where something happened last comes first, such as a run that started, was approved or began to apply
+
+#### Scenario: Stacks that aren't running
+
+- **WHEN** neither of two stacks is running
+- **THEN** the one that ran or changed last comes first, whichever of the two it did
+
+#### Scenario: A stack whose plan waits
+
+- **WHEN** a run on a stack that isn't running stopped to wait for approval, and nothing has happened there since
+- **THEN** the stack's place is by when the plan was ready, and nobody has to approve it for that
+
+#### Scenario: What counts as a change
+
+- **WHEN** someone adds a template to a stack that isn't running, or changes a template's variables or its revision there
+- **THEN** the stack comes right after those that are running
+
+#### Scenario: A stack where nothing has happened
+
+- **WHEN** a stack has no run and no change yet
+- **THEN** its place is by when it was created, so one you just created comes right after those that are running
+
+#### Scenario: A stack from an older version
+
+- **WHEN** a stack was changed before openplan kept track of changes, and nothing has happened there since
+- **THEN** it goes by its last run, or by when it was created if it never ran
+
+#### Scenario: What moves nothing
+
+- **WHEN** someone saves the same variables again, adds or deletes an Environment entry, connects AWS or gives someone a role, a template on the stack syncs, or a template the stack no longer has is deleted from Templates
+- **THEN** the stack keeps its place
 
 ### Requirement: Make trouble hard to miss
 
@@ -86,12 +125,37 @@ The page MUST say how much needs attention across every stack, and lead to it. I
 
 ### Requirement: Find one stack among many
 
-The filter MUST search every stack you can see, not only those already loaded.
+The filter MUST look through every stack you can see, those not loaded yet included, by name, slug and tags.
 
-#### Scenario: Filter by name
+#### Scenario: A stack that isn't loaded yet
 
-- **WHEN** you type in the filter
-- **THEN** the list holds only the stacks that match, those not loaded yet included
+- **WHEN** you search for a stack further down than what is loaded
+- **THEN** it is found
+
+#### Scenario: Several words
+
+- **WHEN** you type several words
+- **THEN** the list holds only the stacks that have every one of them, in any order, each anywhere in the name, the slug or a tag, such as "plat prod" for a stack tagged "env: production" and "team: platform"
+
+#### Scenario: Part of a word, in capitals or not
+
+- **WHEN** you type part of a word, in capitals or not
+- **THEN** the stacks that have it are found
+
+#### Scenario: A tag
+
+- **WHEN** you type a tag as it is shown, such as "env: production", or without its space
+- **THEN** the stacks with that tag are found; with the space it is two words, so others that have both are found too
+
+#### Scenario: A slug that isn't shown
+
+- **WHEN** you type a stack's slug, and its row leaves the slug out because the name gives it
+- **THEN** the stack is found
+
+#### Scenario: A stack you can't see
+
+- **WHEN** a stack you can't see has what you typed
+- **THEN** it isn't listed, and nothing says that anything was left out
 
 #### Scenario: No match
 
@@ -217,3 +281,7 @@ The page MUST say what to do next, or whom to ask, when there is nothing to list
 ## Why These Decisions
 
 **A template's status is the link to its run, with no column of actions** (owner, 2026-12-03): buttons moved the columns as plans started to wait.
+
+**The stacks where something is happening come first, whether someone ran something or changed something** (owner, 2026-12-31): those are mostly the ones people are looking for. Buried far down they are hard to find, and the page doesn't feel alive. A plan that starts to wait isn't a third kind, since it has just run.
+
+**Stacks that are running stay on top, however long they run** (owner, 2026-12-31), for the same reason.

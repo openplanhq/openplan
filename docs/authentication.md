@@ -656,14 +656,19 @@ Environment entry is authorized through the stack it belongs to.
 
 Stack templates, runs, logs, log artifacts, and credential identifiers returned
 with a stack inherit the owning stack decision. Non-administrator stack lists
-read tenant stacks from Postgres in stable `(created_at, id)` keyset batches of
-at most 50 candidates and authorize each batch through `BatchCheck(can_view)`,
+read tenant stacks from Postgres in keyset batches of at most 50 candidates, in
+the page's own order, and authorize each batch through `BatchCheck(can_view)`,
 until the requested page holds `limit` visible stacks plus one that proves a
-next page exists, or the tenant runs out. The next page resumes after the last
-stack returned. A timeout, a result count mismatch, or a later-batch failure
+next page exists, or the tenant runs out. That order is by what happens on the
+stacks, so one can move while they are read: a stack met twice is listed once.
+The next page resumes after the last stack returned. A timeout, a result count mismatch, or a later-batch failure
 discards the page and returns `500`; a short page is never returned in its
 place, because it would tell the caller they have access to less than they
 do.
+
+What needs attention covers every stack the caller can view, so it isn't a page:
+it reads the tenant's stacks in one query and checks them 50 at a time. Reading
+them page by page could miss one that moved while the pages were read.
 
 A target that is missing, or on a stack the caller can't view, returns
 `404 not_found`, for a write as for a read, so stack, stack-template and run

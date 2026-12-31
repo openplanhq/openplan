@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -258,7 +259,48 @@ func TestListStacks_ViewerGetsOnlyTheStacksTheyCanView(t *testing.T) {
 	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks", "")
 
 	assert.Equal(t, http.StatusOK, response.Code)
-	assert.JSONEq(t, `{"items":[{`+stack1+`,"template_count":1}],"next_cursor":null}`, response.Body.String())
+	assert.JSONEq(t, `{"items":[{`+stack1+`,"template_count":1,"applied_template_count":0,`+
+		`"activity":{"kind":"ran","at":"2026-11-29T10:00:00Z"}}],"next_cursor":null}`, response.Body.String())
+}
+
+// stack-1 has st-1, whose run started at 10:00 and waits, and two that are
+// applied. stack-2 has a run going, and stack-3 has nothing on it.
+func TestListStacks_SaysHowManyTemplatesAreAppliedAndWhatLastHappened(t *testing.T) {
+	h := readHarness(t)
+	store := h.world.Store
+	h.world.GivenStackIn(apptest.Tenant, "stack-2", "Billing", apptest.Now.Add(-24*time.Hour))
+	h.world.GivenStackIn(apptest.Tenant, "stack-3", "Sandbox", time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC))
+	install := func(id domain.StackTemplateID, stackID domain.StackID, appliedBy domain.TemplateRunID) {
+		store.StackTemplates[id] = domain.StackTemplate{ID: id, TenantID: apptest.Tenant, StackID: stackID, TemplateID: apptest.TemplateID,
+			Lifecycle: domain.StackTemplateActive, DesiredTemplateRevisionID: "rev-2", LastAppliedTemplateRevisionID: "rev-2",
+			LastAppliedConfigJSON: []byte(`{}`), LastAppliedRunID: appliedBy}
+	}
+	install("st-1b", "stack-1", "run-1b")
+	install("st-1c", "stack-1", "run-1c")
+	install("st-2", "stack-2", "run-2")
+	store.Runs["run-2"] = domain.TemplateRun{ID: "run-2", TenantID: apptest.Tenant, StackTemplateID: "st-2", Operation: domain.OperationApply,
+		Status: domain.TemplateRunRunning, CreatedAt: time.Date(2026, 11, 29, 9, 30, 0, 0, time.UTC)}
+	h.world.GrantPlatform("vera", authorization.RelationViewer)
+
+	response := h.call("vera", http.MethodGet, tenantRoot+"/stacks", "")
+
+	var body struct {
+		Items []struct {
+			ID       string          `json:"id"`
+			Applied  int             `json:"applied_template_count"`
+			Activity json.RawMessage `json:"activity"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	got := []string{}
+	for _, item := range body.Items {
+		got = append(got, fmt.Sprintf("%s %d %s", item.ID, item.Applied, item.Activity))
+	}
+	assert.Equal(t, []string{
+		`stack-2 1 {"kind":"running","at":"2026-11-29T09:30:00Z"}`,
+		`stack-1 2 {"kind":"ran","at":"2026-11-29T10:00:00Z"}`,
+		`stack-3 0 {"kind":"created","at":"2026-11-02T09:00:00Z"}`,
+	}, got)
 }
 
 // @openspec backend/auth/sign-in-and-sessions#someone-new
@@ -272,7 +314,6 @@ func TestListStacks_StrangerGetsAnEmptyList(t *testing.T) {
 	assert.JSONEq(t, `{"items":[],"next_cursor":null}`, response.Body.String())
 }
 
-// @openspec ui/stacks#filter-by-name
 func TestListStacks_AFilterNoStackMatchesListsNone(t *testing.T) {
 	h := readHarness(t)
 	h.world.GrantStack("vic", authorization.RelationViewer)

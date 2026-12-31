@@ -638,7 +638,7 @@
                 }
               ]
             },
-            "description": "Only the stacks the caller may view (`stack#can_view`), newest first,\na page at a time.\nEach carries its `effective_capabilities`, so a client renders the\ncontrols a person actually has rather than probing for them.\n\nA page holds `limit` stacks the caller can view, however sparse they\nare among the tenant's, unless it is the last."
+            "description": "Only the stacks the caller may view (`stack#can_view`), a page at a\ntime: first those that are running, then the others, each part by its\nlatest `activity`, the latest first.\nEach carries its `effective_capabilities`, so a client renders the\ncontrols a person actually has rather than probing for them.\n\nA page holds `limit` stacks the caller can view, however sparse they\nare among the tenant's, unless it is the last."
           }
         },
         {

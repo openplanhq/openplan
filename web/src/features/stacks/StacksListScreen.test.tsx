@@ -78,7 +78,6 @@ describe("StacksListScreen", () => {
     expect(screen.queryByRole("link", { name: "Create stack" })).not.toBeInTheDocument();
   });
 
-  // @openspec ui/stacks#the-order-of-the-list
   // @openspec ui/stacks#choosing-a-stack
   it("lists the stacks in the order the server gives them", async () => {
     routesWith();
@@ -333,7 +332,7 @@ describe("StacksListScreen", () => {
     expect(screen.queryByRole("link", { name: "Create stack" })).not.toBeInTheDocument();
   });
 
-  // @openspec ui/stacks#filter-by-name
+  // @openspec ui/stacks#a-stack-that-isnt-loaded-yet
   it("sends the filter to the server", async () => {
     const requests = routesWith({ [STACKS]: inTurn(page([payments, staging]), page([staging])) });
     renderStacks();
@@ -347,7 +346,6 @@ describe("StacksListScreen", () => {
     expect(requests.map((request) => request.url)).toContain(`${STACKS}?q=stag`);
   });
 
-  // @openspec ui/stacks#filter-by-name
   it("lists only the stacks the server matched to the filter", async () => {
     routesWith({ [STACKS]: inTurn(page([payments, staging]), page([staging])) });
     renderStacks();
