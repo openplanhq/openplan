@@ -330,7 +330,7 @@ func TestAWriteThatIsRolledBackIsNoActivity(t *testing.T) {
 
 // The gate that keeps hundreds of runs at once from writing one row hundreds of
 // times: under a second after the last write of its kind, a write is dropped.
-// Both writes are one transaction, so no pause of the test's comes between them.
+// Both writes are one transaction, so as little as can be comes between them.
 func TestARunWithinASecondOfTheLastIsNotWrittenAgain(t *testing.T) {
 	t.Parallel()
 	f := runIn(t, domain.TemplateRunQueued)
@@ -345,6 +345,36 @@ func TestARunWithinASecondOfTheLastIsNotWrittenAgain(t *testing.T) {
 	kind, at := f.activity()
 	assert.Equal(t, "ran", kind)
 	assert.Equal(t, written, at)
+}
+
+// @openspec ui/stacks#several-that-are-running
+func TestARunASecondAfterTheLastMovesTheStackAgain(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunQueued)
+	f.exec(`update stack_activity set last_activity = 'ran', last_activity_at = now() - interval '2 seconds' where stack_id = 'stack-1'`)
+	started := f.clock()
+
+	f.exec(`update template_runs set status = 'running' where id = $1`, webRun)
+
+	kind, at := f.activity()
+	assert.Equal(t, "ran", kind)
+	assert.WithinRange(t, at, started, f.clock())
+}
+
+// A transaction does more than write a run's status or a template's variables.
+// The row is every such write's of that stack, so it is locked only as the
+// transaction commits.
+func TestAStacksActivityIsNotLockedBeforeAWriteCommits(t *testing.T) {
+	t.Parallel()
+	f := runIn(t, domain.TemplateRunQueued)
+	f.quiet()
+	tx := f.begin()
+	f.execIn(tx, `update template_runs set status = 'running' where id = $1`, webRun)
+	f.execIn(tx, `update stack_templates set desired_config_json = '{"size": "l"}' where id = $1`, webTemplate)
+
+	_, err := f.pool.Exec(t.Context(), `select 1 from stack_activity where stack_id = 'stack-1' for update nowait`)
+
+	assert.NoError(t, err)
 }
 
 func TestAChangeWithinASecondOfARunCounts(t *testing.T) {
