@@ -221,7 +221,14 @@ for want in 'name: openplan-ci-images' 'namespace: openplan-provisioning' 'argoc
 done
 runs "$gate" wait alpine/k8s:1.33.5 images-wait.sh images
 block "$gate" "$(printf '            - name: REGISTRY\n              value: "ghcr.io/openplanhq"\n            - name: TAG\n              value: "sha-ci"')" || fail "the images gate doesn't check openplan's registry at the instance's tag"
-has "$(preview --show-only templates/images-job.yaml)" 'name: openplan-pr1-images' || fail "a preview has no images gate"
+pgate=$(preview --show-only templates/images-job.yaml)
+has "$pgate" 'name: openplan-pr1-images' || fail "a preview has no images gate"
+# images_gate_wait: 30 minutes for prod and 10 for a preview, whose sync holds
+# up its next commit and its deletion. The Job outlives the script's wait by a
+# minute, so the script's message is what fails it.
+waits() { block "$1" "$(printf '            - name: WAIT_SECONDS\n              value: "%s"' "$2")" && has "$1" "activeDeadlineSeconds: $3"; }
+waits "$gate" 1800 1860 || fail "prod's images gate doesn't wait 30 minutes"
+waits "$pgate" 600 660 || fail "a preview's images gate doesn't wait 10 minutes"
 
 # prod_has_no_cleanup / preview_cleanup: deleting prod's Application must
 # never drop its data.
@@ -534,8 +541,9 @@ out=$(helm template openplan-prod "$chart" -n openplan-prod $(field sets | sed '
 
 # previews_application: one Application for each open PR labelled preview,
 # from the PR's own commit (owner, 2026-12-20), with its finalizer so that
-# closing the PR runs the cleanup. A sample PR, 7 at a made-up commit, fills
-# the ApplicationSet's template.
+# closing the PR runs the cleanup. Its retries end: one that keeps retrying a
+# commit without images can't be updated or deleted. A sample PR, 7 at a
+# made-up commit, fills the ApplicationSet's template.
 previews=deploy/proxmox/argocd/apps/previews.yaml
 [ -f "$previews" ] || fail "there's no previews ApplicationSet"
 sha=0123456789abcdef0123456789abcdef01234567
@@ -556,7 +564,7 @@ name: {{ $t.metadata.namespace }}/{{ $t.metadata.name }}
 finalizers: {{ join "," $t.metadata.finalizers }}
 source: {{ $t.spec.source.repoURL }} {{ $t.spec.source.path }} {{ $t.spec.source.targetRevision }}
 dest: {{ $t.spec.destination.server }} {{ $t.spec.destination.namespace }}
-sync: prune={{ $t.spec.syncPolicy.automated.prune }} selfHeal={{ $t.spec.syncPolicy.automated.selfHeal }} retries={{ $t.spec.syncPolicy.retry.limit }} refresh={{ $t.spec.syncPolicy.retry.refresh }}
+sync: retries={{ $t.spec.syncPolicy.retry.limit }} prune={{ $t.spec.syncPolicy.automated.prune }} selfHeal={{ $t.spec.syncPolicy.automated.selfHeal }}
 sets:{{ range $h.parameters }} --set {{ .name }}={{ .value }}{{ end }}
 TPL
 ) || fail "the previews ApplicationSet doesn't parse: $pr"
@@ -570,7 +578,7 @@ for want in \
   'finalizers: resources-finalizer.argocd.argoproj.io' \
   "source: https://github.com/openplanhq/openplan.git deploy/proxmox/instance $sha" \
   'dest: https://kubernetes.default.svc openplan-pr7' \
-  'sync: prune=true selfHeal=true retries=-1 refresh=true' \
+  'sync: retries=1 prune=true selfHeal=true' \
   'syncoptions: Prune=false' \
   " --set openplan.image.tag=pr7-$sha" ' --set preview=true'; do
   has "$pr" "$want" || fail "a preview's Application lacks $want"

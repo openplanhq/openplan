@@ -68,13 +68,14 @@ spec:
         automated:
           prune: true
           selfHeal: true
-        # The images gate fails after 30 minutes while a PR's images build
-        # or never come; the retry starts it again, on the PR's newest commit
-        # (refresh), so a push whose build was cancelled doesn't hold it.
+        # Once, never without end. While a sync runs, retries included, Argo
+        # CD neither moves the preview to a newer commit nor deletes it, and a
+        # retry stays on the commit its sync began with: the source names that
+        # commit, so `refresh` finds no other. A commit whose build failed, or
+        # was cancelled by the next push, never gets its images, so its sync
+        # has to end. Then Argo CD syncs the PR's newest commit, or deletes
+        # the preview.
         retry:
-          limit: -1
-          refresh: true
+          limit: 1
           backoff:
-            duration: 15s
-            factor: 2
-            maxDuration: 3m
+            duration: 1m
