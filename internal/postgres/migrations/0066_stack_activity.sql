@@ -63,7 +63,9 @@ end $$;
 create trigger stack_created after insert on stacks
 	for each row execute function stack_created();
 
--- Deferred to the commit, so the stack's row is locked only while that happens.
+-- Deferred to the commit, so the stack's row is locked last, and only while that
+-- happens. Locked as they write, a run and a change to its template would take
+-- that row and the template's in opposite orders, and deadlock.
 create constraint trigger stack_ran after insert or update of status on template_runs
 	deferrable initially deferred for each row execute function stack_ran();
 create constraint trigger stack_changed after insert or update of desired_template_revision_id, desired_config_json on stack_templates
