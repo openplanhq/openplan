@@ -913,10 +913,12 @@ const stackHasWords = `
 // and then the others, each from where after puts it. One statement reads both,
 // so no stack moves from one to the other in between.
 //
-// Which stacks are running is read from the runs: there are few unfinished ones
-// among all there are, and template_runs_in_flight_idx holds those alone. The
-// statuses are written out so Postgres can see that. As a parameter, they made
-// the page 20 times slower with a million stacks.
+// Which stacks are running is read from the runs, by their status: few are in
+// progress among all there are. How the statuses are written decides whether
+// Postgres knows that. As a parameter it can't, and as the statuses that don't
+// count it guesses a tenth of all runs whenever its statistics hold no
+// unfinished one. Either way it then reads every stack, which with a million
+// of them makes the page a hundred times slower.
 func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("stack page limit must be positive")
@@ -943,8 +945,7 @@ func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID
 			from template_runs r
 			join stack_templates st on st.id = r.stack_template_id
 			where r.tenant_id = $1
-				and r.status not in ('completed', 'failed', 'canceled')
-				and r.status <> 'waiting_approval'
+				and r.status in ('queued', 'running', 'approved')
 		), page as (
 			(
 				select a.stack_id, true as is_running, a.last_activity, a.last_activity_at

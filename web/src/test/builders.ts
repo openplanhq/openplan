@@ -1,6 +1,6 @@
 import { ApiRequestError } from "../api/client";
 import type { Me, StackCapabilities } from "../auth/types";
-import type { ApiProblem, AttentionItem, AWSConnection, CredentialMetadata, PlanResourceChange, ProblemFieldError, StackTemplate, StackView, Template, TemplateRevision, TemplateRun, TemplateRunLog, TemplateVariable } from "../api/types";
+import type { ApiProblem, AttentionItem, AWSConnection, CredentialMetadata, PlanResourceChange, ProblemFieldError, StackListItem, StackTemplate, StackView, Template, TemplateRevision, TemplateRun, TemplateRunLog, TemplateVariable } from "../api/types";
 
 // Builders for API shapes. Each fills every field with a neutral value, so a
 // test names only the fields its claim depends on.
@@ -213,6 +213,17 @@ export function buildStackView(capabilities: Partial<StackCapabilities> = {}, te
       effective_capabilities: { can_view: true, can_operate: false, can_approve: false, can_manage_access: false, ...capabilities }
     },
     templates
+  };
+}
+
+/** A stack as the list of stacks has it: created on 14 March 2026, with
+    nothing on it since. */
+export function buildStackListItem(overrides: Partial<StackListItem> = {}): StackListItem {
+  return {
+    ...buildStackView().stack,
+    applied_template_count: 0,
+    activity: { kind: "created", at: "2026-03-14T05:00:00Z" },
+    ...overrides
   };
 }
 

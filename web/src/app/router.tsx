@@ -6,6 +6,7 @@ import NotFound from "./NotFound";
 import RequireCapability from "../auth/RequireCapability";
 import SessionProvider from "../auth/SessionProvider";
 import SignInScreen from "../auth/SignInScreen";
+import StacksLayout from "../features/stacks/StacksLayout";
 import StacksListScreen from "../features/stacks/StacksListScreen";
 import StackAttentionScreen from "../features/stacks/StackAttentionScreen";
 import StackPage from "../features/stacks/StackPage";
@@ -75,78 +76,83 @@ const routeConfig: RouteObject[] = [
         element: <AppShell />,
         children: [
           { index: true, loader: () => redirect("/stacks") },
-          { path: "stacks", element: <StacksListScreen />, handle: canvas },
-          // A static segment, so it outranks stacks/:stackId below.
-          { path: "stacks/attention", element: <StackAttentionScreen />, handle: canvas },
           {
-            path: "stacks/new",
-            element: <RequireCapability capability="can_create_stack" mode="route" />,
-            handle: canvas,
-            children: [{ index: true, element: <CreateStackScreen /> }]
-          },
-          {
-            path: "stacks/:stackId",
-            element: <RequireCapability capability="can_view" mode="route" />,
+            element: <StacksLayout />,
             children: [
-              // The stack's one page: its templates in the rail, and beside
-              // them the panel every route below draws into, a template's or
-              // one of the stack's own sections.
+              { path: "stacks", element: <StacksListScreen />, handle: canvas },
+              // A static segment, so it outranks stacks/:stackId below.
+              { path: "stacks/attention", element: <StackAttentionScreen />, handle: canvas },
               {
-                element: <StackPage />,
+                path: "stacks/new",
+                element: <RequireCapability capability="can_create_stack" mode="route" />,
                 handle: canvas,
+                children: [{ index: true, element: <CreateStackScreen /> }]
+              },
+              {
+                path: "stacks/:stackId",
+                element: <RequireCapability capability="can_view" mode="route" />,
                 children: [
-                  { index: true, element: <StackIndexPanel /> },
-                  // The old template list is the stack's page now.
-                  { path: "templates", loader: ({ params }) => redirect(`/stacks/${params.stackId}`) },
+                  // The stack's one page: its templates in the rail, and beside
+                  // them the panel every route below draws into, a template's or
+                  // one of the stack's own sections.
                   {
-                    path: "templates/new",
-                    element: <RequireCapability capability="can_operate" mode="route" />,
-                    children: [{ index: true, element: <AddStackTemplateScreen /> }]
-                  },
-                  // A run nests under runs/ so Runs stays lit while reading
-                  // one, and Change revision under the template so Settings
-                  // does; the index sends you to Runs.
-                  {
-                    path: "templates/:stackTemplateId",
-                    element: <TemplatePanel />,
+                    element: <StackPage />,
+                    handle: canvas,
                     children: [
-                      { index: true, element: <Navigate to="runs" replace /> },
-                      { path: "runs", element: <TemplateRunsTab /> },
-                      { path: "runs/:runNumber", element: <RunDetailScreen /> },
-                      { path: "variables", element: <TemplateVariablesTab /> },
+                      { index: true, element: <StackIndexPanel /> },
+                      // The old template list is the stack's page now.
+                      { path: "templates", loader: ({ params }) => redirect(`/stacks/${params.stackId}`) },
+                      {
+                        path: "templates/new",
+                        element: <RequireCapability capability="can_operate" mode="route" />,
+                        children: [{ index: true, element: <AddStackTemplateScreen /> }]
+                      },
+                      // A run nests under runs/ so Runs stays lit while reading
+                      // one, and Change revision under the template so Settings
+                      // does; the index sends you to Runs.
+                      {
+                        path: "templates/:stackTemplateId",
+                        element: <TemplatePanel />,
+                        children: [
+                          { index: true, element: <Navigate to="runs" replace /> },
+                          { path: "runs", element: <TemplateRunsTab /> },
+                          { path: "runs/:runNumber", element: <RunDetailScreen /> },
+                          { path: "variables", element: <TemplateVariablesTab /> },
+                          {
+                            path: "environment",
+                            element: <RequireCapability capability="can_manage_access" mode="route" />,
+                            children: [{ index: true, element: <TemplateEnvironmentTab /> }]
+                          },
+                          { path: "cloud-credentials", element: <TemplateCloudCredentialsTab /> },
+                          { path: "settings", element: <TemplateSettingsTab /> },
+                          {
+                            path: "change-revision",
+                            element: <RequireCapability capability="can_operate" mode="route" />,
+                            children: [{ index: true, element: <ChangeRevisionScreen /> }]
+                          }
+                        ]
+                      },
+                      // The stack's own sections, in the same panel, so the rail
+                      // and the stack's header stay where they were. Cloud
+                      // credentials is everyone's who can view the stack: a
+                      // viewer reads it, and only its writes need more.
                       {
                         path: "environment",
                         element: <RequireCapability capability="can_manage_access" mode="route" />,
-                        children: [{ index: true, element: <TemplateEnvironmentTab /> }]
+                        children: [{ index: true, element: <EnvironmentScreen /> }]
                       },
-                      { path: "cloud-credentials", element: <TemplateCloudCredentialsTab /> },
-                      { path: "settings", element: <TemplateSettingsTab /> },
+                      { path: "cloud-credentials", element: <CloudCredentialsScreen /> },
                       {
-                        path: "change-revision",
-                        element: <RequireCapability capability="can_operate" mode="route" />,
-                        children: [{ index: true, element: <ChangeRevisionScreen /> }]
+                        path: "access",
+                        element: <RequireCapability capability="can_manage_access" mode="route" />,
+                        children: [{ index: true, element: <StackAccessScreen /> }]
+                      },
+                      {
+                        path: "settings",
+                        element: <RequireCapability capability="can_manage_access" mode="route" />,
+                        children: [{ index: true, element: <StackSettingsScreen /> }]
                       }
                     ]
-                  },
-                  // The stack's own sections, in the same panel, so the rail
-                  // and the stack's header stay where they were. Cloud
-                  // credentials is everyone's who can view the stack: a
-                  // viewer reads it, and only its writes need more.
-                  {
-                    path: "environment",
-                    element: <RequireCapability capability="can_manage_access" mode="route" />,
-                    children: [{ index: true, element: <EnvironmentScreen /> }]
-                  },
-                  { path: "cloud-credentials", element: <CloudCredentialsScreen /> },
-                  {
-                    path: "access",
-                    element: <RequireCapability capability="can_manage_access" mode="route" />,
-                    children: [{ index: true, element: <StackAccessScreen /> }]
-                  },
-                  {
-                    path: "settings",
-                    element: <RequireCapability capability="can_manage_access" mode="route" />,
-                    children: [{ index: true, element: <StackSettingsScreen /> }]
                   }
                 ]
               }

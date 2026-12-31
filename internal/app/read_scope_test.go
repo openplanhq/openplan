@@ -342,6 +342,7 @@ func TestListStacks_NextPageHoldsOnlyStacksTheCallerCanView(t *testing.T) {
 
 // A cursor to a page with nothing on it would say that something is hidden.
 // @openspec backend/auth/visibility#stacks-and-what-needs-attention
+// @openspec ui/stacks#whose-stacks
 func TestListStacks_ThereIsNoNextPageWhenOnlyStacksTheCallerCannotViewAreLeft(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenStackIn(apptest.Tenant, "stack-1", "Payments", apptest.Now)
@@ -363,7 +364,7 @@ func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenStacksByAge(w, "Payments", "Payroll", "Billing")
 
-	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Query: "PAY", Page: firstPage})
+	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Query: "PAY", Page: app.PageRequest{Limit: 1}})
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))
@@ -392,6 +393,7 @@ func TestListStacks_AQueryIsSearchedByItsWords(t *testing.T) {
 
 // One in three can be viewed, so a page takes more than one read of 50.
 // @openspec backend/auth/visibility#the-next-page-and-a-search
+// @openspec ui/stacks#few-stacks-you-can-see-among-many
 func TestListStacks_APageIsFullHoweverFewStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenManyStacks(w, 90)
@@ -412,6 +414,7 @@ func TestListStacks_APageIsFullHoweverFewStacksTheCallerCanView(t *testing.T) {
 // The first stack's run ends while the first 50 are being checked, so it moves
 // to the head of those that aren't running, where the next read finds it again.
 // It takes more than 50 running for that read to start above it.
+// @openspec ui/stacks#a-stack-that-moves-while-you-load-more
 func TestListStacks_AStackThatStopsRunningBetweenTwoReadsIsListedOnce(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenManyStacks(w, 60)

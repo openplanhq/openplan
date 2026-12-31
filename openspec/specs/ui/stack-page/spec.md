@@ -219,12 +219,12 @@ The page MUST offer Add template to someone who may operate the stack, and to no
 
 ### Requirement: Lead back to where you came from
 
-The page MUST lead back to the list of stacks, with this stack selected there.
+The page MUST lead back to the list of stacks, with what you searched for still there.
 
 #### Scenario: Back to stacks
 
 - **WHEN** you choose Back to stacks
-- **THEN** the Stacks page opens with this stack selected
+- **THEN** the Stacks page opens, with what you searched for still there, unless you left Stacks or reloaded in between
 
 ## Why These Decisions
 

@@ -3389,18 +3389,14 @@ components:
         - $ref: "#/components/schemas/Stack"
         - type: object
           properties:
-            template_count:
-              type: integer
-              minimum: 0
-              description: The stack's installed templates that are not destroyed.
             applied_template_count:
               type: integer
               minimum: 0
               description: |
-                Those of them that are applied: set to what was last applied,
-                not being destroyed or left by a destroy that failed, and whose
-                latest run neither waits for approval nor is a plan or an apply
-                that failed.
+                The stack's installed templates that are applied: set to what
+                was last applied, not being destroyed or left by a destroy that
+                failed, and whose latest run neither waits for approval nor is a
+                plan or an apply that failed.
             activity:
               type: object
               description: What last happened on the stack.
@@ -3422,7 +3418,7 @@ components:
                     running, that is the last of what its runs did (started,
                     were approved, began to apply, ended) and of what changed.
               required: [kind, at]
-          required: [template_count, applied_template_count, activity]
+          required: [applied_template_count, activity]
 
     AttentionItem:
       type: object

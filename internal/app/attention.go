@@ -71,10 +71,8 @@ type ListAttentionCommand struct {
 // StackSummary is a stack as the stacks index lists it.
 type StackSummary struct {
 	Stack domain.Stack
-	// TemplateCount counts the stack's installed templates that are not
-	// destroyed.
-	TemplateCount int
-	// AppliedTemplateCount counts those of them that are applied.
+	// AppliedTemplateCount counts the stack's installed templates that are
+	// applied (domain.StackTemplate.Applied).
 	AppliedTemplateCount int
 	Activity             domain.StackActivity
 }
@@ -297,17 +295,15 @@ func (service *Service) ListStackSummaries(ctx context.Context, command ListStac
 	for i := range runs {
 		latest[runs[i].StackTemplateID] = &runs[i]
 	}
-	installed := make(map[domain.StackID]int, len(ids))
 	applied := make(map[domain.StackID]int, len(ids))
 	for _, stackTemplate := range templates {
-		installed[stackTemplate.StackID]++
 		if stackTemplate.Applied(latest[stackTemplate.ID]) {
 			applied[stackTemplate.StackID]++
 		}
 	}
 	for _, stack := range stacks.Items {
 		page.Items = append(page.Items, StackSummary{
-			Stack: stack.Stack, TemplateCount: installed[stack.ID], AppliedTemplateCount: applied[stack.ID], Activity: stack.Activity,
+			Stack: stack.Stack, AppliedTemplateCount: applied[stack.ID], Activity: stack.Activity,
 		})
 	}
 	return page, nil

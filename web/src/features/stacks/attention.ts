@@ -3,14 +3,7 @@ import { pluralCount } from "../../shared/plural";
 import { failedPhase } from "../runs/runIndicator";
 import { stackTemplateRunPath } from "./templateSelection";
 
-// What needs a person, counted the ways the stacks screens show it.
-
-export interface StackAttention {
-  waiting: number;
-  destroyFailed: number;
-  planFailed: number;
-  applyFailed: number;
-}
+// What needs a person, said the ways the stacks screens say it.
 
 /** What failed in a run_failed item's run: its plan, or its apply. */
 export function failedOperation(item: AttentionItem): "plan" | "apply" {
@@ -20,27 +13,17 @@ export function failedOperation(item: AttentionItem): "plan" | "apply" {
 /**
  * The kinds of trouble, worst first: a failed apply or destroy may have
  * changed real resources, a failed plan changed nothing, and a waiting plan
- * has changed nothing yet. The list rows' Chips and the order of a stack's
+ * has changed nothing yet. A template row's Chip and the order of a stack's
  * items read this rank.
  */
-const RANK = ["applyFailed", "destroyFailed", "planFailed", "waiting"] as const satisfies readonly (keyof StackAttention)[];
+const RANK = ["applyFailed", "destroyFailed", "planFailed", "waiting"] as const;
+export type Trouble = (typeof RANK)[number];
 
 /** Which kind of trouble an item is, failed runs by operation. */
-function attentionKind(item: AttentionItem): keyof StackAttention {
+function troubleOf(item: AttentionItem): Trouble {
   if (item.kind === "waiting_approval") return "waiting";
   if (item.kind === "destroy_failed") return "destroyFailed";
   return failedOperation(item) === "apply" ? "applyFailed" : "planFailed";
-}
-
-/** Counts each stack's items, by kind. A stack with none has no entry. */
-export function attentionByStack(items: AttentionItem[]): Map<string, StackAttention> {
-  const byStack = new Map<string, StackAttention>();
-  for (const item of items) {
-    const counts = byStack.get(item.stack.id) ?? { waiting: 0, destroyFailed: 0, planFailed: 0, applyFailed: 0 };
-    counts[attentionKind(item)] += 1;
-    byStack.set(item.stack.id, counts);
-  }
-  return byStack;
 }
 
 /** One stack and its items, as Needs attention lists them. */
@@ -56,7 +39,7 @@ export interface StackItems {
  * stack's worst item is the first of its items the sorted list reaches.
  */
 export function groupAttentionByStack(items: AttentionItem[]): StackItems[] {
-  const ranked = [...items].sort((a, b) => RANK.indexOf(attentionKind(a)) - RANK.indexOf(attentionKind(b)));
+  const ranked = [...items].sort((a, b) => RANK.indexOf(troubleOf(a)) - RANK.indexOf(troubleOf(b)));
   const byStack = new Map<string, StackItems>();
   for (const item of ranked) {
     const group = byStack.get(item.stack.id) ?? { stack: item.stack, items: [] };
@@ -77,29 +60,18 @@ export function attentionByStackTemplate(items: AttentionItem[]): Map<string, At
   return byTemplate;
 }
 
-/** One kind of trouble on a list row: its Chip's tone and words, and how
-    many items it stands for. */
-export interface AttentionMark {
-  tone: "destructive" | "warning";
-  label: string;
-  count: number;
-}
+const TROUBLE_LABELS: Record<Trouble, string> = {
+  applyFailed: "apply failed",
+  destroyFailed: "destroy failed",
+  planFailed: "plan failed",
+  waiting: "plan to approve"
+};
 
-/**
- * A stack's (or a template's, `single`) trouble in RANK order, kinds with none
- * left out. A template has at most one plan waiting, so its row gives no count.
- */
-export function attentionMarks(attention: StackAttention, single = false): AttentionMark[] {
-  const labels: Record<keyof StackAttention, (count: number) => string> = {
-    applyFailed: (count) => runFailedChipLabel("apply", count),
-    destroyFailed: (count) => runFailedChipLabel("destroy", count),
-    planFailed: (count) => runFailedChipLabel("plan", count),
-    waiting: (count) => (single ? "plan to approve" : waitingChipLabel(count))
-  };
-  return RANK.filter((kind) => attention[kind] > 0).map((kind) => ({
-    tone: kind === "waiting" ? "warning" : "destructive",
-    label: labels[kind](attention[kind]),
-    count: attention[kind]
+/** What is wrong with a template, worst first, as its Chip's tone and words. */
+export function troubleMarks(troubles: Trouble[]): { tone: "destructive" | "warning"; label: string }[] {
+  return RANK.filter((trouble) => troubles.includes(trouble)).map((trouble) => ({
+    tone: trouble === "waiting" ? "warning" : "destructive",
+    label: TROUBLE_LABELS[trouble]
   }));
 }
 
@@ -113,35 +85,17 @@ export function attentionSummary(items: AttentionItem[]): { lead: string; breakd
   if (items.length === 0) {
     return null;
   }
-  const stacks = attentionByStack(items);
-  let failed = 0;
-  let waiting = 0;
-  for (const counts of stacks.values()) {
-    failed += counts.applyFailed + counts.destroyFailed + counts.planFailed;
-    waiting += counts.waiting;
-  }
+  const stacks = new Set(items.map((item) => item.stack.id)).size;
+  const waiting = items.filter((item) => item.kind === "waiting_approval").length;
+  const failed = items.length - waiting;
   const parts: string[] = [];
   if (failed > 0) parts.push(`${failed} failed`);
-  if (waiting > 0) parts.push(waitingChipLabel(waiting));
+  if (waiting > 0) parts.push(`${pluralCount(waiting, "plan", "plans")} to approve`);
   return {
-    lead: `${pluralCount(stacks.size, "stack needs", "stacks need")} attention`,
+    lead: `${pluralCount(stacks, "stack needs", "stacks need")} attention`,
     breakdown: parts.join(", "),
     failed: failed > 0
   };
-}
-
-/** A list row's chip text for its waiting plans. */
-function waitingChipLabel(waiting: number): string {
-  return `${pluralCount(waiting, "plan", "plans")} to approve`;
-}
-
-/** A list row's chip text for its failed plans, applies or destroys: the
-    word alone for one. */
-function runFailedChipLabel(operation: "plan" | "apply" | "destroy", failed: number): string {
-  if (failed === 1) {
-    return `${operation} failed`;
-  }
-  return `${failed} ${operation === "apply" ? "applies" : `${operation}s`} failed`;
 }
 
 /** Where an item's run is read, or null when it has none. */

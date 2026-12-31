@@ -10,8 +10,7 @@ import { cn } from "@/lib/utils";
 //     element has, in place of shadcn's translucent 3px ring. outline-solid is
 //     needed because the base class's outline-none sets the style to none.
 //
-// The section variant is the outline button in a preview panel's section nav:
-// 10px at both sides and meta text. The icon variant is described below.
+// The other variants are described below.
 const PADDING = "px-3 has-data-[icon=inline-start]:pl-2.5 has-data-[icon=inline-end]:pr-2.5";
 const FOCUS = "focus-visible:ring-0 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
@@ -31,12 +30,6 @@ const FOCUS = "focus-visible:ring-0 focus-visible:outline-solid focus-visible:ou
 const VARIANTS = {
   primary: cn(buttonVariants({ variant: "default" }), PADDING, FOCUS, "focus-visible:border-transparent"),
   outline: cn(buttonVariants({ variant: "outline" }), PADDING, FOCUS, "focus-visible:border-border"),
-  section: cn(
-    buttonVariants({ variant: "outline" }),
-    PADDING,
-    FOCUS,
-    "focus-visible:border-border px-2.5 text-meta has-data-[icon=inline-start]:pl-2.5"
-  ),
   subtle: cn(
     buttonVariants({ variant: "ghost" }),
     PADDING,

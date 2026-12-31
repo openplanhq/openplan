@@ -4,14 +4,13 @@ import type { TemplateRun } from "../api/types";
 import { buildAttention, buildAWSConnection, buildRevision, buildRun, buildStackTemplate, buildStackView, buildTemplate, buildVariable, editor } from "../test/builders";
 import { inTurn, invalidFields, json, page, problem } from "../test/fetch";
 import type { Answer } from "../test/fetch";
-import { openApp, STACK, TEMPLATES } from "./appTesting";
+import { openApp, STACK, STACKS, TEMPLATES } from "./appTesting";
 import { createQueryClient } from "./queryClient";
 
 // What holds on every page, on real ones with the server behind them. The clock
 // is fake, so a page can be left open. openAt opens the app and lets what it
 // asks for arrive, which takes several rounds of requests.
 describe("every page", () => {
-  const STACKS = "/v1/tenants/tenant-1/stacks";
   const RUNS = "/v1/tenants/tenant-1/stack-templates/st-1/runs";
   const RUN = "/v1/tenants/tenant-1/template-runs/run-1";
   const RUN_PAGE = "/stacks/stack-1/templates/st-1/runs/1";
@@ -125,7 +124,7 @@ describe("every page", () => {
   // @openspec ui/every-page#something-new-that-needs-a-person
   it("says on Stacks what has come to need a person within 30 seconds, without a reload", async () => {
     await openAt("/stacks", {
-      [STACKS]: page([{ ...stack.stack, template_count: 1 }]),
+      [STACKS]: page([stack.stack]),
       "/v1/tenants/tenant-1/attention": inTurn(page([]), page([buildAttention("waiting_approval")]))
     });
     expect(screen.queryByRole("link", { name: /needs attention/ })).not.toBeInTheDocument();
@@ -206,18 +205,6 @@ describe("every page", () => {
 
     expect(target).toContainElement(screen.getByRole("heading", { name: "Stacks" }));
     expect(target).not.toContainElement(screen.getByRole("navigation", { name: "Primary" }));
-  });
-
-  // @openspec ui/every-page#the-same-name-twice-on-a-stack
-  it("tags two installs that share a name on Stacks", async () => {
-    const twins = buildStackView({}, [
-      buildStackTemplate({ id: "st-1", key: "eu-west", display_name: "whoami" }),
-      buildStackTemplate({ id: "st-2", key: "us-east", display_name: "whoami" })
-    ]);
-
-    await openAt("/stacks", { [STACK]: json(twins), [STACKS]: page([{ ...twins.stack, template_count: 2 }]) });
-
-    expect(screen.getAllByRole("link", { name: /^whoami/ }).map((link) => link.textContent)).toEqual(["whoami · eu-west", "whoami · us-east"]);
   });
 
   describe("with a connection waiting to be finished in AWS", () => {

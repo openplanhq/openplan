@@ -81,7 +81,6 @@ describe("stackTemplateEvent", () => {
     expect(stackTemplateEvent(buildStackTemplate({ last_applied_at: AT, live_state: "matches" }), undefined)).toEqual({ verb: "Applied", at: AT });
   });
 
-  // @openspec ui/stacks#when-it-was-planned-or-failed
   // @openspec ui/stack-page#a-plan-that-waits
   it("is the waiting plan, over the last apply", () => {
     const applied = buildStackTemplate({ last_applied_at: "2026-01-02T00:00:00Z", live_state: "matches" });
@@ -93,7 +92,6 @@ describe("stackTemplateEvent", () => {
     expect(stackTemplateEvent(buildStackTemplate(), buildAttention("waiting_approval"))).toEqual({ verb: "Planned" });
   });
 
-  // @openspec ui/stacks#when-it-was-planned-or-failed
   it("is the failed run, over the last apply", () => {
     const applied = buildStackTemplate({ last_applied_at: "2026-01-02T00:00:00Z", live_state: "matches" });
 
