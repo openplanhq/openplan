@@ -153,6 +153,19 @@ func (status TemplateRunStatus) Terminal() bool {
 	}
 }
 
+// InProgress reports whether openplan is at work on a run in this status, or
+// about to be. A run that waits for approval waits for a person, so it isn't.
+func (status TemplateRunStatus) InProgress() bool {
+	switch status {
+	case TemplateRunQueued, TemplateRunRunning, TemplateRunApproved:
+		return true
+	case TemplateRunWaitingApproval, TemplateRunCompleted, TemplateRunFailed, TemplateRunCanceled:
+		return false
+	default:
+		return false
+	}
+}
+
 // TemplateRunStep is what a running run is doing right now, for the people
 // watching it. It is not a status: nothing branches on it. It is recorded when
 // a step starts, never when one finishes, and kept when the run ends, so a

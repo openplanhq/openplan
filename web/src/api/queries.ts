@@ -4,7 +4,7 @@ import * as client from "./client";
 import { classifyQueryError } from "./problems";
 import { queryKeys } from "./queryKeys";
 import { isMovingRun, isSyncSettled, isTerminalRunStatus } from "./polling";
-import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackTemplate, Template, TemplateRun, TemplateRunStatus } from "./types";
+import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackListItem, StackTemplate, Template, TemplateRun, TemplateRunStatus } from "./types";
 
 // What getNextPageParam gives back: the next page's cursor, or undefined on
 // the last page, which is how TanStack Query knows there is no next page.
@@ -21,20 +21,50 @@ export function useVersionQuery() {
   return useQuery({ queryKey: queryKeys.version, queryFn: client.getVersion, staleTime: Infinity, retry: false });
 }
 
+const STACKS_PAGE_SIZE = 20;
+const STACKS_POLL_INTERVAL_MS = 30_000;
+
 /**
- * The stacks the caller can view, a page at a time, newest first. q filters
- * on the server, so a stack beyond the loaded pages is still found. Each q is
- * its own list; the previous one stays on screen while the next loads.
+ * The stacks the caller can view, a page at a time: those that are running,
+ * then the last active first. q searches on the server, so a stack beyond the
+ * loaded pages is still found. Each q is its own list; the previous one stays
+ * on screen while the next loads.
+ *
+ * Runs and other people move the stacks, with nothing here to invalidate the
+ * list, so it is polled, every page of it that is loaded. One that never
+ * loaded isn't: polling would swing it between its error and loading, and it
+ * has a Retry.
  */
 export function useStacksQuery(tenantID: string, q = "") {
   return useInfiniteQuery({
     queryKey: queryKeys.stackList(tenantID, q),
-    queryFn: ({ pageParam }) => client.listStacks(tenantID, { cursor: pageParam, q }),
+    queryFn: ({ pageParam }) => client.listStacks(tenantID, { cursor: pageParam, limit: STACKS_PAGE_SIZE, q }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: nextCursor,
-    select: pageItems,
-    placeholderData: keepPreviousData
+    select: stackItems,
+    placeholderData: keepPreviousData,
+    refetchInterval: (query) => (query.state.data === undefined ? false : STACKS_POLL_INTERVAL_MS)
   });
+}
+
+/**
+ * Whether there is any stack at all for the caller, which a search that finds
+ * nothing can't say. One is enough to know, so one is all it asks for.
+ */
+export function useAnyStackQuery(tenantID: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.anyStack(tenantID),
+    queryFn: async () => (await client.listStacks(tenantID, { limit: 1 })).items.length > 0,
+    enabled,
+    refetchInterval: (query) => (query.state.data === undefined ? false : STACKS_POLL_INTERVAL_MS)
+  });
+}
+
+// A stack that stops running between two pages is on both of them. It is
+// listed where it came first.
+function stackItems(data: InfiniteData<ListPage<StackListItem>, string | undefined>): StackListItem[] {
+  const listed = new Set<string>();
+  return pageItems(data).filter((stack) => !listed.has(stack.id) && listed.add(stack.id));
 }
 
 // A plan reaches waiting_approval, or a destroy fails or resumes, in the
@@ -441,7 +471,7 @@ export function useAddTemplateToStackMutation(tenantID: string, stackID: string)
   return useMutation({
     mutationFn: (body: Parameters<typeof client.addTemplateToStack>[2]) => client.addTemplateToStack(tenantID, stackID, body),
     onSuccess: () => {
-      // The stacks index counts each stack's templates.
+      // Adding one is a change, which moves the stack up the list.
       void queryClient.invalidateQueries({ queryKey: queryKeys.stacks(tenantID) });
       // Not awaited: the new template's panel says it is loading until the
       // stack has the template. The add's own response cannot be cached in

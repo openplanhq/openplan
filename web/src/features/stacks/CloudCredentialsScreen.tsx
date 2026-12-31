@@ -155,8 +155,8 @@ function NotConnected({ stackName, canManage, onConnect, focusOnMount }: { stack
 
 // "the Environment's role", the widest words, plus the cell's padding; an
 // account is 12 mono digits. The template's name takes what is left, down to
-// the 160px it has in the preview's table; narrower than that (608px in all)
-// the table scrolls, the name held.
+// 160px, a typical name and the cell's padding; narrower than that (608px in
+// all) the table scrolls, the name held.
 const SIGNS_IN_WIDTH = "w-40";
 const ACCOUNT_WIDTH = "w-32";
 

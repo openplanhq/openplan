@@ -1,7 +1,8 @@
 $kind: http-request
 description: |-
-  Only the stacks the caller may view (`stack#can_view`), newest first,
-  a page at a time.
+  Only the stacks the caller may view (`stack#can_view`), a page at a
+  time: first those that are running, then the others, each part by its
+  latest `activity`, the latest first.
   Each carries its `effective_capabilities`, so a client renders the
   controls a person actually has rather than probing for them.
 

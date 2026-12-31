@@ -90,7 +90,7 @@ func TestADeletedStackIsInNoList(t *testing.T) {
 	all, err := f.store.ListStacks(t.Context(), tenantA)
 	require.NoError(t, err)
 	assert.Empty(t, all)
-	found, err := f.store.ListStacksPage(t.Context(), tenantA, nil, 10, "web")
+	found, err := f.store.ListStacksPage(t.Context(), tenantA, nil, 10, []string{"web"})
 	require.NoError(t, err)
 	assert.Empty(t, found)
 	installs, err := f.store.ListTenantStackTemplates(t.Context(), tenantA)

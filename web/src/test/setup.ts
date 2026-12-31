@@ -17,3 +17,5 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 };
 Element.prototype.getAnimations ??= () => [];
+// Nor does its window scroll.
+window.scrollTo = () => {};

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/vishu42/openplan/internal/authentication"
 	"github.com/vishu42/openplan/internal/authorization"
@@ -152,24 +153,69 @@ const stacksList = "stacks"
 // It stops walking the table once the page is full, plus one stack to prove
 // a next page exists, so a request costs the BatchChecks its page needs
 // rather than one per 50 stacks in the tenant.
-func listAccessibleStacksPage(ctx context.Context, auth *authorization.Authorization, repository StackRepository, tenantID domain.TenantID, page PageRequest, query string) (Page[domain.Stack], error) {
+func listAccessibleStacksPage(ctx context.Context, auth *authorization.Authorization, repository StackRepository, tenantID domain.TenantID, page PageRequest, words []string) (Page[ListedStack], error) {
 	after, err := DecodeCursor[StackPageCursor](stacksList, page.Cursor)
 	if err != nil {
-		return Page[domain.Stack]{}, err
+		return Page[ListedStack]{}, err
 	}
-	stacks, err := accessibleStacks(ctx, auth, repository, tenantID, after, query, page.Limit+1)
+	stacks, err := accessibleStacks(ctx, auth, repository, tenantID, after, words, page.Limit+1)
 	if err != nil {
-		return Page[domain.Stack]{}, err
+		return Page[ListedStack]{}, err
 	}
-	return PageFrom(stacks, page.Limit, stacksList, func(stack domain.Stack) cursorKey {
-		return StackPageCursor{CreatedAt: stack.CreatedAt, ID: stack.ID}
-	}), nil
+	return PageFrom(stacks, page.Limit, stacksList, ListedStack.Position), nil
 }
 
-// accessibleStacks walks the tenant's stacks newest first from after, keeping
-// those the caller can view, until it holds want of them or the table ends;
-// want <= 0 keeps going to the end. query, when set, narrows the walk to
-// stacks whose name or slug contains it.
+// stackBatch is how many stacks are checked at once, whatever the page size, to
+// keep each BatchCheck a sane size.
+const stackBatch = 50
+
+// stackReader is the request's principal, and whether they administer the
+// platform. Unlike authorizeStack, the lists of stacks don't leave that to the
+// model: one Check replaces a BatchCheck fan-out over every stack in the tenant,
+// all of which the model would answer true anyway.
+func stackReader(ctx context.Context, auth *authorization.Authorization) (authentication.Principal, bool, error) {
+	principal, err := requirePrincipalAndAuthorizer(ctx, auth)
+	if err != nil {
+		return authentication.Principal{}, false, err
+	}
+	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationAdmin)
+	return principal, administrator, err
+}
+
+// everyAccessibleStack returns all the tenant's stacks the caller can view. It
+// reads them in one query rather than a page at a time: what orders the pages
+// can change between two of them, and a stack that moved up would be missed.
+func everyAccessibleStack(ctx context.Context, auth *authorization.Authorization, repository StackRepository, tenantID domain.TenantID) ([]domain.Stack, error) {
+	principal, administrator, err := stackReader(ctx, auth)
+	if err != nil {
+		return nil, err
+	}
+	stacks, err := repository.ListStacks(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var accessible []domain.Stack
+	for batch := range slices.Chunk(stacks, stackBatch) {
+		allowed, err := checkStacks(ctx, auth, principal.Subject, administrator, batch, []authorization.Relation{authorization.RelationCanView})
+		if err != nil {
+			return nil, err
+		}
+		for i, visible := range allowed {
+			if visible {
+				accessible = append(accessible, batch[i])
+			}
+		}
+	}
+	return accessible, nil
+}
+
+// accessibleStacks walks the tenant's stacks in the list's order from after,
+// keeping those the caller can view, until it holds want of them or the list
+// ends. words, when there are any, narrow the walk to the stacks that have them.
+//
+// The order moves while the walk goes on: a stack that stops running goes from
+// the first part of the list to the head of the second, where the walk can meet
+// it again. It is kept once.
 //
 //nolint:gocognit // Authorization logic; split it only as a reviewed refactor.
 func accessibleStacks(
@@ -178,81 +224,64 @@ func accessibleStacks(
 	repository StackRepository,
 	tenantID domain.TenantID,
 	after *StackPageCursor,
-	query string,
+	words []string,
 	want int,
-) ([]domain.Stack, error) {
-	principal, err := requirePrincipalAndAuthorizer(ctx, auth)
-	if err != nil {
-		return nil, err
-	}
-	// Unlike authorizeStack, the bypass is kept here rather than left to the
-	// model: one Check replaces a BatchCheck fan-out over every stack in the
-	// tenant, all of which the model would answer true anyway.
-	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationAdmin)
+) ([]ListedStack, error) {
+	principal, administrator, err := stackReader(ctx, auth)
 	if err != nil {
 		return nil, err
 	}
 	if administrator {
-		if want <= 0 && after == nil && query == "" {
-			return repository.ListStacks(ctx, tenantID)
-		}
-		if want > 0 {
-			return repository.ListStacksPage(ctx, tenantID, after, want, query)
-		}
+		return repository.ListStacksPage(ctx, tenantID, after, want, words)
 	}
-	// Candidates are read 50 at a time whatever the page size, to keep each
-	// BatchCheck a sane size. An administrator only gets here to drain a
-	// filtered or resumed walk, and every candidate is visible to them.
-	const pageSize = 50
 	cursor := after
-	var accessible []domain.Stack
+	var accessible []ListedStack
+	listed := map[domain.StackID]bool{}
 	for {
-		candidates, err := repository.ListStacksPage(ctx, tenantID, cursor, pageSize, query)
+		candidates, err := repository.ListStacksPage(ctx, tenantID, cursor, stackBatch, words)
 		if err != nil {
 			return nil, fmt.Errorf("list stack candidates: %w", err)
 		}
 		if len(candidates) == 0 {
 			return accessible, nil
 		}
-		if len(candidates) > pageSize {
+		if len(candidates) > stackBatch {
 			return nil, fmt.Errorf("stack candidate page exceeds limit")
 		}
-		if cursor != nil && !stackPageOrderBefore(domain.Stack{ID: cursor.ID, CreatedAt: cursor.CreatedAt}, candidates[0]) {
+		if cursor != nil && !cursor.Before(candidates[0].Position()) {
 			return nil, fmt.Errorf("stack candidate page did not advance")
 		}
 		for i := 1; i < len(candidates); i++ {
-			if !stackPageOrderBefore(candidates[i-1], candidates[i]) {
+			if !candidates[i-1].Position().Before(candidates[i].Position()) {
 				return nil, fmt.Errorf("stack candidate page is not strictly ordered")
 			}
 		}
 
-		allowed, err := checkStacks(ctx, auth, principal.Subject, administrator, candidates, []authorization.Relation{authorization.RelationCanView})
+		stacks := make([]domain.Stack, 0, len(candidates))
+		for _, candidate := range candidates {
+			stacks = append(stacks, candidate.Stack)
+		}
+		allowed, err := checkStacks(ctx, auth, principal.Subject, false, stacks, []authorization.Relation{authorization.RelationCanView})
 		if err != nil {
 			return nil, err
 		}
 		for i, visible := range allowed {
-			if visible {
+			if visible && !listed[candidates[i].ID] {
+				listed[candidates[i].ID] = true
 				accessible = append(accessible, candidates[i])
 			}
 		}
 		// Stopping mid-batch is safe: the next page resumes after the last
 		// stack returned, so the unreturned candidates are read again.
-		if want > 0 && len(accessible) >= want {
+		if len(accessible) >= want {
 			return accessible[:want], nil
 		}
-		if len(candidates) < pageSize {
+		if len(candidates) < stackBatch {
 			return accessible, nil
 		}
-		last := candidates[len(candidates)-1]
-		cursor = &StackPageCursor{CreatedAt: last.CreatedAt, ID: last.ID}
+		last := candidates[len(candidates)-1].Position()
+		cursor = &last
 	}
-}
-
-func stackPageOrderBefore(left, right domain.Stack) bool {
-	if !left.CreatedAt.Equal(right.CreatedAt) {
-		return left.CreatedAt.After(right.CreatedAt)
-	}
-	return left.ID > right.ID
 }
 
 // authorizeStackTemplate loads a stack template and authorizes relation on the
@@ -592,11 +621,7 @@ func ResolveStacksCapabilities(ctx context.Context, auth *authorization.Authoriz
 	if len(stacks) == 0 {
 		return map[domain.StackID]StackCapabilities{}, nil
 	}
-	principal, err := requirePrincipalAndAuthorizer(ctx, auth)
-	if err != nil {
-		return nil, err
-	}
-	administrator, err := checkObject(ctx, auth, authorization.Platform, authorization.RelationAdmin)
+	principal, administrator, err := stackReader(ctx, auth)
 	if err != nil {
 		return nil, err
 	}

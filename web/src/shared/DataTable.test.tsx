@@ -44,8 +44,8 @@ function scrollTo(scrollLeft: number) {
 
 describe("DataTable without a label", () => {
   it("takes no tab stop and names no region, even while it scrolls", () => {
-    // The tables that pass no label (stacks preview, variables, revisions,
-    // plan changes) keep their tab order as it was.
+    // The tables that pass no label (variables, revisions, and a run's
+    // plan changes) have no tab stop of their own.
     geometry = { ...OVERFLOWING };
     const { container } = render(
       <DataTable columns={["w-30", undefined]}>

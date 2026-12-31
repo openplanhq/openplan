@@ -62,11 +62,6 @@
      the window below it (h-below-top-bar). */
   --spacing-top-bar: 3.3125rem;
   --spacing-below-top-bar: calc(100dvh - var(--spacing-top-bar));
-  /* The stacks preview's table at its narrowest: the template column's
-     minimum (a typical name, 136px, plus its 24 of padding: 160) with status
-     164 and time 120: 444px. A 1024 window leaves the table 501px, so it never
-     scrolls there (#789). min-w-preview-table. */
-  --container-preview-table: 27.75rem;
   /* The runs table at its narrowest: run 122, status 161, changes 112,
      started 111 and a name's minimum 104 (80 of name plus its 24 of
      padding): 610px. A 1024 window leaves the table 501px, so it scrolls
@@ -77,6 +72,12 @@
      138px, #778), its delete and the inset; the add button fills it.
      grid-cols-environment. */
   --grid-template-columns-environment: repeat(2, minmax(0, 1fr)) 12rem;
+  /* The list of stacks: which stack, how many of its templates are applied, a
+     dot, and what last happened. The number is as wide as the longest one, so
+     every icon, dot and time starts at one place down the list, and the last
+     track fits its longest words ("Changed 59 minutes ago", 153px) and the
+     row's 16 of padding, so nothing moves as they change. grid-cols-stacks. */
+  --grid-template-columns-stacks: minmax(0, 1fr) auto auto 10.75rem;
   /* A live log's dots, counting one to four, 300ms a step: a 4ch run of mono
      dots clipped to 1ch, 2ch, 3ch, then 4ch. animate-log-dots. */
   --animate-log-dots: log-dots 1.2s steps(4, jump-none) infinite;

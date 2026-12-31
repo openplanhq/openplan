@@ -818,8 +818,12 @@ func (server *Server) handleListStacks(response http.ResponseWriter, request *ht
 	body := make([]stackListItemResponse, 0, len(summaries.Items))
 	for _, summary := range summaries.Items {
 		body = append(body, stackListItemResponse{
-			stackResponse: newStackResponse(summary.Stack, capsByID[summary.Stack.ID]),
-			TemplateCount: summary.TemplateCount,
+			stackResponse:        newStackResponse(summary.Stack, capsByID[summary.Stack.ID]),
+			AppliedTemplateCount: summary.AppliedTemplateCount,
+			Activity: stackActivityResponse{
+				Kind: string(summary.Activity.Kind),
+				At:   summary.Activity.At.UTC().Format(time.RFC3339Nano),
+			},
 		})
 	}
 	writeJSON(response, http.StatusOK, newListResponse(body, summaries.NextCursor))
@@ -1391,11 +1395,17 @@ type stackResponse struct {
 	EffectiveCapabilities stackCapabilitiesResponse `json:"effective_capabilities"`
 }
 
-// stackListItemResponse is a stack as the stacks index lists it: the stack,
-// and how many templates it has installed.
+// stackListItemResponse is a stack as the stacks index lists it: the stack, how
+// many of its templates are applied, and what last happened on it.
 type stackListItemResponse struct {
 	stackResponse
-	TemplateCount int `json:"template_count"`
+	AppliedTemplateCount int                   `json:"applied_template_count"`
+	Activity             stackActivityResponse `json:"activity"`
+}
+
+type stackActivityResponse struct {
+	Kind string `json:"kind"`
+	At   string `json:"at"`
 }
 
 // attentionItemResponse is one installed template that needs a person.

@@ -9,9 +9,10 @@ import SearchField from "../../shared/SearchField";
 import TimeSince from "../../shared/TimeSince";
 import { cn } from "@/lib/utils";
 import { failedOperation } from "./attention";
+import type { Trouble } from "./attention";
 import AttentionChips from "./AttentionChips";
 import { stackTemplateEvent } from "./StackTemplateStatusLabel";
-import { stacksPath, stackTemplatePath, templateTabOf } from "./templateSelection";
+import { stackTemplatePath, templateTabOf } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
 
 // The stack page's rail: under its filter, the way back to the stacks, then
@@ -19,12 +20,12 @@ import { stackTemplateLabel } from "./stackWorkflow";
 // a link to the same tab of that template. Add template ends the list for
 // people who may add one. The rows scroll; the filter and the way back stay.
 //
-// The way back lands on the stacks with this stack selected, where the person
-// most likely came from. It takes the breadcrumb's place (#806), as
-// Cloudflare's dashboard leads back from a domain to the domains.
+// The way back lands on the stacks, searched as the person left them. It takes
+// the breadcrumb's place (#806), as Cloudflare's dashboard leads back from a
+// domain to the domains.
 //
-// Rows push a history entry, unlike /stacks: a selection here is a working
-// page, so the browser's Back returns to the template before.
+// Rows push a history entry: a selection here is a working page, so the
+// browser's Back returns to the template before.
 export default function StackTemplateList({
   stackId,
   templates,
@@ -54,7 +55,7 @@ export default function StackTemplateList({
       </div>
       <div className="px-2 pt-2">
         <Link
-          to={stacksPath(stackId)}
+          to="/stacks"
           className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-label text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:-outline-offset-2"
         >
           <ArrowLeft aria-hidden="true" className="size-4 shrink-0" />
@@ -118,7 +119,12 @@ function StackTemplateRow({
   attention: AttentionItem | undefined;
 }) {
   const activity = templateActivity(stackTemplate, attention);
-  const runFailed = attention?.kind === "run_failed" ? failedOperation(attention) : null;
+  // The attention list has one item at a time for a template (see
+  // attentionByStackTemplate), and a failed destroy can stand behind it.
+  const troubles: Trouble[] = [];
+  if (stackTemplate.lifecycle === "failed") troubles.push("destroyFailed");
+  if (attention?.kind === "waiting_approval") troubles.push("waiting");
+  if (attention?.kind === "run_failed") troubles.push(failedOperation(attention) === "apply" ? "applyFailed" : "planFailed");
 
   return (
     <Link to={to} aria-current={selected ? "true" : undefined} className={listItemClass(selected)}>
@@ -138,16 +144,7 @@ function StackTemplateRow({
           {activity && <span className="ml-auto shrink-0">{activity}</span>}
         </span>
       </span>
-      <AttentionChips
-        single
-        attention={{
-          // As the status label reads it: a pending plan is still pending while it applies.
-          waiting: Number(attention?.kind === "waiting_approval"),
-          destroyFailed: Number(stackTemplate.lifecycle === "failed"),
-          planFailed: Number(runFailed === "plan"),
-          applyFailed: Number(runFailed === "apply")
-        }}
-      />
+      <AttentionChips troubles={troubles} />
     </Link>
   );
 }

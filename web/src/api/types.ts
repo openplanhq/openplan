@@ -214,8 +214,15 @@ export interface Stack {
 
 // A stack as the stacks index lists it.
 export interface StackListItem extends Stack {
-  // Installed templates that are not destroyed.
-  template_count: number;
+  // How many of its templates are applied, and what last happened on it. An api
+  // from before both were added, still up during an upgrade, sends neither.
+  applied_template_count?: number;
+  activity?: StackActivity;
+}
+
+export interface StackActivity {
+  kind: "running" | "ran" | "changed" | "created";
+  at: string;
 }
 
 export interface StackTemplate {

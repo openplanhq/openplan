@@ -108,12 +108,12 @@ describe("StackPage", () => {
   });
 
   // @openspec ui/stack-page#back-to-stacks
-  it("leads back to the stacks with this stack selected", async () => {
+  it("leads back to the stacks", async () => {
     routesWith(stackRead([network]));
 
     renderStackPage();
 
-    expect(await screen.findByRole("link", { name: "Back to stacks" })).toHaveAttribute("href", "/stacks?stack=stack-1");
+    expect(await screen.findByRole("link", { name: "Back to stacks" })).toHaveAttribute("href", "/stacks");
   });
 
   it("has no breadcrumb", async () => {
@@ -132,6 +132,15 @@ describe("StackPage", () => {
     renderStackPage();
 
     expect(await screen.findByText("env: prod")).toBeInTheDocument();
+  });
+
+  // The line has room for about 28 characters of one at 1280, and nothing limits a tag.
+  it("gives a tag whole on hover, for one the line cuts", async () => {
+    routesWith(json({ ...buildStackView({}, [network]), stack: { ...buildStackView().stack, tags: { owner: "platform-team@example.com" } } }));
+
+    renderStackPage();
+
+    expect(await screen.findByTitle("owner: platform-team@example.com")).toBeInTheDocument();
   });
 
   // @openspec ui/stack-page#a-stack-with-a-slug-of-its-own
@@ -176,7 +185,6 @@ describe("StackPage", () => {
     expect(screen.queryByRole("link", { name: "Access" })).not.toBeInTheDocument();
   });
 
-  // @openspec ui/stacks#settings
   // @openspec ui/stack-page#someone-who-manages-the-stacks-access
   // @openspec ui/stack-settings#on-the-stacks-own-page
   it("links to the stack's Settings for someone who manages its access", async () => {

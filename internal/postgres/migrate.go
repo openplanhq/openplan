@@ -54,7 +54,11 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 
 		version := strings.TrimSuffix(entry.Name(), ".sql")
-		if err := applyMigration(ctx, pool, version, path.Join("migrations", entry.Name())); err != nil {
+		sql, err := migrationFiles.ReadFile(path.Join("migrations", entry.Name()))
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", version, err)
+		}
+		if err := applyMigration(ctx, pool, version, string(sql)); err != nil {
 			return err
 		}
 	}
@@ -62,12 +66,7 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-func applyMigration(ctx context.Context, pool *pgxpool.Pool, version string, filename string) error {
-	sql, err := migrationFiles.ReadFile(filename)
-	if err != nil {
-		return fmt.Errorf("read migration %s: %w", version, err)
-	}
-
+func applyMigration(ctx context.Context, pool *pgxpool.Pool, version string, sql string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin migration %s: %w", version, err)
@@ -82,7 +81,13 @@ func applyMigration(ctx context.Context, pool *pgxpool.Pool, version string, fil
 		return nil
 	}
 
-	if _, err := tx.Exec(ctx, string(sql)); err != nil {
+	// A deferred trigger would hold its events until the commit, and Postgres
+	// alters no table that has some waiting. So a migration that updates rows and
+	// then alters their table would fail, and only where there are rows.
+	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+		return fmt.Errorf("prepare migration %s: %w", version, err)
+	}
+	if _, err := tx.Exec(ctx, sql); err != nil {
 		return fmt.Errorf("apply migration %s: %w", version, err)
 	}
 	if _, err := tx.Exec(ctx, "insert into schema_migrations (version) values ($1)", version); err != nil {

@@ -20,6 +20,15 @@ The top bar MUST mark the section you are in. openplan's address with no page af
 - **WHEN** you open openplan at its address with no page after it
 - **THEN** Stacks opens
 
+### Requirement: Open a page at its top
+
+A page you open MUST start at its top. A stack's page stays around the pages under its address, and a registered template's around its tabs, so going from one of those to another isn't opening a page, unless it is a run you open.
+
+#### Scenario: From far down another page
+
+- **WHEN** you are scrolled down on a page, and choose a link to another
+- **THEN** the page it opens starts at its top
+
 ### Requirement: Say who is signed in, and let them log out
 
 The top bar MUST name the person signed in, and let them log out.

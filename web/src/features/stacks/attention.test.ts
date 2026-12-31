@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { buildAttention, buildRun } from "../../test/builders";
 import {
-  attentionByStack,
   attentionByStackTemplate,
-  attentionMarks,
   attentionRunPath,
   attentionSummary,
   failedOperation,
-  groupAttentionByStack
+  groupAttentionByStack,
+  troubleMarks
 } from "./attention";
 
 const payments = { id: "stack-1", name: "Payments", slug: "payments" };
@@ -23,30 +22,6 @@ describe("failedOperation", () => {
 
   it("is plan when the failed run is not on record", () => {
     expect(failedOperation(buildAttention("run_failed", { run: null }))).toBe("plan");
-  });
-});
-
-describe("attentionByStack", () => {
-  it("counts each stack's items by kind, failed runs by operation", () => {
-    const items = [
-      buildAttention("waiting_approval", { stack: payments }),
-      buildAttention("waiting_approval", { stack: payments }),
-      buildAttention("destroy_failed", { stack: payments }),
-      buildAttention("run_failed", { stack: payments, run: failedApply }),
-      buildAttention("run_failed", { stack: payments, run: failedPlan })
-    ];
-
-    expect(attentionByStack(items).get("stack-1")).toEqual({ waiting: 2, destroyFailed: 1, planFailed: 1, applyFailed: 1 });
-  });
-
-  it("keeps each stack's counts apart", () => {
-    const items = [buildAttention("waiting_approval", { stack: payments }), buildAttention("destroy_failed", { stack: search })];
-
-    expect(attentionByStack(items).get("stack-2")).toEqual({ waiting: 0, destroyFailed: 1, planFailed: 0, applyFailed: 0 });
-  });
-
-  it("has no entry for a stack with no items", () => {
-    expect(attentionByStack([buildAttention("waiting_approval", { stack: payments })]).has("stack-2")).toBe(false);
   });
 });
 
@@ -107,27 +82,18 @@ describe("attentionSummary", () => {
   });
 });
 
-describe("attentionMarks", () => {
-  // @openspec ui/stacks#one-stack-with-several-troubles
-  it("ranks a stack's trouble worst first: applies, destroys, plans, then plans to approve", () => {
-    expect(attentionMarks({ waiting: 3, destroyFailed: 1, planFailed: 2, applyFailed: 4 })).toEqual([
-      { tone: "destructive", label: "4 applies failed", count: 4 },
-      { tone: "destructive", label: "destroy failed", count: 1 },
-      { tone: "destructive", label: "2 plans failed", count: 2 },
-      { tone: "warning", label: "3 plans to approve", count: 3 }
+describe("troubleMarks", () => {
+  it("ranks a template's trouble worst first: its apply, its destroy, its plan, then a plan to approve", () => {
+    expect(troubleMarks(["waiting", "planFailed", "destroyFailed", "applyFailed"])).toEqual([
+      { tone: "destructive", label: "apply failed" },
+      { tone: "destructive", label: "destroy failed" },
+      { tone: "destructive", label: "plan failed" },
+      { tone: "warning", label: "plan to approve" }
     ]);
   });
 
-  it("leaves out kinds with none", () => {
-    expect(attentionMarks({ waiting: 10, destroyFailed: 0, planFailed: 0, applyFailed: 0 })).toEqual([
-      { tone: "warning", label: "10 plans to approve", count: 10 }
-    ]);
-  });
-
-  it("says plan to approve with no count on a template's row", () => {
-    const labels = attentionMarks({ waiting: 1, destroyFailed: 1, planFailed: 0, applyFailed: 0 }, true).map((mark) => mark.label);
-
-    expect(labels).toEqual(["destroy failed", "plan to approve"]);
+  it("leaves out what isn't wrong", () => {
+    expect(troubleMarks(["waiting"])).toEqual([{ tone: "warning", label: "plan to approve" }]);
   });
 });
 

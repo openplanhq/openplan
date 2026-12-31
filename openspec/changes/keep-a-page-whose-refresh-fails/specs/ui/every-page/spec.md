@@ -6,7 +6,7 @@ A page MUST keep what it shows when it can't be brought up to date.
 
 #### Scenario: A refresh that fails
 
-- **WHEN** Needs attention, a run's page, or the page or the list of a template that is syncing is open, and bringing it up to date fails
+- **WHEN** Stacks, Needs attention, a run's page, or the page or the list of a template that is syncing is open, and bringing it up to date fails
 - **THEN** what it showed stays, and the page says it may be out of date
 
 #### Scenario: A page that never loaded

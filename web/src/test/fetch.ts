@@ -14,7 +14,8 @@ export interface RecordedRequest {
   rawBody: string | undefined;
 }
 
-export type Answer = Response | (() => Response | Promise<Response>);
+/** What the server says, given the request's URL when that decides it. */
+export type Answer = Response | ((url: string) => Response | Promise<Response>);
 
 /** Answers each request with the next answer, in order. */
 export function stubFetch(...answers: Answer[]): RecordedRequest[] {
@@ -57,7 +58,7 @@ function stubServer(answerFor: (url: string, method: string) => Answer | undefin
       if (answer === undefined) {
         throw new Error(`unexpected request: ${init.method ?? "GET"} ${url}`);
       }
-      return typeof answer === "function" ? answer() : answer.clone();
+      return typeof answer === "function" ? answer(url) : answer.clone();
     })
   );
   return requests;
@@ -67,9 +68,9 @@ export function json(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" }, ...init });
 }
 
-/** A list's only page. */
-export function page<T>(items: T[]): Response {
-  return json({ items, next_cursor: null });
+/** A page of a list: its only one, unless it says where the next starts. */
+export function page<T>(items: T[], next_cursor: string | null = null): Response {
+  return json({ items, next_cursor });
 }
 
 /** A JSON answer given as its exact text, for a number past 2^53 that

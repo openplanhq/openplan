@@ -85,9 +85,41 @@ func (cursor NewestFirstCursor[ID]) Valid() bool {
 	return !cursor.CreatedAt.IsZero() && cursor.ID != ""
 }
 
+// ListedStack is a stack as the list of stacks orders it.
+type ListedStack struct {
+	domain.Stack
+	Activity domain.StackActivity
+}
+
+// StackPageCursor is a position in the stacks list: those that are running
+// come first, and in each part the last active comes first.
+type StackPageCursor struct {
+	Running        bool           `json:"running"`
+	LastActivityAt time.Time      `json:"last_activity_at"`
+	ID             domain.StackID `json:"id"`
+}
+
+func (cursor StackPageCursor) Valid() bool {
+	return !cursor.LastActivityAt.IsZero() && cursor.ID != ""
+}
+
+// Before reports whether a stack at cursor is listed before one at other.
+func (cursor StackPageCursor) Before(other StackPageCursor) bool {
+	if cursor.Running != other.Running {
+		return cursor.Running
+	}
+	if !cursor.LastActivityAt.Equal(other.LastActivityAt) {
+		return cursor.LastActivityAt.After(other.LastActivityAt)
+	}
+	return cursor.ID > other.ID
+}
+
+// Position is where in the stacks list the stack is.
+func (stack ListedStack) Position() StackPageCursor {
+	return StackPageCursor{Running: stack.Activity.Kind == domain.StackRunning, LastActivityAt: stack.Activity.At, ID: stack.ID}
+}
+
 type (
-	// StackPageCursor is a position in the stacks list.
-	StackPageCursor = NewestFirstCursor[domain.StackID]
 	// TemplateRevisionCursor is a position in a template's revisions list.
 	TemplateRevisionCursor = NewestFirstCursor[domain.TemplateRevisionID]
 	// TemplateCursor is a position in the templates list.
@@ -153,10 +185,11 @@ type StackRepository interface {
 	GetStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) (domain.Stack, error)
 	GetStackWithTemplates(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) (StackView, error)
 	ListStacks(ctx context.Context, tenantID domain.TenantID) ([]domain.Stack, error)
-	// ListStacksPage returns up to limit stacks after the cursor, newest
-	// first. A non-empty query keeps only stacks whose name or slug contains
-	// it, case-insensitively.
-	ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *StackPageCursor, limit int, query string) ([]domain.Stack, error)
+	// ListStacksPage returns up to limit stacks after the cursor, in the order
+	// StackPageCursor.Before gives. With words, only stacks that have every one
+	// of them, each anywhere in the name, the slug or a tag written key:value,
+	// case-insensitively.
+	ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *StackPageCursor, limit int, words []string) ([]ListedStack, error)
 }
 
 // StackTemplateRepository reads installed template state for use cases.
@@ -1582,16 +1615,17 @@ func stackTemplateView(stackTemplate domain.StackTemplate, revision domain.Templ
 	}
 }
 
-// ListStacks returns one page of the stacks the caller can view, newest first.
-func (service *Service) ListStacks(ctx context.Context, command ListStacksCommand) (Page[domain.Stack], error) {
+// ListStacks returns one page of the stacks the caller can view: those that are
+// running first, then the last active first.
+func (service *Service) ListStacks(ctx context.Context, command ListStacksCommand) (Page[ListedStack], error) {
 	command.Query = strings.TrimSpace(command.Query)
 	if err := validateListStacksCommand(command); err != nil {
-		return Page[domain.Stack]{}, err
+		return Page[ListedStack]{}, err
 	}
 
-	page, err := listAccessibleStacksPage(ctx, service.Authorization, service.Stacks, command.TenantID, command.Page, command.Query)
+	page, err := listAccessibleStacksPage(ctx, service.Authorization, service.Stacks, command.TenantID, command.Page, strings.Fields(command.Query))
 	if err != nil {
-		return Page[domain.Stack]{}, fmt.Errorf("list stacks: %w", err)
+		return Page[ListedStack]{}, fmt.Errorf("list stacks: %w", err)
 	}
 	return page, nil
 }
@@ -1752,7 +1786,7 @@ func (service *Service) authorizeUserSearch(ctx context.Context, tenantID domain
 	return err
 }
 
-// maxSearchQueryLength bounds q, which goes into a LIKE pattern.
+// maxSearchQueryLength bounds q, in characters, which goes into LIKE patterns.
 const maxSearchQueryLength = 200
 
 // validateSearchUsersCommand checks the query parameters; the handler only
@@ -1762,7 +1796,7 @@ func validateSearchUsersCommand(command SearchUsersCommand) error {
 	switch query := strings.TrimSpace(command.Query); {
 	case query == "":
 		problems = append(problems, parameterError(ErrInvalidCommand, IssueRequired, "q is required", "q"))
-	case len(query) > maxSearchQueryLength:
+	case utf8.RuneCountInString(query) > maxSearchQueryLength:
 		problems = append(problems, parameterError(ErrInvalidCommand, IssueTooLong,
 			fmt.Sprintf("q must be at most %d characters", maxSearchQueryLength), "q"))
 	}
@@ -2797,7 +2831,7 @@ func validateListStacksCommand(command ListStacksCommand) error {
 	if err := command.Page.Validate(); err != nil {
 		problems = append(problems, err)
 	}
-	if len(command.Query) > maxSearchQueryLength {
+	if utf8.RuneCountInString(command.Query) > maxSearchQueryLength {
 		problems = append(problems, parameterError(ErrInvalidCommand, IssueTooLong,
 			fmt.Sprintf("q must be at most %d characters", maxSearchQueryLength), "q"))
 	}

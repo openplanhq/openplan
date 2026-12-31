@@ -11,7 +11,8 @@ import { router } from "./router";
 // Shared by the tests of its addresses (router) and of what every page does
 // (everyPage).
 
-export const STACK = "/v1/tenants/tenant-1/stacks/stack-1";
+export const STACKS = "/v1/tenants/tenant-1/stacks";
+export const STACK = `${STACKS}/stack-1`;
 export const TEMPLATES = "/v1/tenants/tenant-1/templates";
 
 /** The app at url, signed in as me, against a server with no stacks but what
@@ -20,7 +21,7 @@ export async function openApp(url: string, me = buildMe(), more: Record<string, 
   const requests = stubRoutes({
     "/v1/me": json(me),
     "/v1/version": json({ version: "v0.6.0" }),
-    "/v1/tenants/tenant-1/stacks": page([]),
+    [STACKS]: page([]),
     "/v1/tenants/tenant-1/attention": page([]),
     [TEMPLATES]: page([]),
     ...more
