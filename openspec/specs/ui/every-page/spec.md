@@ -22,7 +22,7 @@ The top bar MUST mark the section you are in. openplan's address with no page af
 
 ### Requirement: Open a page at its top
 
-A page you open MUST start at its top.
+A page you open MUST start at its top. A stack's page stays around the pages under its address, and a registered template's around its tabs, so going from one of those to another isn't opening a page, unless it is a run you open.
 
 #### Scenario: From far down another page
 
