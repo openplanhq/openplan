@@ -342,6 +342,7 @@ func TestListStacks_NextPageHoldsOnlyStacksTheCallerCanView(t *testing.T) {
 
 // A cursor to a page with nothing on it would say that something is hidden.
 // @openspec backend/auth/visibility#stacks-and-what-needs-attention
+// @openspec ui/stacks#whose-stacks
 func TestListStacks_ThereIsNoNextPageWhenOnlyStacksTheCallerCannotViewAreLeft(t *testing.T) {
 	w := apptest.NewWorld(t)
 	w.GivenStackIn(apptest.Tenant, "stack-1", "Payments", apptest.Now)
@@ -363,7 +364,7 @@ func TestListStacks_QueryListsOnlyMatchingStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenStacksByAge(w, "Payments", "Payroll", "Billing")
 
-	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Query: "PAY", Page: firstPage})
+	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Query: "PAY", Page: app.PageRequest{Limit: 1}})
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.StackID{"stack-1"}, stackIDs(page.Items))

@@ -4,8 +4,10 @@ export const queryKeys = {
   me: ["me"] as const,
   version: ["version"] as const,
   stacks: (tenantID: string) => ["stacks", tenantID] as const,
-  // One filter's pages of the stacks list; invalidating stacks() reaches every one.
+  // One search's pages of the stacks list; invalidating stacks() reaches every one.
   stackList: (tenantID: string, q: string) => ["stacks", tenantID, q] as const,
+  // One part longer, so no search is ever it.
+  anyStack: (tenantID: string) => ["stacks", tenantID, "", "any"] as const,
   attention: (tenantID: string) => ["attention", tenantID] as const,
   // One template sits under the list, so invalidating templates() refreshes
   // both.

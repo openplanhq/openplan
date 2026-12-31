@@ -20,12 +20,12 @@ import { stackTemplateLabel } from "./stackWorkflow";
 // a link to the same tab of that template. Add template ends the list for
 // people who may add one. The rows scroll; the filter and the way back stay.
 //
-// The way back lands on the stacks with this stack selected, where the person
-// most likely came from. It takes the breadcrumb's place (#806), as
-// Cloudflare's dashboard leads back from a domain to the domains.
+// The way back lands on the stacks, searched as the person left them. It takes
+// the breadcrumb's place (#806), as Cloudflare's dashboard leads back from a
+// domain to the domains.
 //
-// Rows push a history entry, unlike /stacks: a selection here is a working
-// page, so the browser's Back returns to the template before.
+// Rows push a history entry: a selection here is a working page, so the
+// browser's Back returns to the template before.
 export default function StackTemplateList({
   stackId,
   templates,

@@ -339,6 +339,44 @@ describe("StacksListScreen", () => {
     expect(requests.map((request) => request.url)).toContain(`${STACKS}?q=stag&limit=20`);
   });
 
+  // @openspec ui/stacks#where-it-matched
+  it("marks what a search found", async () => {
+    searchedBy({ "": page([payments]), stag: page([staging]) });
+    renderStacks();
+    await screen.findByRole("list", { name: "Stacks" });
+
+    searchFor("stag");
+
+    await screen.findByRole("link", { name: "Staging" });
+    expect(screen.getAllByRole("mark").map((mark) => mark.textContent)).toEqual(["Stag"]);
+  });
+
+  // Whether nothing matches or there are no stacks isn't known then.
+  it("says so when it can't tell whether there are any stacks at all, and tries again", async () => {
+    const anyStack = inTurn(serverError(), page([payments]));
+    routesWith({ [STACKS]: (url) => (url.includes("q=") ? page([]) : url.includes("limit=1&") || url.endsWith("limit=1") ? anyStack() : page([payments])) });
+    renderStacks();
+    await screen.findByRole("list", { name: "Stacks" });
+
+    searchFor("zzz");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong while loading stacks.");
+    expect(screen.queryByText("No stacks match.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No stacks match.")).toBeInTheDocument();
+  });
+
+  it("asks for one stack, not every page, to tell that nothing matches from there being none", async () => {
+    const requests = searchedBy({ "": page([payments], "cursor-2"), zzz: page([]) });
+    renderStacks();
+    await screen.findByRole("list", { name: "Stacks" });
+
+    searchFor("zzz");
+
+    await screen.findByText("No stacks match.");
+    expect(requests.map((request) => request.url).filter((url) => url.startsWith(STACKS))).toEqual([`${STACKS}?limit=20`, `${STACKS}?q=zzz&limit=20`, `${STACKS}?limit=1`]);
+  });
+
   // @openspec ui/stacks#more-results-than-one-page
   it("offers the next page of a search", async () => {
     const requests = searchedBy({ "": page([payments]), stag: inTurn(page([staging], "cursor-2"), page([buildStackListItem({ id: "stack-3", name: "Staging EU" })])) });

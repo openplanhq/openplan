@@ -74,19 +74,23 @@ function StackRow({ stack, search }: { stack: StackListItem; search: string }) {
 }
 
 // 13px text centred in the name's 26px line sits a pixel above the name's
-// baseline; a pixel down puts them on one line. Above the row's link, so the
-// words these open on hover open.
-const factClass = "relative z-1 h-6.5 items-center pt-px text-meta whitespace-nowrap text-muted-foreground";
+// baseline; a pixel down puts them on one line.
+const factClass = "flex h-6.5 items-center pt-px text-meta whitespace-nowrap text-muted-foreground";
+// Above the row's link, so what it opens on hover opens. Only the words
+// themselves: around them the row is the link.
+const hoverClass = "relative z-1";
 
 // The number alone, as GitHub shows a repository's stars: what it counts is
 // its title, and what a screen reader hears.
 function AppliedTemplates({ count }: { count: number }) {
   const words = `${pluralCount(count, "template", "templates")} applied`;
   return (
-    <span title={words} className={cn(factClass, "col-start-2 flex gap-1.5 pl-4 tabular-nums")}>
-      <AppliedIcon aria-hidden="true" className="size-4 shrink-0" />
-      <span aria-hidden="true">{count}</span>
-      <span className="sr-only">{words}</span>
+    <span className={cn(factClass, "col-start-2 pl-4")}>
+      <span title={words} className={cn(hoverClass, "flex items-center gap-1.5 tabular-nums")}>
+        <AppliedIcon aria-hidden="true" className="size-4 shrink-0" />
+        <span aria-hidden="true">{count}</span>
+        <span className="sr-only">{words}</span>
+      </span>
     </span>
   );
 }
@@ -99,7 +103,7 @@ function LastActivity({ activity }: { activity: StackActivity }) {
       <span aria-hidden="true" className="col-start-3 mx-2 mt-0.5 flex h-6.5 items-center">
         <span className="size-0.75 rounded-full bg-separator" />
       </span>
-      <span className={cn(factClass, "col-start-4 flex")}>
+      <span className={cn(factClass, "col-start-4")}>
         <span>{activityWords(activity)}</span>
       </span>
     </>
@@ -113,18 +117,18 @@ function activityWords({ kind, at }: StackActivity): ReactNode {
     case "ran":
       return (
         <>
-          Ran <TimeSince at={at} event="Ran" />
+          Ran <TimeSince at={at} event="Ran" className={hoverClass} />
         </>
       );
     case "changed":
       return (
         <>
-          Changed <TimeSince at={at} event="Changed" />
+          Changed <TimeSince at={at} event="Changed" className={hoverClass} />
         </>
       );
     case "created":
       return (
-        <Timestamp at={at} event="Created">
+        <Timestamp at={at} event="Created" className={hoverClass}>
           Never ran
         </Timestamp>
       );

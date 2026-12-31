@@ -35,7 +35,7 @@ const STACKS_POLL_INTERVAL_MS = 30_000;
  * loaded isn't: polling would swing it between its error and loading, and it
  * has a Retry.
  */
-export function useStacksQuery(tenantID: string, q = "", { enabled = true } = {}) {
+export function useStacksQuery(tenantID: string, q = "") {
   return useInfiniteQuery({
     queryKey: queryKeys.stackList(tenantID, q),
     queryFn: ({ pageParam }) => client.listStacks(tenantID, { cursor: pageParam, limit: STACKS_PAGE_SIZE, q }),
@@ -43,6 +43,18 @@ export function useStacksQuery(tenantID: string, q = "", { enabled = true } = {}
     getNextPageParam: nextCursor,
     select: stackItems,
     placeholderData: keepPreviousData,
+    refetchInterval: (query) => (query.state.data === undefined ? false : STACKS_POLL_INTERVAL_MS)
+  });
+}
+
+/**
+ * Whether there is any stack at all for the caller, which a search that finds
+ * nothing can't say. One is enough to know, so one is all it asks for.
+ */
+export function useAnyStackQuery(tenantID: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.anyStack(tenantID),
+    queryFn: async () => (await client.listStacks(tenantID, { limit: 1 })).items.length > 0,
     enabled,
     refetchInterval: (query) => (query.state.data === undefined ? false : STACKS_POLL_INTERVAL_MS)
   });
@@ -459,7 +471,7 @@ export function useAddTemplateToStackMutation(tenantID: string, stackID: string)
   return useMutation({
     mutationFn: (body: Parameters<typeof client.addTemplateToStack>[2]) => client.addTemplateToStack(tenantID, stackID, body),
     onSuccess: () => {
-      // The stacks index counts each stack's templates.
+      // Adding one is a change, which moves the stack up the list.
       void queryClient.invalidateQueries({ queryKey: queryKeys.stacks(tenantID) });
       // Not awaited: the new template's panel says it is loading until the
       // stack has the template. The add's own response cannot be cached in

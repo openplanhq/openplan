@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { admin, buildMe, buildStackListItem, buildStackTemplate, buildStackView, editor, viewer } from "../test/builders";
 import { inTurn, json, noContent, page, problem } from "../test/fetch";
 import { openApp, STACK, STACKS, TEMPLATES } from "./appTesting";
@@ -9,7 +9,9 @@ const payments = buildStackListItem({ id: "stack-1", name: "Payments" });
 
 /** Types into the search on Stacks, once its box is there. */
 async function search(text: string) {
-  fireEvent.change(await screen.findByRole("searchbox", { name: "Search stacks" }), { target: { value: text } });
+  const box = await screen.findByRole("searchbox", { name: "Search stacks" });
+  fireEvent.change(box, { target: { value: text } });
+  return box;
 }
 
 describe("router", () => {
@@ -188,6 +190,71 @@ describe("router", () => {
 
     expect(await screen.findByRole("searchbox", { name: "Search stacks" })).toHaveValue("pay");
     expect(within(await screen.findByRole("list", { name: "Stacks" })).getAllByRole("link").map((link) => link.textContent)).toEqual(["Payments"]);
+  });
+
+  // The box is the only way out of a search that is still there.
+  it("still has the search's box when someone comes back to a search that finds nothing now", async () => {
+    let found = [payments];
+    await openApp("/stacks", viewer, { [STACKS]: (url) => page(url.includes("q=") ? found : [payments]), [STACK]: json(buildStackView()) });
+    await search("pay");
+    fireEvent.click(await screen.findByRole("link", { name: "Payments" }));
+    found = [];
+
+    fireEvent.click(await screen.findByRole("link", { name: "Back to stacks" }));
+
+    expect(await screen.findByText("No stacks match.")).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "Search stacks" })).toHaveValue("pay");
+  });
+
+  describe("scrolling", () => {
+    // jsdom scrolls nothing, so what it is asked is all there is to see.
+    const scrollTo = vi.fn();
+    const stacks = { [STACKS]: () => page([payments]), [STACK]: json(buildStackView({}, [buildStackTemplate()])) };
+    beforeEach(() => void vi.stubGlobal("scrollTo", scrollTo));
+    afterEach(() => {
+      scrollTo.mockReset();
+      vi.unstubAllGlobals();
+    });
+
+    // @openspec ui/every-page#from-far-down-another-page
+    it.each([
+      ["a stack, from the list", "/stacks", "Payments", "Back to stacks"],
+      ["the list, from a stack", "/stacks/stack-1", "Back to stacks", "Payments"],
+      ["another section, from the list", "/stacks", "Templates", "Register template"]
+    ])("opens %s at its top", async (_, from, link, there) => {
+      await openApp(from, editor, stacks);
+      const opens = await screen.findByRole("link", { name: link });
+      scrollTo.mockReset();
+
+      fireEvent.click(opens);
+
+      await screen.findByRole("link", { name: there });
+      expect(scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
+    });
+
+    it("leaves the browser's Back where it was", async () => {
+      await openApp("/stacks", editor, stacks);
+      fireEvent.click(await screen.findByRole("link", { name: "Payments" }));
+      await screen.findByRole("link", { name: "Back to stacks" });
+      scrollTo.mockReset();
+
+      await act(() => router.navigate(-1));
+
+      await screen.findByRole("link", { name: "Payments" });
+      expect(scrollTo).not.toHaveBeenCalled();
+    });
+
+    it("stays where it is while someone moves about on a stack's page", async () => {
+      await openApp("/stacks/stack-1", editor, stacks);
+      // The stack's section, then its template's tab.
+      const [section] = await screen.findAllByRole("link", { name: "Cloud credentials" });
+      scrollTo.mockReset();
+
+      fireEvent.click(section);
+
+      await waitFor(() => expect(router.state.location.pathname).toBe("/stacks/stack-1/cloud-credentials"));
+      expect(scrollTo).not.toHaveBeenCalled();
+    });
   });
 
   // The list brings itself up to date, so their first stack comes while the

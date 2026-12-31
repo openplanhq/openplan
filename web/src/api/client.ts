@@ -220,7 +220,8 @@ export function deleteStack(tenantID: string, stackID: string): Promise<void> {
   return requestNoContent(tenantPath(tenantID, "stacks", stackID), { method: "DELETE" });
 }
 
-/** One page of the stacks the caller can view, newest first; q matches name or slug. */
+/** One page of the stacks the caller can view: those that are running, then
+    the last active first. q is words of the name, the slug or the tags. */
 export function listStacks(tenantID: string, options: PageOptions & { q?: string } = {}): Promise<ListPage<StackListItem>> {
   return requestJSON(`${tenantPath(tenantID, "stacks")}${pageQuery(options)}`);
 }

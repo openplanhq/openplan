@@ -4,7 +4,6 @@ import { useAttentionQuery, useStackQuery } from "../../api/queries";
 import { useTenantID } from "../../auth/useTenantID";
 import PageHeader from "../../shared/PageHeader";
 import SplitView from "../../shared/SplitView";
-import { useOpensAtTop } from "../../shared/useOpensAtTop";
 import StackSectionLinks from "./StackSectionLinks";
 import { attentionByStackTemplate } from "./attention";
 import StackMeta from "./StackMeta";
@@ -31,7 +30,6 @@ import { defaultStackTemplate, stackSectionOf } from "./templateSelection";
 export default function StackPage() {
   const tenantID = useTenantID();
   const { stackId = "" } = useParams<{ stackId: string }>();
-  useOpensAtTop(stackId);
   const stackView = useStackQuery(tenantID, stackId).data;
   const attention = attentionByStackTemplate((useAttentionQuery(tenantID).data ?? []).filter((item) => item.stack.id === stackId));
   const templateMatch = useMatch("/stacks/:stackId/templates/:stackTemplateId/*");

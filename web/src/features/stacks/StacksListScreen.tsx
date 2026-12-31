@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { useAttentionQuery, useStacksQuery } from "../../api/queries";
+import { useAnyStackQuery, useAttentionQuery, useStacksQuery } from "../../api/queries";
 import { queryKeys } from "../../api/queryKeys";
 import type { AttentionItem } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
@@ -20,7 +20,6 @@ import { useQueryErrorBoundary } from "../../shared/queryErrorBoundary";
 import SearchField from "../../shared/SearchField";
 import Separator from "../../shared/Separator";
 import { useDebounce } from "../../shared/useDebounce";
-import { useOpensAtTop } from "../../shared/useOpensAtTop";
 import { cn } from "@/lib/utils";
 import { attentionSummary } from "./attention";
 import NoAccess from "./NoAccess";
@@ -41,10 +40,9 @@ const SEARCH_DEBOUNCE_MS = 250;
 // things follow, and most of what is below is about them. The answer on screen
 // can be for another search than the one in the box, so nothing is said about
 // a search until its own answer is here. And a search that finds nothing can't
-// tell "nothing matches" from "no stacks at all", so then the list is read
-// without it too.
+// tell "nothing matches" from "no stacks at all", so then the page asks that
+// too.
 export default function StacksListScreen() {
-  useOpensAtTop();
   const tenantID = useTenantID();
   const [search, setSearch] = useStacksSearch();
   const typed = search.trim();
@@ -52,8 +50,8 @@ export default function StacksListScreen() {
   const stacksQuery = useStacksQuery(tenantID, asked);
   const { data: stacks, error, refetch } = stacksQuery;
   const foundNothing = stacks?.length === 0 && !stacksQuery.isPlaceholderData;
-  const everyStackQuery = useStacksQuery(tenantID, "", { enabled: foundNothing && asked !== "" });
-  const noStacks = foundNothing && (asked === "" || (everyStackQuery.isFetchedAfterMount && everyStackQuery.data?.length === 0));
+  const anyStackQuery = useAnyStackQuery(tenantID, foundNothing && asked !== "");
+  const noStacks = foundNothing && (asked === "" || (anyStackQuery.isFetchedAfterMount && anyStackQuery.data === false));
   const hasStacks = stacks !== undefined && stacks.length > 0;
 
   // The attention list only adds its line, so while it loads or if it fails
@@ -134,8 +132,8 @@ export default function StacksListScreen() {
     if (stacksQuery.isError && stacks === undefined) {
       return <StacksLoadError error={error} onRetry={() => void refetch()} />;
     }
-    if (foundNothing && everyStackQuery.isError && everyStackQuery.data === undefined) {
-      return <StacksLoadError error={everyStackQuery.error} onRetry={() => void everyStackQuery.refetch()} />;
+    if (foundNothing && anyStackQuery.isError && anyStackQuery.data === undefined) {
+      return <StacksLoadError error={anyStackQuery.error} onRetry={() => void anyStackQuery.refetch()} />;
     }
     if (hasStacks) {
       return (
@@ -152,7 +150,7 @@ export default function StacksListScreen() {
         </>
       );
     }
-    if (foundNothing && typed === asked && everyStackQuery.isFetchedAfterMount) {
+    if (foundNothing && typed === asked && anyStackQuery.isFetchedAfterMount) {
       return <p className="rounded-lg border bg-card px-4 py-3 text-meta text-muted-foreground">No stacks match.</p>;
     }
     return <LoadingLine>{typed === "" ? "Loading stacks…" : "Searching…"}</LoadingLine>;

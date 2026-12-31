@@ -77,7 +77,7 @@ The page MUST list the stacks that are running first, then the others by their l
 #### Scenario: A stack from an older version
 
 - **WHEN** a stack was changed before openplan kept track of changes, and nothing has happened there since
-- **THEN** it goes by its last run, or by when it was created if it never ran
+- **THEN** its place, and what its row says, go by its last run, or by when it was created if it never ran
 
 #### Scenario: What moves nothing
 
@@ -199,7 +199,7 @@ The search MUST look through every stack you can see, those not loaded yet inclu
 
 #### Scenario: Coming back to the list
 
-- **WHEN** you open a stack from a search, and come back to the list
+- **WHEN** you open a stack from a search, and come back to the list without leaving Stacks or reloading in between
 - **THEN** what you typed is still there, and so are its results
 
 ### Requirement: Lead to the stack

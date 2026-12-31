@@ -1,4 +1,5 @@
-import { NavLink, Outlet, useMatches } from "react-router";
+import { useLayoutEffect } from "react";
+import { NavLink, Outlet, useLocation, useMatches, useNavigationType } from "react-router";
 import { useVersionQuery } from "../api/queries";
 import { useAuth } from "../auth/AuthContext";
 import type { Me } from "../auth/types";
@@ -28,6 +29,7 @@ const navLinkClass = buttonClass("subtle", "sm");
 export default function AppShell() {
   const { me, logout, status } = useAuth();
   const canvas = useMatches().some((match) => (match.handle as RouteHandle | undefined)?.canvas === true);
+  usePagesOpenAtTheirTop();
 
   return (
     <div className={cn("min-h-screen", canvas && "bg-canvas")} data-canvas={canvas || undefined}>
@@ -76,17 +78,33 @@ export default function AppShell() {
           )}
         </div>
       </header>
-      {/* A canvas page takes the window's width: Stacks and a stack (its
-          sections included) are split views whose rail undoes this padding
-          to sit flush, Templates' list and pages fill it, and the narrower
-          ones (platform Access, attention, Create stack) cap themselves,
-          loading included. */}
+      {/* A canvas page takes the window's width: a stack (its sections
+          included) is a split view whose rail undoes this padding to sit
+          flush, the lists of stacks and templates and a template's page fill
+          it, and the narrower ones (platform Access, attention, Create stack)
+          cap themselves, loading included. */}
       <main className={cn("mx-auto w-full", canvas ? "p-8" : "max-w-7xl px-4 py-6")} id="main-content" tabIndex={-1}>
         <Outlet />
       </main>
       {isDebug && <DebugPanel />}
     </div>
   );
+}
+
+// The window keeps how far it is scrolled from one page to the next, so a page
+// opened from far down a list would open halfway down. The browser's own Back
+// and Forward go back to where the person was, and moving about within a page
+// (a stack's templates and tabs, a template's tabs) moves nothing. Which page it
+// is, is the address's first two parts.
+function usePagesOpenAtTheirTop() {
+  const arrivedBy = useNavigationType();
+  const page = useLocation().pathname.split("/").slice(1, 3).join("/");
+  // Only opening the page counts, not how a later move within it was made.
+  useLayoutEffect(() => {
+    if (arrivedBy !== "POP") {
+      window.scrollTo(0, 0);
+    }
+  }, [page]);
 }
 
 // Which openplan this is, for a bug report or to see that an upgrade landed. A

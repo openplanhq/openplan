@@ -224,7 +224,7 @@ The page MUST lead back to the list of stacks, with what you searched for still 
 #### Scenario: Back to stacks
 
 - **WHEN** you choose Back to stacks
-- **THEN** the Stacks page opens, with what you searched for still there
+- **THEN** the Stacks page opens, with what you searched for still there, unless you left Stacks or reloaded in between
 
 ## Why These Decisions
 
