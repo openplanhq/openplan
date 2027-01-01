@@ -2,7 +2,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import { Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../../api/queryKeys";
-import type { AttentionItem, StackTemplate } from "../../api/types";
+import type { AttentionItem, StackTemplate, TemplateRun } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
 import { buildAttention, buildRun, buildStackTemplate, buildStackView, buildVariable } from "../../test/builders";
 import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
@@ -728,6 +728,15 @@ describe("StackPage: what last happened", () => {
     expect(templateRow("dns")).toHaveTextContent("Planned 4 days ago");
   });
 
+  it("says Planned alone when the waiting plan's time is unknown", async () => {
+    routesWith(stackRead([network, { ...dnsWaiting, pending_plan_at: undefined }]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(within(templateRow("dns")).getByText("Planned")).toBeInTheDocument();
+  });
+
   // @openspec ui/stack-page#a-plan-an-apply-or-a-destroy-that-failed
   it("dates a failed run in its row, over the last apply", async () => {
     const dnsApplied = buildStackTemplate({ id: "st-2", workspace_name: "dns", live_state: "matches", last_applied_at: "2026-01-02T00:00:00Z" });
@@ -878,7 +887,7 @@ describe("StackPage: what last happened", () => {
   });
 });
 
-describe("StackPage: a template that isn't open", () => {
+describe("StackPage: as runs start, move and end", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
   });
@@ -889,24 +898,69 @@ describe("StackPage: a template that isn't open", () => {
 
   const dnsApplying = { ...dns, active_run: buildRun({ stack_template_id: "st-2", operation: "apply", auto_approve: true, status: "running" }) };
 
-  /** The page with network open, as the stack's answer and what needs
-      attention change under it. */
-  async function pageOver(first: Response) {
-    const answers = { stack: first, attention: async () => page<AttentionItem>([]) };
+  /** The page with network open, as the server's answers change under it. */
+  async function pageOver(stack: Response, runs: TemplateRun[] = [], attention: AttentionItem[] = []) {
+    const answers = { stack: async () => stack.clone(), attention: async () => page(attention), runs };
     stubRoutes({
-      [STACK]: () => answers.stack.clone(),
+      [STACK]: () => answers.stack(),
       [ATTENTION]: () => answers.attention(),
-      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([])
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page(answers.runs)
     });
-    renderStackPage();
+    const { queryClient } = renderStackPage();
     await templateList();
-    return answers;
+    return { answers, queryClient };
   }
+
+  /** What the open template's header says of its state. */
+  function header() {
+    return screen.getByRole("heading", { level: 2 }).parentElement;
+  }
+
+  const planned = { add: 1, change: 0, destroy: 0 };
+  const waiting = buildRun({ operation: "apply", status: "waiting_approval", plan_summary: planned });
+
+  // While another template runs, the stack is read far more often than the
+  // open template's runs, which were all settled.
+  it.each<[string, TemplateRun | null, TemplateRun, string]>([
+    ["starts a run on", null, buildRun({ operation: "plan", status: "running" }), "planning"],
+    ["approves the plan of", waiting, { ...waiting, status: "running" }, "applying"],
+    ["discards the plan of", waiting, { ...waiting, status: "canceled" }, "discarded"]
+  ])("keeps the runs in step with the header when someone else %s the open template", async (_, before, after, word) => {
+    const { answers } = await pageOver(stackRead([{ ...network, active_run: before }, dnsApplying]), before ? [before] : []);
+    const unfinished = after.status === "canceled" ? null : after;
+    answers.stack = async () => stackRead([{ ...network, active_run: unfinished }, dnsApplying]);
+    answers.runs = [after];
+
+    await act(() => vi.advanceTimersByTimeAsync(1600));
+
+    expect(within(screen.getByRole("table")).getByText(word)).toBeInTheDocument();
+    expect(header()).toHaveTextContent(unfinished ? word : "not applied");
+  });
+
+  // What needs attention drops the failure as soon as a new run starts.
+  it("goes from a failed first apply to the run that tries it again, with no not applied between", async () => {
+    const failed = buildRun({ id: "run-1", operation: "apply", status: "failed", plan_summary: planned });
+    const again = buildRun({ id: "run-2", run_number: 2, operation: "apply", status: "queued" });
+    const { answers, queryClient } = await pageOver(stackRead([network]), [failed], [buildAttention("run_failed", { run: failed })]);
+    await within(header()!).findByText("apply failed");
+    let stackSaysSo = () => {};
+    answers.stack = () => new Promise((resolve) => (stackSaysSo = () => resolve(stackRead([{ ...network, active_run: again }]))));
+    answers.attention = async () => page<AttentionItem>([]);
+    answers.runs = [again, failed];
+
+    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    const between = header()?.textContent;
+    stackSaysSo();
+    await within(header()!).findByText("queued");
+
+    expect(between).toContain("apply failed");
+  });
 
   /** dns as it is once, and then, ms later, as it is after. */
   async function onceThen(once: StackTemplate, after: StackTemplate, ms: number) {
-    const answers = await pageOver(stackRead([network, once]));
-    answers.stack = stackRead([network, after]);
+    const { answers } = await pageOver(stackRead([network, once]));
+    answers.stack = async () => stackRead([network, after]);
     await act(() => vi.advanceTimersByTimeAsync(ms));
   }
 
@@ -924,7 +978,6 @@ describe("StackPage: a template that isn't open", () => {
     expect(templateRow("dns")).toHaveTextContent("planning");
   });
 
-
   // @openspec ui/stack-page#an-apply-ends-on-another-template
   it("says it was applied once an apply of it ends, without a reload", async () => {
     await onceThen(dnsApplying, { ...dns, active_run: null, live_state: "matches", last_applied_at: "2026-03-14T05:21:00Z" }, 1500);
@@ -936,9 +989,9 @@ describe("StackPage: a template that isn't open", () => {
   // says that it failed.
   // @openspec ui/stack-page#a-run-on-another-template-fails
   it("goes from applying to failed when its first apply fails, with no Never applied between", async () => {
-    const answers = await pageOver(stackRead([network, dnsApplying]));
+    const { answers } = await pageOver(stackRead([network, dnsApplying]));
     let attentionSaysSo = () => {};
-    answers.stack = stackRead([network, { ...dns, active_run: null }]);
+    answers.stack = async () => stackRead([network, { ...dns, active_run: null }]);
     answers.attention = () =>
       new Promise((resolve) => {
         const failed = buildRun({ operation: "apply", auto_approve: true, status: "failed" });
@@ -955,11 +1008,11 @@ describe("StackPage: a template that isn't open", () => {
   });
 
   it("stays as it was when the stack can't be read again", async () => {
-    const answers = await pageOver(stackRead([network, dnsApplying]));
-    answers.stack = problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500);
+    const { answers } = await pageOver(stackRead([network, dnsApplying]));
+    answers.stack = async () => problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500);
     await act(() => vi.advanceTimersByTimeAsync(1500));
 
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Payments");
-    expect(templateRow("dns")).toBeInTheDocument();
+    expect(templateRow("dns")).toHaveTextContent("applying");
   });
 });

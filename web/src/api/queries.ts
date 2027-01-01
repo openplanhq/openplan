@@ -115,11 +115,6 @@ export function useTemplateRevisionsQuery(tenantID: string, templateID: string) 
  * One stack with its templates, kept up to date while it is on screen: quickly
  * while a run on any of them moves, and slowly otherwise, for a run that
  * someone else starts. Like a runs list, one that never loaded isn't polled.
- *
- * The stack can say that no run is going any more, but not that the last one
- * failed: what needs attention says that. So once a run has moved, that is read
- * again before the new stack is given out. Otherwise a first apply that failed
- * would read as never applied until it was.
  */
 export function useStackQuery(tenantID: string, stackID: string) {
   const queryClient = useQueryClient();
@@ -129,8 +124,8 @@ export function useStackQuery(tenantID: string, stackID: string) {
     queryFn: async () => {
       const before = queryClient.getQueryData<StackView>(queryKey);
       const stack = await client.getStack(tenantID, stackID);
-      if (before && activeRuns(before) !== activeRuns(stack)) {
-        await queryClient.refetchQueries({ queryKey: queryKeys.attention(tenantID) });
+      if (before) {
+        await followRuns(queryClient, tenantID, before, stack);
       }
       return stack;
     },
@@ -139,9 +134,29 @@ export function useStackQuery(tenantID: string, stackID: string) {
   });
 }
 
-// Every run that hasn't finished on the stack, and how far each has got.
-function activeRuns(stack: StackView): string {
-  return stack.templates.map(({ active_run }) => (active_run ? `${active_run.id}:${active_run.status}` : "")).join();
+// Where the stack shows that a run started, moved or ended, what else the page
+// says about it is read again, so the two don't contradict each other: the
+// template's runs, and what needs attention.
+//
+// A run that is gone holds the stack back until what needs attention is there.
+// The stack can't say that the run failed, only that none is going, so without
+// it a first apply that failed would read as never applied for a moment.
+async function followRuns(queryClient: QueryClient, tenantID: string, before: StackView, after: StackView): Promise<void> {
+  const runsBefore = new Map(before.templates.map(({ id, active_run }) => [id, active_run]));
+  const moved = after.templates.filter(({ id, active_run }) => {
+    const was = runsBefore.get(id);
+    return was?.id !== active_run?.id || was?.status !== active_run?.status;
+  });
+  if (moved.length === 0) {
+    return;
+  }
+  for (const { id } of moved) {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns(tenantID, id) });
+  }
+  const attention = queryClient.refetchQueries({ queryKey: queryKeys.attention(tenantID) });
+  if (moved.some(({ active_run }) => !active_run)) {
+    await attention;
+  }
 }
 
 function stackRefetchInterval(stack: StackView | undefined): number | false {
@@ -552,9 +567,9 @@ export function useApproveRunMutation(tenantID: string) {
       // for approval" without reading it again.
       queryClient.setQueryData(queryKeys.templateRun(tenantID, run.id), run);
       queryClient.invalidateQueries({ queryKey: queryKeys.attention(tenantID) });
-      // The runs list polls slowly while the run waits, and the stack's header
-      // and chips refresh only when that list sees the run settle; reading it
-      // now puts it back on the fast poll.
+      // The runs list and the stack are polled slowly while the run waits.
+      // Reading the runs now puts both back on the fast poll
+      // (useRefreshStackOnRunChange).
       queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns(tenantID, run.stack_template_id) });
     }
   });

@@ -56,7 +56,7 @@ The page MUST list the stack's templates beside whatever is open, and mark the o
 
 ### Requirement: Say where each template stands
 
-When you open the stack, and once what needs attention has loaded, each row MUST say what a run of its template that is going is doing, in the word the list of runs has for it, and otherwise whether the template was applied, waits for approval or failed, and how long ago. It MUST mark a template that needs a person.
+When you open the stack, and once what needs attention has loaded, each row MUST say what a run of its template that is going is doing, in the word the list of runs has for it (or destroying, once a destroy has begun to remove things), and otherwise whether the template was applied, waits for approval or failed, and how long ago. It MUST mark a template that needs a person.
 
 #### Scenario: A run that is going
 

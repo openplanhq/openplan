@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isTerminalRunStatus } from "../../api/polling";
 import { queryKeys } from "../../api/queryKeys";
 import type { AttentionItem, StackTemplate, TemplateRevision, TemplateRun } from "../../api/types";
@@ -95,6 +95,48 @@ describe("TemplatePanel", () => {
 
   // A finished destroy takes the template out of the stack while someone may
   // still be reading its run.
+  // The stack goes on being read, every 1.5 s while another template runs.
+  describe("as the stack goes on being read", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const busy = buildStackTemplate({ id: "st-2", active_run: buildRun({ status: "running" }) });
+
+    /** The stack's first two answers, and then none. */
+    function thenNoAnswer(first: Response, second: Response) {
+      const answers = [first, second];
+      const requests = routesWith(() => answers.shift() ?? new Promise<Response>(() => {}));
+      return () => requests.filter((request) => request.url === STACK).length;
+    }
+
+    it("goes on saying the template is not installed", async () => {
+      const reads = thenNoAnswer(stackWith(busy), stackWith(busy));
+      renderPanel();
+      await screen.findByText(notInstalled);
+
+      await act(() => vi.advanceTimersByTimeAsync(1600));
+
+      expect(reads()).toBe(3);
+      expect(screen.getByText(notInstalled)).toBeInTheDocument();
+    });
+
+    it("goes on offering Retry when looking again failed", async () => {
+      const reads = thenNoAnswer(stackWith(busy), serverError());
+      renderPanel();
+      await screen.findByRole("button", { name: "Retry" });
+
+      await act(() => vi.advanceTimersByTimeAsync(1600));
+
+      expect(reads()).toBe(3);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    });
+  });
+
   // @openspec ui/installed-template#its-destroy-ends-while-you-read-the-run
   it("keeps a template it has shown and the stack then lost, as destroyed", async () => {
     routesWith(inTurn(stackWith(network), stackWith()));
@@ -444,6 +486,26 @@ describe("TemplatePanel's header", () => {
     await asItsRunMoves("not applied", [], applyRun({ status: "running" }));
 
     expect(await screen.findByText("planning")).toBeInTheDocument();
+  });
+
+  // @openspec ui/installed-template#a-destroy-begins-while-you-look
+  it("says destroying once a destroy begins to remove what the template made, without a reload", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const destroy = buildRun({ operation: "destroy", status: "running", plan_summary: { add: 0, change: 0, destroy: 2 } });
+    let begun = false;
+    stubRoutes({
+      [STACK]: () => stackWith({ ...network, live_state: "matches", active_run: destroy, lifecycle: begun ? "destroying" : "active" }),
+      "/v1/tenants/tenant-1/attention": () => page([]),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([destroy])
+    });
+    renderPanel();
+    await screen.findByText("applying");
+
+    begun = true;
+    await act(() => vi.advanceTimersByTimeAsync(1600));
+    vi.useRealTimers();
+
+    expect(screen.getByText("destroying")).toBeInTheDocument();
   });
 
   // @openspec ui/installed-template#a-plan-starts-to-wait-while-you-look

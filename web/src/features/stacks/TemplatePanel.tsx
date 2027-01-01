@@ -46,38 +46,46 @@ export default function TemplatePanel({ stackTemplateId, children }: { stackTemp
   const stackTemplate = found ?? (destroyed ? lastSeen : null);
   // A template the cached stack lacks may only be newer than it: one just
   // added, or added from another tab (#296). So the panel reads the stack
-  // again, once per template, before it says the template is not installed;
-  // a read still under way, or paused offline, settles nothing.
+  // again, once per template and once per Retry, before it says the template
+  // is not installed. That answer then stays while the stack is read on its
+  // timer, rather than giving way to loading each time.
   const { status, error, refetch } = stackQuery;
-  const settled = stackQuery.fetchStatus === "idle";
   const [readAgainFor, setReadAgainFor] = useState("");
-  const readAgain = !stackTemplate && readAgainFor !== id && status === "success" && settled;
+  const readAgain = !stackTemplate && readAgainFor !== id && status !== "pending";
   useEffect(() => {
-    if (readAgain) {
-      setReadAgainFor(id);
-      void refetch();
+    if (!readAgain) {
+      return;
     }
+    let wanted = true;
+    void refetch().then(() => {
+      if (wanted) {
+        setReadAgainFor(id);
+      }
+    });
+    return () => {
+      wanted = false;
+    };
   }, [readAgain, id, refetch]);
   // What needs a person on this template, which the status label reads.
   const attention = attentionByStackTemplate(useAttentionQuery(tenantID).data ?? []).get(id);
   useRefreshStackOnRunChange(stackId, stackTemplate?.id ?? "");
 
   if (!stackTemplate) {
-    if (status === "error" && settled) {
+    if (readAgainFor !== id) {
+      return <LoadingLine className="px-7 py-6">Loading template…</LoadingLine>;
+    }
+    if (status === "error") {
       return (
-        <LoadError live className="px-7 py-6" error={error} onRetry={() => void refetch()}>
+        <LoadError live className="px-7 py-6" error={error} onRetry={() => setReadAgainFor("")}>
           Something went wrong while loading this stack.
         </LoadError>
       );
     }
-    if (status === "success" && settled && !readAgain) {
-      return (
-        <p className="px-7 py-6 text-meta text-muted-foreground">
-          That template is not installed on this stack.
-        </p>
-      );
-    }
-    return <LoadingLine className="px-7 py-6">Loading template…</LoadingLine>;
+    return (
+      <p className="px-7 py-6 text-meta text-muted-foreground">
+        That template is not installed on this stack.
+      </p>
+    );
   }
 
   return (

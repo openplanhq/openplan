@@ -41,6 +41,25 @@ describe("StackTemplateStatusLabel", () => {
     expect(screen.queryByText("not applied")).not.toBeInTheDocument();
   });
 
+  it("says planning while a failed destroy is planned again, rather than destroy failed", () => {
+    const again = buildStackTemplate({ lifecycle: "failed", live_state: "matches", active_run: buildRun({ operation: "destroy", status: "running" }) });
+
+    render(<StackTemplateStatusLabel stackTemplate={again} attention={buildAttention("destroy_failed")} />);
+
+    expect(screen.getByText("planning")).toBeInTheDocument();
+    expect(screen.queryByText("destroy failed")).not.toBeInTheDocument();
+  });
+
+  // The attention list can still name the failure a new run has put behind it.
+  it("says what a new run is doing over the last one's failure", () => {
+    const again = buildStackTemplate({ active_run: buildRun({ operation: "apply", status: "running" }) });
+
+    render(<StackTemplateStatusLabel stackTemplate={again} attention={buildAttention("run_failed")} />);
+
+    expect(screen.getByText("planning")).toBeInTheDocument();
+    expect(screen.queryByText("plan failed")).not.toBeInTheDocument();
+  });
+
   // @openspec ui/installed-template#a-plan-that-waits
   it("shows a plan waiting for approval over the live state, in the attention tone", () => {
     const waiting = buildStackTemplate({ live_state: "matches", active_run: buildRun({ operation: "apply", status: "waiting_approval", plan_summary: planned }) });

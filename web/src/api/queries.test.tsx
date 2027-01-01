@@ -233,16 +233,17 @@ describe("polling", () => {
     expect(requests.length).toBe(1);
   });
 
-  // The stack can't say that a run failed, only that none is going.
-  it("gives a stack whose run ended only once what needs attention is read again", async () => {
-    let attentionSaysSo = (_: Response) => {};
+  /** A stack whose run is as first, then as then, while what needs attention
+      answers the second time only when let to. */
+  async function asAttentionIsHeld(first: TemplateRun, then: TemplateRun | null) {
+    let letGo = () => {};
     const held = new Promise<Response>((resolve) => {
-      attentionSaysSo = resolve;
+      letGo = () => resolve(page([]));
     });
-    let ended = false;
+    let moved = false;
     stubRoutes({
-      "/v1/tenants/t1/stacks/stack-1": () => stackWithRun(ended ? null : buildRun({ status: "running" })),
-      "/v1/tenants/t1/attention": () => (ended ? held : page([]))
+      "/v1/tenants/t1/stacks/stack-1": () => stackWithRun(moved ? then : first),
+      "/v1/tenants/t1/attention": () => (moved ? held : page([]))
     });
     const { result } = hook(() => {
       useAttentionQuery(T);
@@ -250,13 +251,26 @@ describe("polling", () => {
     });
     await advance(0);
 
-    ended = true;
-    await advance(1500);
+    moved = true;
+    // Past the poll at 1.5s, so that its answer has been drawn.
+    await advance(1501);
+    return { result, letGo };
+  }
+
+  // The stack can't say that a run failed, only that none is going.
+  it("gives a stack whose run ended only once what needs attention is read again", async () => {
+    const { result, letGo } = await asAttentionIsHeld(buildRun({ status: "running" }), null);
     const whileHeld = result.current;
-    attentionSaysSo(page([]));
-    await advance(0);
+    letGo();
+    await advance(1);
 
     expect([whileHeld, result.current]).toEqual(["running", undefined]);
+  });
+
+  it("gives a stack whose run only moved on without waiting for what needs attention", async () => {
+    const { result } = await asAttentionIsHeld(buildRun({ status: "queued" }), buildRun({ status: "running" }));
+
+    expect(result.current).toBe("running");
   });
 
   it("polls attention every 30s", async () => {

@@ -62,7 +62,7 @@ When you open the template, and once what needs attention has loaded, the page M
 #### Scenario: A destroy under way
 
 - **WHEN** you open the template while what it made is being destroyed
-- **THEN** the state is destroying, not applied
+- **THEN** the state is destroying, not applied, and not applying either, which is the list of runs' word for it
 
 #### Scenario: Still set to what was applied
 
@@ -92,6 +92,11 @@ While you look, the state MUST change without a reload as a run of the template 
 
 - **WHEN** a run of the template that is open starts
 - **THEN** the state says what it is doing, without a reload
+
+#### Scenario: A destroy begins while you look
+
+- **WHEN** a destroy of the template that is open begins to remove what it made
+- **THEN** the state says destroying, without a reload
 
 #### Scenario: A plan starts to wait while you look
 
@@ -201,7 +206,7 @@ The page MUST stay on a template whose destroy ends while its own address is ope
 
 ## Why These Decisions
 
-**What a run is doing is said in the word the list of runs has for it** (owner, 2027-01-01): so the state and the run under it never disagree. That is why queued and approved are states too, though they often last only a moment.
+**What a run is doing is said in the word the list of runs has for it** (owner, 2027-01-01): so the state and the run under it agree. That is why queued and approved are states too, though they often last only a moment.
 
 **The page says "update available" and not what the update is** (owner, 2026-12-22): Change revision, one click away, says which commit it is.
 
