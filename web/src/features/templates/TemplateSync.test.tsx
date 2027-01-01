@@ -339,7 +339,7 @@ describe("TemplateSync", () => {
         code: "module_invalid",
         ref: "main",
         cause: "The module in modules/vpc has an error",
-        next: "Show details says where. Fix it on main and sync again."
+        next: "Show details says what's wrong. Fix it on main and sync again."
       }
     ];
     /** vpc at modules/vpc, whose sync fails with code at ref. */
@@ -387,7 +387,7 @@ describe("TemplateSync", () => {
       expect(await screen.findByRole("alert")).not.toHaveTextContent("exit status 128");
     });
 
-    // The one cause whose next step is behind it: "Show details says where".
+    // The one cause whose next step is behind it: "Show details says what's wrong".
     // @openspec ui/registered-template#an-error-in-the-module
     it("gives the server's reason once Show details is pressed", async () => {
       failingWith("module_invalid", "main");

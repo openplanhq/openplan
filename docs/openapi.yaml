@@ -3115,7 +3115,7 @@ components:
           type: string
           description: |
             Path to the Terraform root module within the repository. Empty for
-            the repository root.
+            the repository root. At most 4096 bytes.
       required: [repo_owner, repo_name, source_ref]
 
     UpdateTemplateRequest:
@@ -3262,7 +3262,7 @@ components:
           commit the ref points at.
         - `module_invalid`: the module at `root_path` can't be read: a file
           that doesn't parse, a variable declared wrongly or twice, or
-          files over the size cap.
+          files that take too much to read.
       examples: ["", ref_not_found, repo_not_found, root_path_not_found, module_invalid]
 
     TemplateRevision:

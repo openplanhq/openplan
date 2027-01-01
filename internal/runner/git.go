@@ -90,7 +90,7 @@ type Commit struct {
 // signature check first. A failure still reports both streams, since git
 // explains itself on stderr.
 func (runner *LocalGitRunner) ResolveHead(ctx context.Context, repoPath string) (Commit, error) {
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr cappedOutput
 	err := runner.executor.Run(ctx, "", gitEnvironment(GitCredential{}), &stdout, &stderr, "git", "-C", repoPath, "log", "-1", "--no-show-signature", "--format=%H%n%s")
 	if err != nil {
 		return Commit{}, newGitCommandError(GitCommandResolveHead, stdout.String()+stderr.String(), GitCredential{}, err)
@@ -111,12 +111,12 @@ func (runner *LocalGitRunner) ResolveHead(ctx context.Context, repoPath string) 
 // the outer one's entries in place of the folder, which says the same.
 func (runner *LocalGitRunner) ContentHash(ctx context.Context, repoPath string, folders []string) (string, error) {
 	args := append([]string{"-C", repoPath, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--"}, folders...)
-	var stdout, stderr bytes.Buffer
-	if err := runner.executor.Run(ctx, "", gitEnvironment(GitCredential{}), &stdout, &stderr, "git", args...); err != nil {
-		return "", newGitCommandError(GitCommandListTree, stdout.String()+stderr.String(), GitCredential{}, err)
+	hash := sha256.New()
+	var stderr cappedOutput
+	if err := runner.executor.Run(ctx, "", gitEnvironment(GitCredential{}), hash, &stderr, "git", args...); err != nil {
+		return "", newGitCommandError(GitCommandListTree, stderr.String(), GitCredential{}, err)
 	}
-	hash := sha256.Sum256(stdout.Bytes())
-	return hex.EncodeToString(hash[:]), nil
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // BranchHeads asks the remote which commit each branch names now, without
@@ -135,16 +135,16 @@ func (runner *LocalGitRunner) BranchHeads(ctx context.Context, repoURL string, b
 		args = append(args, ref)
 		wanted[ref] = branch
 	}
-	var stdout, stderr bytes.Buffer
-	if err := runner.executor.Run(ctx, "", gitEnvironment(credential), &stdout, &stderr, "git", args...); err != nil {
-		return nil, newGitCommandError(GitCommandLsRemote, stdout.String()+stderr.String(), credential, err)
-	}
 	heads := map[string]string{}
-	for line := range strings.Lines(stdout.String()) {
-		sha, ref, _ := strings.Cut(strings.TrimSpace(line), "\t")
+	stdout := lineReader{read: func(line string) {
+		sha, ref, _ := strings.Cut(line, "\t")
 		if branch, ok := wanted[ref]; ok {
 			heads[branch] = sha
 		}
+	}}
+	var stderr cappedOutput
+	if err := runner.executor.Run(ctx, "", gitEnvironment(credential), &stdout, &stderr, "git", args...); err != nil {
+		return nil, newGitCommandError(GitCommandLsRemote, stderr.String(), credential, err)
 	}
 	return heads, nil
 }
@@ -161,27 +161,68 @@ func (runner *LocalGitRunner) InHistory(ctx context.Context, repoPath string, ti
 	if err != nil {
 		return nil, newGitCommandError(GitCommandHistory, output, credential, err)
 	}
-	var stdout, stderr bytes.Buffer
-	if err := runner.executor.Run(ctx, "", gitEnvironment(GitCredential{}), &stdout, &stderr, "git", "-C", repoPath, "rev-list", tip); err != nil {
-		return nil, newGitCommandError(GitCommandHistory, stderr.String(), GitCredential{}, err)
-	}
 	answers := make(map[string]bool, len(commits))
 	for _, commit := range commits {
 		answers[commit] = false
 	}
-	for line := range strings.Lines(stdout.String()) {
-		commit := strings.TrimSpace(line)
+	stdout := lineReader{read: func(commit string) {
 		if _, asked := answers[commit]; asked {
 			answers[commit] = true
 		}
+	}}
+	var stderr cappedOutput
+	if err := runner.executor.Run(ctx, "", gitEnvironment(GitCredential{}), &stdout, &stderr, "git", "-C", repoPath, "rev-list", tip); err != nil {
+		return nil, newGitCommandError(GitCommandHistory, stderr.String(), GitCredential{}, err)
 	}
 	return answers, nil
+}
+
+// maxGitOutput is far more than git says of one failure, or a commit's subject
+// needs to be.
+const maxGitOutput = 64 << 10
+
+// cappedOutput keeps the first maxGitOutput bytes written to it and lets the
+// rest go by: how much git prints can be the repository's to say, and a write
+// that failed would stop it.
+type cappedOutput struct {
+	kept bytes.Buffer
+}
+
+func (output *cappedOutput) Write(p []byte) (int, error) {
+	output.kept.Write(p[:min(len(p), maxGitOutput-output.kept.Len())])
+	return len(p), nil
+}
+
+func (output *cappedOutput) String() string { return output.kept.String() }
+
+// maxGitLine is more than any line a lineReader looks for.
+const maxGitLine = 4 << 10
+
+// lineReader hands read each line written to it, without its newline and cut at
+// maxGitLine, and keeps none: a repository can have any number of branches and
+// commits.
+type lineReader struct {
+	read func(line string)
+	line []byte
+}
+
+func (reader *lineReader) Write(p []byte) (int, error) {
+	written := len(p)
+	for {
+		piece, rest, ended := bytes.Cut(p, []byte("\n"))
+		reader.line = append(reader.line, piece[:min(len(piece), maxGitLine-len(reader.line))]...)
+		if !ended {
+			return written, nil
+		}
+		reader.read(string(reader.line))
+		reader.line, p = reader.line[:0], rest
+	}
 }
 
 // combinedOutput runs a git command and returns its combined stdout/stderr,
 // mirroring exec.Cmd.CombinedOutput on top of the shared CommandExecutor.
 func (runner *LocalGitRunner) combinedOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {
-	var output bytes.Buffer
+	var output cappedOutput
 	err := runner.executor.Run(ctx, "", env, &output, &output, name, args...)
 	return output.String(), err
 }

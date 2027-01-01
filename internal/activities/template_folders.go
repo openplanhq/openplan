@@ -34,10 +34,14 @@ func templateFolders(ctx context.Context, clone fs.FS, rootPath string) ([]strin
 	}
 	links := linkCheck{clone: clone, walked: map[string]bool{}}
 	budget := maxTemplateSourceBytes
+	names := 0
 	// Modules can use each other, so a folder is added once; the list grows
 	// while it is read.
 	for i := 0; i < len(folders); i++ {
 		folder := folders[i]
+		if names += len(folder); names > maxFolderNames {
+			return nil, fmt.Errorf("its modules' folders have over %d KiB of names", maxFolderNames>>10)
+		}
 		if err := links.check(ctx, folder); err != nil {
 			return nil, err
 		}
@@ -53,6 +57,10 @@ func templateFolders(ctx context.Context, clone fs.FS, rootPath string) ([]strin
 	}
 	return folders, nil
 }
+
+// maxFolderNames bounds the folders' names together: git gets them as
+// arguments, and a command takes only so much.
+const maxFolderNames = 128 << 10
 
 // linkCheck finds the symbolic links that os.Root follows and git doesn't. git
 // lists a linked folder as the link, and nothing at all for a folder behind

@@ -65,8 +65,9 @@ func (e *GitCommandError) Unwrap() error {
 // only thing standing between a token and a log. It is the last one: Output is
 // persisted as a template sync's error summary and rendered in the UI,
 // so scrubbing here keeps that safe no matter which git flags a later change
-// introduces.
+// introduces. It is made valid UTF-8 for the same reason: a file's name can be
+// any bytes, and Temporal, which carries the error, takes no others.
 func newGitCommandError(command GitCommand, output string, credential GitCredential, err error) *GitCommandError {
 	output = domain.Redact(output, credential.secrets())
-	return &GitCommandError{Command: command, Output: strings.TrimSpace(output), Err: err}
+	return &GitCommandError{Command: command, Output: strings.TrimSpace(strings.ToValidUTF8(output, "\ufffd")), Err: err}
 }

@@ -40,6 +40,11 @@ func CleanTemplateRootPath(rootPath string) (string, error) {
 	if rootPath == "" {
 		return "", errors.New("root path is required")
 	}
+	// Longer than any system's paths. A sync hands it to a command, whose
+	// arguments are bounded too.
+	if len(rootPath) > 4096 {
+		return "", errors.New("root path is over 4096 bytes")
+	}
 	rootPath = filepath.Clean(rootPath)
 	if filepath.IsAbs(rootPath) || rootPath == ".." || strings.HasPrefix(rootPath, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("root path %q must stay within the repository", rootPath)
@@ -139,7 +144,7 @@ const (
 	TemplateSyncRootPathNotFound TemplateSyncErrorCode = "root_path_not_found"
 	// TemplateSyncModuleInvalid is a module whose variables can't be read: a
 	// file that does not parse, a variable declared wrongly or twice, or files
-	// over the size cap.
+	// that take too much to read.
 	TemplateSyncModuleInvalid TemplateSyncErrorCode = "module_invalid"
 )
 
@@ -320,6 +325,10 @@ type TemplateSync struct {
 	CompletedAt  time.Time `json:"completed_at,omitzero"`
 	ErrorSummary string    `json:"error_summary"`
 }
+
+// MaxVariableTypeBytes bounds a variable's type. The longest of 23,770 in
+// public modules is 34 KiB (2027-01-01).
+const MaxVariableTypeBytes = 64 << 10
 
 // TemplateVariable is inferred from Terraform root module variables.
 type TemplateVariable struct {

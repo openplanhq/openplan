@@ -393,11 +393,13 @@ not contained.
 TemplateSyncWorkflow
   -> generate GitHub App installation token
   -> clone repo/ref into fresh temp dir
+  -> in a process of its own, limited in memory and time (template_reader.go):
   -> validate root path exists
   -> read template.yaml
   -> parse Terraform root module files
   -> extract variable metadata
-  -> hash the folders the template is made of
+  -> find the folders the template is made of
+  -> back in the api: hash those folders
   -> persist template metadata and inferred variables, unless the hash is the latest revision's
   -> for revisions from other refs: is each in the branch's history?
   -> mark template active or invalid
