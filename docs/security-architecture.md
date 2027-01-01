@@ -419,11 +419,12 @@ register one, but that limits who can attack, not what an attack can do.
 mechanism of the sandbox, where it lives, and what it doesn't cover.
 
 Template sync is the one place the api handles a template's files. It clones
-the repository and reads its Terraform files and `template.yaml`, outside any
-sandbox, as the api's own user; it parses them and runs none of them. Every
+the repository and reads its Terraform files and `template.yaml`, its
+`.tfvars` files, and the Terraform files of the modules it uses from the same
+repository, outside any sandbox, as the api's own user; it parses them and
+runs none of them. Every
 read goes through an `os.Root`, so a link out of the clone fails, and reads
-stop at 1 MiB for `template.yaml` and 10 MiB for the Terraform files
-together. The clone itself has no size cap.
+stop at 1 MiB for `template.yaml` and 10 MiB for the rest together. The clone itself has no size cap.
 
 Whoever can push to a registered template's ref decides what its next sync
 records. A stack runs that revision only once someone installs it or changes

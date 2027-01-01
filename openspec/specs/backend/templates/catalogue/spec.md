@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What happens to a template once it is registered: how it keeps up with its repository, which of its revisions a stack can use, and when it can be deleted. A revision is a commit of the template that openplan has read. A template's latest revision is the one last synced from the branch or tag it followed at the time. Who may change templates is in `backend/auth/roles`, and who can read them is in `backend/auth/visibility`.
+What happens to a template once it is registered: how it keeps up with its repository, which of its revisions a stack can use, and when it can be deleted. A revision is a commit of the template that openplan has read and a stack can have; not every commit it reads becomes one. A template's latest revision is the one that the last successful sync of the branch or tag it followed ended on. Who may change templates is in `backend/auth/roles`, and who can read them is in `backend/auth/visibility`.
 
 ## Requirements
 
@@ -39,6 +39,59 @@ Unless it is set otherwise, the system MUST look every 5 minutes or so whether t
 
 - **WHEN** the api is started with another time between looks, or with 0
 - **THEN** openplan looks that often, or never
+
+### Requirement: Make no revision when the template is the same
+
+A sync of the branch or tag a template follows MUST make no revision when the template is the same in the commit it reads as in its latest revision, that revision came from the same branch or tag, and openplan kept what the template was in it. What a commit changes is counted from the template's latest revision, not from the commit before it.
+
+#### Scenario: A commit that leaves the template alone
+
+- **WHEN** the template's latest revision came from the branch it follows, openplan kept what the template was in it, and the branch gets a commit that changes nothing in the template
+- **THEN** the sync says that the template is up to date at that commit, no revision is made, and its latest revision stays
+
+#### Scenario: Looked at once
+
+- **WHEN** a sync found that a commit leaves the template alone, no other sync of the template was asked for since, and the branch is still at that commit
+- **THEN** openplan starts no sync of it by itself
+
+#### Scenario: Several commits at once
+
+- **WHEN** the branch got several commits since the last sync, an earlier one changed the template, none after it undid that, and the newest can be used
+- **THEN** the newest commit becomes the template's latest revision
+
+#### Scenario: The first sync after it follows another branch
+
+- **WHEN** a template is set to follow another branch or tag than the one its latest revision came from, and the commit there can be used
+- **THEN** that commit becomes its latest revision, even if the template is the same in it
+
+#### Scenario: A latest revision from before openplan compared them
+
+- **WHEN** openplan read the template's latest revision before it kept what a template's code was, and the branch the template follows gets a commit that can be used
+- **THEN** that commit becomes the template's latest revision, whatever it changed
+
+### Requirement: Count everything a template is made of
+
+The system MUST count as the template everything in its folder and in the folders of the modules it uses by a relative path, directly or through one another. When it can't tell what the template reads, it MUST count the whole repository.
+
+#### Scenario: A change in its folder
+
+- **WHEN** the branch a template follows gets a commit that can be used and changes any file in the template's folder, even one that isn't Terraform
+- **THEN** that commit becomes the template's latest revision
+
+#### Scenario: A change in a module it uses
+
+- **WHEN** the branch gets a commit that can be used and changes a module in another folder of the repository, which the template uses by a relative path, or which a module it uses does
+- **THEN** that commit becomes the template's latest revision
+
+#### Scenario: A template that reads files elsewhere
+
+- **WHEN** the template, or a module it uses, has a path with .. in a string of its Terraform or OpenTofu files other than the source of a module, has a module whose source isn't written out, is reached through a symbolic link, or has in it a symbolic link to an absolute path or to one with ..
+- **THEN** a commit that can be used and changes anything in the repository becomes the template's latest revision
+
+#### Scenario: A template at the top of its repository
+
+- **WHEN** the template's code is at the top of its repository, not in a folder
+- **THEN** a commit that can be used and changes anything in the repository becomes the template's latest revision
 
 ### Requirement: Keep other branches out of the latest
 
@@ -118,3 +171,7 @@ The system MUST refuse to delete a template while a stack has it.
 **A template syncs by itself** (owner, 2026-12-21): whoever merged a fix had to remember to sync the template too, and until someone did, stacks could only get the old commit.
 
 **Another branch never becomes the latest** (owner, 2026-11-30): the latest is what openplan offers first, and that shouldn't be a commit nobody has merged.
+
+**A commit that leaves a template alone makes no revision** (owner, 2027-01-01): in a repository that several templates share, each commit to one of them showed as an update to all.
+
+**When openplan can't tell, the whole repository counts** (owner, 2027-01-01): a missed update is worse than a false one.

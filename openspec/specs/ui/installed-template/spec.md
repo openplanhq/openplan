@@ -104,7 +104,7 @@ The page MUST say when the branch the template follows has a newer revision, unl
 
 #### Scenario: Nothing newer to follow
 
-- **WHEN** the template is set to the newest revision, or the only newer ones came from another branch
+- **WHEN** the template is set to its latest revision, whatever newer ones came from other branches
 - **THEN** the page says nothing of an update
 
 #### Scenario: When the revision can't be changed

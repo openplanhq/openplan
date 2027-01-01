@@ -226,9 +226,11 @@ describe("TemplateSync", () => {
     expect(await screen.findByText(/^synced commit/)).toHaveTextContent("synced commit 2222222 · Add the private subnets · 6 minutes ago");
   });
 
-  it("names the commit an up-to-date sync found, though another sync moved the template past it since", async () => {
+  // The commit left the template alone, so the latest revision is of another
+  // one, whose subject it must not get.
+  // @openspec ui/registered-template#a-sync-that-found-nothing-new
+  it("names the commit an up-to-date sync read, though the template's latest revision is of another", async () => {
     atTwentyPast();
-    // This sync found 1111111 current; one that ran beside it recorded 2222222.
     const movedOn = { ...vpc, latest_commit_sha: "2222222000000000000000000000000000000000", latest_commit_subject: "Add the private subnets" };
     routesWith({ templates: page([withSync(movedOn, sync("up_to_date"))]) });
 

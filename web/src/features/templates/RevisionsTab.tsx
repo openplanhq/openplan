@@ -12,8 +12,8 @@ import { useTemplate } from "./templateContext";
 import { commitURL } from "./templateLinks";
 import { shortCommitSHA } from "./templateWorkflow";
 
-// /templates/:id/revisions: every commit registered, from every branch synced
-// into the template (#747), in the API's order, newest first. One line a
+// /templates/:id/revisions: every revision, from every branch synced into the
+// template (#747), in the API's order, newest first. One line a
 // revision, as a deployments list draws it (owner, 2026-11-30): its subject,
 // with latest or its state beside it, then its commit, branch and date in
 // columns of fixed width. No header row: the icons say what each column is.
@@ -25,7 +25,7 @@ export default function RevisionsTab() {
   return (
     <section className="flex min-w-0 flex-col gap-3">
       <p className="text-meta text-muted-foreground">
-        Every commit registered, newest first. A stack keeps the revision it was added with until someone changes it.
+        Every revision, newest first. A stack keeps the revision it was added with until someone changes it.
       </p>
       <DataTable columns={[undefined, "w-32", "w-52", "w-30"]} className="min-w-160">
         {revisions.map((templateRevision) => {
