@@ -3,6 +3,7 @@ import { matchPath, NavLink, Outlet, useLocation, useMatches, useNavigationType 
 import { useVersionQuery } from "../api/queries";
 import { useAuth } from "../auth/AuthContext";
 import type { Me } from "../auth/types";
+import { shortCommitSHA } from "../features/templates/templateWorkflow";
 import { buttonClass } from "../shared/buttonClass";
 import { cn } from "@/lib/utils";
 
@@ -111,11 +112,12 @@ function usePagesOpenAtTheirTop() {
 }
 
 // Which openplan this is, for a bug report or to see that an upgrade landed. A
-// release shows whole (v0.6.0), any other build as the first 8 characters of its
-// commit. It is the api's version, so its tooltip says so: the web files can't
-// hold one of their own, since anyone can fetch them without signing in.
+// release shows whole (v0.6.0), any other build as its commit, shortened as
+// GitHub does, so that searching for it there finds it. It is the api's version,
+// so its tooltip says so: the web files can't hold one of their own, since anyone
+// can fetch them without signing in.
 //
-// It keeps its line and room for 8 characters while there is no version to show,
+// It keeps its line and room for a short commit while there is no version to show,
 // so nothing beside it moves when one arrives, and nothing is said if none does.
 function RunningVersion() {
   const { data } = useVersionQuery();
@@ -123,10 +125,10 @@ function RunningVersion() {
   const isCommit = version !== undefined && /^[0-9a-f]{40}$/.test(version);
   return (
     <span
-      className="min-w-16 font-mono text-meta whitespace-nowrap text-muted-foreground"
+      className="min-w-14 font-mono text-meta whitespace-nowrap text-muted-foreground"
       title={version && `The API is running ${isCommit ? `commit ${version}` : version}`}
     >
-      {(isCommit ? version.slice(0, 8) : version) ?? <>&nbsp;</>}
+      {(isCommit ? shortCommitSHA(version) : version) ?? <>&nbsp;</>}
     </span>
   );
 }

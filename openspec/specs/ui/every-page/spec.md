@@ -55,7 +55,7 @@ The top bar MUST show the version openplan's server says it runs.
 #### Scenario: A published build that isn't a release
 
 - **WHEN** the server runs a published build that isn't a release
-- **THEN** the first 8 characters of its commit are shown
+- **THEN** the first 7 characters of its commit are shown, as GitHub shows it
 
 #### Scenario: A version that isn't known
 

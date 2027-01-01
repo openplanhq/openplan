@@ -56,7 +56,7 @@ openplan's public address; ask the api itself.
 | It says | What is running |
 | --- | --- |
 | `v0.6.0` | That release. |
-| `6aea832e...` | A build of that commit, from `develop`, `main` or a pull request. The app shows its first 8 characters; the API and the logs say all 40. |
+| `6aea832e...` | A build of that commit, from `develop`, `main` or a pull request. The app shows its first 7 characters, as GitHub does; the API and the logs say all 40. |
 | `dev` | A build made anywhere else: `docker compose up --build`, `go run`. Nothing records which commit it was. An image you publish yourself says what you pass as `--build-arg OPENPLAN_VERSION=...`. |
 
 The version is part of the image, so no setting changes it, and neither does
