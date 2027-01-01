@@ -56,7 +56,22 @@ The page MUST list the stack's templates beside whatever is open, and mark the o
 
 ### Requirement: Say where each template stands
 
-When you open the stack, and once what needs attention has loaded, each row MUST say whether its template was applied, waits for approval or failed, and how long ago, unless it is being destroyed. It MUST mark a template that needs a person.
+When you open the stack, and once what needs attention has loaded, each row MUST say what a run of its template that is going is doing, in the word the list of runs has for it, and otherwise whether the template was applied, waits for approval or failed, and how long ago. It MUST mark a template that needs a person.
+
+#### Scenario: A run that is going
+
+- **WHEN** a template is being planned or applied
+- **THEN** its row says planning or applying, whatever was applied before
+
+#### Scenario: The first apply is going
+
+- **WHEN** a template that was never applied is being applied
+- **THEN** its row says applying, rather than Never applied
+
+#### Scenario: A run that hasn't begun
+
+- **WHEN** a template's run is queued, or its plan was approved and the apply hasn't begun
+- **THEN** its row says queued, or approved
 
 #### Scenario: A template that was applied
 
@@ -86,7 +101,7 @@ When you open the stack, and once what needs attention has loaded, each row MUST
 #### Scenario: A template being destroyed
 
 - **WHEN** you open the stack while what a template made is being destroyed
-- **THEN** its row says neither that it was applied nor when
+- **THEN** its row says destroying, and neither that it was applied nor when
 
 #### Scenario: A template that needs a person
 
@@ -111,6 +126,16 @@ The page MUST show what happens to every template of the stack without a reload,
 
 - **WHEN** an apply succeeds on a template that isn't open
 - **THEN** its row says it was applied, without a reload
+
+#### Scenario: A run on another template fails
+
+- **WHEN** a run fails on a template that isn't open
+- **THEN** its row says it failed, without a reload, and doesn't go back first to what it said before the run
+
+#### Scenario: A run someone else starts
+
+- **WHEN** someone else starts a run on a template of the stack
+- **THEN** within about 30 seconds its row says what the run is doing, without a reload
 
 #### Scenario: A plan starts to wait on another template
 

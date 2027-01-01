@@ -6,12 +6,13 @@ import type { AttentionItem, StackTemplate } from "../../api/types";
 import RequireCapability from "../../auth/RequireCapability";
 import { listItemClass } from "../../shared/listItemClass";
 import SearchField from "../../shared/SearchField";
+import StatusLabel from "../../shared/StatusLabel";
 import TimeSince from "../../shared/TimeSince";
 import { cn } from "@/lib/utils";
 import { failedOperation } from "./attention";
 import type { Trouble } from "./attention";
 import AttentionChips from "./AttentionChips";
-import { stackTemplateEvent } from "./StackTemplateStatusLabel";
+import { goingIndicator, isWaiting, stackTemplateEvent } from "./StackTemplateStatusLabel";
 import { stackTemplatePath, templateTabOf } from "./templateSelection";
 import { stackTemplateLabel } from "./stackWorkflow";
 
@@ -119,11 +120,10 @@ function StackTemplateRow({
   attention: AttentionItem | undefined;
 }) {
   const activity = templateActivity(stackTemplate, attention);
-  // The attention list has one item at a time for a template (see
-  // attentionByStackTemplate), and a failed destroy can stand behind it.
+  // A failed destroy can stand behind the plan to destroy it again.
   const troubles: Trouble[] = [];
   if (stackTemplate.lifecycle === "failed") troubles.push("destroyFailed");
-  if (attention?.kind === "waiting_approval") troubles.push("waiting");
+  if (isWaiting(stackTemplate)) troubles.push("waiting");
   if (attention?.kind === "run_failed") troubles.push(failedOperation(attention) === "apply" ? "applyFailed" : "planFailed");
 
   return (
@@ -149,17 +149,22 @@ function StackTemplateRow({
   );
 }
 
-// What last happened to the template, as its row says it: a waiting plan, a
-// failed run or the last apply with how long ago, the verb alone when its time
-// is not on record, or Never applied for a template nothing is happening to.
+// What is happening to the template, as its row says it: what a run is doing,
+// and otherwise what last happened. That is a waiting plan, a failed run or the
+// last apply with how long ago, the verb alone when its time is not on record,
+// or Never applied.
 // The row is a link, so the time is no tab stop of its own; the link's name
 // carries it. The panel header says none of this: the status beside it and
 // the runs below already do (#778).
 function templateActivity(stackTemplate: StackTemplate, attention: AttentionItem | undefined): ReactNode | null {
+  const going = goingIndicator(stackTemplate);
+  if (going) {
+    return <StatusLabel indicator={going} />;
+  }
   const event = stackTemplateEvent(stackTemplate, attention);
   if (event === null) {
-    const busy = stackTemplate.lifecycle === "failed" || stackTemplate.lifecycle === "destroying" || attention?.kind === "run_failed";
-    return !busy && stackTemplate.live_state === "never" ? "Never applied" : null;
+    const failed = stackTemplate.lifecycle === "failed" || attention?.kind === "run_failed";
+    return !failed && stackTemplate.live_state === "never" ? "Never applied" : null;
   }
   if (!event.at) {
     return event.verb;

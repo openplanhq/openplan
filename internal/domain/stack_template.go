@@ -168,8 +168,9 @@ func (stackTemplate StackTemplate) LiveState() LiveState {
 }
 
 // Applied reports whether the install's own page says applied: it is set to
-// what was last applied, and its latest run neither waits for approval nor is a
-// plan or an apply that failed. latest is nil when it never ran. The web app
+// what was last applied, and its latest run is over and isn't a plan or an
+// apply that failed. While a run is going, the page says what that is doing,
+// and while its plan waits, that. latest is nil when it never ran. The web app
 // draws the status itself (StackTemplateStatusLabel.tsx), and
 // testdata/applied_cases.json holds the two together.
 func (stackTemplate StackTemplate) Applied(latest *TemplateRun) bool {
@@ -184,7 +185,7 @@ func (stackTemplate StackTemplate) Applied(latest *TemplateRun) bool {
 	if latest == nil {
 		return true
 	}
-	return latest.Status != TemplateRunWaitingApproval && (latest.Status != TemplateRunFailed || latest.Operation == OperationDestroy)
+	return latest.Status.Terminal() && (latest.Status != TemplateRunFailed || latest.Operation == OperationDestroy)
 }
 
 // snapshot is one recorded (revision, config) pair. A stack template carries

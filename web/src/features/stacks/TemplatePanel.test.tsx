@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { isTerminalRunStatus } from "../../api/polling";
 import { queryKeys } from "../../api/queryKeys";
 import type { AttentionItem, StackTemplate, TemplateRevision, TemplateRun } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
@@ -407,49 +408,65 @@ describe("TemplatePanel's header", () => {
   // In the server's order: waiting plans first, then failures.
   // @openspec ui/installed-template#a-failed-destroy-about-to-be-tried-again
   it("says a plan waits over a destroy that failed", async () => {
-    installed({ ...network, lifecycle: "failed" }, { attention: [buildAttention("waiting_approval"), buildAttention("destroy_failed")] });
+    installed(
+      { ...network, lifecycle: "failed", active_run: buildRun({ operation: "destroy", status: "waiting_approval" }) },
+      { attention: [buildAttention("waiting_approval"), buildAttention("destroy_failed")] }
+    );
     renderPanel();
 
     expect(await screen.findByText("waiting for approval")).toBeInTheDocument();
     expect(screen.queryByText("destroy failed")).not.toBeInTheDocument();
   });
 
-  // The runs are read again on their own while one moves (queries.test.tsx);
-  // here the read is asked for, and the rest is as that run left it.
-  // @openspec ui/installed-template#a-plan-starts-to-wait-while-you-look
-  it("says a plan waits once its run starts waiting, without a reload", async () => {
-    let waits = false;
+  /** The header says before while the template's newest run is as first; then
+      the run is as then, the stack has what it left, and the runs are read
+      again. They are on their own while one moves (queries.test.tsx). */
+  async function asItsRunMoves(before: string, first: TemplateRun[], then: TemplateRun, left: Partial<StackTemplate> = {}, attention: AttentionItem[] = []) {
+    const unfinished = (run?: TemplateRun) => (run && !isTerminalRunStatus(run.status) ? run : null);
+    let moved = false;
     stubRoutes({
-      [STACK]: () => stackWith(network),
-      "/v1/tenants/tenant-1/attention": () => page(waits ? [buildAttention("waiting_approval")] : []),
-      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([buildRun({ operation: "apply", status: waits ? "waiting_approval" : "running" })])
+      [STACK]: () => stackWith(moved ? { ...network, active_run: unfinished(then), ...left } : { ...network, active_run: unfinished(first[0]) }),
+      "/v1/tenants/tenant-1/attention": () => page(moved ? attention : []),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page(moved ? [then] : first)
     });
     const { queryClient } = renderPanel();
-    await screen.findByText("not applied");
+    await screen.findByText(before);
     await waitFor(() => expect(queryClient.getQueryState(queryKeys.templateRuns("tenant-1", "st-1"))?.status).toBe("success"));
 
-    waits = true;
+    moved = true;
     await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
+  }
+
+  const applyRun = (overrides: Partial<TemplateRun>) => buildRun({ operation: "apply", ...overrides });
+
+  // @openspec ui/installed-template#a-run-starts-while-you-look
+  it("says planning once a run starts, without a reload", async () => {
+    await asItsRunMoves("not applied", [], applyRun({ status: "running" }));
+
+    expect(await screen.findByText("planning")).toBeInTheDocument();
+  });
+
+  // @openspec ui/installed-template#a-plan-starts-to-wait-while-you-look
+  it("says a plan waits once its run starts waiting, without a reload", async () => {
+    await asItsRunMoves("planning", [applyRun({ status: "running" })], applyRun({ status: "waiting_approval" }));
 
     expect(await screen.findByText("waiting for approval")).toBeInTheDocument();
   });
 
   // @openspec ui/installed-template#an-apply-ends-while-you-look
   it("says applied once the run that applied it ends, without a reload", async () => {
-    let ended = false;
-    stubRoutes({
-      [STACK]: () => stackWith({ ...network, live_state: ended ? "matches" : "never" }),
-      "/v1/tenants/tenant-1/attention": () => page([]),
-      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([buildRun({ operation: "apply", status: ended ? "completed" : "running" })])
-    });
-    const { queryClient } = renderPanel();
-    await screen.findByText("not applied");
-    await waitFor(() => expect(queryClient.getQueryState(queryKeys.templateRuns("tenant-1", "st-1"))?.status).toBe("success"));
-
-    ended = true;
-    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
+    await asItsRunMoves("planning", [applyRun({ status: "running" })], applyRun({ status: "completed" }), { live_state: "matches" });
 
     expect(await screen.findByText("applied")).toBeInTheDocument();
+  });
+
+  // @openspec ui/installed-template#a-run-fails-while-you-look
+  it("says plan failed once the run fails, without a reload", async () => {
+    const failed = applyRun({ status: "failed" });
+
+    await asItsRunMoves("planning", [applyRun({ status: "running" })], failed, {}, [buildAttention("run_failed", { run: failed })]);
+
+    expect(await screen.findByText("plan failed")).toBeInTheDocument();
   });
 });
 

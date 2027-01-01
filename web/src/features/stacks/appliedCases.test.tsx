@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { AttentionItem, StackTemplate } from "../../api/types";
+import { isTerminalRunStatus } from "../../api/polling";
+import type { AttentionItem, StackTemplate, TemplateRun } from "../../api/types";
 import { buildAttention, buildRun, buildStackTemplate } from "../../test/builders";
 import StackTemplateStatusLabel from "./StackTemplateStatusLabel";
 
@@ -9,7 +10,7 @@ interface AppliedCase {
   name: string;
   lifecycle: StackTemplate["lifecycle"];
   live_state: StackTemplate["live_state"];
-  latest_run: { operation: "plan" | "apply" | "destroy"; status: string } | null;
+  latest_run: Pick<TemplateRun, "operation" | "status"> | null;
   attention: AttentionItem["kind"] | null;
   applied: boolean;
 }
@@ -23,10 +24,10 @@ const cases = JSON.parse(readFileSync("../testdata/applied_cases.json", "utf8"))
 describe("a template's status, by the cases the server counts applied templates with", () => {
   // @openspec ui/stacks#how-many-are-applied
   it.each(cases)("$name: applied is $applied", ({ lifecycle, live_state, latest_run, attention, applied }) => {
-    const run = latest_run && buildRun({ operation: latest_run.operation });
+    const run = latest_run && buildRun(latest_run);
     render(
       <StackTemplateStatusLabel
-        stackTemplate={buildStackTemplate({ lifecycle, live_state })}
+        stackTemplate={buildStackTemplate({ lifecycle, live_state, active_run: run && !isTerminalRunStatus(run.status) ? run : null })}
         attention={attention === null ? undefined : buildAttention(attention, { run })}
       />
     );

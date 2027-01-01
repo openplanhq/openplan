@@ -1,17 +1,68 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import type { TemplateRun } from "../../api/types";
 import { buildAttention, buildRun, buildStackTemplate } from "../../test/builders";
 import StackTemplateStatusLabel, { stackTemplateEvent } from "./StackTemplateStatusLabel";
 
 // 14 March 2026, 05:21 UTC; the tests run in UTC (vite.config.ts).
 const AT = "2026-03-14T05:21:00Z";
 
+const planned = { add: 1, change: 0, destroy: 0 };
+
+// What a run of a template that was applied before is doing, in the run
+// table's own word.
+const going: [string, Partial<TemplateRun>, string][] = [
+  ["a run that hasn't started", { operation: "apply", status: "queued" }, "queued"],
+  ["a plan", { operation: "plan", status: "running" }, "planning"],
+  ["an apply that still plans", { operation: "apply", status: "running" }, "planning"],
+  ["an approved apply that hasn't begun", { operation: "apply", status: "approved", plan_summary: planned }, "approved"],
+  ["an apply", { operation: "apply", status: "running", plan_summary: planned }, "applying"],
+  ["an apply that needs no approval", { operation: "apply", status: "running", auto_approve: true }, "applying"],
+  ["a destroy that still plans", { operation: "destroy", status: "running" }, "planning"]
+];
+
 describe("StackTemplateStatusLabel", () => {
+  // @openspec ui/installed-template#a-run-that-is-going
+  // @openspec ui/installed-template#a-run-that-hasnt-begun
+  it.each(going)("says what %s is doing, over the live state", (_, run, word) => {
+    render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "matches", active_run: buildRun(run) })} attention={undefined} />);
+
+    expect(screen.getByText(word)).toHaveAttribute("data-tone", "settled");
+    expect(screen.queryByText("applied")).not.toBeInTheDocument();
+  });
+
+  // @openspec ui/installed-template#the-first-apply-is-going
+  it("says applying for a first apply, rather than not applied", () => {
+    const first = buildStackTemplate({ live_state: "never", active_run: buildRun({ operation: "apply", status: "running", plan_summary: planned }) });
+
+    render(<StackTemplateStatusLabel stackTemplate={first} attention={undefined} />);
+
+    expect(screen.getByText("applying")).toBeInTheDocument();
+    expect(screen.queryByText("not applied")).not.toBeInTheDocument();
+  });
+
   // @openspec ui/installed-template#a-plan-that-waits
   it("shows a plan waiting for approval over the live state, in the attention tone", () => {
-    render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "matches" })} attention={buildAttention("waiting_approval")} />);
+    const waiting = buildStackTemplate({ live_state: "matches", active_run: buildRun({ operation: "apply", status: "waiting_approval", plan_summary: planned }) });
+
+    render(<StackTemplateStatusLabel stackTemplate={waiting} attention={undefined} />);
 
     expect(screen.getByText("waiting for approval")).toHaveAttribute("data-tone", "attention");
+  });
+
+  // The attention list is read on its own, so it can still name a plan that
+  // someone else has just discarded.
+  it("goes by the stack once a plan no longer waits", () => {
+    render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "matches", active_run: null })} attention={buildAttention("waiting_approval")} />);
+
+    expect(screen.getByText("applied")).toBeInTheDocument();
+  });
+
+  // An api from before the field leaves it out.
+  it("shows the live state when the api says nothing of runs", () => {
+    render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ live_state: "matches" })} attention={undefined} />);
+
+    expect(screen.getByText("applied")).toBeInTheDocument();
   });
 
   // @openspec ui/installed-template#a-plan-or-an-apply-that-failed
@@ -62,8 +113,10 @@ describe("StackTemplateStatusLabel", () => {
   });
 
   // @openspec ui/installed-template#a-destroy-under-way
-  it("keeps a destroy in progress in the settled tone", () => {
-    render(<StackTemplateStatusLabel stackTemplate={buildStackTemplate({ lifecycle: "destroying" })} attention={undefined} />);
+  it("says destroying for a destroy under way, whose run only says applying", () => {
+    const destroying = buildStackTemplate({ lifecycle: "destroying", live_state: "matches", active_run: buildRun({ operation: "destroy", status: "running", plan_summary: planned }) });
+
+    render(<StackTemplateStatusLabel stackTemplate={destroying} attention={undefined} />);
 
     expect(screen.getByText("destroying")).toHaveAttribute("data-tone", "settled");
   });
@@ -83,13 +136,9 @@ describe("stackTemplateEvent", () => {
 
   // @openspec ui/stack-page#a-plan-that-waits
   it("is the waiting plan, over the last apply", () => {
-    const applied = buildStackTemplate({ last_applied_at: "2026-01-02T00:00:00Z", live_state: "matches" });
+    const waiting = buildStackTemplate({ last_applied_at: "2026-01-02T00:00:00Z", live_state: "matches", pending_plan_at: AT, active_run: buildRun({ status: "waiting_approval" }) });
 
-    expect(stackTemplateEvent(applied, buildAttention("waiting_approval", { at: AT }))).toEqual({ verb: "Planned", at: AT });
-  });
-
-  it("is a waiting plan without its time when that is unknown", () => {
-    expect(stackTemplateEvent(buildStackTemplate(), buildAttention("waiting_approval"))).toEqual({ verb: "Planned" });
+    expect(stackTemplateEvent(waiting, undefined)).toEqual({ verb: "Planned", at: AT });
   });
 
   it("is the failed run, over the last apply", () => {
@@ -100,10 +149,6 @@ describe("stackTemplateEvent", () => {
 
   it("is nothing for a failed destroy whose time is unknown", () => {
     expect(stackTemplateEvent(buildStackTemplate({ lifecycle: "failed", last_applied_at: AT }), undefined)).toBeNull();
-  });
-
-  it("is nothing while a destroy runs", () => {
-    expect(stackTemplateEvent(buildStackTemplate({ lifecycle: "destroying", last_applied_at: AT }), undefined)).toBeNull();
   });
 
   it("is nothing for a template nobody has applied", () => {
