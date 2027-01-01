@@ -415,8 +415,8 @@ func checkTemplateRoot(repo *os.Root, rootPath string) error {
 // The api reads a template's files into its own memory, and git packs a file
 // of one repeated byte to almost nothing at any size, so a repository can
 // check out more than the api has. Real templates are kilobytes; these caps
-// are generous. The configuration files share one budget because the parser
-// keeps them all until the sync ends.
+// are generous. The configuration files read together share one budget, so many
+// of them cost no more than one may.
 const (
 	maxTemplateMetadataBytes = 1 << 20
 	maxTemplateSourceBytes   = 10 << 20
@@ -499,30 +499,15 @@ func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVari
 		return nil, err
 	}
 
-	parser := hclparse.NewParser()
 	variablesByName := map[string]domain.TemplateVariable{}
 	budget := maxTemplateSourceBytes
 	for _, file := range configFiles(entries) {
-		name := path.Join(rootPath, file.name)
-		source, err := readTemplateFile(clone, name, budget)
-		if errors.Is(err, errTemplateFileTooLarge) {
-			return nil, fmt.Errorf("the .tf, .tf.json, .tofu and .tofu.json files are over %d MiB together", maxTemplateSourceBytes>>20)
-		}
+		source, body, err := parseConfig(clone, path.Join(rootPath, file.name), &budget)
 		if err != nil {
 			return nil, err
 		}
-		budget -= len(source)
-		// tofu reads any .json file in JSON syntax, any other in native syntax.
-		parse := parser.ParseHCL
-		if strings.HasSuffix(file.name, ".json") {
-			parse = parser.ParseJSON
-		}
-		parsed, diags := parse(source, name)
-		if diags.HasErrors() {
-			return nil, fmt.Errorf("%s: %s", file.name, diags.Error())
-		}
 
-		content, _, diags := parsed.Body.PartialContent(variableFileSchema())
+		content, _, diags := body.PartialContent(variableFileSchema())
 		if diags.HasErrors() {
 			return nil, fmt.Errorf("%s: %s", file.name, diags.Error())
 		}
@@ -553,6 +538,30 @@ func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVari
 		return variables[i].Name < variables[j].Name
 	})
 	return variables, nil
+}
+
+// parseConfig reads and parses one of the template's files, in JSON syntax when
+// its name ends in .json, as tofu does, and in native syntax otherwise. It
+// takes the file's size off budget.
+func parseConfig(clone fs.FS, name string, budget *int) ([]byte, hcl.Body, error) {
+	source, err := readTemplateFile(clone, name, *budget)
+	if errors.Is(err, errTemplateFileTooLarge) {
+		return nil, nil, fmt.Errorf("the .tf, .tf.json, .tofu and .tofu.json files are over %d MiB together", maxTemplateSourceBytes>>20)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	*budget -= len(source)
+	parser := hclparse.NewParser()
+	parse := parser.ParseHCL
+	if strings.HasSuffix(name, ".json") {
+		parse = parser.ParseJSON
+	}
+	parsed, diags := parse(source, name)
+	if diags.HasErrors() {
+		return nil, nil, fmt.Errorf("%s: %s", path.Base(name), diags.Error())
+	}
+	return source, parsed.Body, nil
 }
 
 // configFile is a file of the root module that tofu reads as configuration.
