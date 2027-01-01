@@ -3691,6 +3691,20 @@ components:
         pending_plan_at: { type: string, format: date-time }
         plan_state: { $ref: "#/components/schemas/PlanState" }
         live_state: { $ref: "#/components/schemas/LiveState" }
+        active_run:
+          description: |
+            The run that hasn't finished: queued, running, waiting for
+            approval or approved. A template has one at most. `executions` is
+            left out, as in a list of runs.
+
+            Null when there is none. Whatever the last run changed about this
+            template is then already in its other fields. They don't say that
+            a run failed or was discarded: a template whose first apply
+            failed reads as one that never ran. Its runs say that, and the
+            attention list names a failed one.
+          oneOf:
+            - $ref: "#/components/schemas/TemplateRun"
+            - type: "null"
         created_by: { type: string }
         lifecycle: { $ref: "#/components/schemas/StackTemplateLifecycle" }
         workload_identity:
@@ -3726,7 +3740,7 @@ components:
          source_ref, repo_owner, repo_name, root_path,
          workspace_name, display_name, config,
          last_applied_run_id, pending_plan_run_id, plan_state, live_state,
-         created_by, lifecycle]
+         active_run, created_by, lifecycle]
 
     PlanState:
       type: string
