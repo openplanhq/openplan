@@ -438,7 +438,8 @@ else.
 
 What the api keeps of a template it treats as text. The one thing it parses
 again is a variable's type, when someone saves values: one at a time, of at most
-64 KiB, nested at most 100 deep, and without working out the defaults in it.
+64 KiB, nested at most 100 deep, and without working out the defaults in it. One
+save has at most 512 KiB of them parsed.
 
 Whoever can push to a registered template's ref decides what its next sync
 records. A stack runs that revision only once someone installs it or changes

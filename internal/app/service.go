@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -2946,23 +2945,17 @@ func validateGetTemplateRunLogCommand(command GetTemplateRunLogCommand) error {
 // first, so a form can mark all of them at once. The order is stable: each
 // sent value's problem (unknown, sensitive, null, invalid) by name, then
 // missing required ones in declared order.
+//
+// What it returns is the config decoded and encoded again. That cleans what
+// Postgres would refuse: invalid UTF-8 and lone surrogates become U+FFFD, and a
+// key written twice keeps its last value.
 func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVariable) (json.RawMessage, error) {
-	raw = domain.ConfigOrEmpty(raw)
-
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &config); err != nil || config == nil {
-		return nil, fieldError(ErrStackTemplateConfigInvalid, IssueNotObject, "config must be a JSON object", "config")
+	if err := CheckConfigSize(raw); err != nil {
+		return nil, err
 	}
-	// Decoded again for the checks that read values rather than type them,
-	// keeping numbers as written so one past float64's range still decodes.
-	var values map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	_ = decoder.Decode(&values) // raw has just decoded as an object
-	// Refused alone, before any value is type-checked: that is the cost it bounds.
-	if countValues(values) > maxConfigValues {
-		return nil, fieldError(ErrStackTemplateConfigInvalid, IssueTooLong,
-			fmt.Sprintf("config can hold at most %d values, counting every element of its lists and maps", maxConfigValues), "config")
+	config, ok := domain.DecodeConfig(raw)
+	if !ok {
+		return nil, fieldError(ErrStackTemplateConfigInvalid, IssueNotObject, "config must be a JSON object", "config")
 	}
 
 	known := make(map[string]domain.TemplateVariable, len(variables))
@@ -2971,6 +2964,7 @@ func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVari
 	}
 
 	var problems []error
+	typeBytes := 0
 	for _, name := range slices.Sorted(maps.Keys(config)) {
 		variable, ok := known[name]
 		switch {
@@ -2984,7 +2978,7 @@ func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVari
 		case variable.Sensitive:
 			problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueSensitive,
 				name+" is sensitive: set it as the secret TF_VAR_"+name+" in Environment", "config", name))
-		case string(config[name]) == "null":
+		case config[name] == nil:
 			// A required variable's null is reported below, as missing.
 			if !variable.Required {
 				problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueNull,
@@ -2992,10 +2986,13 @@ func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVari
 			}
 		// jsonb can't store a NUL, so the store would refuse the whole config
 		// as a server error rather than say which value holds one.
-		case domain.HoldsNUL(values[name]):
+		case domain.HoldsNUL(config[name]):
 			problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueInvalid,
 				name+" can't hold a NUL character", "config", name))
 		default:
+			if typeBytes += len(variable.TypeExpression); typeBytes > maxTypeBytes {
+				continue // left to tofu, like any type openplan doesn't read
+			}
 			if err := checkVariableValue(variable, config[name]); err != nil {
 				problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueInvalid, err.Error(), "config", name))
 			}
@@ -3004,12 +3001,9 @@ func validateTemplateConfig(raw json.RawMessage, variables []domain.TemplateVari
 	for _, variable := range variables {
 		// A sensitive variable can't come through config, so its absence here
 		// says nothing; tofu names it at plan if no secret sets it.
-		if variable.Required && !variable.Sensitive {
-			value, ok := config[variable.Name]
-			if !ok || string(value) == "null" {
-				problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueRequired,
-					variable.Name+" is required", "config", variable.Name))
-			}
+		if variable.Required && !variable.Sensitive && config[variable.Name] == nil {
+			problems = append(problems, fieldError(ErrStackTemplateConfigInvalid, IssueRequired,
+				variable.Name+" is required", "config", variable.Name))
 		}
 	}
 	if len(problems) > 0 {

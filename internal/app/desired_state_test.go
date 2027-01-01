@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -183,9 +185,26 @@ func TestUpdateStackTemplateConfig_ChecksAValueWithoutWorkingOutItsTypesDefaults
 	assert.Contains(t, problems[0].Message, "node.pool.size: ")
 }
 
-// The api doesn't parse a type that long or that deep, and leaves the value
-// unchecked, as with any type it can't read: tofu has the last word.
-func TestUpdateStackTemplateConfig_DoesNotReadATypeTooLargeOrTooDeep(t *testing.T) {
+// variablesWorld is the idle template, its revision declaring variables.
+func variablesWorld(t *testing.T, variables ...domain.TemplateVariable) *apptest.World {
+	t.Helper()
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision(apptest.RevisionID, variables...)
+	w.GrantStack(operator, authorization.RelationOperator)
+	return w
+}
+
+// nodeWorld is the idle template, its revision declaring node, of that type.
+func nodeWorld(t *testing.T, typeExpression string) *apptest.World {
+	t.Helper()
+	return variablesWorld(t, domain.TemplateVariable{Name: "node", TypeExpression: typeExpression})
+}
+
+// The api doesn't parse a type that is long, or slow to parse for its length,
+// and leaves the value unchecked, as with any type it can't read: tofu has the
+// last word.
+func TestUpdateStackTemplateConfig_DoesNotReadATypeTooLargeOrTooSlow(t *testing.T) {
 	deep := strings.Repeat("list(", 101) + "number" + strings.Repeat(")", 101)
 	cases := map[string]string{
 		"brackets a hundred thousand deep": strings.Repeat("(", 100_000),
@@ -193,52 +212,153 @@ func TestUpdateStackTemplateConfig_DoesNotReadATypeTooLargeOrTooDeep(t *testing.
 		"that deep after a comment":        "/*" + strings.Repeat(")", 200) + "*/" + deep,
 		"signs 101 deep":                   "object({ a = optional(number, " + strings.Repeat("-", 101) + "1) })",
 		"over 64 KiB":                      "number /*" + strings.Repeat("x", 64<<10) + "*/",
+		"a default of 1,001 dollar signs":  `object({ a = optional(string, "` + strings.Repeat("$", 1_001) + `") })`,
+		"a default of 1,001 empty lines":   "object({ a = optional(string, <<E\n" + strings.Repeat("\n", 1_001) + "E\n) })",
+		"a default's name of 1,002 parts":  "object({ a = optional(string, " + strings.Repeat("a::", 1_001) + "a()) })",
 	}
 	for name, typeExpression := range cases {
 		t.Run(name, func(t *testing.T) {
-			w := apptest.NewWorld(t)
-			w.GivenIdleStackTemplate()
-			w.GivenRevision(apptest.RevisionID, domain.TemplateVariable{Name: "node", TypeExpression: typeExpression})
-			w.GrantStack(operator, authorization.RelationOperator)
-
-			_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
-				TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"node":"no such thing"}`),
-			})
-
-			assert.NoError(t, err)
+			assert.NoError(t, updateConfig(nodeWorld(t, typeExpression), `{"node":"no such thing"}`))
 		})
 	}
 }
 
-func TestUpdateStackTemplateConfig_WrongValueDeepInsideIsNamedByItsPath(t *testing.T) {
-	// The second subnet is the bad one, so the message points at index 1.
-	w := apptest.NewWorld(t)
-	w.GivenIdleStackTemplate()
-	w.GivenRevision(apptest.RevisionID, domain.TemplateVariable{Name: "subnets", TypeExpression: "list(number)"})
-	w.GrantStack(operator, authorization.RelationOperator)
+func TestUpdateStackTemplateConfig_ReadsTypesOf512KiBInAll(t *testing.T) {
+	// Each type is 64 KiB, so the eighth is the last one read.
+	typeExpression := "number /*" + strings.Repeat("x", 64<<10-11) + "*/"
+	w := variablesWorld(t,
+		domain.TemplateVariable{Name: "a1", TypeExpression: typeExpression},
+		domain.TemplateVariable{Name: "a2", TypeExpression: typeExpression},
+		domain.TemplateVariable{Name: "a3", TypeExpression: typeExpression},
+		domain.TemplateVariable{Name: "a4", TypeExpression: typeExpression},
+		domain.TemplateVariable{Name: "a5", TypeExpression: typeExpression},
+		domain.TemplateVariable{Name: "a6", TypeExpression: typeExpression},
+		domain.TemplateVariable{Name: "a7", TypeExpression: typeExpression},
+		domain.TemplateVariable{Name: "a8", TypeExpression: typeExpression},
+		domain.TemplateVariable{Name: "a9", TypeExpression: typeExpression},
+	)
 
-	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
-		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"subnets":[1,"a"]}`),
-	})
+	err := updateConfig(w, `{"a1":1,"a2":1,"a3":1,"a4":1,"a5":1,"a6":1,"a7":1,"a8":"x","a9":"x"}`)
 
-	problems := app.FieldErrors(err)
-	require.Len(t, problems, 1)
-	assert.Contains(t, problems[0].Message, "subnets[1]: ")
+	assert.Equal(t, []fieldProblem{{Path: []string{"config", "a8"}, Issue: app.IssueInvalid}}, fieldProblems(err))
 }
 
+// The wording after the path is cty's, as in Terraform's own errors.
+func TestUpdateStackTemplateConfig_SaysWhereAValueDoesNotFitItsType(t *testing.T) {
+	cases := map[string]struct{ typeExpression, value, message string }{
+		"an element of a list":              {"list(number)", `[1,"a"]`, `node[1]: a number is required`},
+		"an element of a set":               {"set(number)", `[1,"a"]`, `node[1]: a number is required`},
+		"an element of a tuple":             {"tuple([string, bool])", `["a","yes"]`, `node[1]: a bool is required`},
+		"a tuple too short":                 {"tuple([string, bool])", `["a"]`, `node: tuple required`},
+		"a tuple too long":                  {"tuple([string])", `["a","b"]`, `node: tuple required`},
+		"deep inside a map":                 {"map(list(number))", `{"cpu":[1],"mem":["a"]}`, `node["mem"][0]: a number is required`},
+		"four members of a map":             {"map(number)", `{"d":"x","c":"x","b":"x","a":"x"}`, `node["a"]: a number is required`},
+		"four attributes":                   {"object({ a = bool, b = bool, c = bool, d = bool })", `{"d":"x","c":"x","b":"x","a":"x"}`, `node.a: a bool is required`},
+		"an attribute deep inside":          {"object({ pools = list(object({ size = number })) })", `{"pools":[{"size":1},{"size":"a"}]}`, `node.pools[1].size: a number is required`},
+		"a missing attribute":               {"list(object({ name = string, size = number }))", `[{"name":"a","size":1},{"name":"b"}]`, `node[1]: attribute "size" is required`},
+		"two missing attributes":            {"object({ name = string, size = number, zone = optional(string) })", `{}`, `node: attributes "name" and "size" are required`},
+		"one missing beside an optional":    {"object({ name = string, zone = optional(string) })", `{"zone":"z"}`, `node: attribute "name" is required`},
+		"an attribute in another form":      {"object({ café = number })", `{"café":"a"}`, "node.café: a number is required"},
+		"a bool for a number":               {"number", `true`, `node: number required, but have bool`},
+		"a number for a bool":               {"bool", `1`, `node: bool required, but have number`},
+		"a list for a string":               {"list(string)", `["a",["b"]]`, `node[1]: string required, but have tuple`},
+		"a string for a list":               {"list(string)", `"a"`, `node: list of string required, but have string`},
+		"a list for an object":              {"object({ name = string })", `["a"]`, `node: object required, but have tuple`},
+		"an object for a list":              {"list(string)", `{"a":"b"}`, `node: list of string required`},
+		"a list beside a string in a map":   {"map(any)", `{"a":"x","b":["y"]}`, `node: all map elements must have the same type`},
+		"an object beside a list in a list": {"list(any)", `[["a"],{"b":1}]`, `node: all list elements must have the same type`},
+	}
+	for name, sent := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := updateConfig(nodeWorld(t, sent.typeExpression), `{"node":`+sent.value+`}`)
+
+			problems := app.FieldErrors(err)
+			require.Len(t, problems, 1)
+			assert.Equal(t, sent.message, problems[0].Message)
+		})
+	}
+}
+
+// Terraform converts each of these in a .tfvars.json, so refusing one would
+// refuse a value tofu runs with.
 func TestUpdateStackTemplateConfig_ValueTerraformWouldConvertIsAccepted(t *testing.T) {
-	// Terraform reads "3" as a number in a .tfvars.json, so refusing it
-	// would refuse a value tofu runs with.
-	w := apptest.NewWorld(t)
-	w.GivenIdleStackTemplate()
-	w.GivenRevision(apptest.RevisionID, domain.TemplateVariable{Name: "count", TypeExpression: "number"})
-	w.GrantStack(operator, authorization.RelationOperator)
+	cases := map[string]struct{ typeExpression, value string }{
+		"a number in quotes":              {"number", `"3"`},
+		"a bool in quotes, in a list":     {"list(bool)", `["true","0"]`},
+		"a number and a bool for strings": {"set(string)", `[1,true]`},
+		"a null inside":                   {"object({ name = string, sizes = list(number) })", `{"name":null,"sizes":[1,null]}`},
+		"an optional attribute left out":  {"object({ name = string, size = optional(number, 3) })", `{"name":"a"}`},
+		"an attribute the type lacks":     {"object({ name = string })", `{"name":"a","other":[1]}`},
+		"an attribute in another form":    {"object({ caf\u00e9 = string })", `{"cafe\u0301":"a"}`},
+		"simple values for any":           {"list(any)", `["a",1,null,true]`},
+		"a null beside a list for any":    {"map(any)", `{"a":["x"],"b":null}`},
+		"anything for any":                {"object({ rest = any })", `{"rest":["a",{"b":[1]}]}`},
+		"anything without a type":         {"", `["a",{"b":[1]}]`},
+	}
+	for name, sent := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.NoError(t, updateConfig(nodeWorld(t, sent.typeExpression), `{"node":`+sent.value+`}`))
+		})
+	}
+}
 
-	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
-		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"count":"3"}`),
-	})
+// Reading a number takes time with the square of its length, so tofu, which
+// takes one of any length, is left to read this text.
+func TestUpdateStackTemplateConfig_DoesNotReadANumberOfMoreThan1000Characters(t *testing.T) {
+	err := updateConfig(nodeWorld(t, "number"), `{"node":"`+strings.Repeat("x", 1_001)+`"}`)
 
-	require.NoError(t, err)
+	assert.NoError(t, err)
+}
+
+func TestUpdateStackTemplateConfig_RequiredVariableSentAsNullIsMissing(t *testing.T) {
+	w := variablesWorld(t, domain.TemplateVariable{Name: "region", TypeExpression: "string", Required: true})
+
+	err := updateConfig(w, `{"region":null}`)
+
+	assert.Equal(t, []fieldProblem{{Path: []string{"config", "region"}, Issue: app.IssueRequired}}, fieldProblems(err))
+}
+
+func TestUpdateStackTemplateConfig_RefusesWhatIsNotOneObject(t *testing.T) {
+	for _, config := range []string{`null`, `["a"]`, `{} {}`, `{"node":`} {
+		t.Run(config, func(t *testing.T) {
+			err := updateConfig(nodeWorld(t, "string"), config)
+
+			assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueNotObject}}, fieldProblems(err))
+		})
+	}
+}
+
+// Checking a value takes memory in step with its size, whatever its shape and
+// its type. Each config here is under 300 KB.
+func TestUpdateStackTemplateConfig_ChecksAValueInMemoryLikeItsSize(t *testing.T) {
+	cases := map[string]struct{ typeExpression, value string }{
+		"a long text 1,000 deep":                 {"", strings.Repeat("[", 1_000) + `"` + strings.Repeat("x", 250_000) + `"` + strings.Repeat("]", 1_000)},
+		"lists 9,000 deep":                       {"", strings.Repeat("[", 9_000) + strings.Repeat("]", 9_000)},
+		"a number of 10 million digits in a set": {"set(number)", `["1e10000000"]`},
+		"9,000 objects of optional attributes":   {"list(object({" + optionalAttributes(400) + "}))", repeated("{}", 9_000)},
+	}
+	for name, sent := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := nodeWorld(t, sent.typeExpression)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+
+			err := updateConfig(w, `{"node":`+sent.value+`}`)
+
+			runtime.ReadMemStats(&after)
+			require.NoError(t, err)
+			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(20<<20))
+		})
+	}
+}
+
+// optionalAttributes declares a0, a1 and so on, n of them.
+func optionalAttributes(n int) string {
+	var declared strings.Builder
+	for i := range n {
+		fmt.Fprintf(&declared, "a%d = optional(number),", i)
+	}
+	return declared.String()
 }
 
 // jsonb can't store a NUL, so a value holding one used to fail in the store
@@ -321,29 +441,23 @@ func TestChangeStackTemplateRevision_NULIsRefusedUnderTheVariableHoldingIt(t *te
 	assert.Equal(t, apptest.RevisionID, w.Store.StackTemplates[apptest.StackTemplateID].DesiredTemplateRevisionID)
 }
 
-// A config holds at most 10,000 values, every element and member at any
-// depth counted, because type-checking a list or map takes time quadratic in
-// its length (#736). The count doesn't depend on a variable's type, so the
-// tests at the bound use untyped ones, which type-check fast either way.
+// A config holds at most 10,000 values, every element and member at any depth
+// counted, because every read of a stack decodes and compares it.
 
 // repeated is a JSON array of n copies of element.
 func repeated(element string, n int) string {
 	return "[" + strings.TrimSuffix(strings.Repeat(element+",", n), ",") + "]"
 }
 
-// configBoundWorld is the idle template, its revision declaring ports, a
-// list(number) as in #736, and two untyped variables.
+// configBoundWorld is the idle template, its revision declaring ports, a list of
+// numbers, and two untyped variables.
 func configBoundWorld(t *testing.T) *apptest.World {
 	t.Helper()
-	w := apptest.NewWorld(t)
-	w.GivenIdleStackTemplate()
-	w.GivenRevision(apptest.RevisionID,
+	return variablesWorld(t,
 		domain.TemplateVariable{Name: "ports", TypeExpression: "list(number)"},
 		domain.TemplateVariable{Name: "items"},
 		domain.TemplateVariable{Name: "more"},
 	)
-	w.GrantStack(operator, authorization.RelationOperator)
-	return w
 }
 
 func updateConfig(w *apptest.World, config string) error {
@@ -353,24 +467,40 @@ func updateConfig(w *apptest.World, config string) error {
 	return err
 }
 
+// oneValueEach are values that count as one, however they are written.
+var oneValueEach = map[string]string{
+	"numbers":                 `0`,
+	"texts with JSON's signs": `",[{\",[{\\"`,
+	"empty lists":             "[ \n]",
+	"empty objects":           "{\t\r}",
+}
+
 func TestUpdateStackTemplateConfig_ConfigOfMoreThan10000ValuesIsRefused(t *testing.T) {
-	w := configBoundWorld(t)
+	for name, value := range oneValueEach {
+		t.Run(name, func(t *testing.T) {
+			w := configBoundWorld(t)
 
-	// ports and its 10,000 elements are 10,001 values.
-	err := updateConfig(w, `{"ports":`+repeated("0", 10_000)+`}`)
+			// items and its 10,000 elements are 10,001 values.
+			err := updateConfig(w, `{"items":`+repeated(value, 10_000)+`}`)
 
-	require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
-	assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueTooLong}}, fieldProblems(err))
-	assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
+			require.ErrorIs(t, err, app.ErrStackTemplateConfigInvalid)
+			assert.Equal(t, []fieldProblem{{Path: []string{"config"}, Issue: app.IssueTooLong}}, fieldProblems(err))
+			assert.JSONEq(t, `{"size":"m"}`, string(w.Store.StackTemplates[apptest.StackTemplateID].DesiredConfigJSON))
+		})
+	}
 }
 
 func TestUpdateStackTemplateConfig_ConfigOf10000ValuesIsStored(t *testing.T) {
-	w := configBoundWorld(t)
+	for name, value := range oneValueEach {
+		t.Run(name, func(t *testing.T) {
+			w := configBoundWorld(t)
 
-	// items and its 9,999 elements are 10,000 values.
-	err := updateConfig(w, `{"items":`+repeated("0", 9_999)+`}`)
+			// items and its 9,999 elements are 10,000 values.
+			err := updateConfig(w, `{"items":`+repeated(value, 9_999)+`}`)
 
-	require.NoError(t, err)
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestUpdateStackTemplateConfig_ValuesAreCountedAcrossVariables(t *testing.T) {

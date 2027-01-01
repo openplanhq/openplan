@@ -1264,50 +1264,35 @@ func writeRunQueued(response http.ResponseWriter, request *http.Request, run dom
 	writeJSON(response, http.StatusAccepted, newTemplateRunResponse(run))
 }
 
-// stackTemplateConfigJSON prepares a request's config for the app. It decodes
-// the config with UseNumber and encodes it again: decoding cleans what
-// Postgres would refuse (invalid UTF-8 and lone surrogates become U+FFFD; a
-// key written twice keeps its last value), and json.Number keeps each number
-// as written, where float64 rounded any past 2^53 before tofu saw it (#694).
-// A config the request left out, or sent as null, stays nil: an install reads
-// that as {}, while an edit or a revision change decides for itself what a
-// missing config means. One that isn't an object, or holds a number out of
+// stackTemplateConfigJSON checks a request's config for the app, which cleans
+// it. A config the request left out, or sent as null, stays nil: an install
+// reads that as {}, while an edit or a revision change decides for itself what
+// a missing config means. One that isn't an object, or holds a number out of
 // bounds, is a body the schema refuses.
 func stackTemplateConfigJSON(response http.ResponseWriter, config json.RawMessage) (json.RawMessage, bool) {
 	trimmed := bytes.TrimSpace(config)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return nil, true
 	}
-	decoder := json.NewDecoder(bytes.NewReader(trimmed))
-	decoder.UseNumber()
-	var object map[string]any
-	if err := decoder.Decode(&object); err != nil || !configNumbersInBounds(object) {
+	if err := app.CheckConfigSize(trimmed); err != nil {
+		writeAppError(response, err)
+		return nil, false
+	}
+	if object, ok := domain.DecodeConfig(trimmed); !ok || !configNumbersInBounds(object) {
 		writeMalformedBody(response, schemaMismatch)
 		return nil, false
 	}
-	// Encoding what was just decoded can't fail on anything the caller sent:
-	// a failure is the server's.
-	configJSON, err := json.Marshal(object)
-	if err != nil {
-		writeAppError(response, fmt.Errorf("encode stack template config: %w", err))
-		return nil, false
-	}
-	return configJSON, true
+	return trimmed, true
 }
 
-// maxConfigNumberLength bounds a config number's text. Checking a value
-// against its variable's type and comparing configs at the apply gate both
-// cost time that grows with a number's digits, and tofu keeps only about 154
-// of them; 1000 characters is far past any real value.
-const maxConfigNumberLength = 1000
-
 // configNumbersInBounds reports whether every number in a decoded config is
-// at most maxConfigNumberLength characters and within float64's range, too
+// at most app.MaxNumberLength characters and within float64's range, too
 // large and too small alike. Past it the config was refused (too large) or
 // stored as 0 (too small) when it decoded to float64. A number kept exactly
 // past that range is a hazard: Postgres stores 1e-16383 compactly but writes
 // it out as 16,385 characters, so a list of them runs every read of the stack
-// out of memory, and its numeric overflows not far beyond.
+// out of memory, and its numeric overflows not far beyond. A zero is no
+// different: it is bounded as a 1 with its exponent would be.
 func configNumbersInBounds(value any) bool {
 	switch value := value.(type) {
 	case map[string]any:
@@ -1323,22 +1308,19 @@ func configNumbersInBounds(value any) bool {
 			}
 		}
 	case json.Number:
-		if len(value) > maxConfigNumberLength {
+		if len(value) > app.MaxNumberLength {
 			return false
 		}
+		text := strings.ToLower(string(value))
+		if mantissa, exponent, _ := strings.Cut(text, "e"); strings.Trim(mantissa, "-0.") == "" {
+			text = "1e" + cmp.Or(exponent, "0")
+		}
 		// ParseFloat fails only past the largest float64; past the smallest
-		// it rounds to 0, which is only right for a zero.
-		number, err := strconv.ParseFloat(string(value), 64)
-		return err == nil && (number != 0 || isZeroLiteral(value))
+		// it rounds to 0.
+		number, err := strconv.ParseFloat(text, 64)
+		return err == nil && number != 0
 	}
 	return true
-}
-
-// isZeroLiteral reports whether a JSON number is written as zero: no digit of
-// its mantissa is anything but 0, whatever its sign and exponent.
-func isZeroLiteral(number json.Number) bool {
-	mantissa, _, _ := strings.Cut(strings.ToLower(string(number)), "e")
-	return strings.Trim(mantissa, "-0.") == ""
 }
 
 type registerTemplateRequest struct {
