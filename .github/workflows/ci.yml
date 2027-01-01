@@ -79,6 +79,7 @@ jobs:
             web:
               - "web/**"
               - "testdata/applied_cases.json"
+              - "testdata/slug_cases.json"
               - ".github/workflows/ci.yml"
             site:
               - "site/**"

@@ -63,6 +63,51 @@ func TestCreateStack_KeepsTheSlugAndTagsItWasGiven(t *testing.T) {
 		`"effective_capabilities":{"can_view":true,"can_operate":true,"can_approve":true,"can_manage_access":true}}`, response.Body.String())
 }
 
+// Spaces and line breaks around what was sent are no reason to refuse it. The
+// slug is kept without them; a tag is kept as it was sent.
+func TestCreateStack_TakesASlugAndTagsWithSpacesAround(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks",
+		`{"name":"Payments","slug":" payments-prod\n","tags":{" env ":" prod\n"}}`)
+
+	assert.Equal(t, http.StatusCreated, response.Code)
+	assert.Equal(t, "payments-prod", h.world.Store.Stacks["new-stack-1"].Slug)
+	assert.Equal(t, map[string]string{" env ": " prod\n"}, h.world.Store.Stacks["new-stack-1"].Tags)
+}
+
+// Everything wrong is said at once, a tag's key and value both, and a key is
+// named as it was sent. 0x7f is the one control character that doesn't come
+// before the space.
+func TestCreateStack_SaysAllThatIsWrongWithASlugAndItsTags(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks",
+		`{"name":"","slug":"payments_prod","tags":{" ":"x"," cost center ":"a\u007fb"}}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"5 fields need attention.","request_id":"req-1","errors":[`+
+		`{"pointer":"#/name","issue":"required","detail":"name is required"},`+
+		`{"pointer":"#/slug","issue":"invalid_format","detail":"slug may contain only lowercase letters, digits and hyphens"},`+
+		`{"pointer":"#/tags/%20","issue":"required","detail":"a tag needs a key"},`+
+		`{"pointer":"#/tags/%20cost%20center%20","issue":"invalid_format","detail":"a key may contain only letters, digits and - _ . / :"},`+
+		`{"pointer":"#/tags/%20cost%20center%20","issue":"invalid_format","detail":"a value can't hold a tab or another control character"}]}`,
+		response.Body.String())
+}
+
+// Only small letters: a slug is never changed to fit.
+func TestCreateStack_RefusesACapitalInASlug(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks", `{"name":"Payments","slug":"Prod"}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+}
+
 // Each tag at fault is named, in the order of its key, so a form can put the
 // reason on it.
 // @openspec ui/create-stack#a-character-a-key-cant-have
