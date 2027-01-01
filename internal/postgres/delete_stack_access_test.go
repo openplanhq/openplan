@@ -265,7 +265,7 @@ func TestANewStackWithADeletedOnesNameHasNothingOfIt(t *testing.T) {
 	// stack-1 is called web, holds st-web and its secret, and is olive's.
 	a := withAccess(t)
 	service := a.serviceOver(a.store)
-	service.StackIDs = stackTwo{}
+	service.StackIDs = nextStackID("stack-2")
 	require.NoError(t, deleteAsOlive(t.Context(), service))
 
 	_, err := service.CreateStack(as(t.Context(), "ada"), app.CreateStackCommand{TenantID: tenantA, Name: "web"})

@@ -3368,10 +3368,15 @@ components:
         slug:
           type: string
           description: |
-            URL-safe identifier, unique within the tenant. Made from the name
-            when left out.
+            URL-safe identifier, unique within the tenant: lowercase letters,
+            digits and hyphens. Made from the name when left out or empty.
         tags:
           type: object
+          description: |
+            A key is made of letters, digits and `- _ . / :`, and can't be
+            empty. A value is any text without control characters, and can be
+            empty. Each tag refused has its own entry in `errors`, pointing at
+            `#/tags/<key>`.
           additionalProperties: { type: string }
       required: [name]
 

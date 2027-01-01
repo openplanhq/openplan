@@ -74,7 +74,7 @@ func takesPatsPlatformRole(a access, service *app.Service, sub string) error {
 }
 
 func createsStackTwo(a access, service *app.Service, sub string) error {
-	service.StackIDs = stackTwo{}
+	service.StackIDs = nextStackID("stack-2")
 	_, err := service.CreateStack(as(a.t.Context(), sub), app.CreateStackCommand{TenantID: tenantA, Name: "Billing"})
 	return err
 }
