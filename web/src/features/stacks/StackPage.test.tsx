@@ -2,10 +2,10 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import { Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../../api/queryKeys";
-import type { AttentionItem, StackTemplate } from "../../api/types";
+import type { AttentionItem, StackTemplate, TemplateRun } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
 import { buildAttention, buildRun, buildStackTemplate, buildStackView, buildVariable } from "../../test/builders";
-import { inTurn, json, stubRoutes } from "../../test/fetch";
+import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
 import { renderPage } from "../../test/render";
 import StackIndexPanel from "./StackIndexPanel";
 import StackPage from "./StackPage";
@@ -24,7 +24,13 @@ const cache = buildStackTemplate({ id: "st-3", workspace_name: "cache" });
 // dns with a plan waiting for approval.
 const euWest = buildStackTemplate({ id: "st-1", key: "eu-west", display_name: "whoami" });
 const usEast = buildStackTemplate({ id: "st-2", key: "us-east", display_name: "whoami" });
-const dnsWaiting = buildStackTemplate({ id: "st-2", workspace_name: "dns", pending_plan_run_id: "run-4" });
+const dnsWaiting = buildStackTemplate({
+  id: "st-2",
+  workspace_name: "dns",
+  pending_plan_run_id: "run-4",
+  pending_plan_at: "2026-03-14T05:21:00Z",
+  active_run: buildRun({ id: "run-4", stack_template_id: "st-2", operation: "apply", status: "waiting_approval" })
+});
 // dns as an attention item names it.
 const dnsNamed = { id: "st-2", key: "dns", workspace_name: "dns", display_name: "", shares_name: false };
 
@@ -484,12 +490,12 @@ describe("StackPage", () => {
 
   // @openspec ui/stack-page#a-template-that-needs-a-person
   it("chips a template with a plan waiting for approval", async () => {
-    routesWith(stackRead([network, dnsWaiting]), [buildAttention("waiting_approval", { stack_template: dnsNamed })]);
+    routesWith(stackRead([network, dnsWaiting]));
     renderStackPage();
 
     await templateList();
 
-    expect(await within(templateRow("dns")).findByText("plan to approve")).toBeInTheDocument();
+    expect(within(templateRow("dns")).getByText("plan to approve")).toBeInTheDocument();
   });
 
   // @openspec ui/stack-page#a-template-that-needs-a-person
@@ -525,31 +531,29 @@ describe("StackPage", () => {
 
   // @openspec ui/stack-page#a-failed-destroy-about-to-be-tried-again
   it("chips a failed destroy first while its next destroy's plan waits", async () => {
-    routesWith(stackRead([network, buildStackTemplate({ id: "st-2", workspace_name: "dns", lifecycle: "failed" })]), [
-      buildAttention("waiting_approval", { stack_template: dnsNamed })
-    ]);
+    routesWith(stackRead([network, { ...dnsWaiting, lifecycle: "failed" }]));
     renderStackPage();
 
     await templateList();
 
-    expect(await within(templateRow("dns")).findByText("+1")).toBeInTheDocument();
+    expect(within(templateRow("dns")).getByText("+1")).toBeInTheDocument();
     expect(within(templateRow("dns")).getByText("destroy failed")).toBeInTheDocument();
     expect(within(templateRow("dns")).queryByText("plan to approve")).not.toBeInTheDocument();
   });
 
   it("ignores what needs attention on other stacks", async () => {
-    routesWith(stackRead([network, dnsWaiting]), [
+    routesWith(stackRead([network, dns]), [
       // On this stack, so the list has the attention list once dns is chipped.
-      buildAttention("waiting_approval", { stack_template: dnsNamed }),
+      buildAttention("run_failed", { stack_template: dnsNamed }),
       // On another stack, under a template id the same as network's.
-      buildAttention("waiting_approval", { stack: { id: "stack-2", name: "Staging", slug: "staging" }, stack_template: { id: "st-1", key: "network", workspace_name: "network", display_name: "", shares_name: false } })
+      buildAttention("run_failed", { stack: { id: "stack-2", name: "Staging", slug: "staging" }, stack_template: { id: "st-1", key: "network", workspace_name: "network", display_name: "", shares_name: false } })
     ]);
     renderStackPage();
     await templateList();
 
-    await within(templateRow("dns")).findByText("plan to approve");
+    await within(templateRow("dns")).findByText("plan failed");
 
-    expect(within(templateRow("network")).queryByText("plan to approve")).not.toBeInTheDocument();
+    expect(within(templateRow("network")).queryByText("plan failed")).not.toBeInTheDocument();
   });
 
   // @openspec ui/stack-page#filter-by-name
@@ -716,23 +720,21 @@ describe("StackPage: what last happened", () => {
 
   // @openspec ui/stack-page#a-plan-that-waits
   it("dates a waiting plan in its row", async () => {
-    routesWith(stackRead([network, dnsWaiting]), [buildAttention("waiting_approval", { stack_template: dnsNamed, at: AT })]);
+    routesWith(stackRead([network, { ...dnsWaiting, pending_plan_at: AT }]));
     renderStackPage();
 
     await templateList();
 
-    // The attention list arrives after the stack: wait for its time.
-    await within(templateRow("dns")).findByText("4 days ago");
     expect(templateRow("dns")).toHaveTextContent("Planned 4 days ago");
   });
 
   it("says Planned alone when the waiting plan's time is unknown", async () => {
-    routesWith(stackRead([network, dnsWaiting]), [buildAttention("waiting_approval", { stack_template: dnsNamed })]);
+    routesWith(stackRead([network, { ...dnsWaiting, pending_plan_at: undefined }]));
     renderStackPage();
 
     await templateList();
 
-    expect(await within(templateRow("dns")).findByText("Planned")).toBeInTheDocument();
+    expect(within(templateRow("dns")).getByText("Planned")).toBeInTheDocument();
   });
 
   // @openspec ui/stack-page#a-plan-an-apply-or-a-destroy-that-failed
@@ -771,13 +773,56 @@ describe("StackPage: what last happened", () => {
   });
 
   // @openspec ui/stack-page#a-template-being-destroyed
-  it("dates nothing while a destroy runs, rather than the apply it is undoing", async () => {
-    routesWith(stackRead([buildStackTemplate({ id: "st-1", workspace_name: "network", lifecycle: "destroying", last_applied_at: AT })]));
+  it("says destroying while a destroy runs, rather than when the apply it is undoing was", async () => {
+    routesWith(stackRead([{ ...applied, lifecycle: "destroying", active_run: buildRun({ operation: "destroy", status: "running" }) }]));
     renderStackPage();
 
     await templateList();
 
+    expect(templateRow("network")).toHaveTextContent("destroying");
     expect(templateRow("network")).not.toHaveTextContent(/Applied|Planned|Failed/);
+  });
+
+  // @openspec ui/stack-page#a-run-that-is-going
+  it("says planning while a run plans, rather than when it was applied", async () => {
+    routesWith(stackRead([{ ...applied, active_run: buildRun({ operation: "plan", status: "running" }) }]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(templateRow("network")).toHaveTextContent("planning");
+    expect(templateRow("network")).not.toHaveTextContent("Applied");
+  });
+
+  // @openspec ui/stack-page#the-first-apply-is-going
+  it("says applying while the first apply runs, rather than Never applied", async () => {
+    routesWith(stackRead([{ ...network, active_run: buildRun({ operation: "apply", status: "running", auto_approve: true }) }]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(templateRow("network")).toHaveAccessibleName(/applying/);
+    expect(templateRow("network")).not.toHaveTextContent("Never applied");
+  });
+
+  // @openspec ui/stack-page#a-run-that-hasnt-begun
+  it.each(["queued", "approved"] as const)("says %s for a run that is", async (status) => {
+    routesWith(stackRead([{ ...applied, active_run: buildRun({ operation: "apply", status }) }]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(templateRow("network")).toHaveTextContent(status);
+  });
+
+  it("keeps the mark of a failed destroy while a new one is planned", async () => {
+    routesWith(stackRead([{ ...applied, lifecycle: "failed", active_run: buildRun({ operation: "destroy", status: "running" }) }]));
+    renderStackPage();
+
+    await templateList();
+
+    expect(templateRow("network")).toHaveTextContent("planning");
+    expect(within(templateRow("network")).getByText("destroy failed")).toBeInTheDocument();
   });
 
   // @openspec ui/stack-page#a-template-nobody-has-applied
@@ -796,12 +841,12 @@ describe("StackPage: what last happened", () => {
   it("dates the open template's apply once its run ends, without a reload", async () => {
     let ended = false;
     stubRoutes({
-      [STACK]: () => stackRead([ended ? applied : network]),
+      [STACK]: () => stackRead([ended ? applied : { ...network, active_run: buildRun({ operation: "apply", status: "running" }) }]),
       [ATTENTION]: page([]),
       "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([buildRun({ operation: "apply", status: ended ? "completed" : "running" })])
     });
     const { queryClient } = renderStackPage();
-    await screen.findByText("planning");
+    await screen.findAllByText("planning");
 
     ended = true;
     await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
@@ -842,7 +887,7 @@ describe("StackPage: what last happened", () => {
   });
 });
 
-describe("StackPage: a template that isn't open", () => {
+describe("StackPage: as runs start, move and end", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
   });
@@ -851,20 +896,123 @@ describe("StackPage: a template that isn't open", () => {
     vi.useRealTimers();
   });
 
+  const dnsApplying = { ...dns, active_run: buildRun({ stack_template_id: "st-2", operation: "apply", auto_approve: true, status: "running" }) };
+
+  /** The page with network open, as the server's answers change under it. */
+  async function pageOver(stack: Response, runs: TemplateRun[] = [], attention: AttentionItem[] = []) {
+    const answers = { stack: async () => stack.clone(), attention: async () => page(attention), runs };
+    stubRoutes({
+      [STACK]: () => answers.stack(),
+      [ATTENTION]: () => answers.attention(),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page(answers.runs)
+    });
+    const { queryClient } = renderStackPage();
+    await templateList();
+    return { answers, queryClient };
+  }
+
+  /** What the open template's header says of its state. */
+  function header() {
+    return screen.getByRole("heading", { level: 2 }).parentElement;
+  }
+
+  const planned = { add: 1, change: 0, destroy: 0 };
+  const waiting = buildRun({ operation: "apply", status: "waiting_approval", plan_summary: planned });
+
+  // While another template runs, the stack is read far more often than the
+  // open template's runs, which were all settled.
+  it.each<[string, TemplateRun | null, TemplateRun, string]>([
+    ["starts a run on", null, buildRun({ operation: "plan", status: "running" }), "planning"],
+    ["approves the plan of", waiting, { ...waiting, status: "running" }, "applying"],
+    ["discards the plan of", waiting, { ...waiting, status: "canceled" }, "discarded"]
+  ])("keeps the runs in step with the header when someone else %s the open template", async (_, before, after, word) => {
+    const { answers } = await pageOver(stackRead([{ ...network, active_run: before }, dnsApplying]), before ? [before] : []);
+    const unfinished = after.status === "canceled" ? null : after;
+    answers.stack = async () => stackRead([{ ...network, active_run: unfinished }, dnsApplying]);
+    answers.runs = [after];
+
+    await act(() => vi.advanceTimersByTimeAsync(1600));
+
+    expect(within(screen.getByRole("table")).getByText(word)).toBeInTheDocument();
+    expect(header()).toHaveTextContent(unfinished ? word : "not applied");
+  });
+
+  // What needs attention drops the failure as soon as a new run starts.
+  it("goes from a failed first apply to the run that tries it again, with no not applied between", async () => {
+    const failed = buildRun({ id: "run-1", operation: "apply", status: "failed", plan_summary: planned });
+    const again = buildRun({ id: "run-2", run_number: 2, operation: "apply", status: "queued" });
+    const { answers, queryClient } = await pageOver(stackRead([network]), [failed], [buildAttention("run_failed", { run: failed })]);
+    await within(header()!).findByText("apply failed");
+    let stackSaysSo = () => {};
+    answers.stack = () => new Promise((resolve) => (stackSaysSo = () => resolve(stackRead([{ ...network, active_run: again }]))));
+    answers.attention = async () => page<AttentionItem>([]);
+    answers.runs = [again, failed];
+
+    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    const between = header()?.textContent;
+    stackSaysSo();
+    await within(header()!).findByText("queued");
+
+    expect(between).toContain("apply failed");
+  });
+
+  /** dns as it is once, and then, ms later, as it is after. */
+  async function onceThen(once: StackTemplate, after: StackTemplate, ms: number) {
+    const { answers } = await pageOver(stackRead([network, once]));
+    answers.stack = async () => stackRead([network, after]);
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+  }
+
   // @openspec ui/stack-page#a-plan-starts-to-wait-on-another-template
   it("marks a plan that starts waiting on it within 30 seconds, without a reload", async () => {
-    let attention: AttentionItem[] = [];
-    stubRoutes({
-      [STACK]: () => stackRead([network, dns]),
-      [ATTENTION]: () => page(attention),
-      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([])
-    });
-    renderStackPage();
-    await templateList();
-
-    attention = [buildAttention("waiting_approval", { stack_template: dnsNamed })];
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await onceThen(dns, dnsWaiting, 30_000);
 
     expect(within(templateRow("dns")).getByText("plan to approve")).toBeInTheDocument();
+  });
+
+  // @openspec ui/stack-page#a-run-someone-else-starts
+  it("says planning within 30 seconds of someone else starting a run on it", async () => {
+    await onceThen(dns, { ...dns, active_run: buildRun({ stack_template_id: "st-2", operation: "plan", status: "running" }) }, 30_000);
+
+    expect(templateRow("dns")).toHaveTextContent("planning");
+  });
+
+  // @openspec ui/stack-page#an-apply-ends-on-another-template
+  it("says it was applied once an apply of it ends, without a reload", async () => {
+    await onceThen(dnsApplying, { ...dns, active_run: null, live_state: "matches", last_applied_at: "2026-03-14T05:21:00Z" }, 1500);
+
+    expect(templateRow("dns")).toHaveTextContent("Applied");
+  });
+
+  // The stack says that the run is over one request before the attention list
+  // says that it failed.
+  // @openspec ui/stack-page#a-run-on-another-template-fails
+  it("goes from applying to failed when its first apply fails, with no Never applied between", async () => {
+    const { answers } = await pageOver(stackRead([network, dnsApplying]));
+    let attentionSaysSo = () => {};
+    answers.stack = async () => stackRead([network, { ...dns, active_run: null }]);
+    answers.attention = () =>
+      new Promise((resolve) => {
+        const failed = buildRun({ operation: "apply", auto_approve: true, status: "failed" });
+        attentionSaysSo = () => resolve(page([buildAttention("run_failed", { stack_template: dnsNamed, run: failed, at: "2026-03-14T05:21:00Z" })]));
+      });
+
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+    const between = templateRow("dns").textContent;
+    attentionSaysSo();
+    await within(templateRow("dns")).findByText("apply failed");
+
+    expect(between).toContain("applying");
+    expect(templateRow("dns")).toHaveTextContent("Failed");
+  });
+
+  it("stays as it was when the stack can't be read again", async () => {
+    const { answers } = await pageOver(stackRead([network, dnsApplying]));
+    answers.stack = async () => problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500);
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Payments");
+    expect(templateRow("dns")).toHaveTextContent("applying");
   });
 });

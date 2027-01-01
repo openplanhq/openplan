@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isTerminalRunStatus } from "../../api/polling";
 import { queryKeys } from "../../api/queryKeys";
 import type { AttentionItem, StackTemplate, TemplateRevision, TemplateRun } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
@@ -94,6 +95,48 @@ describe("TemplatePanel", () => {
 
   // A finished destroy takes the template out of the stack while someone may
   // still be reading its run.
+  // The stack goes on being read, every 1.5 s while another template runs.
+  describe("as the stack goes on being read", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const busy = buildStackTemplate({ id: "st-2", active_run: buildRun({ status: "running" }) });
+
+    /** The stack's first two answers, and then none. */
+    function thenNoAnswer(first: Response, second: Response) {
+      const answers = [first, second];
+      const requests = routesWith(() => answers.shift() ?? new Promise<Response>(() => {}));
+      return () => requests.filter((request) => request.url === STACK).length;
+    }
+
+    it("goes on saying the template is not installed", async () => {
+      const reads = thenNoAnswer(stackWith(busy), stackWith(busy));
+      renderPanel();
+      await screen.findByText(notInstalled);
+
+      await act(() => vi.advanceTimersByTimeAsync(1600));
+
+      expect(reads()).toBe(3);
+      expect(screen.getByText(notInstalled)).toBeInTheDocument();
+    });
+
+    it("goes on offering Retry when looking again failed", async () => {
+      const reads = thenNoAnswer(stackWith(busy), serverError());
+      renderPanel();
+      await screen.findByRole("button", { name: "Retry" });
+
+      await act(() => vi.advanceTimersByTimeAsync(1600));
+
+      expect(reads()).toBe(3);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    });
+  });
+
   // @openspec ui/installed-template#its-destroy-ends-while-you-read-the-run
   it("keeps a template it has shown and the stack then lost, as destroyed", async () => {
     routesWith(inTurn(stackWith(network), stackWith()));
@@ -407,49 +450,85 @@ describe("TemplatePanel's header", () => {
   // In the server's order: waiting plans first, then failures.
   // @openspec ui/installed-template#a-failed-destroy-about-to-be-tried-again
   it("says a plan waits over a destroy that failed", async () => {
-    installed({ ...network, lifecycle: "failed" }, { attention: [buildAttention("waiting_approval"), buildAttention("destroy_failed")] });
+    installed(
+      { ...network, lifecycle: "failed", active_run: buildRun({ operation: "destroy", status: "waiting_approval" }) },
+      { attention: [buildAttention("waiting_approval"), buildAttention("destroy_failed")] }
+    );
     renderPanel();
 
     expect(await screen.findByText("waiting for approval")).toBeInTheDocument();
     expect(screen.queryByText("destroy failed")).not.toBeInTheDocument();
   });
 
-  // The runs are read again on their own while one moves (queries.test.tsx);
-  // here the read is asked for, and the rest is as that run left it.
-  // @openspec ui/installed-template#a-plan-starts-to-wait-while-you-look
-  it("says a plan waits once its run starts waiting, without a reload", async () => {
-    let waits = false;
+  /** The header says before while the template's newest run is as first; then
+      the run is as then, the stack has what it left, and the runs are read
+      again. They are on their own while one moves (queries.test.tsx). */
+  async function asItsRunMoves(before: string, first: TemplateRun[], then: TemplateRun, left: Partial<StackTemplate> = {}, attention: AttentionItem[] = []) {
+    const unfinished = (run?: TemplateRun) => (run && !isTerminalRunStatus(run.status) ? run : null);
+    let moved = false;
     stubRoutes({
-      [STACK]: () => stackWith(network),
-      "/v1/tenants/tenant-1/attention": () => page(waits ? [buildAttention("waiting_approval")] : []),
-      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([buildRun({ operation: "apply", status: waits ? "waiting_approval" : "running" })])
+      [STACK]: () => stackWith(moved ? { ...network, active_run: unfinished(then), ...left } : { ...network, active_run: unfinished(first[0]) }),
+      "/v1/tenants/tenant-1/attention": () => page(moved ? attention : []),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page(moved ? [then] : first)
     });
     const { queryClient } = renderPanel();
-    await screen.findByText("not applied");
+    await screen.findByText(before);
     await waitFor(() => expect(queryClient.getQueryState(queryKeys.templateRuns("tenant-1", "st-1"))?.status).toBe("success"));
 
-    waits = true;
+    moved = true;
     await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
+  }
+
+  const applyRun = (overrides: Partial<TemplateRun>) => buildRun({ operation: "apply", ...overrides });
+
+  // @openspec ui/installed-template#a-run-starts-while-you-look
+  it("says planning once a run starts, without a reload", async () => {
+    await asItsRunMoves("not applied", [], applyRun({ status: "running" }));
+
+    expect(await screen.findByText("planning")).toBeInTheDocument();
+  });
+
+  // @openspec ui/installed-template#a-destroy-begins-while-you-look
+  it("says destroying once a destroy begins to remove what the template made, without a reload", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const destroy = buildRun({ operation: "destroy", status: "running", plan_summary: { add: 0, change: 0, destroy: 2 } });
+    let begun = false;
+    stubRoutes({
+      [STACK]: () => stackWith({ ...network, live_state: "matches", active_run: destroy, lifecycle: begun ? "destroying" : "active" }),
+      "/v1/tenants/tenant-1/attention": () => page([]),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([destroy])
+    });
+    renderPanel();
+    await screen.findByText("applying");
+
+    begun = true;
+    await act(() => vi.advanceTimersByTimeAsync(1600));
+    vi.useRealTimers();
+
+    expect(screen.getByText("destroying")).toBeInTheDocument();
+  });
+
+  // @openspec ui/installed-template#a-plan-starts-to-wait-while-you-look
+  it("says a plan waits once its run starts waiting, without a reload", async () => {
+    await asItsRunMoves("planning", [applyRun({ status: "running" })], applyRun({ status: "waiting_approval" }));
 
     expect(await screen.findByText("waiting for approval")).toBeInTheDocument();
   });
 
   // @openspec ui/installed-template#an-apply-ends-while-you-look
   it("says applied once the run that applied it ends, without a reload", async () => {
-    let ended = false;
-    stubRoutes({
-      [STACK]: () => stackWith({ ...network, live_state: ended ? "matches" : "never" }),
-      "/v1/tenants/tenant-1/attention": () => page([]),
-      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([buildRun({ operation: "apply", status: ended ? "completed" : "running" })])
-    });
-    const { queryClient } = renderPanel();
-    await screen.findByText("not applied");
-    await waitFor(() => expect(queryClient.getQueryState(queryKeys.templateRuns("tenant-1", "st-1"))?.status).toBe("success"));
-
-    ended = true;
-    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns("tenant-1", "st-1") }));
+    await asItsRunMoves("planning", [applyRun({ status: "running" })], applyRun({ status: "completed" }), { live_state: "matches" });
 
     expect(await screen.findByText("applied")).toBeInTheDocument();
+  });
+
+  // @openspec ui/installed-template#a-run-fails-while-you-look
+  it("says plan failed once the run fails, without a reload", async () => {
+    const failed = applyRun({ status: "failed" });
+
+    await asItsRunMoves("planning", [applyRun({ status: "running" })], failed, {}, [buildAttention("run_failed", { run: failed })]);
+
+    expect(await screen.findByText("plan failed")).toBeInTheDocument();
   });
 });
 
