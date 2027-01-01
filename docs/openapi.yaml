@@ -3484,8 +3484,8 @@ components:
               description: |
                 The stack's installed templates that are applied: set to what
                 was last applied, not being destroyed or left by a destroy that
-                failed, and whose latest run neither waits for approval nor is a
-                plan or an apply that failed.
+                failed, and whose latest run is over and isn't a plan or an
+                apply that failed.
             activity:
               type: object
               description: What last happened on the stack.

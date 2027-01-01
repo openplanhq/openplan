@@ -101,7 +101,7 @@ Each row MUST say which stack it is, how many of its templates are applied, and 
 #### Scenario: How many are applied
 
 - **WHEN** a stack is listed
-- **THEN** the number counts the templates whose own page says applied, so one that waits for approval, failed, has changed or was never applied isn't in it
+- **THEN** the number counts the templates whose own page says applied, so one that has a run going, waits for approval, failed, has changed or was never applied isn't in it
 
 #### Scenario: What the number means
 
@@ -309,6 +309,8 @@ The page MUST say what to do next, or whom to ask, when there is nothing to list
 - **THEN** the page says you have no access, without a reload
 
 ## Why These Decisions
+
+**A template isn't counted as applied while a run of it is going** (owner, 2027-01-01): the number goes down by one during a run, as it does while a plan waits. Counting it would keep the number still, but it would say applied where the template's own page says planning.
 
 **The page lists stacks and nothing about their templates but how many are applied** (owner, 2026-12-30): a stack's templates are on its own page.
 

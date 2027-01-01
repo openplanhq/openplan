@@ -22,7 +22,22 @@ The page MUST name the template, its state, and the branch or tag it is on, on e
 
 ### Requirement: Say what state it is in
 
-When you open the template, and once what needs attention has loaded, the page MUST say its state in a word or two. What needs a person MUST come first, then a destroy under way; otherwise the state says whether the template is still set to what was last applied. Applied doesn't mean that nobody has changed the cloud since: only a plan finds that out.
+When you open the template, and once what needs attention has loaded, the page MUST say its state in a word or two. A run that hasn't finished MUST come first: what it is doing, in the word the list of runs has for it, or that its plan waits for approval. Then comes a failure; otherwise the state says whether the template is still set to what was last applied. Applied doesn't mean that nobody has changed the cloud since: only a plan finds that out.
+
+#### Scenario: A run that is going
+
+- **WHEN** the template is being planned or applied
+- **THEN** the state is planning or applying, whatever was applied before
+
+#### Scenario: The first apply is going
+
+- **WHEN** a template that was never applied is being applied
+- **THEN** the state is applying, rather than not applied
+
+#### Scenario: A run that hasn't begun
+
+- **WHEN** the template's run is queued, or its plan was approved and the apply hasn't begun
+- **THEN** the state is queued, or approved
 
 #### Scenario: A plan that waits
 
@@ -47,7 +62,7 @@ When you open the template, and once what needs attention has loaded, the page M
 #### Scenario: A destroy under way
 
 - **WHEN** you open the template while what it made is being destroyed
-- **THEN** the state is destroying, not applied
+- **THEN** the state is destroying, not applied, and not applying either, which is the list of runs' word for it
 
 #### Scenario: Still set to what was applied
 
@@ -71,7 +86,17 @@ When you open the template, and once what needs attention has loaded, the page M
 
 ### Requirement: Keep the state up to date
 
-While you look, the state MUST change without a reload once a plan starts to wait or the template is applied.
+While you look, the state MUST change without a reload as a run of the template starts, moves and ends.
+
+#### Scenario: A run starts while you look
+
+- **WHEN** a run of the template that is open starts
+- **THEN** the state says what it is doing, without a reload
+
+#### Scenario: A destroy begins while you look
+
+- **WHEN** a destroy of the template that is open begins to remove what it made
+- **THEN** the state says destroying, without a reload
 
 #### Scenario: A plan starts to wait while you look
 
@@ -82,6 +107,11 @@ While you look, the state MUST change without a reload once a plan starts to wai
 
 - **WHEN** an apply of the template that is open succeeds
 - **THEN** the state says applied, without a reload
+
+#### Scenario: A run fails while you look
+
+- **WHEN** a run of the template that is open fails
+- **THEN** the state says plan failed or apply failed, without a reload
 
 ### Requirement: Say when a newer revision is out
 
@@ -175,6 +205,8 @@ The page MUST stay on a template whose destroy ends while its own address is ope
 - **THEN** the run stays, the state says destroyed, and the tabs are gone
 
 ## Why These Decisions
+
+**What a run is doing is said in the word the list of runs has for it** (owner, 2027-01-01): so the state and the run under it agree. That is why queued and approved are states too, though they often last only a moment.
 
 **The page says "update available" and not what the update is** (owner, 2026-12-22): Change revision, one click away, says which commit it is.
 

@@ -4,7 +4,7 @@ import * as client from "./client";
 import { classifyQueryError } from "./problems";
 import { queryKeys } from "./queryKeys";
 import { isMovingRun, isSyncSettled, isTerminalRunStatus } from "./polling";
-import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, PlanChangesState, StackListItem, StackTemplate, StackView, StartAWSConnectionRequest, Template, TemplateRun, TemplateRunStatus } from "./types";
+import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackListItem, StackTemplate, StackView, Template, TemplateRun, TemplateRunStatus } from "./types";
 
 // What getNextPageParam gives back: the next page's cursor, or undefined on
 // the last page, which is how TanStack Query knows there is no next page.
@@ -111,12 +111,59 @@ export function useTemplateRevisionsQuery(tenantID: string, templateID: string) 
   });
 }
 
+/**
+ * One stack with its templates, kept up to date while it is on screen: quickly
+ * while a run on any of them moves, and slowly otherwise, for a run that
+ * someone else starts. Like a runs list, one that never loaded isn't polled.
+ */
 export function useStackQuery(tenantID: string, stackID: string) {
+  const queryClient = useQueryClient();
+  const queryKey = queryKeys.stack(tenantID, stackID);
   return useQuery({
-    queryKey: queryKeys.stack(tenantID, stackID),
-    queryFn: () => client.getStack(tenantID, stackID),
-    enabled: stackID !== ""
+    queryKey,
+    queryFn: async () => {
+      const before = queryClient.getQueryData<StackView>(queryKey);
+      const stack = await client.getStack(tenantID, stackID);
+      if (before) {
+        await followRuns(queryClient, tenantID, before, stack);
+      }
+      return stack;
+    },
+    enabled: stackID !== "",
+    refetchInterval: (query) => stackRefetchInterval(query.state.data)
   });
+}
+
+// Where the stack shows that a run started, moved or ended, what else the page
+// says about it is read again, so the two don't contradict each other: the
+// template's runs, and what needs attention.
+//
+// A run that is gone holds the stack back until what needs attention is there.
+// The stack can't say that the run failed, only that none is going, so without
+// it a first apply that failed would read as never applied for a moment.
+async function followRuns(queryClient: QueryClient, tenantID: string, before: StackView, after: StackView): Promise<void> {
+  const runsBefore = new Map(before.templates.map(({ id, active_run }) => [id, active_run]));
+  const moved = after.templates.filter(({ id, active_run }) => {
+    const was = runsBefore.get(id);
+    return was?.id !== active_run?.id || was?.status !== active_run?.status;
+  });
+  if (moved.length === 0) {
+    return;
+  }
+  for (const { id } of moved) {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns(tenantID, id) });
+  }
+  const attention = queryClient.refetchQueries({ queryKey: queryKeys.attention(tenantID) });
+  if (moved.some(({ active_run }) => !active_run)) {
+    await attention;
+  }
+}
+
+function stackRefetchInterval(stack: StackView | undefined): number | false {
+  if (stack === undefined) {
+    return false;
+  }
+  return stack.templates.some(({ active_run }) => active_run && isMovingRun(active_run)) ? POLL_INTERVAL_MS : SETTLED_RUNS_POLL_INTERVAL_MS;
 }
 
 /**
@@ -262,9 +309,9 @@ export function useTemplateRunQuery(tenantID: string, runID: string, options: { 
   });
 }
 
-// Once every run in a list has settled, nothing on screen can move. Runs this
-// page starts invalidate the list themselves, so the slow poll only has to
-// catch a run started from another tab or by someone else.
+// Once every run in a list, or on a stack, has settled, nothing on screen can
+// move. Runs this page starts invalidate the list themselves, so the slow poll
+// only has to catch a run started from another tab or by someone else.
 const SETTLED_RUNS_POLL_INTERVAL_MS = 30_000;
 
 // A runs list polls fast while a run in it is moving, and slowly once all of
@@ -540,9 +587,9 @@ export function useApproveRunMutation(tenantID: string) {
       // for approval" without reading it again.
       queryClient.setQueryData(queryKeys.templateRun(tenantID, run.id), run);
       queryClient.invalidateQueries({ queryKey: queryKeys.attention(tenantID) });
-      // The runs list polls slowly while the run waits, and the stack's header
-      // and chips refresh only when that list sees the run settle; reading it
-      // now puts it back on the fast poll.
+      // The runs list and the stack are polled slowly while the run waits.
+      // Reading the runs now puts both back on the fast poll
+      // (useRefreshStackOnRunChange).
       queryClient.invalidateQueries({ queryKey: queryKeys.templateRuns(tenantID, run.stack_template_id) });
     }
   });

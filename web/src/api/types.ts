@@ -257,6 +257,10 @@ export interface StackTemplate {
   pending_plan_at?: string;
   plan_state: PlanState;
   live_state: LiveState;
+  // The run that hasn't finished, as a list of runs has it, or null. It says
+  // nothing of a run that failed: what needs attention does. An api from before
+  // it was added, still up during an upgrade, leaves it out.
+  active_run?: TemplateRun | null;
   created_by: string;
   lifecycle: string;
   // What a cloud trust policy names to trust this install's runs. Absent when

@@ -49,15 +49,11 @@ export function groupAttentionByStack(items: AttentionItem[]): StackItems[] {
   return [...byStack.values()];
 }
 
-/** Each stack template's item, if it has one. A template whose destroy
-    failed has two while its next destroy's plan waits (#576), and the plan
-    is the one a person can act on, as the status label ranks them. */
+/** Each stack template's item, if it has one, for what went wrong with it. The
+    stack says itself that a plan waits. Where a failed destroy's next plan
+    waits there are two, and the failure is the later one in the list. */
 export function attentionByStackTemplate(items: AttentionItem[]): Map<string, AttentionItem> {
-  const byTemplate = new Map(items.map((item) => [item.stack_template.id, item]));
-  for (const item of items) {
-    if (item.kind === "waiting_approval") byTemplate.set(item.stack_template.id, item);
-  }
-  return byTemplate;
+  return new Map(items.map((item) => [item.stack_template.id, item]));
 }
 
 const TROUBLE_LABELS: Record<Trouble, string> = {

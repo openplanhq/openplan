@@ -303,13 +303,6 @@ describe("canSaveInstalledTemplateConfig", () => {
 });
 
 describe("stackTemplateStatus", () => {
-  // @openspec ui/installed-template#a-destroy-under-way
-  it("reads destroying while a destroy runs, even though the last apply is still live", () => {
-    const status = stackTemplateStatus(buildStackTemplate({ lifecycle: "destroying", live_state: "matches" }));
-
-    expect(status).toMatchObject({ label: "destroying", tone: "progress" });
-  });
-
   // @openspec ui/installed-template#a-destroy-that-stopped-partway
   it("reads destroy failed for the failed lifecycle, which only an interrupted destroy sets", () => {
     const status = stackTemplateStatus(buildStackTemplate({ lifecycle: "failed", live_state: "matches" }));

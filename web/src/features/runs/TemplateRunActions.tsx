@@ -27,7 +27,7 @@ interface TemplateRunActionsProps {
 //
 // Run state comes from the server's run history (useTemplateRunsQuery), not
 // local state, so it is the same for everyone who can view the stack. The
-// stack refresh when a run settles is the panel's: useRefreshStackOnRunChange.
+// stack refresh as a run moves is the panel's: useRefreshStackOnRunChange.
 export default function TemplateRunActions({ stackId, stackTemplate }: TemplateRunActionsProps) {
   const tenantID = useTenantID();
   const [errorMessage, setErrorMessage] = useState("");

@@ -2,8 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildRun, buildStackView, buildTemplate } from "../test/builders";
-import { json, noContent, problem, stubFetch, stubRoutes } from "../test/fetch";
+import { buildRun, buildStackTemplate, buildStackView, buildTemplate } from "../test/builders";
+import { inTurn, json, noContent, problem, stubFetch, stubRoutes } from "../test/fetch";
 import { testQueryClient } from "../test/render";
 import {
   cachedTemplateRuns,
@@ -29,7 +29,7 @@ import {
   useVersionQuery
 } from "./queries";
 import { queryKeys } from "./queryKeys";
-import type { Template, TemplateSyncStatus } from "./types";
+import type { Template, TemplateRun, TemplateSyncStatus } from "./types";
 
 const T = "t1";
 
@@ -49,6 +49,11 @@ function syncing(status: TemplateSyncStatus, overrides: Partial<Template> = {}):
 }
 
 const page = <T,>(items: T[], next_cursor: string | null = null) => json({ items, next_cursor });
+
+/** stack-1 with two templates, the second with this unfinished run, or none. */
+function stackWithRun(active_run: TemplateRun | null) {
+  return json(buildStackView({}, [buildStackTemplate({ id: "st-1", active_run: null }), buildStackTemplate({ id: "st-2", active_run })]));
+}
 
 function isInvalidated(queryClient: QueryClient, key: readonly unknown[]) {
   return queryClient.getQueryState(key)?.isInvalidated;
@@ -191,6 +196,82 @@ describe("polling", () => {
     await advance(60_000);
 
     expect(requests.length).toBe(1);
+  });
+
+  it("polls a stack every 1.5s while a run on any of its templates moves", async () => {
+    const requests = stubRoutes({ "/v1/tenants/t1/stacks/stack-1": stackWithRun(buildRun({ status: "running" })) });
+    hook(() => useStackQuery(T, "stack-1"));
+    await advance(0);
+
+    await advance(3000);
+
+    expect(requests.length).toBe(3);
+  });
+
+  // A plan can wait for days, and a run someone else starts is seen by then.
+  it.each([
+    ["nothing runs", null],
+    ["a plan waits for approval", buildRun({ status: "waiting_approval" })]
+  ])("polls a stack only every 30s while %s on it", async (_, run) => {
+    const requests = stubRoutes({ "/v1/tenants/t1/stacks/stack-1": stackWithRun(run) });
+    hook(() => useStackQuery(T, "stack-1"));
+    await advance(0);
+
+    await advance(29_000);
+    const beforeThirty = requests.length;
+    await advance(1000);
+
+    expect([beforeThirty, requests.length]).toEqual([1, 2]);
+  });
+
+  it("stops polling a stack whose first load failed, so its page doesn't swing between loading and failed", async () => {
+    const requests = stubFetch(problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500));
+    hook(() => useStackQuery(T, "stack-1"));
+    await advance(0);
+
+    await advance(60_000);
+
+    expect(requests.length).toBe(1);
+  });
+
+  /** A stack whose run is as first, then as then, while what needs attention
+      answers the second time only when let to. */
+  async function asAttentionIsHeld(first: TemplateRun, then: TemplateRun | null) {
+    let letGo = () => {};
+    const held = new Promise<Response>((resolve) => {
+      letGo = () => resolve(page([]));
+    });
+    let moved = false;
+    stubRoutes({
+      "/v1/tenants/t1/stacks/stack-1": () => stackWithRun(moved ? then : first),
+      "/v1/tenants/t1/attention": () => (moved ? held : page([]))
+    });
+    const { result } = hook(() => {
+      useAttentionQuery(T);
+      return useStackQuery(T, "stack-1").data?.templates[1].active_run?.status;
+    });
+    await advance(0);
+
+    moved = true;
+    // Past the poll at 1.5s, so that its answer has been drawn.
+    await advance(1501);
+    return { result, letGo };
+  }
+
+  // The stack can't say that a run failed, only that none is going.
+  it("gives a stack whose run ended only once what needs attention is read again", async () => {
+    const { result, letGo } = await asAttentionIsHeld(buildRun({ status: "running" }), null);
+    const whileHeld = result.current;
+    letGo();
+    await advance(1);
+
+    expect([whileHeld, result.current]).toEqual(["running", undefined]);
+  });
+
+  it("gives a stack whose run only moved on without waiting for what needs attention", async () => {
+    const { result } = await asAttentionIsHeld(buildRun({ status: "queued" }), buildRun({ status: "running" }));
+
+    expect(result.current).toBe("running");
   });
 
   it("polls attention every 30s", async () => {

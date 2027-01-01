@@ -31,14 +31,6 @@ describe("attentionByStackTemplate", () => {
 
     expect(attentionByStackTemplate([item]).get("st-9")).toBe(item);
   });
-
-  // @openspec ui/installed-template#a-failed-destroy-about-to-be-tried-again
-  it("is the waiting plan of a template whose destroy failed and is being destroyed again", () => {
-    // In the server's order: waiting plans first, then failures.
-    const waiting = buildAttention("waiting_approval");
-
-    expect(attentionByStackTemplate([waiting, buildAttention("destroy_failed")]).get("st-1")).toBe(waiting);
-  });
 });
 
 describe("attentionSummary", () => {
