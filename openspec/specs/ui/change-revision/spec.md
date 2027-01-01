@@ -13,7 +13,7 @@ The page MUST offer every other revision of the template, say which is which, an
 #### Scenario: What you can choose from
 
 - **WHEN** you open the list of revisions
-- **THEN** every commit synced into the template is there, whatever its branch, newest first by when it was first synced
+- **THEN** every revision of the template is there, whatever its branch, newest first by when it was first synced
 
 #### Scenario: Telling the revisions apart
 
@@ -47,7 +47,7 @@ The page MUST offer every other revision of the template, say which is which, an
 
 ### Requirement: Say what the move does
 
-The page MUST name each variable that is new or dropped in the revision picked, and each whose value won't carry over because it is now sensitive. When you move to the latest, it MUST warn if openplan knows that the latest doesn't have the commit the template is on.
+The page MUST name each variable that is new or dropped in the revision picked, and each whose value won't carry over because it is now sensitive. When you move to the latest, it MUST warn if openplan knows that the branch the latest came from doesn't have the commit the template is on.
 
 #### Scenario: A new variable
 
@@ -66,17 +66,17 @@ The page MUST name each variable that is new or dropped in the revision picked, 
 
 #### Scenario: Leaving a branch that isn't merged
 
-- **WHEN** the latest is picked, and openplan knows that the latest doesn't have the commit the template is on
+- **WHEN** the latest is picked, and openplan knows that the branch the latest came from doesn't have the commit the template is on
 - **THEN** the page warns first that changes made on the branch the template is on may be dropped, and names both branches
 
 #### Scenario: Leaving a branch that is merged
 
-- **WHEN** the latest is picked, and it has the commit the template is on, or openplan can't tell
+- **WHEN** the latest is picked, and openplan knows that the branch the latest came from has the commit the template is on, or can't tell
 - **THEN** there is no such warning
 
 #### Scenario: Leaving a branch merged by squash or rebase
 
-- **WHEN** the latest is picked, the branch the template is on was merged into it by squash or rebase, and openplan knows that the latest doesn't have the commit the template is on
+- **WHEN** the latest is picked, the branch the template is on was merged by squash or rebase into the one the latest came from, and openplan knows that the latter doesn't have the commit the template is on
 - **THEN** the page warns all the same, since a squash or a rebase makes new commits of the old ones
 
 #### Scenario: The two can't be compared

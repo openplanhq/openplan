@@ -458,3 +458,20 @@ func TestMigrateFromTwoReplicasAtOnceSucceedsForBothAndAppliesEachMigrationOnce(
 	assert.NoError(t, secondErr)
 	assert.Equal(t, migrationFiles(t), appliedVersions(t, first))
 }
+
+// What the template was at an old revision's commit isn't worked out after the
+// fact: it says nothing, and never the same as another.
+func TestMigrationLeavesOldRevisionsWithoutAContentHash(t *testing.T) {
+	t.Parallel()
+	pool := installedBefore(t, "0068_template_revisions_content_hash", "stack-1")
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	rows, err := pool.Query(t.Context(), `select id, content_hash from template_revisions order by id`)
+	require.NoError(t, err)
+	hashes := map[string]string{}
+	var id, hash string
+	_, err = pgx.ForEachRow(rows, []any{&id, &hash}, func() error { hashes[id] = hash; return nil })
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"rev-1": "", "rev-2": ""}, hashes)
+}

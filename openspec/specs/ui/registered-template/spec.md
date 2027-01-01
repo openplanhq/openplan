@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Say what one registered template is, keep it in step with its repository, and show what it asks of whoever adds it to a stack. A sync reads the template's code from GitHub again, at the commit its branch or tag points at now, and keeps that commit as a revision. Commits in between aren't kept. Which revision is the latest is in [The templates openplan has](../../backend/templates/catalogue/spec.md). openplan also syncs a template by itself when the branch it follows has a new commit, unless automatic sync is off.
+Say what one registered template is, keep it in step with its repository, and show what it asks of whoever adds it to a stack. A sync reads the template's code from GitHub again, at the commit its branch or tag points at now, and keeps that commit as a revision, unless the template is the same in it. Commits in between aren't kept. Which revision is the latest is in [The templates openplan has](../../backend/templates/catalogue/spec.md). openplan also syncs a template by itself when the branch it follows has a new commit, unless automatic sync is off.
 
 The page is `/templates/<id>`, with a Variables and a Revisions tab, and opens on Variables. Anyone with a role on the platform or on any stack can open it, and only platform editors and admins can change the template there.
 
@@ -58,12 +58,12 @@ The page MUST say how the template's last sync went, whoever started it.
 
 #### Scenario: A sync that brought in a new commit
 
-- **WHEN** the last sync was of the branch or tag the template follows, and brought in a new commit
+- **WHEN** the last sync was of the branch or tag the template follows, and gave the template a new latest revision
 - **THEN** the page says which commit it synced, and how long ago
 
 #### Scenario: A sync that found nothing new
 
-- **WHEN** the last sync was of the branch or tag the template follows, and found nothing new
+- **WHEN** the last sync was of the branch or tag the template follows, succeeded, and left the template's latest revision as it was
 - **THEN** the page says that the template is up to date, at which commit, and how long ago that was
 
 #### Scenario: A sync that is going
@@ -151,7 +151,7 @@ The page MUST let someone who may change the template sync it, change the branch
 
 #### Scenario: Syncing it
 
-- **WHEN** you press Sync, and the sync brings in a new commit of the branch or tag the template follows
+- **WHEN** you press Sync, and the branch or tag the template follows has a new commit that can be used and in which the template is different from its latest revision
 - **THEN** the page says that commit is synced, and it becomes the template's latest
 
 #### Scenario: Changing its ref

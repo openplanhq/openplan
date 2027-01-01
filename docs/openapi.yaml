@@ -3165,13 +3165,17 @@ components:
           description: The latest revision's tags; empty before the first revision.
         latest_template_revision_id:
           type: string
-          description: The newest revision a sync recorded. Empty until one has.
+          description: |
+            The template's latest revision, which isn't always the newest one
+            recorded: another ref can have a newer one. Empty until a sync
+            records one.
         latest_commit_sha:
           type: string
           description: |
             The commit of the template's latest revision: what a stack
-            installing it gets, even while a later sync fails. Empty until a
-            sync records a revision.
+            installing it gets, even while a later sync fails. Not always the
+            newest commit of the ref: one that leaves the template as it is
+            makes no revision. Empty until a sync records a revision.
         latest_commit_subject:
           type: string
           description: |
@@ -3228,10 +3232,12 @@ components:
         - `stalled`: still queued or running 30 minutes after it was
           requested. Its retries are exhausted by then, so it will not finish
           on its own; sync again.
-        - `up_to_date`: finished, and the commit it resolved to was already
-          a revision, and already the latest when the sync is of the
-          template's own ref, so nothing changed.
-        - `synced`: finished, and recorded a new revision.
+        - `up_to_date`: finished, and found nothing new. A sync of the
+          template's own ref read a commit in which the template is the same
+          as in its latest revision, so it made none; one of another ref read
+          a commit that was already a revision.
+        - `synced`: finished, and recorded a new revision, or made an earlier
+          one the latest.
         - `invalid`: the source was rejected, for example a root path that
           does not exist; `error_summary` says why, and `error_code` names
           the cause when it is a common one.
@@ -3285,6 +3291,16 @@ components:
             The commit's subject line as its author wrote it, cleaned to one
             line of at most 500 characters. Empty when the revision was synced
             before openplan read subjects, or the commit has none.
+        content_hash:
+          type: string
+          description: |
+            A hash of everything the template is made of at this commit: its
+            folder, and those of the modules it uses by a relative path, or
+            the whole repository when openplan can't tell what it reads. Two
+            revisions of a template with the same hash are the same template,
+            whatever their commits. Empty when the revision was synced before
+            openplan kept it; an empty hash says nothing. Compare it only with
+            another revision's of the same template: how it is made can change.
         root_path: { type: string }
         name: { type: string }
         description: { type: string }
@@ -3296,16 +3312,17 @@ components:
         in_latest_history:
           type: [boolean, "null"]
           description: |
-            Whether this commit is in the history of the template's latest
-            commit: `true` once the branch it came from is merged, `false`
-            while the latest lacks it, or when a squash or rebase merge
-            rewrote it. `null` when openplan doesn't know: it asks only about
-            revisions from another ref than the template's own, at each sync,
-            and the history can't always be read.
+            Whether this commit is in the history of the latest revision's
+            commit, or of a later one on its branch that left the template the
+            same: `true` once the branch it came from is merged, `false` while
+            it isn't, or when a squash or rebase merge rewrote it. `null` when
+            openplan doesn't know: it asks only about revisions from another
+            ref than the template's own, at each sync, and the history can't
+            always be read.
       required:
         [id, tenant_id, template_id, repo_owner, repo_name, source_ref,
-         resolved_commit_sha, commit_subject, root_path, name, description,
-         status, created_at, in_latest_history]
+         resolved_commit_sha, commit_subject, content_hash, root_path, name,
+         description, status, created_at, in_latest_history]
 
     TemplateRevisionStatus:
       type: string

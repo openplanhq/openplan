@@ -72,7 +72,7 @@ The page MUST pick the template's latest revision for you, and MUST leave any ot
 #### Scenario: Another revision
 
 - **WHEN** you open the list of revisions
-- **THEN** every commit synced into the template is there, whatever its branch, newest first by when it was first synced, and you can pick any
+- **THEN** every revision of the template is there, whatever its branch, newest first by when it was first synced, and you can pick any
 
 #### Scenario: Telling the revisions apart
 
@@ -166,4 +166,4 @@ When no template is registered, the page MUST say what to do, or who can do it.
 
 ## Why These Decisions
 
-**Another branch's revision is never picked for you** (owner, 2026-11-30): a template holds the commits of every branch synced into it, and a feature branch's newer commit must never be the default. You can still pick one on purpose, and the branch beside each revision is the guard against a wrong pick.
+**Another branch's revision is never picked for you** (owner, 2026-11-30): a template holds revisions from every branch synced into it, and a feature branch's newer commit must never be the default. You can still pick one on purpose, and the branch beside each revision is the guard against a wrong pick.

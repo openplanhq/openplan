@@ -7,7 +7,7 @@ Unless a destroy, a run or a plan is in the way, the page MUST offer every other
 #### Scenario: What you can choose from
 
 - **WHEN** you open the list of revisions
-- **THEN** every commit synced into the template is there, whatever its branch, newest first by when it was first synced
+- **THEN** every revision of the template is there, whatever its branch, newest first by when it was first synced
 
 #### Scenario: Telling the revisions apart
 

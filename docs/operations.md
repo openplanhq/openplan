@@ -228,6 +228,24 @@ Sync. It is one small request per repository; nothing is cloned unless a
 branch moved, and no stack moves to the new revision on its own. Templates on
 a tag are not polled, and Sync still checks a template at once.
 
+A commit makes a revision of a template only when it changes a file in the
+template's folder, or in that of a module it uses by a relative path, such as
+`../modules/vpc`. A module taken by a git address doesn't count, even from the
+same repository. After any other commit the template's page says it is up to
+date, and no stack is told of an update. To get a revision of such a commit all
+the same, change any file in the template's folder.
+
+Revisions synced by v0.5.0 or earlier don't say what the template was. So the
+first commit after the upgrade makes one more revision of each template,
+whatever it changed, and a stack on an older one says update available until
+someone moves it.
+
+When openplan can't tell what a template reads, every change in the repository
+counts as a change to it. The api then logs `can't tell which files the
+template reads, so the whole repository counts`, with the template's id and the
+reason, such as `modules/vpc/main.tf:12: a path with ".."`. Look for it when a
+template shows updates that changed nothing in it.
+
 The load on GitHub is spread out. Each poll starts at a random moment in the
 first fifth of its interval (up to a minute late at the default), repositories
 are asked one at a time, and when several templates moved, their syncs start 2
