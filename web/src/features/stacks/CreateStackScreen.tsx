@@ -10,6 +10,7 @@ import { inputClass } from "../../shared/fieldClass";
 import PageHeader from "../../shared/PageHeader";
 import { useFieldErrors } from "../../shared/useFieldErrors";
 import BusyIcon from "../../shared/BusyIcon";
+import { slugFromName } from "./stackWorkflow";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
@@ -21,24 +22,32 @@ export default function CreateStackScreen() {
   const navigate = useNavigate();
   const mutation = useCreateStackMutation(tenantID);
   const [name, setName] = useState("");
+  const [slug, setSlug] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
-  const nameErrors = useFieldErrors("#/");
+  const { errors, show, clear } = useFieldErrors("#/");
 
   const trimmed = name.trim();
+  const unsaved = trimmed !== "" || slug.trim() !== "";
+
+  // A slug left empty is made from the name, so either one can be the way out
+  // of what was wrong with the other.
+  const clearNameAndSlug = () => {
+    clear("name");
+    clear("slug");
+  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (trimmed === "") return;
     setErrorMessage("");
-    nameErrors.clear();
+    clear();
     try {
-      const result = await mutation.mutateAsync({ name: trimmed, slug: "", tags: {} });
+      const result = await mutation.mutateAsync({ name: trimmed, slug: slug.trim(), tags: {} });
       navigate(`/stacks/${result.id}`);
     } catch (err) {
-      // The name's own problems show under it, and so does a clash on the
-      // slug the server made from it (#/slug): the form has no slug field, and
-      // the name is what changes it. The line under the button says anything else.
-      nameErrors.show(err);
+      // Each field's problem shows under it; the line under the button says
+      // anything else.
+      show(err);
       setErrorMessage(apiErrorMessage(err, "Failed to create stack", fieldsShown("#/", ["name", "slug"])));
     }
   };
@@ -54,27 +63,44 @@ export default function CreateStackScreen() {
   return (
     // Read by SessionProvider's proactive re-auth timer: it defers navigating
     // away while a `[data-unsaved='true']` element is mounted, so a
-    // half-typed stack name is never wiped out by a background sign-in
-    // redirect.
-    <section className="mx-auto max-w-140" data-unsaved={trimmed !== "" ? "true" : undefined}>
+    // half-typed stack is never wiped out by a background sign-in redirect.
+    <section className="mx-auto max-w-140" data-unsaved={unsaved ? "true" : undefined}>
       <PageHeader title="Create stack" trail={[{ label: "Stacks", to: "/stacks" }]} />
 
       <form
         className="flex flex-col items-start gap-5 rounded-panel border bg-card px-7 pt-6 pb-7"
         onSubmit={handleSubmit}
       >
-        <Field id="create-stack-name" label="Name" error={nameErrors.errors.name ?? nameErrors.errors.slug} className="self-stretch">
+        <Field id="create-stack-name" label="Name" error={errors.name} className="self-stretch">
           {(control) => (
             <Input
               {...control}
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
-                nameErrors.clear();
+                clearNameAndSlug();
               }}
               placeholder="prod"
               autoComplete="off"
               autoFocus
+              className={inputClass}
+            />
+          )}
+        </Field>
+        <Field id="create-stack-slug" label="Slug" error={errors.slug} className="self-stretch">
+          {(control) => (
+            <Input
+              {...control}
+              value={slug}
+              onChange={(event) => {
+                setSlug(event.target.value);
+                clearNameAndSlug();
+              }}
+              // The slug it gets if this stays empty; "prod" goes with Name's own.
+              placeholder={slugFromName(trimmed || "prod")}
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
               className={inputClass}
             />
           )}
