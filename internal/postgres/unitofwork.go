@@ -25,6 +25,10 @@ func (repo *txRepo) HoldStack(ctx context.Context, tenantID domain.TenantID, sta
 	return holdStack(ctx, repo.tx, tenantID, stackID)
 }
 
+func (repo *txRepo) UpdateStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID, change func(domain.Stack) (domain.Stack, error)) (domain.Stack, error) {
+	return updateStack(ctx, repo.tx, tenantID, stackID, change)
+}
+
 func (repo *txRepo) DeleteStack(ctx context.Context, stack domain.StackDelete) error {
 	return deleteStack(ctx, repo.tx, stack)
 }

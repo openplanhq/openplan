@@ -272,6 +272,7 @@ var specBodies = map[string]string{
 	"POST /templates":                                           `{"repo_owner":"acme","repo_name":"other","source_ref":"main","root_path":"."}`,
 	"PATCH /templates/{template_id}":                            `{"source_ref":"v2"}`,
 	"POST /stacks":                                              `{"name":"Billing"}`,
+	"PATCH /stacks/{stack_id}":                                  `{"name":"Billing"}`,
 	"POST /stacks/{stack_id}/templates":                         `{"template_revision_id":"rev-2","key":"second","config":{}}`,
 	"POST /stacks/{stack_id}/credentials":                       `{"name":"NEW_ONE","value":"v"}`,
 	"PUT /stacks/{stack_id}/aws-connection":                     startBody,

@@ -242,6 +242,7 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	// Reads one stack with installed templates.
 	server.handleTenantRoute("GET", "/stacks/{stack_id}", server.handleGetStack)
 	// Deletes a stack whose templates are destroyed or were never applied.
+	server.handleTenantRoute("PATCH", "/stacks/{stack_id}", server.handleUpdateStack)
 	server.handleTenantRoute("DELETE", "/stacks/{stack_id}", server.handleDeleteStack)
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/credentials", stackCredentials.create)
 	server.handleTenantRoute("GET", "/stacks/{stack_id}/credentials", stackCredentials.list)
@@ -780,14 +781,41 @@ func (server *Server) handleCreateStack(response http.ResponseWriter, request *h
 		return
 	}
 
+	server.writeStack(response, request, http.StatusCreated, stack)
+}
+
+func (server *Server) handleUpdateStack(response http.ResponseWriter, request *http.Request) {
+	var body updateStackRequest
+	if !decodeRequestBody(response, request, &body) {
+		return
+	}
+
+	stack, err := server.service.UpdateStack(request.Context(), app.UpdateStackCommand{
+		TenantID: domain.TenantID(request.PathValue("tenant_id")),
+		StackID:  domain.StackID(request.PathValue("stack_id")),
+		Name:     body.Name,
+		Slug:     body.Slug,
+		Tags:     body.Tags,
+	})
+	if err != nil {
+		writeAppError(response, err)
+		return
+	}
+	server.writeStack(response, request, http.StatusOK, stack)
+}
+
+// writeStack answers a write of a stack with the stack, and what the caller may
+// do on it.
+func (server *Server) writeStack(response http.ResponseWriter, request *http.Request, status int, stack domain.Stack) {
 	caps, err := app.ResolveStackCapabilities(request.Context(), server.service.Authorization, stack.ID)
 	if err != nil {
 		writeAppError(response, err)
 		return
 	}
-
-	setLocation(response, request, "stacks", string(stack.ID))
-	writeJSON(response, http.StatusCreated, newStackResponse(stack, caps))
+	if status == http.StatusCreated {
+		setLocation(response, request, "stacks", string(stack.ID))
+	}
+	writeJSON(response, status, newStackResponse(stack, caps))
 }
 
 func (server *Server) handleListStacks(response http.ResponseWriter, request *http.Request) {
@@ -1323,6 +1351,13 @@ type createStackRequest struct {
 	Name string            `json:"name"`
 	Slug string            `json:"slug"`
 	Tags map[string]string `json:"tags"`
+}
+
+// updateStackRequest changes the fields it has.
+type updateStackRequest struct {
+	Name *string            `json:"name"`
+	Slug *string            `json:"slug"`
+	Tags *map[string]string `json:"tags"`
 }
 
 type addTemplateToStackRequest struct {

@@ -136,6 +136,12 @@ type TxRepo interface {
 	// ends, for a write that adds something to it. It is ErrNotFound when the
 	// tenant has no such stack, or it has been deleted.
 	HoldStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) error
+	// UpdateStack writes the name, slug and tags change makes of the stack,
+	// and returns it. It holds the stack from before change sees it until the
+	// transaction ends, so a second change waits and starts from the first's.
+	// It is ErrNotFound when the tenant has no such stack, or it has been
+	// deleted, and ErrDuplicateStackSlug when another stack has the slug.
+	UpdateStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID, change func(domain.Stack) (domain.Stack, error)) (domain.Stack, error)
 	// DeleteStack deletes the stack with its Environment entries and AWS
 	// connections, its installs' included, and keeps its installs and their
 	// runs as history. It is a StackInUseError while an install that was, or
@@ -975,7 +981,16 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 		return domain.Stack{}, err
 	}
 	actor := domain.UserID(principal.Subject)
-	if err := validateCreateStackCommand(command); err != nil {
+	fields := stackFields{name: command.Name, slug: command.Slug, tags: command.Tags}
+	stack, err := fields.on(domain.Stack{
+		TenantID: command.TenantID,
+		// The owner tuple is written in the same transaction as this row, so a
+		// stack that exists is always one its creator can reach.
+		Status:    domain.StackStatusReady,
+		CreatedBy: actor,
+		CreatedAt: service.Clock.Now(),
+	})
+	if err != nil {
 		return domain.Stack{}, err
 	}
 	if service.Work == nil {
@@ -987,23 +1002,7 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 		return domain.Stack{}, fmt.Errorf("create owner subject: %w", err)
 	}
 
-	slug := strings.TrimSpace(command.Slug)
-	if slug == "" {
-		slug = slugFromName(command.Name)
-	}
-
-	stack := domain.Stack{
-		ID:       service.StackIDs.NewStackID(),
-		TenantID: command.TenantID,
-		Name:     strings.TrimSpace(command.Name),
-		Slug:     slug,
-		// The owner tuple is written in the same transaction as this row, so a
-		// stack that exists is always one its creator can reach.
-		Status:    domain.StackStatusReady,
-		Tags:      cloneStringMap(command.Tags),
-		CreatedBy: actor,
-		CreatedAt: service.Clock.Now(),
-	}
+	stack.ID = service.StackIDs.NewStackID()
 	object, err := authorization.ObjectFromID(authorization.TypeStack, string(stack.ID))
 	if errors.Is(err, authorization.ErrInvalidInput) {
 		return domain.Stack{}, fmt.Errorf("generated stack ID is invalid")
@@ -1060,17 +1059,7 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 		}
 		return service.Authorization.Grant(ctx, owner, parent, catalogGrant)
 	}); err != nil {
-		// The store knows only that the slug clashed. Which field made the
-		// slug is known here: when none was sent it came from the name, so
-		// the reason goes there, with both ways out.
-		if errors.Is(err, ErrDuplicateStackSlug) {
-			if strings.TrimSpace(command.Slug) == "" {
-				return domain.Stack{}, fieldError(ErrDuplicateStackSlug, IssueDuplicate,
-					fmt.Sprintf("Another stack already uses the slug %q, made from this name. Choose another name, or give a slug.", slug), "name")
-			}
-			return domain.Stack{}, fieldError(ErrDuplicateStackSlug, IssueDuplicate, "Another stack already uses this slug.", "slug")
-		}
-		return domain.Stack{}, fmt.Errorf("create stack: %w", err)
+		return domain.Stack{}, fmt.Errorf("create stack: %w", fields.explain(err))
 	}
 
 	return stack, nil
@@ -2785,24 +2774,6 @@ func (service *Service) ListTemplateRunLogs(ctx context.Context, command ListTem
 // Validators check path IDs first and return on the first, since a client
 // can't fix those from a form. Body fields are then checked together and
 // joined, so one response reports everything wrong with the body.
-func validateCreateStackCommand(command CreateStackCommand) error {
-	var problems []error
-	nameBlank := strings.TrimSpace(command.Name) == ""
-	if nameBlank {
-		problems = append(problems, fieldError(ErrInvalidCommand, IssueRequired, "name is required", "name"))
-	}
-	switch {
-	case strings.TrimSpace(command.Slug) != "" && !stackSlug.MatchString(strings.TrimSpace(command.Slug)):
-		problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
-			"slug may contain only lowercase letters, digits and hyphens", "slug"))
-	// A slug derived from a blank name is already reported as the name.
-	case strings.TrimSpace(command.Slug) == "" && !nameBlank && slugFromName(command.Name) == "":
-		problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
-			"slug can't be derived from this name; give one", "slug"))
-	}
-	return errors.Join(append(problems, stackTagProblems(command.Tags)...)...)
-}
-
 // validateCreateCredentialCommand checks required IDs, scope, variable name, and value before encryption.
 func validateCreateCredentialCommand(command CreateCredentialCommand) error {
 	if err := validateCredentialOwner(command.Scope, command.StackID, command.StackTemplateID); err != nil {

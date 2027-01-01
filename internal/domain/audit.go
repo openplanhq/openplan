@@ -47,6 +47,7 @@ const (
 	AuditOperationChangeTemplateRef           AuditOperation = "change_template_ref"
 	AuditOperationDeleteTemplate              AuditOperation = "delete_template"
 	AuditOperationCreateStack                 AuditOperation = "create_stack"
+	AuditOperationUpdateStack                 AuditOperation = "update_stack"
 	AuditOperationDeleteStack                 AuditOperation = "delete_stack"
 	AuditOperationAssignPlatformRole          AuditOperation = "assign_platform_role"
 	AuditOperationRevokePlatformRole          AuditOperation = "revoke_platform_role"
