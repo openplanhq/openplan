@@ -2,7 +2,7 @@
 
 ## Purpose
 
-When a stack can be deleted, what goes with it and what stays. Who may delete one is in `backend/auth/roles`. That a stack keeps its name is here too.
+When a stack can be deleted, what goes with it and what stays. Who may delete one is in `backend/auth/roles`.
 
 ## Requirements
 
@@ -119,17 +119,6 @@ The system MUST let a new stack take the name of a deleted one, and give it noth
 - **WHEN** someone creates a stack with the name of a deleted one
 - **THEN** it is created, and gets none of the old one's templates, secrets or roles
 
-### Requirement: Keep the name it was created with
-
-A stack MUST keep the name it was created with.
-
-#### Scenario: Another name
-
-- **WHEN** someone tries to give a stack another name, even as an admin
-- **THEN** it is refused, and the stack keeps the name it has
-
 ## Why These Decisions
 
 **A stack can't be deleted while something is in the way** (owner, 2026-12-23): the aim is that whoever deletes one needn't wonder whether something of it still runs in the cloud.
-
-**A stack can't be renamed, for now** (owner, 2026-12-23).

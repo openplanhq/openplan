@@ -860,6 +860,51 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/InternalError" }
+    patch:
+      tags: [Stacks]
+      summary: Change a stack's name, slug and tags
+      description: |
+        Changes the fields it is sent, and leaves the others. A slug that was
+        made from the name follows a new name; one that was given stays.
+
+        Nothing the stack has made changes with it. Its templates keep the
+        Terraform workspaces they have, so their state too, and its AWS
+        connections the roles they sign in with. A template installed
+        afterwards gets a workspace named after the new slug.
+
+        It can be sent while a run is unfinished.
+      operationId: updateStack
+      security:
+        - sessionCookie: [stack#can_manage_access]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateStackRequest" }
+            example:
+              name: Payments platform
+              tags: { env: prod, team: payments }
+      responses:
+        "200":
+          description: The stack as it is now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Stack" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: |
+            Another stack in this tenant has the slug (`duplicate-slug`). Its
+            `errors` entry points at `#/slug`, or at `#/name` when the slug
+            comes from the name.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "500": { $ref: "#/components/responses/InternalError" }
     delete:
       tags: [Stacks]
       summary: Delete a stack
@@ -3381,6 +3426,26 @@ components:
             `#/tags/<key>`.
           additionalProperties: { type: string }
       required: [name]
+
+    UpdateStackRequest:
+      type: object
+      additionalProperties: false
+      description: The rules for each are `CreateStackRequest`'s.
+      properties:
+        name:
+          type: string
+          description: Left out, it stays.
+        slug:
+          type: string
+          description: |
+            Left out, it stays, unless it was made from the name: then it is
+            made from the name there is now. Empty, it is made from the name.
+        tags:
+          type: object
+          description: |
+            Every tag the stack has from now on, so one left out is removed.
+            Left out altogether, they stay.
+          additionalProperties: { type: string }
 
     Stack:
       type: object
