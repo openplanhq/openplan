@@ -1,0 +1,9 @@
+[
+  {"name": "prod", "slug": "prod"},
+  {"name": "Payments production", "slug": "payments-production"},
+  {"name": "  EU / West (2)  ", "slug": "eu-west-2"},
+  {"name": "a--b__c", "slug": "a-b-c"},
+  {"name": "Café", "slug": "caf"},
+  {"name": "İstanbul", "slug": "istanbul"},
+  {"name": "東京", "slug": ""}
+]

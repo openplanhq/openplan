@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -1054,12 +1055,12 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 		return service.Authorization.Grant(ctx, owner, parent, catalogGrant)
 	}); err != nil {
 		// The store knows only that the slug clashed. Which field made the
-		// slug is known here: when none was sent it came from the name, and
-		// the name is what the caller has to change.
+		// slug is known here: when none was sent it came from the name, so
+		// the reason goes there, with both ways out.
 		if errors.Is(err, ErrDuplicateStackSlug) {
 			if strings.TrimSpace(command.Slug) == "" {
 				return domain.Stack{}, fieldError(ErrDuplicateStackSlug, IssueDuplicate,
-					fmt.Sprintf("Another stack already uses the slug %q, made from this name. Choose another name.", slug), "name")
+					fmt.Sprintf("Another stack already uses the slug %q, made from this name. Choose another name, or give a slug.", slug), "name")
 			}
 			return domain.Stack{}, fieldError(ErrDuplicateStackSlug, IssueDuplicate, "Another stack already uses this slug.", "slug")
 		}
@@ -2771,7 +2772,7 @@ func validateCreateStackCommand(command CreateStackCommand) error {
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueRequired, "name is required", "name"))
 	}
 	switch {
-	case strings.TrimSpace(command.Slug) != "" && !validStackSlug(command.Slug):
+	case strings.TrimSpace(command.Slug) != "" && !stackSlug.MatchString(strings.TrimSpace(command.Slug)):
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
 			"slug may contain only lowercase letters, digits and hyphens", "slug"))
 	// A slug derived from a blank name is already reported as the name.
@@ -2779,10 +2780,7 @@ func validateCreateStackCommand(command CreateStackCommand) error {
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
 			"slug can't be derived from this name; give one", "slug"))
 	}
-	if !validStackTags(command.Tags) {
-		problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat, "tags are invalid", "tags"))
-	}
-	return errors.Join(problems...)
+	return errors.Join(append(problems, stackTagProblems(command.Tags)...)...)
 }
 
 // validateCreateCredentialCommand checks required IDs, scope, variable name, and value before encryption.
@@ -3127,21 +3125,29 @@ func slugify(value string, separator byte) string {
 	return strings.Trim(builder.String(), string(separator))
 }
 
-func validStackSlug(slug string) bool {
-	slug = strings.TrimSpace(slug)
-	if slug == "" {
-		return false
-	}
-	for _, r := range slug {
-		switch {
-		case r >= 'a' && r <= 'z':
-		case r >= '0' && r <= '9':
-		case r == '-':
-		default:
-			return false
+var (
+	stackSlug = regexp.MustCompile(`^[a-z0-9-]+$`)
+	tagKey    = regexp.MustCompile(`^[A-Za-z0-9_./:-]+$`)
+)
+
+// stackTagProblems names each tag at fault by its key, in the order of the
+// keys: a map has none, and the answer should be the same each time.
+func stackTagProblems(tags map[string]string) []error {
+	var problems []error
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		switch trimmed := strings.TrimSpace(key); {
+		case trimmed == "":
+			problems = append(problems, fieldError(ErrInvalidCommand, IssueRequired, "a tag needs a key", "tags", key))
+		case !tagKey.MatchString(trimmed):
+			problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
+				"a key may contain only letters, digits and - _ . / :", "tags", key))
+		}
+		if strings.ContainsFunc(strings.TrimSpace(tags[key]), func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
+				"a value can't hold a tab or another control character", "tags", key))
 		}
 	}
-	return true
+	return problems
 }
 
 func cloneStringMap(input map[string]string) map[string]string {
@@ -3151,42 +3157,6 @@ func cloneStringMap(input map[string]string) map[string]string {
 	cloned := make(map[string]string, len(input))
 	maps.Copy(cloned, input)
 	return cloned
-}
-
-func validStackTags(tags map[string]string) bool {
-	for key, value := range tags {
-		if !validTagKey(key) || !validTagValue(value) {
-			return false
-		}
-	}
-	return true
-}
-
-func validTagKey(key string) bool {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return false
-	}
-	for _, r := range key {
-		switch {
-		case r >= 'a' && r <= 'z':
-		case r >= 'A' && r <= 'Z':
-		case r >= '0' && r <= '9':
-		case r == '-', r == '_', r == '.', r == '/', r == ':':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func validTagValue(value string) bool {
-	for _, r := range strings.TrimSpace(value) {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 // validCredentialName accepts Terraform/provider-style environment variable names.
