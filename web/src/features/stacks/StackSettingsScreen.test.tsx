@@ -488,16 +488,103 @@ describe("changing a stack's name, slug and tags", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error Request ID: req-7.");
   });
 
-  it("keeps what is typed when the stack is read again", async () => {
+  // The stack is read again meanwhile, with the tags someone else gave it.
+  // @openspec ui/stack-settings#someone-elses-change-meanwhile
+  it("keeps what is typed when the stack is read again, and sends none of what someone else changed", async () => {
     const view = buildStackView({ can_manage_access: true });
-    stubRoutes({ [STACK]: inTurn(json(view), json({ ...view, stack: { ...view.stack, name: "Renamed by someone" } })) });
+    const theirs = { ...view, stack: { ...view.stack, name: "Renamed by someone", tags: { env: "stage" } } };
+    const requests = stubRoutes({ [STACK]: inTurn(json(view), json(theirs)), [`PATCH ${STACK}`]: never });
     const { queryClient } = renderSettings();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    type("Name", "Half typ");
+    type("Name", "Half typed");
 
     await act(() => queryClient.invalidateQueries());
 
     expect(await screen.findByText("For Renamed by someone itself. Each template in it has its own Settings.")).toBeInTheDocument();
-    expect(box("Name")).toHaveValue("Half typ");
+    expect(box("Name")).toHaveValue("Half typed");
+    press("Save changes");
+    await screen.findByRole("button", { name: "Saving…" });
+    expect(requests.filter((request) => request.method === "PATCH").map((request) => request.body)).toEqual([{ name: "Half typed" }]);
+  });
+
+  // The API keeps the spaces around a key or a value; the form shows and sends
+  // tags without them. That alone is no change, and none of someone's doing.
+  // @openspec ui/stack-settings#nothing-changed-yet
+  it.each([
+    ["spaces around them", { "env ": " prod" }],
+    ["keys that only spaces tell apart", { env: "prod", "env ": "stage" }]
+  ])("changes the name alone on a stack whose tags have %s", async (_, tags) => {
+    const { changes } = paymentsWith({ tags }, never);
+    await openEdit();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+
+    type("Name", "Billing");
+    press("Save changes");
+
+    await screen.findByRole("button", { name: "Saving…" });
+    expect(changes()).toEqual([{ name: "Billing" }]);
+  });
+
+  // @openspec ui/stack-settings#nothing-changed-yet
+  it("takes spaces around a name or a slug for no change", async () => {
+    paymentsWith({}, never);
+    await openEdit();
+
+    type("Name", " Payments ");
+    type("Slug", " pay ");
+
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  // @openspec ui/every-page#pressing-it-again
+  it("holds the form as it was sent while the change is out", async () => {
+    paymentsWith({}, never);
+    await openEdit();
+    type("Name", "Billing");
+
+    press("Save changes");
+
+    expect(await screen.findByRole("button", { name: "Saving…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(box("Name")).toHaveAttribute("readonly");
+    fireEvent.keyDown(box("Tag 2 value"), { key: "Enter" });
+    expect(screen.queryByRole("textbox", { name: "Tag 3 key" })).not.toBeInTheDocument();
+  });
+
+  it("leaves the focus where it is as Settings opens", async () => {
+    paymentsWith({}, never);
+
+    renderSettings();
+
+    expect(await screen.findByRole("button", { name: "Edit" })).not.toHaveFocus();
+  });
+
+  it("leaves the focus with someone who went on to something else before the answer", async () => {
+    let answer = (_: Response) => {};
+    paymentsWith({}, () => new Promise<Response>((resolve) => (answer = resolve)));
+    await openEdit();
+    type("Name", "Billing");
+    press("Save changes");
+    await screen.findByRole("button", { name: "Saving…" });
+    press("Delete");
+    const question = screen.getByRole("button", { name: "Delete stack" }).parentElement as HTMLElement;
+    const cancel = within(question).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+
+    act(() => answer(json({ ...buildStackView().stack, name: "Billing" })));
+
+    await screen.findByRole("button", { name: "Edit" });
+    expect(cancel).toHaveFocus();
+  });
+
+  // Enter held down in a box saves, and Edit has the focus the moment the
+  // fields close: the same press must not open them again.
+  it("isn't opened by an Enter that is still held down", async () => {
+    paymentsWith({}, never);
+    renderSettings();
+
+    const presses = fireEvent.keyDown(await screen.findByRole("button", { name: "Edit" }), { key: "Enter", repeat: true });
+
+    expect(presses).toBe(false);
   });
 });

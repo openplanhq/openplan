@@ -434,15 +434,17 @@ export function useCreateStackMutation(tenantID: string) {
   });
 }
 
-// The answer is the stack as it is now, so its pages show it at once. They are
-// read again all the same, refused or not: a refusal may be news of what someone
-// else did to the stack. So is what names it: the lists, and what needs attention.
+// The answer is the stack as it is now, so its pages show it at once. The lists
+// of stacks are dropped, as after a delete, so the stacks page the person goes
+// back to never shows the old name first. All of it is read again, refused or
+// not: a refusal may be news of what someone else did to the stack.
 export function useUpdateStackMutation(tenantID: string, stackID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (changes: Parameters<typeof client.updateStack>[2]) => client.updateStack(tenantID, stackID, changes),
     onSuccess: (stack) => {
       queryClient.setQueryData<StackView>(queryKeys.stack(tenantID, stackID), (view) => view && { ...view, stack });
+      queryClient.removeQueries({ queryKey: queryKeys.stacks(tenantID), type: "inactive" });
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) });

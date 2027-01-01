@@ -20,14 +20,16 @@ export type StackForm = ReturnType<typeof useStackForm>;
  * again meanwhile changes nothing that is being typed.
  */
 export function useStackForm(stack?: Pick<Stack, "name" | "slug" | "slug_is_derived" | "tags">) {
+  const [tags, setTags] = useState<TagDraft[]>(() => tagDrafts(stack?.tags ?? {}));
+  // As it would be sent untouched, not as the stack has it: the API keeps the
+  // spaces around a tag, and dropping them alone is no change of anyone's.
   const [start] = useState<StackValues>(() => ({
     name: stack?.name ?? "",
     slug: stack && !stack.slug_is_derived ? stack.slug : "",
-    tags: stack?.tags ?? {}
+    tags: tagsToSend(tags)
   }));
   const [name, setName] = useState(start.name);
   const [slug, setSlug] = useState(start.slug);
-  const [tags, setTags] = useState<TagDraft[]>(() => tagDrafts(start.tags));
   const { errors, show, clear } = useFieldErrors("#/");
   const [message, setMessage] = useState("");
 
@@ -63,11 +65,12 @@ export function useStackForm(stack?: Pick<Stack, "name" | "slug" | "slug_is_deri
       clear("name");
     },
     /** Before sending: forgets what was refused last time, and says whether
-        there is something to send. Of two tags with one key it can't all be. */
+        what is typed can be sent. Of two tags with one key only one could be,
+        which matters only if the tags are sent at all. */
     check: (): boolean => {
       setMessage("");
       clear();
-      const checked = withRepeatedKeys(tags);
+      const checked = changes.tags ? withRepeatedKeys(tags) : tags.map((tag) => ({ ...tag, error: undefined }));
       setTags(checked);
       return !checked.some((tag) => tag.error);
     },

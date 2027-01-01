@@ -603,6 +603,7 @@ describe("CreateStackScreen", () => {
     expect(screen.getByRole("textbox", { name: "Tag 2 key" })).toHaveFocus();
   });
 
+  // @openspec ui/create-stack#pressing-enter-in-a-tag
   it("adds no tag under an empty one on Enter", () => {
     renderCreateStack();
     press("Add tag");
