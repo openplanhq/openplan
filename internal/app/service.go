@@ -612,13 +612,19 @@ type StackView struct {
 	Capabilities StackCapabilities
 }
 
-// StackTemplateView is one installed template plus the labels a read resolves
-// for it. Those labels are not stack template state: they are properties of the
-// desired revision, looked up per read so they cannot drift from the revision
-// in use. They live here rather than on domain.StackTemplate so the persisted
-// record has no fields that are only ever populated on one path.
+// StackTemplateView is one installed template plus what a read finds for it:
+// its unfinished run, and its labels. The labels are not stack template state:
+// they are properties of the desired revision, looked up per read so they
+// cannot drift from the revision in use. They live here rather than on
+// domain.StackTemplate so the persisted record has no fields that are only
+// ever populated on one path.
 type StackTemplateView struct {
 	domain.StackTemplate
+	// ActiveRun is the template's run that hasn't finished, or nil. It has one
+	// at most. Only a stack's read looks for it; the writes that answer with a
+	// view are refused while there is one. When it is nil, the state beside it
+	// already shows what the last run did.
+	ActiveRun *domain.TemplateRun
 	// DisplayName is the desired revision's name, the name the template has
 	// in the catalogue too.
 	DisplayName string
