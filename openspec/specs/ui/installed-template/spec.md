@@ -85,21 +85,31 @@ While you look, the state MUST change without a reload once a plan starts to wai
 
 ### Requirement: Say when a newer revision is out
 
-The page MUST say when the branch the template follows has a newer revision, unless the one here came from a branch that isn't known to be merged into it. When you may change the revision now, it MUST lead to where you do.
+The page MUST say when the template's latest revision is another one than the one here and the template is different in it, if both came from the branch the template follows, or if openplan knows the branch of the one here to be merged into the latest's. When you may change the revision now, it MUST lead to where you do.
 
 #### Scenario: A newer revision
 
-- **WHEN** the revision here came from the branch the template follows, that branch has a newer one, and you may change the revision now
+- **WHEN** the template's latest revision is another one than the one here, both came from the branch the template follows, the template is different in the latest, and you may change the revision now
 - **THEN** the page says update available, and leads to Change revision
+
+#### Scenario: A newer revision with the same code
+
+- **WHEN** the template's latest revision is another one than the one here, openplan kept what the template's code was in both, and it is the same, such as after a change was undone
+- **THEN** the page says nothing of an update
+
+#### Scenario: A revision from before openplan compared them
+
+- **WHEN** the template's latest revision is another one than the one here, both came from the branch the template follows, and openplan read either of them before it kept what a template's code was
+- **THEN** the page says update available
 
 #### Scenario: From a branch that was merged since
 
-- **WHEN** the revision here came from another branch, which was merged into the one the template follows, and that one has a newer revision
+- **WHEN** the revision here came from another branch than the one the template follows, openplan knows that branch to be merged into the one the latest revision came from, and the template is different in the latest
 - **THEN** the page says update available
 
 #### Scenario: From a branch that wasn't merged
 
-- **WHEN** the revision here came from another branch, and openplan doesn't know it to be merged into the one the template follows
+- **WHEN** the revision here came from another branch than the one the template follows, and openplan doesn't know that branch to be merged into the one the latest revision came from
 - **THEN** the page says nothing of an update
 
 #### Scenario: Nothing newer to follow
@@ -109,7 +119,7 @@ The page MUST say when the branch the template follows has a newer revision, unl
 
 #### Scenario: When the revision can't be changed
 
-- **WHEN** a newer revision is out, and a run is going, a plan waits, a destroy is under way or stopped partway, or you may only look
+- **WHEN** an update is out, and a run is going, a plan waits, a destroy is under way or stopped partway, or you may only look
 - **THEN** the page still says update available, and it leads nowhere
 
 #### Scenario: When openplan can't tell
@@ -169,3 +179,5 @@ The page MUST stay on a template whose destroy ends while its own address is ope
 **The page says "update available" and not what the update is** (owner, 2026-12-22): Change revision, one click away, says which commit it is.
 
 **A template from a branch that isn't merged says nothing of a newer revision** (owner, 2026-12-23): following the template's own branch would drop what only the other branch has. Change revision, where the choice is made, says so.
+
+**An update means the template's code is different** (owner, 2027-01-01): what counts is the commit installed here against the latest one, not how many commits lie between them.

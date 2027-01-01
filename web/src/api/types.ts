@@ -2,8 +2,8 @@ import type { StackCapabilities } from "../auth/types";
 
 // How a template's latest sync reads, as the server derives it: syncing
 // until it ends or turns stalled (still running 30 minutes after it was
-// requested, never stored); up_to_date when the ref still named a commit the
-// template had, synced when it named a new one.
+// requested, never stored); synced when it gave the template a new revision, or
+// made an earlier one its latest; up_to_date when it did neither.
 export type TemplateSyncStatus =
   | "syncing"
   | "stalled"
@@ -174,13 +174,18 @@ export interface TemplateRevision {
   resolved_commit_sha: string;
   /** The commit's subject line, "" when the revision has none. */
   commit_subject: string;
+  /** What the template is made of at this commit, as a hash: the same on two
+      revisions when the template is. "", or missing from an api older than the
+      field, is not known. */
+  content_hash?: string;
   root_path: string;
   name: string;
   description: string;
   tags: string[];
   status: TemplateRevisionStatus;
   created_at: string;
-  /** Whether the template's latest commit contains this one. null, or missing
+  /** Whether the branch of the template's latest revision contains this commit,
+      as openplan last read it. null, or missing
       from an api older than the field, is not known: openplan asks only about
       revisions from another ref than the template's own. */
   in_latest_history?: boolean | null;

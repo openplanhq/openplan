@@ -77,10 +77,19 @@ export function defaultRevision(
 }
 
 /**
- * Whether the template's latest contains a revision's commit, so that moving
- * from the one to the other drops nothing, or null when that isn't known.
+ * Whether a template is the same in two of its revisions, so that moving from
+ * the one to the other changes nothing. A revision from before openplan kept
+ * the hash has none, and may be different from any other.
+ */
+export function sameTemplate(a: Pick<TemplateRevision, "content_hash">, b: Pick<TemplateRevision, "content_hash">): boolean {
+  return Boolean(a.content_hash) && a.content_hash === b.content_hash;
+}
+
+/**
+ * Whether the branch of the template's latest contains a revision's commit, so
+ * that moving to the latest drops nothing, or null when that isn't known.
  *
- * What the last sync found in the latest's history comes first (#978): it is
+ * What the last sync found in the branch's history comes first (#978): it is
  * always about the latest in place, since moving latest forgets it. Without
  * an answer, a revision of the template's own ref counts as contained; it is
  * never asked about. The ref can't come first: a revision keeps the branch it
