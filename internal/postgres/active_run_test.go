@@ -16,8 +16,8 @@ import (
 )
 
 // A stack's read says which run of each template is unfinished. People decide
-// from it whether a template is busy, and from the state beside it what its
-// last run did, so the two have to hold together.
+// from it whether a template is busy, and from the state beside it what is
+// applied, so the two have to hold together.
 
 // stackOne is stack-1 as store reads it. Its templates come by id, so st-db is
 // before st-web.
@@ -94,11 +94,12 @@ func TestAStacksReadNeverSaysNoRunBesideTheStateBeforeThatRun(t *testing.T) {
 		t.Run(fmt.Sprintf("the apply ends before query %d", nth), func(t *testing.T) {
 			t.Parallel()
 			f := applying(t, desiredRevision, desiredConfig)
-			config := f.pool.Config()
-			config.ConnConfig.Tracer = &beforeQuery{nth: nth, do: func() {
+			queries := &beforeQuery{nth: nth, do: func() {
 				require.NoError(t, appliedEvent(f, tenantA, domain.OperationApply))
 				require.NoError(t, completeApply(f))
 			}}
+			config := f.pool.Config()
+			config.ConnConfig.Tracer = queries
 			traced, err := pgxpool.NewWithConfig(t.Context(), config)
 			require.NoError(t, err)
 			t.Cleanup(traced.Close)
@@ -109,6 +110,7 @@ func TestAStacksReadNeverSaysNoRunBesideTheStateBeforeThatRun(t *testing.T) {
 			web := view.Templates[1]
 			assert.False(t, web.ActiveRun == nil && web.LiveState() == domain.LiveNever,
 				"no run is unfinished, and the one that just applied isn't shown")
+			require.LessOrEqual(t, queries.sent, 3, "the read has a query that no case above ends the apply before")
 		})
 	}
 }

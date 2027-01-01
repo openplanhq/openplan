@@ -3694,9 +3694,14 @@ components:
         active_run:
           description: |
             The run that hasn't finished: queued, running, waiting for
-            approval or approved. Null when there is none, and then the other
-            fields already show what the last run did. A template has one at
-            most. `executions` is left out, as in a list of runs.
+            approval or approved. A template has one at most. `executions` is
+            left out, as in a list of runs.
+
+            Null when there is none. Whatever the last run changed about this
+            template is then already in its other fields. They don't say that
+            a run failed or was discarded: a template whose first apply
+            failed reads as one that never ran. Its runs say that, and the
+            attention list names a failed one.
           oneOf:
             - $ref: "#/components/schemas/TemplateRun"
             - type: "null"

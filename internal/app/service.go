@@ -620,10 +620,10 @@ type StackView struct {
 // ever populated on one path.
 type StackTemplateView struct {
 	domain.StackTemplate
-	// ActiveRun is the template's run that hasn't finished, or nil. It has one
-	// at most. Only a stack's read looks for it; the writes that answer with a
-	// view are refused while there is one. When it is nil, the state beside it
-	// already shows what the last run did.
+	// ActiveRun is the template's run that hasn't finished. It has one at
+	// most. Only a stack's read looks for it, so nil means there is none only
+	// there, and then whatever the last run changed about the template is
+	// already in the state beside it. That a run failed or was discarded isn't.
 	ActiveRun *domain.TemplateRun
 	// DisplayName is the desired revision's name, the name the template has
 	// in the catalogue too.
