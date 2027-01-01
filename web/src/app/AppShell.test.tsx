@@ -117,14 +117,14 @@ describe("AppShell", () => {
     running("6aea832e41d07bb29c5f3e8a1d6047f29b3ce581");
     renderShell("/stacks");
 
-    expect(await within(screen.getByRole("banner")).findByText("6aea832e")).toBeInTheDocument();
+    expect(await within(screen.getByRole("banner")).findByText("6aea832")).toBeInTheDocument();
   });
 
   it("gives a commit whole on hover, and says it is the API's", async () => {
     running("6aea832e41d07bb29c5f3e8a1d6047f29b3ce581");
     renderShell("/stacks");
 
-    expect(await screen.findByText("6aea832e")).toHaveAttribute("title", "The API is running commit 6aea832e41d07bb29c5f3e8a1d6047f29b3ce581");
+    expect(await screen.findByText("6aea832")).toHaveAttribute("title", "The API is running commit 6aea832e41d07bb29c5f3e8a1d6047f29b3ce581");
   });
 
   it("says a local build is one", async () => {
