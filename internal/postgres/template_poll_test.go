@@ -66,6 +66,17 @@ func (f followed) syncEnds(state domain.TemplateSyncState) {
 	}))
 }
 
+// syncFinds ends the sync under way with the template at commit, as hash.
+func (f followed) syncFinds(commit, hash string) {
+	f.t.Helper()
+	var id domain.TemplateSyncID
+	require.NoError(f.t, f.pool.QueryRow(f.t.Context(), `select id from template_syncs where status = 'pending'`).Scan(&id))
+	read := revisionAt("main", commit)
+	read.ContentHash = hash
+	_, err := f.store.RecordSyncedTemplateRevision(f.t.Context(), id, read, nil)
+	require.NoError(f.t, err)
+}
+
 // startedByItself are the commits openplan started a sync of with nobody
 // asking, in order.
 func (f followed) startedByItself() []string {
@@ -87,6 +98,24 @@ func TestABranchThatMovedIsSyncedOnceWhileTheSyncIsUnderWay(t *testing.T) {
 	f.looksAt("bbb")
 
 	assert.Equal(t, []string{"bbb"}, f.startedByItself())
+}
+
+// The sync remembers the commit it read, not the one its revision is of: with
+// that one, every look would find the branch ahead and sync it again, for good.
+//
+// @openspec backend/templates/catalogue#looked-at-once
+func TestACommitThatLeftTheTemplateAloneIsLookedAtOnce(t *testing.T) {
+	t.Parallel()
+	f := followingMain(t)
+	latest := f.template("tmpl-1").LatestTemplateRevisionID
+	f.looksAt("bbb")
+	f.syncFinds("bbb", sameAgain)
+
+	f.looksAt("bbb")
+	f.looksAt("bbb")
+
+	assert.Equal(t, []string{"bbb"}, f.startedByItself())
+	assert.Equal(t, latest, f.template("tmpl-1").LatestTemplateRevisionID)
 }
 
 // @openspec backend/templates/catalogue#a-commit-that-cant-be-used

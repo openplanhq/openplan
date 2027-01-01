@@ -279,6 +279,12 @@ func (store *Store) RecordTemplateSyncStatus(ctx context.Context, input domain.T
 // and the sync itself, completed and marked up to date when its revision was
 // already recorded.
 //
+// A commit that leaves the template as its latest revision has it makes no
+// revision (#1043): the sync ends up to date on the latest one, and that is
+// what the call returns. The sync keeps the commit it read all the same. The
+// template poll compares the branch with it, and would sync the template again
+// at every look if it held the revision's.
+//
 // revision.ID must be empty: a revision's ID is the store's to assign. A sync
 // is recorded once. A retried call for a sync already completed writes nothing
 // and returns the revision the sync recorded, so a retry can neither re-read
@@ -299,39 +305,27 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 
 	var stored domain.TemplateRevision
 	err = store.withTx(ctx, "record synced template revision", func(tx pgx.Tx) error {
-		var insertedNew bool
+		// Every sync of a template takes its row before it reads or writes
+		// anything of it, so two at once take turns: the second compares with
+		// the latest the first left, and neither holds what the other waits for.
+		if err := lockTemplate(ctx, tx, revision.TenantID, revision.TemplateID); err != nil {
+			return err
+		}
+		var upToDate bool
 		var err error
-		stored, insertedNew, err = insertTemplateRevision(ctx, tx, revision, tagsJSON)
+		stored, upToDate, err = latestWithSameContent(ctx, tx, revision)
 		if err != nil {
 			return err
 		}
-		latestMoved, err := recordLatestTemplateRevision(ctx, tx, stored, revision.SourceRef)
-		if err != nil {
-			return err
-		}
-		if latestMoved {
-			// Every answer was about the commit that was latest.
-			if _, err := tx.Exec(ctx, `
-				update template_revisions
-				set in_latest_history = null
-				where tenant_id = $1
-					and template_id = $2
-					and in_latest_history is not null
-			`, revision.TenantID, revision.TemplateID); err != nil {
-				return fmt.Errorf("forget the last latest's history: %w", err)
-			}
-		}
-		if insertedNew {
-			if err := insertTemplateVariables(ctx, tx, stored.ID, variables); err != nil {
+		if !upToDate {
+			if stored, upToDate, err = recordTemplateRevision(ctx, tx, revision, tagsJSON, variables); err != nil {
 				return err
 			}
 		}
 		// The sync is written last, and only while it is unfinished. A second
-		// attempt of the same sync running alongside the first waits until the
-		// first commits: on the revision's unique index when both read the same
-		// commit, or on the template's row, which recordLatestTemplateRevision
-		// locks, when they read different ones. It then finds the sync completed
-		// here and rolls back, so the first attempt's record stands.
+		// attempt of the same sync running alongside the first waits for the
+		// template until the first commits, then finds the sync completed here
+		// and rolls back, so the first attempt's record stands.
 		completed, err := tx.Exec(ctx, `
 			update template_syncs
 			set
@@ -347,8 +341,8 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 		`,
 			domain.TemplateSyncStateCompleted,
 			stored.ID,
-			stored.ResolvedCommitSHA,
-			!insertedNew && !latestMoved,
+			revision.ResolvedCommitSHA,
+			upToDate,
 			revision.TenantID,
 			syncID,
 		)
@@ -367,6 +361,88 @@ func (store *Store) RecordSyncedTemplateRevision(ctx context.Context, syncID dom
 		return domain.TemplateRevision{}, err
 	}
 	return stored, nil
+}
+
+// lockTemplate takes the template's row until the transaction ends. It is the
+// lock an update of the row takes, no more: a new revision's or an install's
+// foreign key only shares the row, and a full for update would wait on them.
+func lockTemplate(ctx context.Context, tx pgx.Tx, tenantID domain.TenantID, id domain.TemplateID) error {
+	locked, err := tx.Exec(ctx, `
+		select 1
+		from templates
+		where tenant_id = $1
+			and id = $2
+		for no key update
+	`, tenantID, id)
+	if err != nil {
+		return fmt.Errorf("lock template %s: %w", id, err)
+	}
+	if locked.RowsAffected() == 0 {
+		return templateGone(id)
+	}
+	return nil
+}
+
+// latestWithSameContent is the template's latest revision when the template is
+// the same there as in read, which a sync of read.SourceRef read, and whether
+// it is. Only for a sync of the ref the template follows, and only while latest
+// came from that ref too: after a change of ref the template needs a revision
+// of the new one, or a stack on latest would never hear of the new one's
+// updates. An empty hash is never the same as any other.
+func latestWithSameContent(ctx context.Context, tx pgx.Tx, read domain.TemplateRevision) (domain.TemplateRevision, bool, error) {
+	latest, err := scanTemplateRevision(tx.QueryRow(ctx, `
+		select`+templateRevisionColumns+`
+		from template_revisions
+		where id = (
+			select latest_template_revision_id
+			from templates
+			where tenant_id = $1
+				and id = $2
+				and source_ref = $3
+		)
+			and source_ref = $3
+			and content_hash = $4
+			and content_hash <> ''
+	`, read.TenantID, read.TemplateID, read.SourceRef, read.ContentHash))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.TemplateRevision{}, false, nil
+	}
+	if err != nil {
+		return domain.TemplateRevision{}, false, fmt.Errorf("compare with the latest template revision: %w", err)
+	}
+	return latest, true, nil
+}
+
+// recordTemplateRevision stores the revision a sync read, or finds the one
+// already stored at its commit, and makes it latest when the template follows
+// the sync's ref. It returns the stored revision, and whether nothing was new.
+func recordTemplateRevision(ctx context.Context, tx pgx.Tx, revision domain.TemplateRevision, tagsJSON []byte, variables []domain.TemplateVariable) (domain.TemplateRevision, bool, error) {
+	stored, insertedNew, err := insertTemplateRevision(ctx, tx, revision, tagsJSON)
+	if err != nil {
+		return domain.TemplateRevision{}, false, err
+	}
+	latestMoved, err := recordLatestTemplateRevision(ctx, tx, stored, revision.SourceRef)
+	if err != nil {
+		return domain.TemplateRevision{}, false, err
+	}
+	if latestMoved {
+		// Every answer was about the commit that was latest.
+		if _, err := tx.Exec(ctx, `
+			update template_revisions
+			set in_latest_history = null
+			where tenant_id = $1
+				and template_id = $2
+				and in_latest_history is not null
+		`, revision.TenantID, revision.TemplateID); err != nil {
+			return domain.TemplateRevision{}, false, fmt.Errorf("forget the last latest's history: %w", err)
+		}
+	}
+	if insertedNew {
+		if err := insertTemplateVariables(ctx, tx, stored.ID, variables); err != nil {
+			return domain.TemplateRevision{}, false, err
+		}
+	}
+	return stored, !insertedNew && !latestMoved, nil
 }
 
 // RevisionsFromOtherRefs is a template's latest commit, and the commits of its
@@ -2005,6 +2081,7 @@ const templateRevisionColumns = `
 	source_ref,
 	resolved_commit_sha,
 	commit_subject,
+	content_hash,
 	root_path,
 	name,
 	description,
@@ -2078,6 +2155,7 @@ func scanTemplateRevision(row pgx.Row) (domain.TemplateRevision, error) {
 		&templateRevision.SourceRef,
 		&templateRevision.ResolvedCommitSHA,
 		&templateRevision.CommitSubject,
+		&templateRevision.ContentHash,
 		&templateRevision.RootPath,
 		&templateRevision.Name,
 		&templateRevision.Description,
@@ -2204,10 +2282,8 @@ func foreignKeyViolation(err error, constraint string) bool {
 // found something new when it made that commit latest, as when the template's
 // ref fast-forwards onto a commit a feature branch's sync recorded (#747).
 //
-// The row lock is no key update, the lock the update takes anyway: a sync
-// that stored a new revision holds a key share on the template from that
-// revision's foreign key, and a full for update would wait on every other
-// sync's share while they wait on its own, a deadlock.
+// The caller holds the template's row (lockTemplate), so what was latest before
+// is still that when the update runs.
 func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision domain.TemplateRevision, syncRef string) (bool, error) {
 	var moved bool
 	err := tx.QueryRow(ctx, `
@@ -2216,7 +2292,6 @@ func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevisi
 			from templates
 			where tenant_id = $2
 				and id = $3
-			for no key update
 		)
 		update templates
 		set
@@ -2232,11 +2307,6 @@ func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevisi
 		templateRevision.TemplateID,
 		syncRef,
 	).Scan(&moved)
-	// A reused revision takes no lock on its template, so a delete can commit
-	// between the insert and this update.
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, templateGone(templateRevision.TemplateID)
-	}
 	if err != nil {
 		return false, fmt.Errorf("record latest template revision: %w", err)
 	}
@@ -2281,8 +2351,8 @@ func insertTemplateVariables(ctx context.Context, tx pgx.Tx, revisionID domain.T
 func insertTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision domain.TemplateRevision, tagsJSON []byte) (domain.TemplateRevision, bool, error) {
 	inserted, err := scanTemplateRevision(tx.QueryRow(ctx, `
 		insert into template_revisions (`+templateRevisionColumns+`) values (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9,
-			$10, $11, $12::jsonb, $13, coalesce($14::timestamptz, now()), null
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+			$11, $12, $13::jsonb, $14, coalesce($15::timestamptz, now()), null
 		)
 		on conflict (tenant_id, template_id, resolved_commit_sha) do nothing
 		returning`+templateRevisionColumns,
@@ -2294,6 +2364,7 @@ func insertTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision dom
 		templateRevision.SourceRef,
 		templateRevision.ResolvedCommitSHA,
 		templateRevision.CommitSubject,
+		templateRevision.ContentHash,
 		templateRevision.RootPath,
 		templateRevision.Name,
 		templateRevision.Description,
@@ -2303,9 +2374,6 @@ func insertTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision dom
 	))
 	if err == nil {
 		return inserted, true, nil
-	}
-	if foreignKeyViolation(err, "template_revisions_template_id_fkey") {
-		return domain.TemplateRevision{}, false, templateGone(templateRevision.TemplateID)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return domain.TemplateRevision{}, false, fmt.Errorf("insert template revision: %w", err)
