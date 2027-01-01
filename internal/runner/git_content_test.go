@@ -83,7 +83,7 @@ func TestContentHashChangesWithAnythingInTheFolder(t *testing.T) {
 		"a file fewer":     func(repo repository) { repo.git("rm", "--quiet", "apps/a/main.tf") },
 		"another name":     func(repo repository) { repo.git("mv", "apps/a/main.tf", "apps/a/net.tf") },
 		"a file made executable": func(repo repository) {
-			require.NoError(repo.t, os.Chmod(filepath.Join(repo.dir, "apps/a/main.tf"), 0o700))
+			require.NoError(repo.t, os.Chmod(filepath.Join(repo.dir, "apps", "a", "main.tf"), 0o700))
 		},
 		"a file further down": func(repo repository) { repo.write("apps/a/mod/main.tf", "two\n") },
 	}
