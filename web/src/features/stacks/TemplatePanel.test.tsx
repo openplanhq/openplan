@@ -132,12 +132,13 @@ describe("TemplatePanel", () => {
 });
 
 const operator = { can_operate: true };
-const rev1 = buildRevision({ id: "rev-1" });
-const rev2 = buildRevision({ id: "rev-2" });
+const rev1 = buildRevision({ id: "rev-1", content_hash: "one" });
+const rev2 = buildRevision({ id: "rev-2", content_hash: "two" });
 const latestIs = (revisionID: string) => json(buildTemplate({ latest_template_revision_id: revisionID }));
 
 /** By default, for an operator: network installed at rev-1, on main as its
-    template is, while the template's latest is rev-2; no runs. */
+    template is, while the template's latest is rev-2, where its code is
+    different; no runs. */
 function updateRoutes({
   stack = json(buildStackView(operator, [network])),
   template = latestIs("rev-2"),
@@ -185,6 +186,31 @@ describe("TemplatePanel's update notice", () => {
     expect(screen.queryByText("update available")).not.toBeInTheDocument();
   });
 
+  // Someone changed the template and undid it again, say.
+  // @openspec ui/installed-template#a-newer-revision-with-the-same-code
+  it("is absent when the template is the same in its latest revision", async () => {
+    updateRoutes({ revisions: page([{ ...rev2, content_hash: "one" }, rev1]) });
+
+    await renderSettled();
+
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
+  });
+
+  // What the code was isn't known, so it may be different.
+  // @openspec ui/installed-template#a-revision-from-before-openplan-compared-them
+  it.each([
+    ["neither says", { content_hash: "" }, { content_hash: "" }],
+    ["the one here doesn't say", { content_hash: "" }, { content_hash: "two" }],
+    ["the latest doesn't say", { content_hash: "one" }, { content_hash: "" }],
+    ["an older api says nothing of", { content_hash: undefined }, { content_hash: undefined }]
+  ])("links to Change revision when %s what its code was", async (_, here, latest) => {
+    updateRoutes({ revisions: page([{ ...rev2, ...latest }, { ...rev1, ...here }]) });
+
+    renderPanel();
+
+    expect(await screen.findByRole("link", { name: "update available" })).toBeInTheDocument();
+  });
+
   /** network installed at rev-1, first synced from feat/karpenter, which
       the template's latest contains or not as inLatest says. */
   function installedFromAFeatureBranch(inLatest: Partial<TemplateRevision>) {
@@ -203,6 +229,14 @@ describe("TemplatePanel's update notice", () => {
     fireEvent.click(await screen.findByRole("link", { name: "update available" }));
 
     expect(await screen.findByText("the template's change-revision section")).toBeInTheDocument();
+  });
+
+  it("is absent when the merged branch left the template as its latest has it", async () => {
+    installedFromAFeatureBranch({ in_latest_history: true, content_hash: "two" });
+
+    await renderSettled();
+
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
   });
 
   // Following the template's branch would drop what only the other one has, or

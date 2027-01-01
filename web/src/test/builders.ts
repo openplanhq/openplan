@@ -40,6 +40,7 @@ export function buildRevision(overrides: Partial<TemplateRevision> = {}): Templa
     source_ref: "main",
     resolved_commit_sha: "0000000000000000000000000000000000000000",
     commit_subject: "",
+    content_hash: "",
     root_path: ".",
     name: "network",
     description: "",
