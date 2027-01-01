@@ -1055,8 +1055,8 @@ func (service *Service) CreateStack(ctx context.Context, command CreateStackComm
 		return service.Authorization.Grant(ctx, owner, parent, catalogGrant)
 	}); err != nil {
 		// The store knows only that the slug clashed. Which field made the
-		// slug is known here: when none was sent it came from the name, and
-		// the name is what the caller has to change.
+		// slug is known here: when none was sent it came from the name, so
+		// the reason goes there, with both ways out.
 		if errors.Is(err, ErrDuplicateStackSlug) {
 			if strings.TrimSpace(command.Slug) == "" {
 				return domain.Stack{}, fieldError(ErrDuplicateStackSlug, IssueDuplicate,
