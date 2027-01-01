@@ -179,7 +179,8 @@ describe("TemplatePanel's update notice", () => {
 
   // @openspec ui/installed-template#nothing-newer-to-follow
   it("is absent on the latest revision", async () => {
-    updateRoutes({ template: latestIs("rev-1") });
+    // Without a hash, only its id says that it is the latest.
+    updateRoutes({ template: latestIs("rev-1"), revisions: page([rev2, { ...rev1, content_hash: "" }]) });
 
     await renderSettled();
 

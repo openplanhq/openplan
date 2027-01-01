@@ -2,9 +2,8 @@ import type { StackCapabilities } from "../auth/types";
 
 // How a template's latest sync reads, as the server derives it: syncing
 // until it ends or turns stalled (still running 30 minutes after it was
-// requested, never stored); up_to_date when the template was the same as in
-// its latest revision, or the ref named a commit already recorded, synced when
-// it gave the template a new revision.
+// requested, never stored); synced when it gave the template a new revision, or
+// made an earlier one its latest; up_to_date when it did neither.
 export type TemplateSyncStatus =
   | "syncing"
   | "stalled"

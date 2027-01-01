@@ -206,9 +206,8 @@ type LatestTemplateSync struct {
 	RequestedAt       time.Time
 	// CompletedAt is zero until the sync ends.
 	CompletedAt time.Time
-	// UpToDate is true when the sync completed and found nothing new: the
-	// template was as its latest revision has it, or the commit was recorded
-	// before.
+	// UpToDate is true when the sync completed and found nothing new: it made
+	// no revision, and no earlier one the template's latest.
 	UpToDate bool
 }
 
