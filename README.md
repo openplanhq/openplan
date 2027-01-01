@@ -8,6 +8,7 @@
 
 ![The stacks list](docs/ss/stacks-list.png)
 
+
 ## Features
 
 - **Template Registry** - Point openplan at a Git repository and a revision. That
