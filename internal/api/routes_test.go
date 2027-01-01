@@ -80,6 +80,8 @@ func TestCreateStack_TakesASlugAndTagsWithSpacesAround(t *testing.T) {
 // Everything wrong is said at once, a tag's key and value both, and a key is
 // named as it was sent. 0x7f is the one control character that doesn't come
 // before the space.
+// @openspec ui/create-stack#several-things-wrong
+// @openspec ui/create-stack#a-character-a-slug-cant-have
 func TestCreateStack_SaysAllThatIsWrongWithASlugAndItsTags(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
@@ -98,7 +100,22 @@ func TestCreateStack_SaysAllThatIsWrongWithASlugAndItsTags(t *testing.T) {
 		response.Body.String())
 }
 
+// @openspec ui/create-stack#a-name-that-gives-no-slug
+func TestCreateStack_AsksForASlugWhenTheNameGivesNone(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks", `{"name":"東京"}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"slug can't be derived from this name; give one","request_id":"req-1","errors":[`+
+		`{"pointer":"#/slug","issue":"invalid_format","detail":"slug can't be derived from this name; give one"}]}`,
+		response.Body.String())
+}
+
 // Only small letters: a slug is never changed to fit.
+// @openspec ui/create-stack#a-character-a-slug-cant-have
 func TestCreateStack_RefusesACapitalInASlug(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)

@@ -11,7 +11,7 @@ import PageHeader from "../../shared/PageHeader";
 import { useFieldErrors } from "../../shared/useFieldErrors";
 import BusyIcon from "../../shared/BusyIcon";
 import StackTagFields from "./StackTagFields";
-import { isEmptyTag, repeatedKeys, tagField, tagsToSend, type TagDraft } from "./stackTags";
+import { isEmptyTag, tagField, tagsToSend, withRefusals, withRepeatedKeys, type TagDraft } from "./stackTags";
 import { slugFromName } from "./stackWorkflow";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -27,25 +27,19 @@ export default function CreateStackScreen() {
   const [slug, setSlug] = useState("");
   const [tags, setTags] = useState<TagDraft[]>([]);
   const [errorMessage, setErrorMessage] = useState("");
-  const { errors, show, set, clear } = useFieldErrors("#/");
+  const { errors, show, clear } = useFieldErrors("#/");
 
   const trimmed = name.trim();
   const unsaved = trimmed !== "" || slug.trim() !== "" || !tags.every(isEmptyTag);
-
-  // A slug left empty is made from the name, so either one can be the way out
-  // of what was wrong with the other.
-  const clearNameAndSlug = () => {
-    clear("name");
-    clear("slug");
-  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (trimmed === "") return;
     setErrorMessage("");
-    const repeated = repeatedKeys(tags);
-    set(repeated);
-    if (Object.keys(repeated).length > 0) return;
+    clear();
+    const checked = withRepeatedKeys(tags);
+    setTags(checked);
+    if (checked.some((tag) => tag.error)) return;
     try {
       const result = await mutation.mutateAsync({ name: trimmed, slug: slug.trim(), tags: tagsToSend(tags) });
       navigate(`/stacks/${result.id}`);
@@ -53,6 +47,7 @@ export default function CreateStackScreen() {
       // Each field's problem shows under it; the line under the button says
       // anything else.
       show(err);
+      setTags(withRefusals(tags, err));
       setErrorMessage(apiErrorMessage(err, "Failed to create stack", fieldsShown("#/", ["name", "slug", ...tags.map((tag) => tagField(tag.key))])));
     }
   };
@@ -83,8 +78,11 @@ export default function CreateStackScreen() {
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
-                clearNameAndSlug();
+                clear("name");
+                // An empty slug comes from the name, so this may give one.
+                if (slug.trim() === "") clear("slug");
               }}
+              readOnly={mutation.isPending}
               placeholder="prod"
               autoComplete="off"
               autoFocus
@@ -99,8 +97,11 @@ export default function CreateStackScreen() {
               value={slug}
               onChange={(event) => {
                 setSlug(event.target.value);
-                clearNameAndSlug();
+                clear("slug");
+                // A slug is a way out of a name whose own is taken.
+                clear("name");
               }}
+              readOnly={mutation.isPending}
               // The slug it gets if this stays empty; "prod" goes with Name's own.
               placeholder={slugFromName(trimmed || "prod")}
               autoComplete="off"
@@ -110,14 +111,7 @@ export default function CreateStackScreen() {
             />
           )}
         </Field>
-        <StackTagFields
-          tags={tags}
-          errors={errors}
-          onChange={(next, was) => {
-            setTags(next);
-            if (was) clear(tagField(was.key));
-          }}
-        />
+        <StackTagFields tags={tags} onChange={setTags} busy={mutation.isPending} />
         <button
           type="submit"
           className={cn(buttonClass("primary"), "pointer-coarse:h-11")}

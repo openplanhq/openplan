@@ -3,7 +3,7 @@ import { Plus, X } from "lucide-react";
 import { buttonClass } from "../../shared/buttonClass";
 import ErrorLine from "../../shared/ErrorLine";
 import { fieldLabelClass, inputClass } from "../../shared/fieldClass";
-import { isEmptyTag, tagField, type TagDraft } from "./stackTags";
+import { isEmptyTag, withFreedKeys, type TagDraft } from "./stackTags";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
@@ -14,43 +14,35 @@ import { cn } from "@/lib/utils";
  */
 export default function StackTagFields({
   tags,
-  errors,
-  onChange
+  onChange,
+  busy
 }: {
   tags: TagDraft[];
-  /** What was refused, by field (tagField). */
-  errors: Record<string, string>;
-  /** was is the tag an edit or a removal changed, as it stood before. */
-  onChange: (tags: TagDraft[], was?: TagDraft) => void;
+  onChange: (tags: TagDraft[]) => void;
+  /** The tags are being sent, and can't be changed until there is an answer. */
+  busy: boolean;
 }) {
   const idPrefix = useId();
   const addRef = useRef<HTMLButtonElement>(null);
 
   const edit = (tag: TagDraft, change: Partial<TagDraft>) =>
-    onChange(
-      tags.map((other) => (other.id === tag.id ? { ...tag, ...change } : other)),
-      tag
-    );
+    onChange(withFreedKeys(tags.map((other) => (other.id === tag.id ? { ...tag, error: undefined, ...change } : other))));
 
   return (
     <fieldset className="flex min-w-0 flex-col gap-2 self-stretch">
       <legend className={cn(fieldLabelClass, "mb-1.5")}>Tags</legend>
       {tags.map((tag, index) => {
-        const field = tagField(tag.key);
-        // Of two tags with one key, the later one says so. An empty tag isn't
-        // sent, so nothing is ever wrong with it.
-        const sayLater = tags.slice(index + 1).some((other) => !isEmptyTag(other) && tagField(other.key) === field);
-        const error = isEmptyTag(tag) || sayLater ? undefined : errors[field];
         const errorId = `${idPrefix}-${tag.id}-error`;
         return (
           <div key={tag.id} className="flex min-w-0 flex-col gap-1.5">
             <div className="flex items-center gap-2">
               <Input
                 aria-label={`Tag ${index + 1} key`}
-                aria-invalid={error ? true : undefined}
-                aria-describedby={error ? errorId : undefined}
+                aria-invalid={tag.error ? true : undefined}
+                aria-describedby={tag.error ? errorId : undefined}
                 value={tag.key}
                 onChange={(event) => edit(tag, { key: event.target.value })}
+                readOnly={busy}
                 placeholder="Key"
                 // Only a tag just added is empty as it appears, and that is
                 // the one to type in next.
@@ -64,6 +56,7 @@ export default function StackTagFields({
                 aria-label={`Tag ${index + 1} value`}
                 value={tag.value}
                 onChange={(event) => edit(tag, { value: event.target.value })}
+                readOnly={busy}
                 placeholder="Value"
                 autoComplete="off"
                 autoCapitalize="off"
@@ -74,11 +67,9 @@ export default function StackTagFields({
                 type="button"
                 aria-label={`Remove tag ${tag.key.trim() || index + 1}`}
                 className={buttonClass("icon")}
+                disabled={busy}
                 onClick={() => {
-                  onChange(
-                    tags.filter((other) => other.id !== tag.id),
-                    tag
-                  );
+                  onChange(withFreedKeys(tags.filter((other) => other.id !== tag.id)));
                   // The button that had the focus is gone with its tag.
                   addRef.current?.focus();
                 }}
@@ -86,9 +77,9 @@ export default function StackTagFields({
                 <X aria-hidden="true" className="size-3.5" strokeWidth={2.25} />
               </button>
             </div>
-            {error && (
+            {tag.error && (
               <ErrorLine id={errorId} live={false}>
-                {error}
+                {tag.error}
               </ErrorLine>
             )}
           </div>
@@ -98,6 +89,7 @@ export default function StackTagFields({
         ref={addRef}
         type="button"
         className={cn(buttonClass("outline", "sm"), "self-start pointer-coarse:h-11")}
+        disabled={busy}
         onClick={() => onChange([...tags, { id: Math.max(0, ...tags.map((tag) => tag.id)) + 1, key: "", value: "" }])}
       >
         <Plus data-icon="inline-start" aria-hidden="true" className="size-3.25" strokeWidth={2.42} />

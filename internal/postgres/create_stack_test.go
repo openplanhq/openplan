@@ -20,14 +20,14 @@ type nextStackID domain.StackID
 
 func (id nextStackID) NewStackID() domain.StackID { return domain.StackID(id) }
 
-func (a access) createStack(id domain.StackID, name string) error {
+func (a access) createStack(id domain.StackID, name, slug string) error {
 	service := a.serviceOver(a.store)
 	service.StackIDs = nextStackID(id)
-	_, err := service.CreateStack(as(a.t.Context(), "ada"), app.CreateStackCommand{TenantID: tenantA, Name: name})
+	_, err := service.CreateStack(as(a.t.Context(), "ada"), app.CreateStackCommand{TenantID: tenantA, Name: name, Slug: slug})
 	return err
 }
 
-func (a access) createStackTwo() error { return a.createStack("stack-2", "Billing") }
+func (a access) createStackTwo() error { return a.createStack("stack-2", "Billing", "") }
 
 func stackTwoObject(t *testing.T) authorization.Object {
 	t.Helper()
@@ -69,10 +69,25 @@ func TestCreatingAStackWhoseNameGivesATakenSlugSaysHowToGetAnother(t *testing.T)
 	a := withAccess(t)
 	require.NoError(t, a.createStackTwo())
 
-	err := a.createStack("stack-3", "billing")
+	err := a.createStack("stack-3", "billing", "")
 
 	var fieldErr *app.FieldError
 	require.ErrorAs(t, err, &fieldErr)
 	assert.Equal(t, []string{"name"}, fieldErr.Path)
 	assert.Equal(t, `Another stack already uses the slug "billing", made from this name. Choose another name, or give a slug.`, fieldErr.Message)
+}
+
+// @openspec ui/create-stack#a-slug-another-stack-has
+func TestCreatingAStackWithATakenSlugSaysSoOfTheSlug(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	require.NoError(t, a.createStackTwo())
+
+	err := a.createStack("stack-3", "Invoices", "billing")
+
+	var fieldErr *app.FieldError
+	require.ErrorAs(t, err, &fieldErr)
+	assert.Equal(t, []string{"slug"}, fieldErr.Path)
+	assert.Equal(t, "Another stack already uses this slug.", fieldErr.Message)
+	assert.Zero(t, a.count(`select count(*) from stacks where id = 'stack-3'`))
 }
