@@ -341,7 +341,7 @@ func TestListStacks_AFilterNoStackMatchesListsNone(t *testing.T) {
 // st-1 is labelled from its desired revision, rev-2 "network" on main, in
 // acme/infra at the repository root. Its
 // plan ran against exactly what is desired, so it matches; nothing has been
-// applied.
+// applied. That plan's run, #7, waits for approval, so it is unfinished.
 // @openspec backend/auth/roles#a-viewer
 // @openspec backend/auth/visibility#a-variables-value
 func TestGetStack_ViewerGetsTheStackWithItsTemplates(t *testing.T) {
@@ -355,8 +355,20 @@ func TestGetStack_ViewerGetsTheStackWithItsTemplates(t *testing.T) {
 		`"desired_template_revision_id":"rev-2","last_applied_template_revision_id":"","source_ref":"main",`+
 		`"repo_owner":"acme","repo_name":"infra","root_path":".","workspace_name":"payments_st1",`+
 		`"display_name":"network","config":{"size":"m"},"last_applied_run_id":"","pending_plan_run_id":"run-7",`+
-		`"pending_plan_at":"2026-11-29T11:00:00Z","plan_state":"matches","live_state":"never","created_by":"","lifecycle":"active"}]}`,
+		`"pending_plan_at":"2026-11-29T11:00:00Z","plan_state":"matches","live_state":"never","active_run":`+run7+`,`+
+		`"created_by":"","lifecycle":"active"}]}`,
 		response.Body.String())
+}
+
+func TestGetStack_TemplateWithNoUnfinishedRunSaysSo(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenIdleStackTemplate()
+	h.world.GrantStack("vic", authorization.RelationViewer)
+
+	response := h.call("vic", http.MethodGet, tenantRoot+"/stacks/stack-1", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.Contains(t, response.Body.String(), `"active_run":null`)
 }
 
 func TestListStackTemplateCredentials_OwnerGetsThemWithoutSensitiveValues(t *testing.T) {
