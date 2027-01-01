@@ -3,6 +3,9 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
 	"strings"
 )
 
@@ -95,6 +98,25 @@ func (runner *LocalGitRunner) ResolveHead(ctx context.Context, repoPath string) 
 	}
 	sha, subject, _ := strings.Cut(strings.TrimRight(stdout.String(), "\n"), "\n")
 	return Commit{SHA: strings.TrimSpace(sha), Subject: subject}, nil
+}
+
+// ContentHash is a hash of everything in folders at the clone's HEAD: names,
+// contents, modes and links. Two commits have the same one exactly when those
+// folders are the same in both. "." is the whole repository.
+//
+// git keeps a hash of each folder in the commit, so this reads no file and
+// works on a shallow clone. A folder's name is the template author's, and
+// git would read one like ":(glob)x" as a pattern without --literal-pathspecs.
+// That git lists every folder isn't checked: for one inside another it lists
+// the outer one's entries in place of the folder, which says the same.
+func (runner *LocalGitRunner) ContentHash(ctx context.Context, repoPath string, folders []string) (string, error) {
+	args := append([]string{"-C", repoPath, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--"}, slices.Sorted(slices.Values(folders))...)
+	var stdout, stderr bytes.Buffer
+	if err := runner.executor.Run(ctx, "", gitEnvironment(GitCredential{}), &stdout, &stderr, "git", args...); err != nil {
+		return "", newGitCommandError(GitCommandListTree, stdout.String()+stderr.String(), GitCredential{}, err)
+	}
+	hash := sha256.Sum256(stdout.Bytes())
+	return hex.EncodeToString(hash[:]), nil
 }
 
 // BranchHeads asks the remote which commit each branch names now, without
