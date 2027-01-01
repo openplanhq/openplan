@@ -435,6 +435,18 @@ describe("every page", () => {
     });
 
     // @openspec ui/every-page#a-session-about-to-end
+    it("waits for what is typed into a stack's Settings before going to sign in", async () => {
+      await openAt("/stacks/stack-1/settings", {}, ending);
+      await press("Edit");
+      const assign = stubSignIn();
+      type("Name", "half-typed");
+
+      await advance(NINE_MINUTES + 60_000);
+
+      expect(assign).not.toHaveBeenCalled();
+    });
+
+    // @openspec ui/every-page#a-session-about-to-end
     it("waits for what is typed into Add template before going to sign in", async () => {
       await openAt("/stacks/stack-1/templates/new", {}, ending);
       await pickVpc();
