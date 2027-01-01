@@ -3165,7 +3165,10 @@ components:
           description: The latest revision's tags; empty before the first revision.
         latest_template_revision_id:
           type: string
-          description: The newest revision a sync recorded. Empty until one has.
+          description: |
+            The template's latest revision, which isn't always the newest one
+            recorded: another ref can have a newer one. Empty until a sync
+            records one.
         latest_commit_sha:
           type: string
           description: |
@@ -3297,7 +3300,7 @@ components:
             revisions of a template with the same hash are the same template,
             whatever their commits. Empty when the revision was synced before
             openplan kept it; an empty hash says nothing. Compare it only with
-            another: how it is made can change.
+            another revision's of the same template: how it is made can change.
         root_path: { type: string }
         name: { type: string }
         description: { type: string }
@@ -3312,9 +3315,10 @@ components:
             Whether this commit is in the history of the latest revision's
             commit, or of a later one on its branch that left the template the
             same: `true` once the branch it came from is merged, `false` while
-            it isn't, or when a squash or rebase merge rewrote it. `null` when openplan doesn't know: it asks only about
-            revisions from another ref than the template's own, at each sync,
-            and the history can't always be read.
+            it isn't, or when a squash or rebase merge rewrote it. `null` when
+            openplan doesn't know: it asks only about revisions from another
+            ref than the template's own, at each sync, and the history can't
+            always be read.
       required:
         [id, tenant_id, template_id, repo_owner, repo_name, source_ref,
          resolved_commit_sha, commit_subject, content_hash, root_path, name,

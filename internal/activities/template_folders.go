@@ -2,6 +2,7 @@ package activities
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -23,7 +24,10 @@ import (
 // It fails, saying where, when the template may read something outside them: a
 // path it names, a module it can't follow, a link. Nothing that isn't
 // configuration is read, so a script's own paths go unseen.
-func templateFolders(clone fs.FS, rootPath string) ([]string, error) {
+//
+// The template is untrusted, and few files can ask for much work, so every
+// step ends with ctx.
+func templateFolders(ctx context.Context, clone fs.FS, rootPath string) ([]string, error) {
 	folders := []string{rootPath}
 	if rootPath == "." {
 		return folders, nil
@@ -34,10 +38,10 @@ func templateFolders(clone fs.FS, rootPath string) ([]string, error) {
 	// while it is read.
 	for i := 0; i < len(folders); i++ {
 		folder := folders[i]
-		if err := links.check(folder); err != nil {
+		if err := links.check(ctx, folder); err != nil {
 			return nil, err
 		}
-		modules, err := localModules(clone, folder, folder == rootPath, &budget)
+		modules, err := localModules(ctx, clone, folder, folder == rootPath, &budget)
 		if err != nil {
 			return nil, err
 		}
@@ -64,7 +68,7 @@ type linkCheck struct {
 
 // check fails when folder is a link, is reached through one, or has one
 // anywhere in it that may lead out of it.
-func (links linkCheck) check(folder string) error {
+func (links linkCheck) check(ctx context.Context, folder string) error {
 	for at := folder; at != "." && !links.walked[at]; at = path.Dir(at) {
 		info, err := fs.Lstat(links.clone, at)
 		if err != nil {
@@ -78,6 +82,8 @@ func (links linkCheck) check(folder string) error {
 		switch {
 		case err != nil:
 			return err
+		case ctx.Err() != nil:
+			return ctx.Err()
 		case entry.IsDir() && links.walked[name]:
 			return fs.SkipDir
 		case entry.IsDir():
@@ -108,7 +114,7 @@ var climbingPath = regexp.MustCompile(`(^|[^.])\.\./|(^|[^\pN_.\\])\.\.($|[^\pL\
 // Terraform and OpenTofu choose differently among them, and root's .tfvars
 // files, which set its variables. It fails when a string in them names a path
 // that goes up a folder, other than such a module's source.
-func localModules(clone fs.FS, folder string, root bool, budget *int) ([]string, error) {
+func localModules(ctx context.Context, clone fs.FS, folder string, root bool, budget *int) ([]string, error) {
 	entries, err := fs.ReadDir(clone, folder)
 	if err != nil {
 		return nil, err
@@ -133,8 +139,11 @@ func localModules(clone fs.FS, folder string, root bool, budget *int) ([]string,
 			}
 		}
 		for text, at := range configStrings(name, source) {
-			if climbingPath.MatchString(text) && !slices.ContainsFunc(followed, func(source hcl.Range) bool { return source.ContainsPos(at) }) {
-				return nil, fmt.Errorf("%s:%d: a path with \"..\"", name, at.Line)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if climbingPath.MatchString(text) && !slices.ContainsFunc(followed, func(source hcl.Range) bool { return source.ContainsOffset(at) }) {
+				return nil, fmt.Errorf("%s:%d: a path with \"..\"", name, 1+bytes.Count(source[:at], []byte("\n")))
 			}
 		}
 	}
@@ -145,9 +154,9 @@ func localModules(clone fs.FS, folder string, root bool, budget *int) ([]string,
 // in the block is left to PartialContent.
 var localModuleSource = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "source"}}}
 
-// appendLocalModules adds to modules the folder of each module that body, the
-// file name's, uses by a relative path, and says where those paths are written.
-// A source it can't read without running the template, and a folder outside the
+// appendLocalModules adds to modules the folder of each module that body, parsed
+// from the file called name, uses by a relative path, and says where those paths
+// are written. A source that isn't written out, and a folder outside the
 // repository, fail.
 func appendLocalModules(modules []string, folder string, name string, body hcl.Body) ([]string, []hcl.Range, error) {
 	content, _, diags := body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "module", LabelNames: []string{"name"}}}})
@@ -162,14 +171,12 @@ func appendLocalModules(modules []string, folder string, name string, body hcl.B
 			continue
 		}
 		place := fmt.Sprintf("%s:%d: module %q", name, attribute.Expr.Range().Start.Line, block.Labels[0])
-		// Without a context, a JSON string is its own text, "${...}" included,
-		// and would pass for a source elsewhere.
-		value, diags := attribute.Expr.Value(&hcl.EvalContext{})
-		if diags.HasErrors() || value.IsNull() || value.Type() != cty.String {
+		source, ok := literalString(attribute.Expr)
+		if !ok {
 			return nil, nil, fmt.Errorf("%s: its source isn't written out", place)
 		}
 		// OpenTofu takes a backslash for a slash on every platform.
-		source := strings.ReplaceAll(value.AsString(), `\`, "/")
+		source = strings.ReplaceAll(source, `\`, "/")
 		if !strings.HasPrefix(source, "./") && !strings.HasPrefix(source, "../") {
 			continue
 		}
@@ -186,32 +193,50 @@ func appendLocalModules(modules []string, folder string, name string, body hcl.B
 	return modules, followed, nil
 }
 
-// configStrings is every string in a configuration file that parsed, with a
-// position inside it. In native syntax a string is as it is written, escapes
+// literalString is the text of a string written out in full, and whether expr
+// is one. Any other expression is refused, never worked out: what that takes is
+// the template's to choose.
+func literalString(expr hcl.Expression) (string, bool) {
+	if native, ok := expr.(hclsyntax.Expression); ok {
+		if template, ok := native.(*hclsyntax.TemplateExpr); !ok || !template.IsStringLiteral() {
+			return "", false
+		}
+	}
+	// In JSON, without a context, a string is its own text, "${...}" included.
+	value, diags := expr.Value(nil)
+	if diags.HasErrors() || value.IsNull() || value.Type() != cty.String {
+		return "", false
+	}
+	text := value.AsString()
+	return text, !strings.Contains(text, "${") && !strings.Contains(text, "%{")
+}
+
+// configStrings is every string in a configuration file that parsed, with the
+// offset of a byte in it. In native syntax a string is as it is written, escapes
 // and all, and comes in pieces around its expressions; comments are none. In
 // JSON, object keys are strings too.
-func configStrings(name string, source []byte) iter.Seq2[string, hcl.Pos] {
-	return func(yield func(string, hcl.Pos) bool) {
+func configStrings(name string, source []byte) iter.Seq2[string, int] {
+	return func(yield func(string, int) bool) {
 		if !strings.HasSuffix(name, ".json") {
 			tokens, _ := hclsyntax.LexConfig(source, name, hcl.InitialPos)
 			for _, token := range tokens {
 				literal := token.Type == hclsyntax.TokenQuotedLit || token.Type == hclsyntax.TokenStringLit
-				if literal && !yield(string(token.Bytes), token.Range.Start) {
+				if literal && !yield(string(token.Bytes), token.Range.Start.Byte) {
 					return
 				}
 			}
 			return
 		}
 		decoder := json.NewDecoder(bytes.NewReader(source))
+		// HCL reads a number of any size, where a float64 would end the reading.
+		decoder.UseNumber()
 		for {
 			token, err := decoder.Token()
 			if err != nil {
 				return
 			}
 			// The offset is where the token ends, past its closing quote.
-			last := int(decoder.InputOffset()) - 1
-			text, ok := token.(string)
-			if ok && !yield(text, hcl.Pos{Byte: last, Line: 1 + bytes.Count(source[:last], []byte("\n"))}) {
+			if text, ok := token.(string); ok && !yield(text, int(decoder.InputOffset())-1) {
 				return
 			}
 		}

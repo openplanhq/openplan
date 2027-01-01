@@ -447,12 +447,14 @@ func recordTemplateRevision(ctx context.Context, tx pgx.Tx, revision domain.Temp
 
 // lastReadCommitSQL is the commit a template's branch was last read at, for a
 // template t and its latest revision latest: what the newest completed sync
-// that ended on latest read, or latest's own commit, or ” without one. Latest
-// stays where it is while commits leave the template alone, so its own commit
-// can be far behind.
+// that ended on latest read, or latest's own commit, or nothing without a
+// latest. Latest stays where it is while commits leave the template alone, so
+// its own commit can be far behind.
 //
-// Only syncs of the branch latest came from count. The ref the template follows
-// now can be another one, not synced yet, or synced once long ago.
+// Only syncs of the branch latest came from count. A tag registered at latest's
+// commit ends on latest too, and says nothing of how far the branch was read;
+// and the ref the template follows now can be another one, not synced yet, or
+// synced once long ago.
 const lastReadCommitSQL = `
 	coalesce((
 		select nullif(s.resolved_commit_sha, '')
@@ -2304,36 +2306,26 @@ func foreignKeyViolation(err error, constraint string) bool {
 // It reports whether latest moved: a sync of a commit already recorded still
 // found something new when it made that commit latest, as when the template's
 // ref fast-forwards onto a commit a feature branch's sync recorded (#747).
-//
-// The caller holds the template's row (lockTemplate), so what was latest before
-// is still that when the update runs.
 func recordLatestTemplateRevision(ctx context.Context, tx pgx.Tx, templateRevision domain.TemplateRevision, syncRef string) (bool, error) {
-	var moved bool
-	err := tx.QueryRow(ctx, `
-		with prior as (
-			select latest_template_revision_id
-			from templates
-			where tenant_id = $2
-				and id = $3
-		)
+	moved, err := tx.Exec(ctx, `
 		update templates
 		set
-			latest_template_revision_id = case when source_ref = $4 then $1 else templates.latest_template_revision_id end,
-			updated_at = case when source_ref = $4 then now() else updated_at end
-		from prior
+			latest_template_revision_id = $1,
+			updated_at = now()
 		where tenant_id = $2
 			and id = $3
-		returning templates.latest_template_revision_id is distinct from prior.latest_template_revision_id
+			and source_ref = $4
+			and latest_template_revision_id is distinct from $1
 	`,
 		templateRevision.ID,
 		templateRevision.TenantID,
 		templateRevision.TemplateID,
 		syncRef,
-	).Scan(&moved)
+	)
 	if err != nil {
 		return false, fmt.Errorf("record latest template revision: %w", err)
 	}
-	return moved, nil
+	return moved.RowsAffected() > 0, nil
 }
 
 // templateGone is the error for a revision whose template no longer

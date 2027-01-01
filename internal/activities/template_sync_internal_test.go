@@ -143,9 +143,9 @@ type syncStore struct {
 	variables [][]domain.TemplateVariable
 	statuses  []domain.TemplateSyncStatusActivityInput
 	err       error
-	// latest and fromOtherRefs are what the template holds, and answers what
-	// was recorded about them, by the latest it was recorded for.
-	latest        string
+	// read and fromOtherRefs are what the template holds, and answers what
+	// was recorded about them, by the commit whose history it was.
+	read          string
 	fromOtherRefs []string
 	otherRefsErr  error
 	answers       map[string]map[string]bool
@@ -153,14 +153,14 @@ type syncStore struct {
 }
 
 func (s *syncStore) RevisionsFromOtherRefs(context.Context, domain.TenantID, domain.TemplateID) (string, []string, error) {
-	return s.latest, s.fromOtherRefs, s.otherRefsErr
+	return s.read, s.fromOtherRefs, s.otherRefsErr
 }
 
-func (s *syncStore) RecordInLatestHistory(_ context.Context, _ domain.TenantID, _ domain.TemplateID, latest string, answers map[string]bool) error {
+func (s *syncStore) RecordInLatestHistory(_ context.Context, _ domain.TenantID, _ domain.TemplateID, read string, answers map[string]bool) error {
 	if s.answersErr != nil {
 		return s.answersErr
 	}
-	s.answers = map[string]map[string]bool{latest: answers}
+	s.answers = map[string]map[string]bool{read: answers}
 	return nil
 }
 
@@ -293,6 +293,8 @@ func TestSyncTemplateCompletesWithTheRevisionTheStoreRecorded(t *testing.T) {
 
 // Name falls back to the root's last segment without a template.yaml.
 // @openspec ui/registered-template#no-name-of-its-own
+// The content hash is the SHA-256 of what git lists, worked out by hand:
+// printf 'what git lists' | sha256sum
 func TestSyncTemplateRecordsTheRevisionItWasAskedToSync(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{tree: "what git lists", files: map[string]string{"modules/vpc/main.tf": ``}})
 
@@ -307,12 +309,9 @@ func TestSyncTemplateRecordsTheRevisionItWasAskedToSync(t *testing.T) {
 	}}, f.store.revisions)
 }
 
-// The hash is the SHA-256 of what git lists, worked out by hand:
-// printf 'what git lists' | sha256sum
-//
 // @openspec backend/templates/catalogue#a-change-in-a-module-it-uses
 func TestSyncTemplateHashesTheFoldersTheTemplateIsMadeOf(t *testing.T) {
-	f := newSyncFixture(t, &fakeGit{tree: "what git lists", files: map[string]string{
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
 		"modules/vpc/main.tf": module(`"../../shared/net"`),
 		"shared/net/main.tf":  ``,
 	}})
@@ -321,8 +320,6 @@ func TestSyncTemplateHashesTheFoldersTheTemplateIsMadeOf(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, [][]string{{"modules/vpc", "shared/net"}}, f.git.listed)
-	require.Len(t, f.store.revisions, 1)
-	assert.Equal(t, "1dbd6e6baf36b763b1b0996fc4a2b5bc176eeb34c14410af35868b2739afa366", f.store.revisions[0].ContentHash)
 }
 
 // loggedBy is what log lines run writes, as text.
@@ -354,6 +351,18 @@ func TestSyncTemplateHashesTheRepositoryWhenItCannotTellWhatATemplateReads(t *te
 	assert.Contains(t, logged, "modules/vpc/main.tf:2")
 }
 
+// The name is the template author's, and a clone holds one of any length.
+func TestSyncTemplateLogsAReasonOfBoundedLength(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": module(`"./` + strings.Repeat("q", 100_000) + `"`)}})
+
+	logged := loggedBy(t, func() {
+		_, err := f.sync(syncInput)
+		require.NoError(t, err)
+	})
+
+	assert.Less(t, len(logged), 1_000)
+}
+
 // @openspec backend/templates/catalogue#a-template-at-the-top-of-its-repository
 func TestSyncTemplateAtTheTopOfItsRepositoryHashesAllOfIt(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{"main.tf": ``}})
@@ -381,7 +390,7 @@ func TestSyncTemplateRetriesWhenGitCannotListTheFolders(t *testing.T) {
 
 func TestSyncTemplateAnswersForRevisionsFromOtherRefs(t *testing.T) {
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, history: headSHA + "\naaa\n"})
-	f.store.latest, f.store.fromOtherRefs = headSHA, []string{"aaa", "ccc"}
+	f.store.read, f.store.fromOtherRefs = headSHA, []string{"aaa", "ccc"}
 
 	_, err := f.sync(syncInput)
 
@@ -392,7 +401,7 @@ func TestSyncTemplateAnswersForRevisionsFromOtherRefs(t *testing.T) {
 func TestSyncTemplateOfAnotherRefReadsTheLatestsHistory(t *testing.T) {
 	// The clone holds feat/x: what matters is what main's latest has.
 	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, history: "main-latest\n"})
-	f.store.latest, f.store.fromOtherRefs = "main-latest", []string{headSHA}
+	f.store.read, f.store.fromOtherRefs = "main-latest", []string{headSHA}
 	input := syncInput
 	input.SourceRef = "feat/x"
 
@@ -405,7 +414,7 @@ func TestSyncTemplateOfAnotherRefReadsTheLatestsHistory(t *testing.T) {
 
 func TestSyncTemplateFetchesNoHistoryItDoesNotNeed(t *testing.T) {
 	cases := map[string]syncStore{
-		"no revision from another ref": {latest: headSHA},
+		"no revision from another ref": {read: headSHA},
 		"no latest yet":                {fromOtherRefs: []string{headSHA}},
 	}
 	for name, store := range cases {
@@ -437,7 +446,7 @@ func TestSyncTemplateCompletesWhenTheHistoryCannotBeAnswered(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c.git.files = map[string]string{"modules/vpc/main.tf": ``}
 			f := newSyncFixture(t, &c.git)
-			c.store.latest, c.store.fromOtherRefs = headSHA, []string{"aaa"}
+			c.store.read, c.store.fromOtherRefs = headSHA, []string{"aaa"}
 			f.store = &c.store
 
 			output, err := f.sync(syncInput)
@@ -462,7 +471,7 @@ func TestSyncTemplateGivesUpOnAHangingHistoryBeforeTheActivityTimesOut(t *testin
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}, cloneTakes: c.cloneTakes, historyHangs: true})
-				f.store.latest, f.store.fromOtherRefs = headSHA, []string{"aaa"}
+				f.store.read, f.store.fromOtherRefs = headSHA, []string{"aaa"}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 				defer cancel()
 				started := time.Now()

@@ -34,10 +34,9 @@ type TemplateSyncStore interface {
 	// whose ID the store assigns, and the sync, completed. It fails wrapping
 	// os.ErrNotExist when the template no longer exists.
 	RecordSyncedTemplateRevision(context.Context, domain.TemplateSyncID, domain.TemplateRevision, []domain.TemplateVariable) (domain.TemplateRevision, error)
-	// RevisionsFromOtherRefs is the commit the template's branch was last read
-	// at, which its latest revision is of or left the template as it is in,
-	// empty when it has none, and the commits of its revisions from other refs
-	// than its own.
+	// RevisionsFromOtherRefs is the last commit a sync found the template to be
+	// as in its latest revision, empty when it has none, and the commits of its
+	// revisions from other refs than its own.
 	RevisionsFromOtherRefs(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID) (read string, commits []string, err error)
 	// RecordInLatestHistory records, by commit, which of the template's
 	// revisions read's history has, unless the branch was read again since.
@@ -172,10 +171,13 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		return domain.TemplateSyncActivityOutput{}, invalidTemplate(domain.TemplateSyncModuleInvalid, "infer template variables: %v", err)
 	}
 
-	folders, err := templateFolders(clone, rootPath)
+	foldersCtx, stop := context.WithTimeout(ctx, templateFoldersTimeout)
+	folders, err := templateFolders(foldersCtx, clone, rootPath)
+	stop()
 	if err != nil {
-		// A missed update is worse than a false one.
-		slog.InfoContext(ctx, "can't tell which files the template reads, so the whole repository counts", "template_id", input.TemplateID, "reason", err)
+		// A missed update is worse than a false one. The reason can hold a name
+		// of any length from the template.
+		slog.InfoContext(ctx, "can't tell which files the template reads, so the whole repository counts", "template_id", input.TemplateID, "reason", fmt.Sprintf("%.300s", err))
 		folders = []string{"."}
 	}
 	contentHash, err := activities.git.ContentHash(ctx, repoPath, folders)
@@ -218,6 +220,10 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		ResolvedCommitSHA:  persisted.ResolvedCommitSHA,
 	}, nil
 }
+
+// templateFoldersTimeout bounds the work a template can ask for before it
+// counts as the whole repository. A real one takes milliseconds.
+const templateFoldersTimeout = 30 * time.Second
 
 // latestHistoryTimeout bounds a sync's look at its branch's history. One of
 // 170,000 commits took 13 seconds (2026-12-23).

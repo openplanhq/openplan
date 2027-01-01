@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"slices"
 	"strings"
 )
 
@@ -105,12 +104,13 @@ func (runner *LocalGitRunner) ResolveHead(ctx context.Context, repoPath string) 
 // folders are the same in both. "." is the whole repository.
 //
 // git keeps a hash of each folder in the commit, so this reads no file and
-// works on a shallow clone. A folder's name is the template author's, and
+// works on a shallow clone. It lists the folders in an order of its own,
+// whatever order they are given in. A folder's name is the template author's, and
 // git would read one like ":(glob)x" as a pattern without --literal-pathspecs.
 // That git lists every folder isn't checked: for one inside another it lists
 // the outer one's entries in place of the folder, which says the same.
 func (runner *LocalGitRunner) ContentHash(ctx context.Context, repoPath string, folders []string) (string, error) {
-	args := append([]string{"-C", repoPath, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--"}, slices.Sorted(slices.Values(folders))...)
+	args := append([]string{"-C", repoPath, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--"}, folders...)
 	var stdout, stderr bytes.Buffer
 	if err := runner.executor.Run(ctx, "", gitEnvironment(GitCredential{}), &stdout, &stderr, "git", args...); err != nil {
 		return "", newGitCommandError(GitCommandListTree, stdout.String()+stderr.String(), GitCredential{}, err)

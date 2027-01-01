@@ -6,6 +6,7 @@ package activities
 // real files and links: how a link resolves is the operating system's to say.
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -44,6 +45,7 @@ func module(source string) string {
 	return "module \"net\" {\n  source = " + source + "\n}\n"
 }
 
+// @openspec backend/templates/catalogue#a-change-in-a-module-it-uses
 func TestTemplateFoldersFollowsModulesByRelativePath(t *testing.T) {
 	cases := map[string]struct {
 		files map[string]string
@@ -88,6 +90,11 @@ func TestTemplateFoldersFollowsModulesByRelativePath(t *testing.T) {
 			},
 			want: []string{"apps/a", "shared/x", "shared/y"},
 		},
+		// Only the template's own .tfvars files are loaded.
+		"a module with a file of values": {
+			files: map[string]string{"apps/a/main.tf": module(`"./m"`), "apps/a/m/main.tf": ``, "apps/a/m/terraform.tfvars": `x = "../x"`},
+			want:  []string{"apps/a", "apps/a/m"},
+		},
 		"a module from a registry": {
 			files: map[string]string{"apps/a/main.tf": module(`"terraform-aws-modules/vpc/aws"`)},
 			want:  []string{"apps/a"},
@@ -109,7 +116,7 @@ func TestTemplateFoldersFollowsModulesByRelativePath(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			folders, err := templateFolders(repositoryOf(t, c.files, nil), "apps/a")
+			folders, err := templateFolders(t.Context(), repositoryOf(t, c.files, nil), "apps/a")
 
 			require.NoError(t, err)
 			assert.Equal(t, c.want, folders)
@@ -118,7 +125,7 @@ func TestTemplateFoldersFollowsModulesByRelativePath(t *testing.T) {
 }
 
 func TestTemplateFoldersOfTheRepositorysTopIsAllOfIt(t *testing.T) {
-	folders, err := templateFolders(repositoryOf(t, map[string]string{"main.tf": module(`"./net"`), "net/main.tf": ``}, nil), ".")
+	folders, err := templateFolders(t.Context(), repositoryOf(t, map[string]string{"main.tf": module(`"./net"`), "net/main.tf": ``}, nil), ".")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"."}, folders)
@@ -148,8 +155,14 @@ func TestTemplateFoldersFailsWhenATemplateMayReadElsewhere(t *testing.T) {
 		"a hidden file of values": {
 			map[string]string{"apps/a/main.tf": ``, "apps/a/.auto.tfvars": `policy = "../p.json"`}, "apps/a/.auto.tfvars:1",
 		},
+		"a file of values in JSON": {
+			map[string]string{"apps/a/main.tf": ``, "apps/a/x.auto.tfvars.json": `{"policy": "../p.json"}`}, "apps/a/x.auto.tfvars.json:1",
+		},
 		"an expression in JSON": {
 			map[string]string{"apps/a/main.tf.json": "{\"locals\":\n{\"x\": \"${file(\\\"../p.txt\\\")}\"}}"}, "apps/a/main.tf.json:2",
+		},
+		"after a number no float holds, in JSON": {
+			map[string]string{"apps/a/main.tf.json": `{"locals": {"n": 1e400, "x": "../p.txt"}}`}, "apps/a/main.tf.json:1",
 		},
 		"a key in JSON": {
 			map[string]string{"apps/a/main.tf.json": `{"locals": {"x": {"../p.txt": 1}}}`}, "apps/a/main.tf.json:1",
@@ -168,7 +181,9 @@ func TestTemplateFoldersFailsWhenATemplateMayReadElsewhere(t *testing.T) {
 		},
 		"a module's source from a variable":         {map[string]string{"apps/a/main.tf": module(`var.source`)}, "apps/a/main.tf:2"},
 		"a module's source that is null":            {map[string]string{"apps/a/main.tf": module(`true ? null : "x"`)}, "apps/a/main.tf:2"},
+		"a module's source that is worked out":      {map[string]string{"apps/a/main.tf": module(`[for s in ["../x"] : s][0]`), "apps/x/main.tf": ``}, "apps/a/main.tf:2"},
 		"a module's source from a variable in JSON": {map[string]string{"apps/a/main.tf.json": `{"module": {"net": {"source": "${var.m}"}}}`}, "apps/a/main.tf.json:1"},
+		"a module's source that is a number":        {map[string]string{"apps/a/main.tf.json": `{"module": {"net": {"source": 5}}}`}, "apps/a/main.tf.json:1"},
 		"a module outside the repository":           {map[string]string{"apps/a/main.tf": module(`"../../../x"`)}, "apps/a/main.tf:2"},
 		"a module that is the whole repository":     {map[string]string{"apps/a/main.tf": module(`"../../"`), "main.tf": ``}, "apps/a/main.tf:2"},
 		"a module whose folder isn't there":         {map[string]string{"apps/a/main.tf": module(`"../../shared/net"`)}, "shared/net"},
@@ -185,7 +200,7 @@ func TestTemplateFoldersFailsWhenATemplateMayReadElsewhere(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			folders, err := templateFolders(repositoryOf(t, c.files, nil), "apps/a")
+			folders, err := templateFolders(t.Context(), repositoryOf(t, c.files, nil), "apps/a")
 
 			assert.Empty(t, folders)
 			require.Error(t, err)
@@ -221,6 +236,10 @@ func TestTemplateFoldersFailsOnALinkGitWouldNotFollow(t *testing.T) {
 			files: map[string]string{"apps/a/main.tf": ``, "shared/policies/p.json": ``},
 			links: map[string]string{"apps/a/files/iam/policies": "../../../../shared/policies"}, root: "apps/a", place: "apps/a/files/iam/policies",
 		},
+		"one goes up after going down": {
+			files: map[string]string{"apps/a/main.tf": ``, "apps/y/p.json": ``},
+			links: map[string]string{"apps/a/l": "x/../../y"}, root: "apps/a", place: "apps/a/l",
+		},
 		"one leads to an absolute path": {
 			files: map[string]string{"apps/a/main.tf": ``},
 			links: map[string]string{"apps/a/hosts": "/etc/hosts"}, root: "apps/a", place: "apps/a/hosts",
@@ -228,7 +247,7 @@ func TestTemplateFoldersFailsOnALinkGitWouldNotFollow(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			folders, err := templateFolders(repositoryOf(t, c.files, c.links), c.root)
+			folders, err := templateFolders(t.Context(), repositoryOf(t, c.files, c.links), c.root)
 
 			assert.Empty(t, folders)
 			require.Error(t, err)
@@ -253,13 +272,16 @@ func TestTemplateFoldersLeavesAloneWhatIsNoPath(t *testing.T) {
 		"a range in braces":               {files: local(`"{1..5}"`)},
 		"a pattern of digits":             {files: local(`"code=~\"5..\""`)},
 		"three dots":                      {files: local(`".../x"`)},
+		"a range of letters":              {files: local(`"a..z"`)},
+		"a module without a source":       {files: map[string]string{"apps/a/main.tf": "module \"net\" {}\n"}},
+		"a folder named like a file":      {files: map[string]string{"apps/a/main.tf": ``, "apps/a/m.tf/p.txt": `../x`}},
 		"a pattern with a dot":            {files: local(`"^\\..*$"`)},
 		"a link to a file beside it":      {files: map[string]string{"apps/a/main.tf": ``}, links: map[string]string{"apps/a/also.tf": "main.tf"}},
 		"a hidden file nobody else reads": {files: map[string]string{"apps/a/main.tf": ``, "apps/a/.draft.tf": module(`"../x"`)}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			folders, err := templateFolders(repositoryOf(t, c.files, c.links), "apps/a")
+			folders, err := templateFolders(t.Context(), repositoryOf(t, c.files, c.links), "apps/a")
 
 			require.NoError(t, err)
 			assert.Equal(t, []string{"apps/a"}, folders)
@@ -301,7 +323,7 @@ func TestTemplateFoldersWalksNoFolderTwice(t *testing.T) {
 	require.True(t, ok)
 	counted := countingFS{clone, map[string]int{}}
 
-	folders, err := templateFolders(counted, "a")
+	folders, err := templateFolders(t.Context(), counted, "a")
 
 	require.NoError(t, err)
 	assert.Len(t, folders, 41)
@@ -309,4 +331,16 @@ func TestTemplateFoldersWalksNoFolderTwice(t *testing.T) {
 		// Once for its configuration, once for its links.
 		assert.LessOrEqual(t, times, 2, name)
 	}
+}
+
+// A template made to take long can't hold on to the api once the sync has
+// given it up.
+func TestTemplateFoldersStopsWhenItsTimeIsUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	folders, err := templateFolders(ctx, repositoryOf(t, map[string]string{"apps/a/main.tf": ``}, nil), "apps/a")
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, folders)
 }

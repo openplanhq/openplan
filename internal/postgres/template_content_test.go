@@ -145,6 +145,19 @@ func TestAnotherBranchRegisteredMakesARevisionWithTheSameHash(t *testing.T) {
 	assert.Equal(t, onMain.ID, f.template("tmpl-1").LatestTemplateRevisionID)
 }
 
+// main is another branch too once the template follows release, though latest
+// came from it.
+func TestTheBranchTheTemplateLeftMakesARevisionWhenRegistered(t *testing.T) {
+	t.Parallel()
+	f, _ := syncedAtAAA(t)
+	_, err := f.store.ChangeTemplateRef(t.Context(), tenantA, "tmpl-1", "release")
+	require.NoError(t, err)
+
+	made := f.recordSyncOf("sync-2", "main", "bbb", sameAgain)
+
+	assert.Equal(t, "bbb", made.ResolvedCommitSHA)
+}
+
 func TestACommitThatPutsTheTemplateBackIsUpToDate(t *testing.T) {
 	t.Parallel()
 	f, first := syncedAtAAA(t)

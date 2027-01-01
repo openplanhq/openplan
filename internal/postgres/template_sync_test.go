@@ -740,7 +740,7 @@ func TestMovingLatestForgetsWhatWasInItsHistory(t *testing.T) {
 	assert.Nil(t, answers["ccc"])
 }
 
-func TestMovingLatestKeepsAnotherTemplatesHistoryAnswers(t *testing.T) {
+func TestATemplatesHistoryAnswersLeaveAnothersAlone(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.givenFeatureRevisions()
@@ -752,6 +752,7 @@ func TestMovingLatestKeepsAnotherTemplatesHistoryAnswers(t *testing.T) {
 		insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref, resolved_commit_sha, root_path, name, description, tags_json, status, in_latest_history)
 		values ('rev-other', $1, 'tmpl-2', 'acme', 'infra', 'feat/x', 'aaa', 'db', 'infra', '', '[]', 'active', true)`, tenantA)
 
+	require.NoError(t, f.store.RecordInLatestHistory(t.Context(), tenantA, "tmpl-1", "bbb", map[string]bool{"aaa": false}))
 	f.recordSync("sync-e", "main", "eee")
 
 	assert.Equal(t, 1, f.count(`select count(*) from template_revisions where id = 'rev-other' and in_latest_history`))

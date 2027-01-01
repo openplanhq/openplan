@@ -59,8 +59,24 @@ func TestAMergeThatLeavesTheTemplateAloneCountsAsAMerge(t *testing.T) {
 	f.answers("mmm", map[string]bool{"fff": true})
 
 	assert.Equal(t, new(true), f.inLatestHistory()["fff"])
-	f.recordSync("sync-y", "feat/y", "yyy")
-	assert.Equal(t, "mmm", f.asked(), "a sync of another branch asks the same commit")
+}
+
+// A tag can be at latest's own commit, so its sync ends on latest too. That
+// says nothing of how far main was read, and nothing of what main contains.
+func TestRegisteringAnotherRefLeavesTheHistoryAsItWas(t *testing.T) {
+	t.Parallel()
+	for name, commit := range map[string]string{"at latest's commit": "aaa", "at one of its own": "yyy"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := mergedAtMMM(t)
+			f.answers("mmm", map[string]bool{"fff": true})
+
+			f.recordSync("sync-v", "v1", commit)
+
+			assert.Equal(t, "mmm", f.asked())
+			assert.Equal(t, new(true), f.inLatestHistory()["fff"])
+		})
+	}
 }
 
 // main was forced back, so what it had of feat/x is gone again.
@@ -113,7 +129,7 @@ func TestAnswersThatWaitForASyncAreCheckedAfterIt(t *testing.T) {
 // revisions, which are never asked about again once main is followed again.
 func TestChangingTheRefAndBackAsksLatestsOwnBranch(t *testing.T) {
 	t.Parallel()
-	f, _ := syncedAtAAA(t)
+	f := mergedAtMMM(t)
 	f.recordSync("sync-r", "release", "r11")
 	_, err := f.store.ChangeTemplateRef(t.Context(), tenantA, "tmpl-1", "release")
 	require.NoError(t, err)
@@ -122,9 +138,7 @@ func TestChangingTheRefAndBackAsksLatestsOwnBranch(t *testing.T) {
 	_, err = f.store.ChangeTemplateRef(t.Context(), tenantA, "tmpl-1", "main")
 	require.NoError(t, err)
 
-	assert.Equal(t, "aaa", whileChanging)
-	assert.Equal(t, "aaa", f.asked())
-	f.recordSyncOf("sync-m", "main", "mmm", sameAgain)
+	assert.Equal(t, "mmm", whileChanging)
 	assert.Equal(t, "mmm", f.asked())
 }
 
