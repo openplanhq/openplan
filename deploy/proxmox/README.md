@@ -125,8 +125,11 @@ afterwards.
   (`pr<N>-<commit>`) on each push, and the images gate holds the sync until
   they exist.
 - **A push to the PR updates its preview** to the new commit, the same way.
+  If the preview was waiting for a commit whose build failed or was
+  cancelled, that sync has to end first, which takes about 20 minutes.
 - **Closing or merging the PR, or removing the label, deletes the preview**
-  within a few minutes: its namespace, databases, role, bucket and user.
+  within a few minutes: its namespace, databases, role, bucket and user. It
+  waits for a running sync in the same way.
 - **Sign in** as `admin@openplan.local`, with the shared admin password
   (see Agents), or else the preview's own: `kubectl -n openplan-pr<N> get
   secret openplan-instance -o jsonpath='{.data.dex-admin-password}' |
@@ -167,10 +170,10 @@ previews to go.
 ## What a sync does
 
 1. **Before the sync (PreSync):** the Job `openplan-<name>-images`, in
-   `openplan-provisioning`. It waits, up to 30 minutes, until the api,
-   executor and web images at the instance's tag are published. Past that,
-   it fails, and the sync's retry starts it again. Nothing below runs until
-   it passes.
+   `openplan-provisioning`. It waits, up to 30 minutes on prod and 10 on a
+   preview, until the api, executor and web images at the instance's tag are
+   published. Past that, it fails, and the sync's retry starts it again.
+   Nothing below runs until it passes.
 2. **Wave -2, previews only:** the Namespace, so deleting the Application
    deletes the Namespace and everything in it.
 3. **Wave -1:** the Job `openplan-<name>-setup`, a Sync hook in
@@ -182,10 +185,14 @@ previews to go.
 
    On a later sync it reuses the Secret's values, so nothing rotates.
    Every step can run again, so a setup that failed halfway finishes on the
-   next sync. An automated sync retries a failed setup: Argo CD v3.5 tried
-   five times with no `syncPolicy.retry` set. After that, a failed setup
-   waits for the next commit or a manual sync.
+   next sync. Prod retries a failed sync until it succeeds. A preview
+   retries it once, then waits for the PR's next commit or a manual sync.
 4. **Wave 0:** Temporal, Valkey, Dex and openplan.
+
+**Argo CD deletes nothing while a sync runs.** If a preview outlives its PR,
+look for a sync that doesn't end, and end it with Terminate on
+`openplan-pr<N>` in Argo CD. The deletion then goes ahead by itself, cleanup
+included.
 
 A preview also gets the PostDelete hook `openplan-<name>-cleanup`. Once
 Argo CD has deleted the Application's resources, the hook drops the

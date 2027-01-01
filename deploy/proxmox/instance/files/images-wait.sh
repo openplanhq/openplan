@@ -5,7 +5,7 @@
 # being replaced by ones that can't pull. A registry that answers 401 is asked
 # for an anonymous pull token, as a public GHCR package allows.
 set -eu
-: "${REGISTRY:?}" "${TAG:?}" "${WAIT_SECONDS:=1800}" "${INTERVAL:=20}"
+: "${REGISTRY:?}" "${TAG:?}" "${WAIT_SECONDS:?}" "${INTERVAL:=20}"
 host=${REGISTRY%%/*}
 namespace=${REGISTRY#*/}
 accept='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json'
