@@ -149,20 +149,20 @@ func (runner *LocalGitRunner) BranchHeads(ctx context.Context, repoURL string, b
 	return heads, nil
 }
 
-// InHistory says, for each of commits, whether it is in the history of latest,
+// InHistory says, for each of commits, whether it is in the history of tip,
 // itself included. It fetches that history into the clone at repoPath, which
 // may hold another branch, with every commit and no tree or file (tree:0):
 // 2.6 seconds and 1.2 MB for openplan's 2063 commits, measured 2026-12-23. The
 // depth is git's own word for all of it; --unshallow says the same but fails
 // on a clone that is already complete. A commit the history lacks need not
 // exist any more, so a deleted branch is no different.
-func (runner *LocalGitRunner) InHistory(ctx context.Context, repoPath string, latest string, commits []string, credential GitCredential) (map[string]bool, error) {
-	output, err := runner.combinedOutput(ctx, gitEnvironment(credential), "git", "-C", repoPath, "fetch", "--quiet", "--no-tags", "--depth=2147483647", "--filter=tree:0", "origin", latest)
+func (runner *LocalGitRunner) InHistory(ctx context.Context, repoPath string, tip string, commits []string, credential GitCredential) (map[string]bool, error) {
+	output, err := runner.combinedOutput(ctx, gitEnvironment(credential), "git", "-C", repoPath, "fetch", "--quiet", "--no-tags", "--depth=2147483647", "--filter=tree:0", "origin", tip)
 	if err != nil {
 		return nil, newGitCommandError(GitCommandHistory, output, credential, err)
 	}
 	var stdout, stderr bytes.Buffer
-	if err := runner.executor.Run(ctx, "", gitEnvironment(GitCredential{}), &stdout, &stderr, "git", "-C", repoPath, "rev-list", latest); err != nil {
+	if err := runner.executor.Run(ctx, "", gitEnvironment(GitCredential{}), &stdout, &stderr, "git", "-C", repoPath, "rev-list", tip); err != nil {
 		return nil, newGitCommandError(GitCommandHistory, stderr.String(), GitCredential{}, err)
 	}
 	answers := make(map[string]bool, len(commits))

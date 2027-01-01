@@ -445,14 +445,37 @@ func recordTemplateRevision(ctx context.Context, tx pgx.Tx, revision domain.Temp
 	return stored, !insertedNew && !latestMoved, nil
 }
 
-// RevisionsFromOtherRefs is a template's latest commit, and the commits of its
-// revisions first synced from another ref than its own: the ones whose place in
-// the latest's history has to be asked (RecordInLatestHistory). latest is empty
-// while the template has none.
-func (store *Store) RevisionsFromOtherRefs(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID) (latest string, commits []string, err error) {
+// lastReadCommitSQL is the commit a template's branch was last read at, for a
+// template t and its latest revision latest: what the newest completed sync
+// that ended on latest read, or latest's own commit, or ” without one. Latest
+// stays where it is while commits leave the template alone, so its own commit
+// can be far behind.
+//
+// Only syncs of the branch latest came from count. The ref the template follows
+// now can be another one, not synced yet, or synced once long ago.
+const lastReadCommitSQL = `
+	coalesce((
+		select nullif(s.resolved_commit_sha, '')
+		from template_syncs s
+		where s.tenant_id = t.tenant_id
+			and s.template_id = t.id
+			and s.template_revision_id = latest.id
+			and s.source_ref = latest.source_ref
+			and s.status = 'completed'
+		order by s.requested_at desc, s.id desc
+		limit 1
+	), latest.resolved_commit_sha, '')
+`
+
+// RevisionsFromOtherRefs is the commit a template's branch was last read at
+// (lastReadCommitSQL), and the commits of its revisions first synced from
+// another ref than its own: the ones whose place in that commit's history has
+// to be asked (RecordInLatestHistory). read is empty while the template has no
+// latest revision.
+func (store *Store) RevisionsFromOtherRefs(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID) (read string, commits []string, err error) {
 	err = store.pool.QueryRow(ctx, `
 		select
-			coalesce(latest.resolved_commit_sha, ''),
+			`+lastReadCommitSQL+`,
 			array(
 				select r.resolved_commit_sha
 				from template_revisions r
@@ -464,53 +487,53 @@ func (store *Store) RevisionsFromOtherRefs(ctx context.Context, tenantID domain.
 		left join template_revisions latest on latest.id = t.latest_template_revision_id
 		where t.tenant_id = $1
 			and t.id = $2
-	`, tenantID, templateID).Scan(&latest, &commits)
+	`, tenantID, templateID).Scan(&read, &commits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, templateGone(templateID)
 	}
 	if err != nil {
 		return "", nil, fmt.Errorf("list revisions from other refs: %w", err)
 	}
-	return latest, commits, nil
+	return read, commits, nil
 }
 
 // RecordInLatestHistory records which of a template's commits are in the
-// history of latest. answers holds each commit asked about; a revision it
-// leaves out keeps what it has. Answers about a commit that is no longer the
-// template's latest are dropped: another sync moved it while this one read the
-// history, and will answer itself.
+// history of read, the commit RevisionsFromOtherRefs gave. answers holds each
+// commit asked about; a revision it leaves out keeps what it has. Answers about
+// a commit the branch has moved past are dropped: another sync read it while
+// this one read the history, and will answer itself.
 //
-// The template's row is locked as recordLatestTemplateRevision locks it, so
-// this waits for a sync moving latest: without it, that sync could clear the
-// old answers and commit between this statement's check of latest and its
-// write. A share lock would do for that, but would let two of these write the
-// same revisions side by side, in no set order, and deadlock.
-func (store *Store) RecordInLatestHistory(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, latest string, answers map[string]bool) error {
+// The template is locked first, as every sync locks it, and read is checked in
+// a statement of its own. In one statement with the lock, the check would pass
+// on old data: after waiting for a sync, Postgres reads the locked row again,
+// and not the syncs beside it.
+func (store *Store) RecordInLatestHistory(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, read string, answers map[string]bool) error {
 	commits := make([]string, 0, len(answers))
 	contained := make([]bool, 0, len(answers))
 	for commit, in := range answers {
 		commits, contained = append(commits, commit), append(contained, in)
 	}
-	if _, err := store.pool.Exec(ctx, `
-		with template as (
-			select t.id
+	return store.withTx(ctx, "record which revisions are in the latest's history", func(tx pgx.Tx) error {
+		if err := lockTemplate(ctx, tx, tenantID, templateID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			update template_revisions r
+			set in_latest_history = answer.contained
 			from templates t
-			join template_revisions latest on latest.id = t.latest_template_revision_id
+			join template_revisions latest on latest.id = t.latest_template_revision_id,
+				unnest($4::text[], $5::boolean[]) as answer (commit_sha, contained)
 			where t.tenant_id = $1
 				and t.id = $2
-				and latest.resolved_commit_sha = $3
-			for no key update of t
-		)
-		update template_revisions r
-		set in_latest_history = answer.contained
-		from template, unnest($4::text[], $5::boolean[]) as answer (commit_sha, contained)
-		where r.tenant_id = $1
-			and r.template_id = template.id
-			and r.resolved_commit_sha = answer.commit_sha
-	`, tenantID, templateID, latest, commits, contained); err != nil {
-		return fmt.Errorf("record which revisions are in the latest's history: %w", err)
-	}
-	return nil
+				and `+lastReadCommitSQL+` = $3
+				and r.tenant_id = t.tenant_id
+				and r.template_id = t.id
+				and r.resolved_commit_sha = answer.commit_sha
+		`, tenantID, templateID, read, commits, contained); err != nil {
+			return fmt.Errorf("write the answers: %w", err)
+		}
+		return nil
+	})
 }
 
 // errSyncRecorded rolls back a sync's writes when the sync was already
