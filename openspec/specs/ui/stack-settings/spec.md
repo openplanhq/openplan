@@ -2,9 +2,48 @@
 
 ## Purpose
 
-Delete a stack, or say what is in the way. When a stack can be deleted is in [Deleting a stack](../../backend/stacks/deleting/spec.md). The page is `/stacks/<id>/settings`, open to those who manage the stack's access: its owners and platform admins.
+Change what a stack is called and tagged, delete it, or say what is in the way. What a change does, and what it leaves alone, is in [Changing a stack](../../backend/stacks/changing/spec.md), and when a stack can be deleted in [Deleting a stack](../../backend/stacks/deleting/spec.md). The page is `/stacks/<id>/settings`, open to those who manage the stack's access: its owners and platform admins.
 
 ## Requirements
+
+### Requirement: Let you change the name, slug and tags
+
+The page MUST let you change the stack's name, slug and tags, with the fields Create stack has.
+
+#### Scenario: Pressing Edit
+
+- **WHEN** you press Edit
+- **THEN** the fields open in place, with the name, slug and tags the stack has, and you are in Name
+
+#### Scenario: A slug the name gives
+
+- **WHEN** you press Edit, and the stack's slug is the one its name gives
+- **THEN** Slug is empty, and shows in grey the slug the name gives as you type it
+
+#### Scenario: Nothing changed yet
+
+- **WHEN** what is in the fields is what the stack has, or the name is empty
+- **THEN** it can't be saved
+
+#### Scenario: Saving
+
+- **WHEN** you change something and save it
+- **THEN** the fields close, and the page shows the stack as it is now
+
+#### Scenario: Closing without saving
+
+- **WHEN** you cancel
+- **THEN** the fields close, nothing has changed, and the focus is on Edit
+
+#### Scenario: A refused change
+
+- **WHEN** openplan refuses what you changed
+- **THEN** the fields stay open as you typed them, and each reason is under the field or the tag it is about
+
+#### Scenario: Someone else's change meanwhile
+
+- **WHEN** someone else changes the stack's tags while you change its name, and you save
+- **THEN** the stack has both changes
 
 ### Requirement: Keep deleting away from everyday work
 

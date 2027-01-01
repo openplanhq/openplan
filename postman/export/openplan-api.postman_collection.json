@@ -705,6 +705,52 @@
           }
         },
         {
+          "name": "Change a stack's name, slug and tags",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () =\u003e pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Payments platform\",\n  \"tags\": {\n    \"env\": \"prod\",\n    \"team\": \"payments\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/v1/tenants/{{tenant_id}}/stacks/{{stack_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{{tenant_id}}",
+                "stacks",
+                "{{stack_id}}"
+              ]
+            },
+            "description": "Changes the fields it is sent, and leaves the others. A slug that was\nmade from the name follows a new name; one that was given stays.\n\nNothing the stack has made changes with it. Its templates keep the\nTerraform workspaces they have, so their state too, and its AWS\nconnections the roles they sign in with. A template installed\nafterwards gets a workspace named after the new slug.\n\nIt can be sent while a run is unfinished.\n\nNeeds `stack#can_manage_access`."
+          }
+        },
+        {
           "name": "Delete a stack",
           "event": [
             {

@@ -223,6 +223,7 @@ func TestStoredSpelling_AuditOperation(t *testing.T) {
 		domain.AuditOperationChangeTemplateRef:           "change_template_ref",
 		domain.AuditOperationDeleteTemplate:              "delete_template",
 		domain.AuditOperationCreateStack:                 "create_stack",
+		domain.AuditOperationUpdateStack:                 "update_stack",
 		domain.AuditOperationDeleteStack:                 "delete_stack",
 		domain.AuditOperationAssignPlatformRole:          "assign_platform_role",
 		domain.AuditOperationRevokePlatformRole:          "revoke_platform_role",

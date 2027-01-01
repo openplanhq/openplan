@@ -196,6 +196,18 @@ func (s *Store) HoldStack(ctx context.Context, tenantID domain.TenantID, id doma
 	return err
 }
 
+func (s *Store) UpdateStack(ctx context.Context, tenantID domain.TenantID, id domain.StackID, change func(domain.Stack) (domain.Stack, error)) (domain.Stack, error) {
+	stack, err := s.GetStack(ctx, tenantID, id)
+	if err != nil {
+		return domain.Stack{}, err
+	}
+	if stack, err = change(stack); err != nil {
+		return domain.Stack{}, err
+	}
+	s.Stacks[id] = stack
+	return stack, nil
+}
+
 // DeleteStack follows the Postgres store: refused by any install that isn't
 // destroyed but was applied, and the stack's entries and connections go with it.
 // The fake keeps no run's steps, so an install counts as applied from its last

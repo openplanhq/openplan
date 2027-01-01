@@ -965,6 +965,43 @@ func insertStack(ctx context.Context, tx pgx.Tx, stack domain.Stack) error {
 	return nil
 }
 
+// updateStack reads the stack once it holds it, so change sees every write the
+// lock waited for. The lock lets through what only refers to the stack, such as
+// a run or an install (holdStack).
+func updateStack(ctx context.Context, tx pgx.Tx, tenantID domain.TenantID, stackID domain.StackID, change func(domain.Stack) (domain.Stack, error)) (domain.Stack, error) {
+	stack, err := scanStack(tx.QueryRow(ctx, `
+		select`+stackColumns+`
+		from stacks
+		where tenant_id = $1 and id = $2 and deleted_at is null
+		for no key update
+	`, tenantID, stackID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Stack{}, app.ErrNotFound
+	}
+	if err != nil {
+		return domain.Stack{}, fmt.Errorf("hold stack: %w", err)
+	}
+	if stack, err = change(stack); err != nil {
+		return domain.Stack{}, err
+	}
+	tagsJSON, err := encodeJSONObject(stack.Tags)
+	if err != nil {
+		return domain.Stack{}, fmt.Errorf("marshal stack tags: %w", err)
+	}
+	_, err = tx.Exec(ctx, `
+		update stacks
+		set name = $3, slug = $4, tags_json = $5::jsonb
+		where tenant_id = $1 and id = $2
+	`, tenantID, stackID, stack.Name, stack.Slug, tagsJSON)
+	if duplicateConstraint(err, "stacks_tenant_id_slug_idx") {
+		return domain.Stack{}, app.ErrDuplicateStackSlug
+	}
+	if err != nil {
+		return domain.Stack{}, fmt.Errorf("write stack: %w", err)
+	}
+	return stack, nil
+}
+
 func (store *Store) GetStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) (domain.Stack, error) {
 	row := store.pool.QueryRow(ctx, `
 		select`+stackColumns+`

@@ -16,16 +16,18 @@ import (
 // real store and real OpenFGA datastore. ada, a platform admin, creates
 // stack-2.
 
-type stackTwo struct{}
+type nextStackID domain.StackID
 
-func (stackTwo) NewStackID() domain.StackID { return "stack-2" }
+func (id nextStackID) NewStackID() domain.StackID { return domain.StackID(id) }
 
-func (a access) createStackTwo() error {
+func (a access) createStack(id domain.StackID, name, slug string) error {
 	service := a.serviceOver(a.store)
-	service.StackIDs = stackTwo{}
-	_, err := service.CreateStack(as(a.t.Context(), "ada"), app.CreateStackCommand{TenantID: tenantA, Name: "Billing"})
+	service.StackIDs = nextStackID(id)
+	_, err := service.CreateStack(as(a.t.Context(), "ada"), app.CreateStackCommand{TenantID: tenantA, Name: name, Slug: slug})
 	return err
 }
+
+func (a access) createStackTwo() error { return a.createStack("stack-2", "Billing", "") }
 
 func stackTwoObject(t *testing.T) authorization.Object {
 	t.Helper()
@@ -58,4 +60,34 @@ func TestAStackWhoseOwnerCannotBeSavedIsNotCreated(t *testing.T) {
 	require.Error(t, a.createStackTwo())
 
 	assert.Zero(t, a.count(`select count(*) from stacks where id = 'stack-2'`))
+}
+
+// The name is what was sent, so the reason is on it, and says both ways out.
+// @openspec ui/create-stack#a-name-too-close-to-another-stacks
+func TestCreatingAStackWhoseNameGivesATakenSlugSaysHowToGetAnother(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	require.NoError(t, a.createStackTwo())
+
+	err := a.createStack("stack-3", "billing", "")
+
+	var fieldErr *app.FieldError
+	require.ErrorAs(t, err, &fieldErr)
+	assert.Equal(t, []string{"name"}, fieldErr.Path)
+	assert.Equal(t, `Another stack already uses the slug "billing", made from this name. Choose another name, or give a slug.`, fieldErr.Message)
+}
+
+// @openspec ui/create-stack#a-slug-another-stack-has
+func TestCreatingAStackWithATakenSlugSaysSoOfTheSlug(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	require.NoError(t, a.createStackTwo())
+
+	err := a.createStack("stack-3", "Invoices", "billing")
+
+	var fieldErr *app.FieldError
+	require.ErrorAs(t, err, &fieldErr)
+	assert.Equal(t, []string{"slug"}, fieldErr.Path)
+	assert.Equal(t, "Another stack already uses this slug.", fieldErr.Message)
+	assert.Zero(t, a.count(`select count(*) from stacks where id = 'stack-3'`))
 }

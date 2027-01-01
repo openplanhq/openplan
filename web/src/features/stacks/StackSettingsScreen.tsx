@@ -11,16 +11,17 @@ import { buttonClass } from "../../shared/buttonClass";
 import type { DeletedLocationState } from "../../shared/DeletedNote";
 import ErrorPanel from "../../shared/ErrorPanel";
 import InlineConfirm from "../../shared/InlineConfirm";
+import EditStackSection from "./EditStackSection";
 import SettingsSection from "./SettingsSection";
 import StackSectionPanel from "./StackSectionPanel";
 import { stackTemplateLabel } from "./stackWorkflow";
 import { stackTemplatePath, stackTemplateRunPath } from "./templateSelection";
 import { cn } from "@/lib/utils";
 
-// /stacks/:stackId/settings: what can be done to the stack itself, which is
-// deleting it, in the panel beside its templates. As a template's Settings tab
-// does for destroying it, it keeps the irreversible action a step away from
-// everyday work.
+// /stacks/:stackId/settings: what can be done to the stack itself, changing
+// what it is called and deleting it, in the panel beside its templates. As a
+// template's Settings tab does for destroying it, it keeps the irreversible
+// action a step away from everyday work.
 //
 // Delete asks first, in place, then calls the server, which decides: only it
 // knows whether an apply ever started on each template. Refused, the page lists
@@ -51,6 +52,7 @@ function StackSettings({ stackId }: { stackId: string }) {
   return (
     <StackSectionPanel title="Settings" scope={`For ${name} itself. Each template in it has its own Settings.`}>
       <div className="flex min-w-0 flex-col gap-3">
+        {stackQuery.data && <EditStackSection stack={stackQuery.data.stack} />}
         <SettingsSection
           title="Delete stack"
           description={`Removes ${name} for everyone. Destroy every template that was applied in it first.`}

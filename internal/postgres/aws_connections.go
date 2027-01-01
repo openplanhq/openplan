@@ -17,10 +17,13 @@ const awsConnectionColumns = `id, tenant_id, stack_id, stack_template_id, accoun
 	status, started_by, started_at, connected_by, connected_at`
 
 // PutWaitingAWSConnection starts a connection in its scope. A waiting one
-// already there is replaced in place, keeping its id; a connected one is
-// left alone and the start refused, since a connection is never edited:
-// disconnect, then connect again. It is ErrNotFound when the scope's stack is
-// gone.
+// already there is replaced in place, keeping its id and its names in AWS; a
+// connected one is left alone and the start refused, since a connection is
+// never edited: disconnect, then connect again. It is ErrNotFound when the
+// scope's stack is gone.
+//
+// The names stay because the first start's link may be open in AWS already, or
+// its roles made, and the stack may have been given another name since.
 func (store *Store) PutWaitingAWSConnection(ctx context.Context, connection domain.AWSConnection) (domain.AWSConnection, error) {
 	// The conflict target must name the partial index the row falls under.
 	conflict := "(tenant_id, stack_id) where stack_id is not null"
@@ -39,8 +42,7 @@ func (store *Store) PutWaitingAWSConnection(ctx context.Context, connection doma
 				status, started_by, started_at)
 			values ($1, $2, nullif($3, ''), nullif($4, ''), $5, $6, $7, $8, $9, $10, $11, 'waiting', $12, $13)
 			on conflict %s do update set
-				account_id = excluded.account_id, cloudformation_stack = excluded.cloudformation_stack,
-				plan_role_name = excluded.plan_role_name, apply_role_name = excluded.apply_role_name,
+				account_id = excluded.account_id,
 				plan_policy_arns = excluded.plan_policy_arns, apply_policy_arns = excluded.apply_policy_arns,
 				create_identity_provider = excluded.create_identity_provider,
 				started_by = excluded.started_by, started_at = excluded.started_at

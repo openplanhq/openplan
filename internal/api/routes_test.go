@@ -19,7 +19,7 @@ import (
 
 // @openspec backend/auth/changing-access#a-new-stack
 // @openspec ui/create-stack#what-you-may-do-there
-// @openspec ui/create-stack#a-name-too-close-to-another-stacks
+// @openspec ui/create-stack#no-slug-of-your-own
 func TestCreateStack_Is201AtItsLocationWithTheCreatorsCapabilities(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
@@ -47,21 +47,215 @@ func TestCreateStack_WithoutANameIsValidationFailedOnName(t *testing.T) {
 		response.Body.String())
 }
 
-// Not even an admin renames a stack: there is nothing to send a new name to.
-// @openspec backend/stacks/deleting#another-name
-func TestStack_KeepsTheNameItWasCreatedWith(t *testing.T) {
-	for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodPost} {
-		t.Run(method, func(t *testing.T) {
+// @openspec ui/create-stack#a-slug-of-your-own
+// @openspec ui/create-stack#tags
+// @openspec ui/create-stack#a-key-with-no-value
+func TestCreateStack_KeepsTheSlugAndTagsItWasGiven(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks",
+		`{"name":"Payments production","slug":"payments-prod","tags":{"env":"production","aws:team/a_b.c-d":"payments","trial":""}}`)
+
+	assert.Equal(t, http.StatusCreated, response.Code)
+	assert.JSONEq(t, `{"id":"new-stack-1","tenant_id":"tenant-1","name":"Payments production","slug":"payments-prod","slug_is_derived":false,`+
+		`"status":"ready","tags":{"env":"production","aws:team/a_b.c-d":"payments","trial":""},"created_by":"ed","created_at":"2026-11-29T12:00:00Z",`+
+		`"effective_capabilities":{"can_view":true,"can_operate":true,"can_approve":true,"can_manage_access":true}}`, response.Body.String())
+}
+
+// Spaces and line breaks around what was sent are no reason to refuse it. The
+// slug is kept without them; a tag is kept as it was sent.
+func TestCreateStack_TakesASlugAndTagsWithSpacesAround(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks",
+		`{"name":"Payments","slug":" payments-prod\n","tags":{" env ":" prod\n"}}`)
+
+	assert.Equal(t, http.StatusCreated, response.Code)
+	assert.Equal(t, "payments-prod", h.world.Store.Stacks["new-stack-1"].Slug)
+	assert.Equal(t, map[string]string{" env ": " prod\n"}, h.world.Store.Stacks["new-stack-1"].Tags)
+}
+
+// Everything wrong is said at once, a tag's key and value both, and a key is
+// named as it was sent. 0x7f is the one control character that doesn't come
+// before the space.
+// @openspec ui/create-stack#several-things-wrong
+// @openspec ui/create-stack#a-character-a-slug-cant-have
+func TestCreateStack_SaysAllThatIsWrongWithASlugAndItsTags(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks",
+		`{"name":"","slug":"payments_prod","tags":{" ":"x"," cost center ":"a\u007fb"}}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"5 fields need attention.","request_id":"req-1","errors":[`+
+		`{"pointer":"#/name","issue":"required","detail":"name is required"},`+
+		`{"pointer":"#/slug","issue":"invalid_format","detail":"slug may contain only lowercase letters, digits and hyphens"},`+
+		`{"pointer":"#/tags/%20","issue":"required","detail":"a tag needs a key"},`+
+		`{"pointer":"#/tags/%20cost%20center%20","issue":"invalid_format","detail":"a key may contain only letters, digits and - _ . / :"},`+
+		`{"pointer":"#/tags/%20cost%20center%20","issue":"invalid_format","detail":"a value can't hold a tab or another control character"}]}`,
+		response.Body.String())
+}
+
+// @openspec ui/create-stack#a-name-that-gives-no-slug
+func TestCreateStack_AsksForASlugWhenTheNameGivesNone(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks", `{"name":"東京"}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"slug can't be derived from this name; give one","request_id":"req-1","errors":[`+
+		`{"pointer":"#/slug","issue":"invalid_format","detail":"slug can't be derived from this name; give one"}]}`,
+		response.Body.String())
+}
+
+// Only small letters: a slug is never changed to fit.
+// @openspec ui/create-stack#a-character-a-slug-cant-have
+func TestCreateStack_RefusesACapitalInASlug(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks", `{"name":"Payments","slug":"Prod"}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+}
+
+// Each tag at fault is named, in the order of its key, so a form can put the
+// reason on it.
+// @openspec ui/create-stack#a-character-a-key-cant-have
+// @openspec ui/create-stack#a-value-with-no-key
+func TestCreateStack_NamesEachTagItRefuses(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks",
+		`{"name":"Billing","tags":{"team":"a\tb","env":"prod","cost center":"4410","":"x"}}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"3 fields need attention.","request_id":"req-1","errors":[`+
+		`{"pointer":"#/tags/","issue":"required","detail":"a tag needs a key"},`+
+		`{"pointer":"#/tags/cost%20center","issue":"invalid_format","detail":"a key may contain only letters, digits and - _ . / :"},`+
+		`{"pointer":"#/tags/team","issue":"invalid_format","detail":"a value can't hold a tab or another control character"}]}`,
+		response.Body.String())
+}
+
+// What a change leaves of stack-1, and what it makes of the rest. Each starts
+// from the name, slug and tags it gives.
+// @openspec backend/stacks/changing#only-the-tags
+// @openspec backend/stacks/changing#a-slug-nobody-gave
+// @openspec backend/stacks/changing#a-slug-someone-gave
+// @openspec backend/stacks/changing#back-to-the-names
+func TestUpdateStack_ChangesOnlyWhatWasSent(t *testing.T) {
+	type stack struct {
+		name, slug string
+		tags       map[string]string
+	}
+	payments := stack{"Payments", "payments", map[string]string{"team": "core", "tier": "one"}}
+	ownSlug := stack{"Payments", "pay", map[string]string{"team": "core"}}
+	for _, tc := range []struct {
+		name   string
+		before stack
+		body   string
+		after  stack
+	}{
+		{"the tags, which replace all it had", payments, `{"tags":{"env":"prod"}}`, stack{"Payments", "payments", map[string]string{"env": "prod"}}},
+		{"no tags", payments, `{"tags":{}}`, stack{"Payments", "payments", map[string]string{}}},
+		{"a name, which a slug nobody gave follows", payments, `{"name":" Billing Team "}`, stack{"Billing Team", "billing-team", payments.tags}},
+		{"a name, and a slug someone gave stays", ownSlug, `{"name":"Billing Team"}`, stack{"Billing Team", "pay", ownSlug.tags}},
+		{"a slug", payments, `{"slug":" pay "}`, stack{"Payments", "pay", payments.tags}},
+		{"an empty slug, for the one the name gives", ownSlug, `{"slug":""}`, stack{"Payments", "payments", ownSlug.tags}},
+		{"a name and an empty slug", ownSlug, `{"name":"Billing","slug":""}`, stack{"Billing", "billing", ownSlug.tags}},
+		{"nothing", ownSlug, `{}`, ownSlug},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.world.GivenStack()
-			h.world.GrantPlatform("ada", authorization.RelationAdmin)
+			h.world.GrantStack("olive", authorization.RelationOwner)
+			h.givenStackCalled(tc.before.name, tc.before.slug, tc.before.tags)
 
-			response := h.call("ada", method, tenantRoot+"/stacks/stack-1", `{"name":"Billing"}`)
+			response := h.call("olive", http.MethodPatch, tenantRoot+"/stacks/stack-1", tc.body)
 
-			assert.Equal(t, http.StatusMethodNotAllowed, response.Code)
-			assert.Equal(t, "Payments", h.world.Store.Stacks[apptest.StackID].Name)
+			assert.Equal(t, http.StatusOK, response.Code)
+			stored := h.world.Store.Stacks[apptest.StackID]
+			assert.Equal(t, tc.after, stack{stored.Name, stored.Slug, stored.Tags})
 		})
 	}
+}
+
+func TestUpdateStack_Is200WithTheStack(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenStack()
+	h.world.GrantPlatform("ada", authorization.RelationAdmin)
+
+	response := h.call("ada", http.MethodPatch, tenantRoot+"/stacks/stack-1", `{"name":"Billing","slug":"bill","tags":{"env":"prod"}}`)
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"id":"stack-1","tenant_id":"tenant-1","name":"Billing","slug":"bill","slug_is_derived":false,"status":"ready",`+
+		`"tags":{"env":"prod"},"created_by":"","created_at":"2026-11-27T12:00:00Z",`+
+		`"effective_capabilities":{"can_view":true,"can_operate":true,"can_approve":true,"can_manage_access":true}}`, response.Body.String())
+}
+
+// The reasons a new stack is refused for, at the same places, and the stack is
+// as it was.
+// @openspec backend/stacks/changing#a-rule-broken
+func TestUpdateStack_RefusesWhatANewStackWouldBeRefused(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenStack()
+	h.world.GrantStack("olive", authorization.RelationOwner)
+	before := h.world.Store.Stacks[apptest.StackID]
+
+	response := h.call("olive", http.MethodPatch, tenantRoot+"/stacks/stack-1", `{"name":" ","slug":"a_b","tags":{"cost center":"1"}}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"3 fields need attention.","request_id":"req-1","errors":[`+
+		`{"pointer":"#/name","issue":"required","detail":"name is required"},`+
+		`{"pointer":"#/slug","issue":"invalid_format","detail":"slug may contain only lowercase letters, digits and hyphens"},`+
+		`{"pointer":"#/tags/cost%20center","issue":"invalid_format","detail":"a key may contain only letters, digits and - _ . / :"}]}`,
+		response.Body.String())
+	assert.Equal(t, before, h.world.Store.Stacks[apptest.StackID])
+}
+
+// A new name that gives no slug asks for one only where the slug would follow.
+func TestUpdateStack_AsksForASlugWhenTheNewNameGivesNone(t *testing.T) {
+	for _, tc := range []struct {
+		name, slug string
+		status     int
+	}{
+		{"its slug is the name's", "payments", http.StatusUnprocessableEntity},
+		{"it has a slug of its own", "pay", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.world.GivenStack()
+			h.world.GrantStack("olive", authorization.RelationOwner)
+			h.givenStackCalled("Payments", tc.slug, nil)
+
+			response := h.call("olive", http.MethodPatch, tenantRoot+"/stacks/stack-1", `{"name":"東京"}`)
+
+			assert.Equal(t, tc.status, response.Code)
+		})
+	}
+}
+
+// A stack is found by its ID, which no change touches.
+// @openspec backend/stacks/changing#a-link-to-the-stack
+func TestUpdateStack_LeavesTheStackAtItsAddress(t *testing.T) {
+	h := newHarness(t)
+	h.world.GivenStack()
+	h.world.GrantStack("olive", authorization.RelationOwner)
+	h.call("olive", http.MethodPatch, tenantRoot+"/stacks/stack-1", `{"name":"Billing","slug":"bill"}`)
+
+	response := h.call("olive", http.MethodGet, tenantRoot+"/stacks/stack-1", "")
+
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.Contains(t, response.Body.String(), `"name":"Billing"`)
 }
 
 // @openspec backend/stacks/deleting#the-stack-and-its-runs

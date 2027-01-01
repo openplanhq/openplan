@@ -73,6 +73,14 @@ var guardedWrites = []struct {
 		},
 	},
 	{
+		name: "update stack takes access management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
+		operation: domain.AuditOperationUpdateStack,
+		write: func(ctx context.Context, s *app.Service) error {
+			_, err := s.UpdateStack(ctx, app.UpdateStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID, Name: new("Billing")})
+			return err
+		},
+	},
+	{
 		name: "delete stack takes access management", stackRole: authorization.RelationApprover, platformRole: authorization.RelationEditor,
 		operation: domain.AuditOperationDeleteStack,
 		write: func(ctx context.Context, s *app.Service) error {
@@ -251,6 +259,7 @@ func givenEveryTarget(w *apptest.World) {
 
 // @openspec backend/auth/changing-access#someone-who-doesnt-manage-a-stacks-access
 // @openspec backend/auth/changing-access#someone-who-doesnt-manage-the-platforms-access
+// @openspec backend/stacks/changing#someone-who-may-not
 // @openspec ui/runs#someone-who-may-not-approve
 func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
 	for _, tc := range guardedWrites {
@@ -269,6 +278,7 @@ func TestGuardedWrite_RefusesARoleOneRungShort(t *testing.T) {
 
 // @openspec backend/auth/roles#what-a-higher-role-on-the-stack-adds
 // @openspec backend/auth/roles#what-a-higher-role-on-the-platform-adds
+// @openspec backend/stacks/changing#someone-who-may-not
 // @openspec backend/auth/changing-access#someone-who-doesnt-manage-a-stacks-access
 // @openspec backend/auth/changing-access#someone-who-doesnt-manage-the-platforms-access
 func TestGuardedWrite_RefusalChangesNothing(t *testing.T) {

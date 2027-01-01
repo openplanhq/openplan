@@ -214,6 +214,15 @@ export function createStack(tenantID: string, body: CreateStackRequest): Promise
   });
 }
 
+/** Changes the fields it is given, and answers with the stack as it is now.
+    The tags given replace all the stack has. */
+export function updateStack(tenantID: string, stackID: string, changes: Partial<CreateStackRequest>): Promise<Stack> {
+  return requestJSON(tenantPath(tenantID, "stacks", stackID), {
+    method: "PATCH",
+    body: JSON.stringify(changes)
+  });
+}
+
 // Refused with stack-in-use, naming what is in the way, until every template
 // applied in the stack is destroyed.
 export function deleteStack(tenantID: string, stackID: string): Promise<void> {

@@ -58,6 +58,13 @@ func (h *harness) call(sub, method, path, body string) *httptest.ResponseRecorde
 	return serve(h.t, h.server, sub, newRequest(method, path, body))
 }
 
+// givenStackCalled gives stack-1 the name, slug and tags it has before a change.
+func (h *harness) givenStackCalled(name, slug string, tags map[string]string) {
+	stack := h.world.Store.Stacks[apptest.StackID]
+	stack.Name, stack.Slug, stack.Tags = name, slug, tags
+	h.world.Store.Stacks[apptest.StackID] = stack
+}
+
 func newRequest(method, path, body string) *http.Request {
 	var reader io.Reader
 	if body != "" {

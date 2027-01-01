@@ -217,3 +217,15 @@ export function stackTemplateStatus(stackTemplate: StackTemplate): StackTemplate
   }
 }
 
+/**
+ * The slug the server makes from a stack's name when it is given none, to show
+ * it before the stack has it: slugFromName in internal/app/service.go, which
+ * is tested on the same cases. What the server makes is what counts.
+ */
+export function slugFromName(name: string): string {
+  return name
+    .replace(/İ/g, "i") // Lowercased here it is two characters, and one in Go.
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}

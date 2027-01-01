@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ExactNumber } from "../../api/exactJSON";
 import { buildRevision, buildStackTemplate, buildVariable } from "../../test/builders";
@@ -7,6 +8,7 @@ import {
   isStructuredVariable,
   partitionRevisionChangeVariables,
   revisionChangeCandidates,
+  slugFromName,
   stackTemplateLabel,
   stackTemplateStatus,
   taggedStackTemplateLabel,
@@ -328,5 +330,17 @@ describe("stackTemplateStatus", () => {
     const status = stackTemplateStatus(buildStackTemplate({ live_state: "matches", plan_state: "stale" }));
 
     expect(status).toMatchObject({ label: "applied", tone: "settled" });
+  });
+});
+
+// The server's own test reads these cases too (internal/app/slug_test.go), so
+// the slug shown and the slug made can't come to disagree. Read, never
+// imported: the image builds web/ alone, and type-checks its tests, so an
+// import from outside would break it.
+const slugCases = JSON.parse(readFileSync("../testdata/slug_cases.json", "utf8")) as { name: string; slug: string }[];
+
+describe("slugFromName, by the cases the server makes slugs by", () => {
+  it.each(slugCases)('gives "$slug" for "$name"', ({ name, slug }) => {
+    expect(slugFromName(name)).toBe(slug);
   });
 });
