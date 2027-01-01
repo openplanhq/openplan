@@ -34,12 +34,13 @@ type TemplateSyncStore interface {
 	// whose ID the store assigns, and the sync, completed. It fails wrapping
 	// os.ErrNotExist when the template no longer exists.
 	RecordSyncedTemplateRevision(context.Context, domain.TemplateSyncID, domain.TemplateRevision, []domain.TemplateVariable) (domain.TemplateRevision, error)
-	// RevisionsFromOtherRefs is the template's latest commit, empty when it
-	// has none, and the commits of its revisions from other refs than its own.
-	RevisionsFromOtherRefs(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID) (latest string, commits []string, err error)
+	// RevisionsFromOtherRefs is the last commit a sync found the template to be
+	// as in its latest revision, empty when it has none, and the commits of its
+	// revisions from other refs than its own.
+	RevisionsFromOtherRefs(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID) (read string, commits []string, err error)
 	// RecordInLatestHistory records, by commit, which of the template's
-	// revisions latest's history has, unless latest has moved since.
-	RecordInLatestHistory(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, latest string, answers map[string]bool) error
+	// revisions read's history has, unless the branch was read again since.
+	RecordInLatestHistory(ctx context.Context, tenantID domain.TenantID, templateID domain.TemplateID, read string, answers map[string]bool) error
 }
 
 type TemplateSyncActivities struct {
@@ -170,6 +171,20 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		return domain.TemplateSyncActivityOutput{}, invalidTemplate(domain.TemplateSyncModuleInvalid, "infer template variables: %v", err)
 	}
 
+	foldersCtx, stop := context.WithTimeout(ctx, templateFoldersTimeout)
+	folders, err := templateFolders(foldersCtx, clone, rootPath)
+	stop()
+	if err != nil {
+		// A missed update is worse than a false one. The reason can hold a name
+		// of any length from the template.
+		slog.InfoContext(ctx, "can't tell which files the template reads, so the whole repository counts", "template_id", input.TemplateID, "reason", fmt.Sprintf("%.300s", err))
+		folders = []string{"."}
+	}
+	contentHash, err := activities.git.ContentHash(ctx, repoPath, folders)
+	if err != nil {
+		return domain.TemplateSyncActivityOutput{}, fmt.Errorf("hash what the template is made of: %w", err)
+	}
+
 	templateRevision := domain.TemplateRevision{
 		TenantID:          input.TenantID,
 		TemplateID:        input.TemplateID,
@@ -178,6 +193,7 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		SourceRef:         input.SourceRef,
 		ResolvedCommitSHA: resolvedSHA,
 		CommitSubject:     cleanCommitSubject(head.Subject),
+		ContentHash:       contentHash,
 		RootPath:          rootPath,
 		Name:              metadata.Name,
 		Description:       metadata.Description,
@@ -205,7 +221,11 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 	}, nil
 }
 
-// latestHistoryTimeout bounds a sync's look at the latest's history. One of
+// templateFoldersTimeout bounds the work a template can ask for before it
+// counts as the whole repository. A real one takes milliseconds.
+const templateFoldersTimeout = 30 * time.Second
+
+// latestHistoryTimeout bounds a sync's look at its branch's history. One of
 // 170,000 commits took 13 seconds (2026-12-23).
 const latestHistoryTimeout = 2 * time.Minute
 
@@ -215,10 +235,11 @@ const latestHistoryTimeout = 2 * time.Minute
 const syncReportMargin = 30 * time.Second
 
 // recordLatestHistory records which of the template's revisions from other refs
-// its latest commit contains, so a stack on a branch that was since merged can
-// be told of newer ones (#978). A template with none, which is most, fetches
-// nothing. The clone may be of another ref, so the history asked for is the
-// latest's by commit, never the clone's HEAD.
+// are merged into the branch its latest came from, so a stack on one that was
+// can be told of newer ones (#978). A template with none, which is most, fetches
+// nothing. The clone may be of another ref, and a retry's of a later commit than
+// the sync recorded, so the history asked for is that of the commit the store
+// names, never the clone's HEAD.
 func (activities *TemplateSyncActivities) recordLatestHistory(ctx context.Context, input domain.TemplateSyncActivityInput, repoPath string, credential runner.GitCredential) error {
 	until := time.Now().Add(latestHistoryTimeout)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-syncReportMargin).Before(until) {
@@ -226,15 +247,15 @@ func (activities *TemplateSyncActivities) recordLatestHistory(ctx context.Contex
 	}
 	ctx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
-	latest, commits, err := activities.store.RevisionsFromOtherRefs(ctx, input.TenantID, input.TemplateID)
-	if err != nil || latest == "" || len(commits) == 0 {
+	read, commits, err := activities.store.RevisionsFromOtherRefs(ctx, input.TenantID, input.TemplateID)
+	if err != nil || read == "" || len(commits) == 0 {
 		return err
 	}
-	answers, err := activities.git.InHistory(ctx, repoPath, latest, commits, credential)
+	answers, err := activities.git.InHistory(ctx, repoPath, read, commits, credential)
 	if err != nil {
 		return err
 	}
-	return activities.store.RecordInLatestHistory(ctx, input.TenantID, input.TemplateID, latest, answers)
+	return activities.store.RecordInLatestHistory(ctx, input.TenantID, input.TemplateID, read, answers)
 }
 
 // maxCommitSubjectRunes keeps every real subject whole (convention is 50 to 72
@@ -415,8 +436,8 @@ func checkTemplateRoot(repo *os.Root, rootPath string) error {
 // The api reads a template's files into its own memory, and git packs a file
 // of one repeated byte to almost nothing at any size, so a repository can
 // check out more than the api has. Real templates are kilobytes; these caps
-// are generous. The configuration files share one budget because the parser
-// keeps them all until the sync ends.
+// are generous. The configuration files read together share one budget, so many
+// of them cost no more than one may.
 const (
 	maxTemplateMetadataBytes = 1 << 20
 	maxTemplateSourceBytes   = 10 << 20
@@ -499,30 +520,15 @@ func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVari
 		return nil, err
 	}
 
-	parser := hclparse.NewParser()
 	variablesByName := map[string]domain.TemplateVariable{}
 	budget := maxTemplateSourceBytes
 	for _, file := range configFiles(entries) {
-		name := path.Join(rootPath, file.name)
-		source, err := readTemplateFile(clone, name, budget)
-		if errors.Is(err, errTemplateFileTooLarge) {
-			return nil, fmt.Errorf("the .tf, .tf.json, .tofu and .tofu.json files are over %d MiB together", maxTemplateSourceBytes>>20)
-		}
+		source, body, err := parseConfig(clone, path.Join(rootPath, file.name), &budget)
 		if err != nil {
 			return nil, err
 		}
-		budget -= len(source)
-		// tofu reads any .json file in JSON syntax, any other in native syntax.
-		parse := parser.ParseHCL
-		if strings.HasSuffix(file.name, ".json") {
-			parse = parser.ParseJSON
-		}
-		parsed, diags := parse(source, name)
-		if diags.HasErrors() {
-			return nil, fmt.Errorf("%s: %s", file.name, diags.Error())
-		}
 
-		content, _, diags := parsed.Body.PartialContent(variableFileSchema())
+		content, _, diags := body.PartialContent(variableFileSchema())
 		if diags.HasErrors() {
 			return nil, fmt.Errorf("%s: %s", file.name, diags.Error())
 		}
@@ -553,6 +559,30 @@ func inferTemplateVariables(clone fs.FS, rootPath string) ([]domain.TemplateVari
 		return variables[i].Name < variables[j].Name
 	})
 	return variables, nil
+}
+
+// parseConfig reads and parses one of the template's files, in JSON syntax when
+// its name ends in .json, as tofu does, and in native syntax otherwise. It
+// takes the file's size off budget.
+func parseConfig(clone fs.FS, name string, budget *int) ([]byte, hcl.Body, error) {
+	source, err := readTemplateFile(clone, name, *budget)
+	if errors.Is(err, errTemplateFileTooLarge) {
+		return nil, nil, fmt.Errorf("the .tf, .tf.json, .tofu and .tofu.json files are over %d MiB together", maxTemplateSourceBytes>>20)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	*budget -= len(source)
+	parser := hclparse.NewParser()
+	parse := parser.ParseHCL
+	if strings.HasSuffix(name, ".json") {
+		parse = parser.ParseJSON
+	}
+	parsed, diags := parse(source, name)
+	if diags.HasErrors() {
+		return nil, nil, fmt.Errorf("%s: %s", path.Base(name), diags.Error())
+	}
+	return source, parsed.Body, nil
 }
 
 // configFile is a file of the root module that tofu reads as configuration.

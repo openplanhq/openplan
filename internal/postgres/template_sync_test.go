@@ -27,19 +27,30 @@ func (f fixture) sync(id domain.TemplateSyncID, template domain.TemplateID, ref 
 }
 
 // revisionAt is the revision a sync of ref into tmpl-1 reads at commit sha,
-// whose subject line is "Add the network".
+// whose subject line is "Add the network". The template is another one at each
+// commit.
 func revisionAt(ref, sha string) domain.TemplateRevision {
 	return domain.TemplateRevision{
 		TenantID: tenantA, TemplateID: "tmpl-1", RepoOwner: "acme", RepoName: "infra", SourceRef: ref,
-		RootPath: "web", ResolvedCommitSHA: sha, CommitSubject: "Add the network", Name: "infra", Status: domain.TemplateRevisionActive,
+		RootPath: "web", ResolvedCommitSHA: sha, CommitSubject: "Add the network",
+		ContentHash: "hash-of-" + sha, Name: "infra", Status: domain.TemplateRevisionActive,
 	}
 }
 
-// recordSync completes a pending sync of ref into tmpl-1 on commit sha.
+// recordSync completes a pending sync of ref into tmpl-1 on commit sha, where
+// the template is another one than at any other commit.
 func (f fixture) recordSync(id domain.TemplateSyncID, ref, sha string) domain.TemplateRevision {
 	f.t.Helper()
+	return f.recordSyncOf(id, ref, sha, "hash-of-"+sha)
+}
+
+// recordSyncOf is recordSync where the template has the content hash given.
+func (f fixture) recordSyncOf(id domain.TemplateSyncID, ref, sha, hash string) domain.TemplateRevision {
+	f.t.Helper()
 	f.sync(id, "tmpl-1", ref, domain.TemplateSyncStatePending)
-	revision, err := f.store.RecordSyncedTemplateRevision(f.t.Context(), id, revisionAt(ref, sha), nil)
+	read := revisionAt(ref, sha)
+	read.ContentHash = hash
+	revision, err := f.store.RecordSyncedTemplateRevision(f.t.Context(), id, read, nil)
 	require.NoError(f.t, err)
 	return revision
 }
@@ -397,8 +408,7 @@ func TestARetriedSyncOfAMovedRefReturnsTheRevisionItsFirstAttemptRecorded(t *tes
 	assert.Equal(t, 1, f.count(`select count(*) from template_revisions`))
 }
 
-// Two attempts of one sync at once, each with a commit of its own, both past
-// storing their revision before either reaches the template. The one that
+// Two attempts of one sync at once, each with a commit of its own. The one that
 // takes the template's row first records the sync; the other waits for it,
 // finds the sync recorded and gets the first one's revision back.
 func TestTwoAttemptsOfOneSyncAtOnceRecordOneRevision(t *testing.T) {
@@ -408,9 +418,7 @@ func TestTwoAttemptsOfOneSyncAtOnceRecordOneRevision(t *testing.T) {
 	require.NoError(t, err)
 	f.sync("sync-1", "tmpl-1", "main", domain.TemplateSyncStateRunning)
 	store, name := f.namedStore()
-	// A sync writing its latest revision locks the template's row this way.
-	// A revision's foreign key only shares the row, so each attempt gets as
-	// far as storing its revision and waits on the template.
+	// A sync locks the template's row this way before anything else.
 	release := f.holdRow("templates", "tmpl-1")
 	revisions := make([]domain.TemplateRevision, 2)
 	errs := make([]error, 2)
@@ -732,7 +740,7 @@ func TestMovingLatestForgetsWhatWasInItsHistory(t *testing.T) {
 	assert.Nil(t, answers["ccc"])
 }
 
-func TestMovingLatestKeepsAnotherTemplatesHistoryAnswers(t *testing.T) {
+func TestATemplatesHistoryAnswersLeaveAnothersAlone(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.givenFeatureRevisions()
@@ -744,6 +752,7 @@ func TestMovingLatestKeepsAnotherTemplatesHistoryAnswers(t *testing.T) {
 		insert into template_revisions (id, tenant_id, template_id, repo_owner, repo_name, source_ref, resolved_commit_sha, root_path, name, description, tags_json, status, in_latest_history)
 		values ('rev-other', $1, 'tmpl-2', 'acme', 'infra', 'feat/x', 'aaa', 'db', 'infra', '', '[]', 'active', true)`, tenantA)
 
+	require.NoError(t, f.store.RecordInLatestHistory(t.Context(), tenantA, "tmpl-1", "bbb", map[string]bool{"aaa": false}))
 	f.recordSync("sync-e", "main", "eee")
 
 	assert.Equal(t, 1, f.count(`select count(*) from template_revisions where id = 'rev-other' and in_latest_history`))

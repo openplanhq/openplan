@@ -214,8 +214,20 @@ func TestListTemplateRevisions_PlatformViewerGetsTheRevisions(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"items":[{"id":"rev-2","tenant_id":"tenant-1","template_id":"tpl-1","repo_owner":"acme","repo_name":"infra",`+
-		`"source_ref":"main","resolved_commit_sha":"abc123","commit_subject":"Add the network","root_path":".","name":"network","description":"","tags":[],`+
+		`"source_ref":"main","resolved_commit_sha":"abc123","commit_subject":"Add the network","content_hash":"","root_path":".","name":"network","description":"","tags":[],`+
 		`"status":"active","created_at":"2026-11-26T12:00:00Z","in_latest_history":null}],"next_cursor":null}`, response.Body.String())
+}
+
+func TestListTemplateRevisions_GivesTheContentHash(t *testing.T) {
+	h := readHarness(t)
+	h.world.GrantPlatform("vera", authorization.RelationViewer)
+	revision := h.world.Store.Revisions["rev-2"]
+	revision.ContentHash = "1dbd6e6baf36"
+	h.world.Store.Revisions["rev-2"] = revision
+
+	response := h.call("vera", http.MethodGet, tenantRoot+"/templates/tpl-1/revisions", "")
+
+	assert.Contains(t, response.Body.String(), `"content_hash":"1dbd6e6baf36"`)
 }
 
 func TestListTemplateRevisions_SaysWhetherTheLatestHasARevision(t *testing.T) {

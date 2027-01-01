@@ -64,13 +64,13 @@ afterEach(() => {
 
 describe("RevisionsTab", () => {
   // @openspec ui/registered-template#what-stacks-stay-on
-  it("says the list holds every commit registered, naming no one ref", async () => {
+  it("says the list holds every revision, naming no one ref", async () => {
     routesWith();
 
     renderTemplatesPage("/templates/tpl-1/revisions");
 
-    expect(await screen.findByText(/^Every commit registered/)).toHaveTextContent(
-      "Every commit registered, newest first. A stack keeps the revision it was added with until someone changes it."
+    expect(await screen.findByText(/^Every revision/)).toHaveTextContent(
+      "Every revision, newest first. A stack keeps the revision it was added with until someone changes it."
     );
   });
 

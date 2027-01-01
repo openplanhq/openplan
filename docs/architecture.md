@@ -365,11 +365,26 @@ commit that fails validation is tried once, not every interval. Only branches ar
 each template's own ref. A new revision moves no stack: nothing is planned or applied until someone
 changes a stack's revision.
 
+A commit is a new revision only when it changes the template (#1043); otherwise every commit to a
+repository that templates share would read as an update to all of them. A template is everything in
+its folder and in the folders of the modules it uses by a relative path, directly or through one
+another (`internal/activities/template_folders.go`). When it may read something else, such as a path
+with `..` in a string, a module whose source isn't written out, or a symbolic link out of those
+folders, the whole repository counts, since a missed update is worse than a false one. Git keeps a
+hash of every folder in a commit, so the sync hashes those of the template's folders
+(`template_revisions.content_hash`), from its shallow clone and without reading a file. A sync of the
+template's own ref whose hash is the latest revision's, on the same ref, makes no revision: it ends
+up to date, on the latest one, and keeps the commit it read, which the poll compares the branch with.
+Every sync locks the template's row before it compares or writes, so two at once take turns. A
+revision synced before the hash was kept has none, which is never the same as any other.
+
 A template can hold revisions from other refs than its own, and a stack can run one. Once that branch
 is merged, following the template loses nothing, but the revision still names the branch it was first
-synced from. So a sync of a template that has such revisions also fetches the history of the
-template's latest commit, commits only and no files, and records on each whether that history has it
-(`template_revisions.in_latest_history`, #978). It is null, not known, for the template's own ref,
+synced from. So a sync of a template that has such revisions also fetches a history, commits only and
+no files, and records on each whether that history has it (`template_revisions.in_latest_history`,
+#978). The history is that of the last commit a sync found to be the latest revision, which can be
+far past the revision's own: a merge that leaves the template alone makes no revision, and is a merge
+all the same. The answer is null, not known, for the template's own ref,
 from the moment latest moves until a sync answers again, and when the history can't be fetched, which
 never fails the sync. A squash or rebase merge rewrites commits, so a branch merged that way reads as
 not contained.
@@ -382,8 +397,9 @@ TemplateSyncWorkflow
   -> read template.yaml
   -> parse Terraform root module files
   -> extract variable metadata
-  -> persist template metadata and inferred variables
-  -> for revisions from other refs: is each in the latest commit's history?
+  -> hash the folders the template is made of
+  -> persist template metadata and inferred variables, unless the hash is the latest revision's
+  -> for revisions from other refs: is each in the branch's history?
   -> mark template active or invalid
 ```
 
@@ -1248,24 +1264,11 @@ paths such as `../modules/vpc`, already executes correctly. The runner performs
 a full shallow clone and runs Terraform from the configured root path, so paths
 referenced outside that root remain present on disk.
 
-Revision identity is the gap. A revision is `(repo, ref, root_path)` resolved to
-a commit SHA and does not record which modules a template references. A commit
-touching only a shared module changes a template's effective content without
-changing anything the platform recognizes as that template's identity.
+Which of its commits are an update to a template, shared modules included, is under
+[Template Registration Workflow](#template-registration-workflow).
 
-Future design should answer:
-
-- whether a revision records the local module paths a template transitively
-  references, discovered by parsing `module` blocks during template sync
-- how change detection distinguishes a commit affecting one template from an
-  unrelated commit elsewhere in the same repository
-- whether a module change with no template change should surface a new revision,
-  and how a user learns that it did
-- how upgrade and drift notifications avoid flagging every template in a
-  monorepo on any commit
-- whether per-run clone cost justifies sparse checkout once the set of required
-  paths is known
-- how module sources that escape the repository are rejected or reported
+Future design should answer whether the cost of a full clone for each run justifies a sparse
+checkout, now that sync knows which folders a template is made of.
 
 ## MVP Summary
 

@@ -27,11 +27,12 @@ import { shortCommitSHA } from "./templateWorkflow";
 // the page puts at the right of its header, and the outcome, which the page
 // puts in its card under the description. Once pressed, Sync follows the
 // template's latest_sync until it settles, and the outcome says what
-// happened: the commit it synced, or the commit the template stayed at when
-// nothing was new, each with the commit's subject where it is known; or, in
-// an ErrorPanel, that it failed: headed by its cause and followed by the next
+// happened: the commit it synced, or the commit the template is up to date at
+// when nothing was new, each with the commit's subject where it is known; or,
+// in an ErrorPanel, that it failed: headed by its cause and followed by the next
 // step where the sync named one, the server's words behind Show details. The
-// server tells a new commit from a known one (synced or up_to_date).
+// server says which it was (synced or up_to_date): a commit that leaves the
+// template as it was is up to date too.
 //
 // Until Sync is pressed, the panel shows the template's latest sync from the
 // list, whoever started it: an outcome as it stands, and a sync still running

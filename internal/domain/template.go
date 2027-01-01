@@ -206,8 +206,9 @@ type LatestTemplateSync struct {
 	RequestedAt       time.Time
 	// CompletedAt is zero until the sync ends.
 	CompletedAt time.Time
-	// UpToDate is true when the sync completed on a revision already
-	// recorded: the commit was registered before, so it found nothing new.
+	// UpToDate is true when the sync completed and found nothing new: the
+	// template was as its latest revision has it, or the commit was recorded
+	// before.
 	UpToDate bool
 }
 
@@ -272,22 +273,28 @@ func FallbackTemplateName(repoName string, rootPath string) string {
 
 // TemplateRevision is one resolved GitHub-sourced Terraform template revision.
 type TemplateRevision struct {
-	ID                TemplateRevisionID     `json:"id"`
-	TenantID          TenantID               `json:"tenant_id"`
-	TemplateID        TemplateID             `json:"template_id"`
-	RepoOwner         string                 `json:"repo_owner"`
-	RepoName          string                 `json:"repo_name"`
-	SourceRef         string                 `json:"source_ref"`
-	ResolvedCommitSHA string                 `json:"resolved_commit_sha"`
-	CommitSubject     string                 `json:"commit_subject"`
-	RootPath          string                 `json:"root_path"`
-	Name              string                 `json:"name"`
-	Description       string                 `json:"description"`
-	Tags              []string               `json:"tags"`
-	Status            TemplateRevisionStatus `json:"status"`
-	CreatedAt         time.Time              `json:"created_at"`
-	// InLatestHistory is whether the commit is in the history of the
-	// template's latest commit. Nil is not known, which a revision of the
+	ID                TemplateRevisionID `json:"id"`
+	TenantID          TenantID           `json:"tenant_id"`
+	TemplateID        TemplateID         `json:"template_id"`
+	RepoOwner         string             `json:"repo_owner"`
+	RepoName          string             `json:"repo_name"`
+	SourceRef         string             `json:"source_ref"`
+	ResolvedCommitSHA string             `json:"resolved_commit_sha"`
+	CommitSubject     string             `json:"commit_subject"`
+	// ContentHash is a hash of everything the template is made of at the
+	// commit: two revisions with the same one are the same template, whatever
+	// their commits. Empty on a revision synced before openplan kept it, which
+	// says nothing.
+	ContentHash string                 `json:"content_hash"`
+	RootPath    string                 `json:"root_path"`
+	Name        string                 `json:"name"`
+	Description string                 `json:"description"`
+	Tags        []string               `json:"tags"`
+	Status      TemplateRevisionStatus `json:"status"`
+	CreatedAt   time.Time              `json:"created_at"`
+	// InLatestHistory is whether the commit is in the history of the latest
+	// revision's commit, or of a later one on its branch that left the
+	// template the same. Nil is not known, which a revision of the
 	// template's own ref stays: only one from another ref needs asking.
 	InLatestHistory *bool `json:"in_latest_history"`
 }

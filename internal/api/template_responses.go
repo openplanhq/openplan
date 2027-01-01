@@ -205,6 +205,7 @@ type templateRevisionResponse struct {
 	SourceRef         string    `json:"source_ref"`
 	ResolvedCommitSHA string    `json:"resolved_commit_sha"`
 	CommitSubject     string    `json:"commit_subject"`
+	ContentHash       string    `json:"content_hash"`
 	RootPath          string    `json:"root_path"`
 	Name              string    `json:"name"`
 	Description       string    `json:"description"`
@@ -360,6 +361,7 @@ func newTemplateRevisionResponse(revision domain.TemplateRevision) templateRevis
 		SourceRef:         revision.SourceRef,
 		ResolvedCommitSHA: revision.ResolvedCommitSHA,
 		CommitSubject:     revision.CommitSubject,
+		ContentHash:       revision.ContentHash,
 		RootPath:          revision.RootPath,
 		Name:              revision.Name,
 		Description:       revision.Description,
