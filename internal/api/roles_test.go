@@ -83,6 +83,7 @@ var (
 		{operation: "PUT /stack-templates/{stack_template_id}/aws-connection"},
 		{operation: "POST /stack-templates/{stack_template_id}/aws-connection/confirm"},
 		{operation: "DELETE /stack-templates/{stack_template_id}/aws-connection"},
+		{operation: "PATCH /stacks/{stack_id}"},
 		{operation: "DELETE /stacks/{stack_id}"},
 	}
 	readTheTemplates = []roleAction{

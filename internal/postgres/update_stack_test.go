@@ -157,23 +157,44 @@ func (a access) becomesBilling() {
 	require.Equal(a.t, "billing", a.stackOne().Slug)
 }
 
+// handedWorkspace is the workspace the one piece of queued work tells the
+// executor to run Terraform in. The run's row names it too, but no workflow
+// reads it there.
+func (a access) handedWorkspace() (name string) {
+	a.t.Helper()
+	require.NoError(a.t, a.pool.QueryRow(a.t.Context(), `select payload->>'WorkspaceName' from work_queue`).Scan(&name))
+	return name
+}
+
 // The workspace is where a template's state is: in another one, the next plan
 // would find nothing and ask to create it all again.
 // @openspec backend/stacks/changing#a-template-already-on-the-stack
 func TestATemplateKeepsItsWorkspaceWhenItsStackGetsAnotherSlug(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []domain.OperationType{domain.OperationPlan, domain.OperationApply, domain.OperationDestroy} {
-		t.Run(string(operation), func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lifecycle   domain.StackTemplateLifecycle
+		operation   domain.OperationType
+		autoApprove bool
+	}{
+		"a plan":                            {domain.StackTemplateActive, domain.OperationPlan, false},
+		"an apply":                          {domain.StackTemplateActive, domain.OperationApply, false},
+		"an apply that skips approval":      {domain.StackTemplateActive, domain.OperationApply, true},
+		"a destroy":                         {domain.StackTemplateActive, domain.OperationDestroy, false},
+		"a destroy again, after one failed": {domain.StackTemplateFailed, domain.OperationDestroy, false},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a := withAccess(t)
 			require.Equal(t, "meg_web_00000001", a.installs("st-00000001"))
+			a.exec(`update stack_templates set lifecycle = $1 where id = 'st-00000001'`, tc.lifecycle)
 			a.becomesBilling()
 
 			run, err := a.openplan().StartTemplateRun(as(t.Context(), "olive"), app.StartTemplateRunCommand{
-				TenantID: tenantA, StackTemplateID: "st-00000001", Operation: operation,
+				TenantID: tenantA, StackTemplateID: "st-00000001", Operation: tc.operation, AutoApprove: tc.autoApprove,
 			})
 
 			require.NoError(t, err)
+			assert.Equal(t, "meg_web_00000001", a.handedWorkspace())
 			assert.Equal(t, "meg_web_00000001", run.WorkspaceName)
 			assert.Equal(t, "meg_web_00000001", a.seen(tenantA, "st-00000001").WorkspaceName)
 		})
@@ -185,17 +206,13 @@ func TestAPlanIsAppliedInTheWorkspaceItWasMadeIn(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
 	a.planWaits()
-	workspace := func() (name string) {
-		require.NoError(t, a.pool.QueryRow(t.Context(), `select workspace_name from template_runs where id = $1`, waitingRun).Scan(&name))
-		return name
-	}
-	before := workspace()
+	a.exec(`update template_runs set workspace_name = 'meg_web_12345678' where id = $1`, waitingRun)
 	a.becomesBilling()
 
 	_, err := a.openplan().ApproveRun(as(t.Context(), "olive"), app.ApproveRunCommand{TenantID: tenantA, RunID: waitingRun})
 
 	require.NoError(t, err)
-	assert.Equal(t, before, workspace())
+	assert.Equal(t, "meg_web_12345678", a.handedWorkspace())
 }
 
 // @openspec backend/stacks/changing#a-template-added-afterwards
@@ -211,30 +228,43 @@ type nextConnection struct{}
 
 func (nextConnection) NewAWSConnectionID() domain.AWSConnectionID { return "conn-1" }
 
-// The roles are made in AWS under the names the connection was started with.
-// The stack gets its new name between that and someone saying they are there.
+// The roles are made in AWS under the names the connection was started with:
+// its link may be open in someone's browser, whatever the stack is called by
+// the time someone says the roles are there.
 // @openspec backend/stacks/changing#aws-roles-already-made
 func TestAnAWSConnectionKeepsItsRolesWhenItsStackGetsAnotherName(t *testing.T) {
 	t.Parallel()
-	a := withAccess(t)
-	service := a.openplan()
-	service.AWSConnections, service.AWSConnectionIDs = a.store, nextConnection{}
-	scope := app.AWSConnectionScope{TenantID: tenantA, Scope: domain.CredentialScopeStack, StackID: "stack-1"}
-	started, err := service.StartAWSConnection(as(t.Context(), "olive"), app.StartAWSConnectionCommand{
-		AWSConnectionScope: scope, AccountID: "111111111111",
-		PlanPolicyARNs:  []string{"arn:aws:iam::aws:policy/ReadOnlyAccess"},
-		ApplyPolicyARNs: []string{"arn:aws:iam::aws:policy/PowerUserAccess"},
-	})
-	require.NoError(t, err)
-	require.Contains(t, started.Connection.PlanRoleName, "openplan-web-")
-	a.becomesBilling()
-	_, err = service.ConfirmAWSConnection(as(t.Context(), "olive"), scope)
-	require.NoError(t, err)
+	for name, startedAgain := range map[string]bool{"started once": false, "started again after the change": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := withAccess(t)
+			service := a.openplan()
+			service.AWSConnections, service.AWSConnectionIDs = a.store, nextConnection{}
+			scope := app.AWSConnectionScope{TenantID: tenantA, Scope: domain.CredentialScopeStack, StackID: "stack-1"}
+			start := func() domain.AWSConnection {
+				view, err := service.StartAWSConnection(as(t.Context(), "olive"), app.StartAWSConnectionCommand{
+					AWSConnectionScope: scope, AccountID: "111111111111",
+					PlanPolicyARNs:  []string{"arn:aws:iam::aws:policy/ReadOnlyAccess"},
+					ApplyPolicyARNs: []string{"arn:aws:iam::aws:policy/PowerUserAccess"},
+				})
+				require.NoError(t, err)
+				return view.Connection
+			}
+			started := start()
+			require.Contains(t, started.PlanRoleName, "openplan-web-")
+			a.becomesBilling()
+			if startedAgain {
+				assert.Equal(t, started.CloudFormationStack, start().CloudFormationStack)
+			}
+			_, err := service.ConfirmAWSConnection(as(t.Context(), "olive"), scope)
+			require.NoError(t, err)
 
-	// What a run signs in with.
-	connected, _, err := a.store.ConnectedAWSConnectionsForStackTemplate(t.Context(), tenantA, webTemplate)
+			// What a run signs in with.
+			connected, _, err := a.store.ConnectedAWSConnectionsForStackTemplate(t.Context(), tenantA, webTemplate)
 
-	require.NoError(t, err)
-	assert.Equal(t, started.Connection.PlanRoleARN(), connected.PlanRoleARN())
-	assert.Equal(t, started.Connection.ApplyRoleARN(), connected.ApplyRoleARN())
+			require.NoError(t, err)
+			assert.Equal(t, started.PlanRoleARN(), connected.PlanRoleARN())
+			assert.Equal(t, started.ApplyRoleARN(), connected.ApplyRoleARN())
+		})
+	}
 }

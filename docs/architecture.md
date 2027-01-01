@@ -478,7 +478,9 @@ it `for update`, then looks at what is in the stack. Every write to what is in
 a stack, an install or its configuration, a run's start, a role, an Environment
 entry or an AWS connection, takes it `for key share` first, in its own
 transaction, and finds no stack once a delete has won. So a delete either sees
-what was written, and is refused or takes it too, or the write is `404`.
+what was written, and is refused or takes it too, or the write is `404`. A
+change of the stack's own name, slug or tags takes it `for no key update`: it
+waits for another change and for a delete, and holds up none of those writes.
 
 ## StackTemplate Model
 

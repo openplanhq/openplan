@@ -241,8 +241,9 @@ func NewServer(service *app.Service, tenantID domain.TenantID, options ...Server
 	server.handleTenantRoute("GET", "/attention", server.handleListAttention)
 	// Reads one stack with installed templates.
 	server.handleTenantRoute("GET", "/stacks/{stack_id}", server.handleGetStack)
-	// Deletes a stack whose templates are destroyed or were never applied.
+	// Changes a stack's name, slug and tags.
 	server.handleTenantRoute("PATCH", "/stacks/{stack_id}", server.handleUpdateStack)
+	// Deletes a stack whose templates are destroyed or were never applied.
 	server.handleTenantRoute("DELETE", "/stacks/{stack_id}", server.handleDeleteStack)
 	server.handleTenantRoute("POST", "/stacks/{stack_id}/credentials", stackCredentials.create)
 	server.handleTenantRoute("GET", "/stacks/{stack_id}/credentials", stackCredentials.list)
