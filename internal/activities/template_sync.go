@@ -21,6 +21,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/githubapp"
 	"github.com/vishu42/openplan/internal/githubrepo"
+	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/runner"
 	"github.com/zclconf/go-cty/cty"
 	"go.temporal.io/sdk/temporal"
@@ -50,6 +51,9 @@ type TemplateSyncActivities struct {
 	git      *runner.LocalGitRunner
 	tempRoot string
 	tokens   githubrepo.TokenSource
+	// readTemplate reads the template at rootPath of the clone at repoPath, in
+	// a process of its own.
+	readTemplate func(ctx context.Context, repoPath, rootPath, repoName string) (templateContents, error)
 }
 
 type TemplateSyncOption func(*TemplateSyncActivities)
@@ -64,8 +68,9 @@ func WithTemplateSyncTokenSource(tokens githubrepo.TokenSource) TemplateSyncOpti
 
 func NewTemplateSyncActivities(store TemplateSyncStore, options ...TemplateSyncOption) *TemplateSyncActivities {
 	activities := &TemplateSyncActivities{
-		store: store,
-		git:   runner.NewLocalGitRunner(),
+		store:        store,
+		git:          runner.NewLocalGitRunner(),
+		readTemplate: newTemplateReader().read,
 	}
 	for _, option := range options {
 		option(activities)
@@ -148,36 +153,15 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		return domain.TemplateSyncActivityOutput{}, invalidTemplate("", "resolve repository head: empty commit sha")
 	}
 
-	// The template is untrusted and git checks symlinks out as symlinks, so
-	// every read goes through an os.Root: a link that leaves the clone fails
-	// instead of reading a file on the api host.
-	repo, err := os.OpenRoot(repoPath)
+	template, err := activities.readTemplate(logging.With(ctx, slog.String("template_id", string(input.TemplateID))), repoPath, rootPath, input.RepoName)
 	if err != nil {
-		return domain.TemplateSyncActivityOutput{}, fmt.Errorf("open cloned repository: %w", err)
+		return domain.TemplateSyncActivityOutput{}, err
 	}
-	defer repo.Close()
-	if err := checkTemplateRoot(repo, rootPath); err != nil {
-		return domain.TemplateSyncActivityOutput{}, invalidTemplate(domain.TemplateSyncRootPathNotFound, "root path %q: %v", rootPath, err)
-	}
-	clone := repo.FS()
-
-	metadata, err := readTemplateMetadata(clone, rootPath, input.RepoName)
-	if err != nil {
-		return domain.TemplateSyncActivityOutput{}, invalidTemplate("", "read template metadata: %v", err)
-	}
-
-	variables, err := inferTemplateVariables(clone, rootPath)
-	if err != nil {
-		return domain.TemplateSyncActivityOutput{}, invalidTemplate(domain.TemplateSyncModuleInvalid, "infer template variables: %v", err)
-	}
-
-	foldersCtx, stop := context.WithTimeout(ctx, templateFoldersTimeout)
-	folders, err := templateFolders(foldersCtx, clone, rootPath)
-	stop()
-	if err != nil {
+	folders := template.Folders
+	if template.FoldersUnknown != "" {
 		// A missed update is worse than a false one. The reason can hold a name
 		// of any length from the template.
-		slog.InfoContext(ctx, "can't tell which files the template reads, so the whole repository counts", "template_id", input.TemplateID, "reason", fmt.Sprintf("%.300s", err))
+		slog.InfoContext(ctx, "can't tell which files the template reads, so the whole repository counts", "template_id", input.TemplateID, "reason", fmt.Sprintf("%.300s", template.FoldersUnknown))
 		folders = []string{"."}
 	}
 	contentHash, err := activities.git.ContentHash(ctx, repoPath, folders)
@@ -195,12 +179,12 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		CommitSubject:     cleanCommitSubject(head.Subject),
 		ContentHash:       contentHash,
 		RootPath:          rootPath,
-		Name:              metadata.Name,
-		Description:       metadata.Description,
-		Tags:              metadata.Tags,
+		Name:              template.Metadata.Name,
+		Description:       template.Metadata.Description,
+		Tags:              template.Metadata.Tags,
 		Status:            domain.TemplateRevisionActive,
 	}
-	persisted, err := activities.store.RecordSyncedTemplateRevision(ctx, input.SyncID, templateRevision, variables)
+	persisted, err := activities.store.RecordSyncedTemplateRevision(ctx, input.SyncID, templateRevision, template.Variables)
 	// Deleted while this sync ran. Retrying can only fail the same way.
 	if errors.Is(err, os.ErrNotExist) {
 		return domain.TemplateSyncActivityOutput{}, invalidTemplate("", "template was deleted")
@@ -223,7 +207,7 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 
 // templateFoldersTimeout bounds the work a template can ask for before it
 // counts as the whole repository. A real one takes milliseconds.
-const templateFoldersTimeout = 30 * time.Second
+const templateFoldersTimeout = 5 * time.Second
 
 // latestHistoryTimeout bounds a sync's look at its branch's history. One of
 // 170,000 commits took 13 seconds (2026-12-23).
@@ -295,6 +279,9 @@ func cloneFailure(input domain.TemplateSyncActivityInput, err error, authenticat
 	// failed, are beside the point: no retry brings the ref into being.
 	case code == domain.TemplateSyncRefNotFound:
 		return invalidTemplate(code, "%s: %v", clone, err)
+	// Nor does one shorten a file's name that this system can't create.
+	case nameTooLong(err):
+		return invalidTemplate("", "%s: %v", clone, err)
 	// A clone that failed while the token lookup was also failing is
 	// infrastructure, not a bad sync, so Temporal retries it.
 	case transientCredentialFailure(credentialErr):
@@ -329,6 +316,22 @@ func cloneFailureCode(err error, authenticated bool) domain.TemplateSyncErrorCod
 		}
 	}
 	return ""
+}
+
+// nameTooLong reports whether a clone failed at a file's name. git passes on
+// the system's words: "Filename too long" in the api's image, "File name too
+// long" with another libc.
+func nameTooLong(err error) bool {
+	gitErr, ok := errors.AsType[*runner.GitCommandError](err)
+	if !ok {
+		return false
+	}
+	for line := range strings.Lines(gitErr.Output) {
+		if strings.HasSuffix(strings.TrimSpace(line), "ame too long") {
+			return true
+		}
+	}
+	return false
 }
 
 // transientCredentialFailure reports whether a credential lookup failed for a
@@ -385,6 +388,9 @@ func invalidTemplate(code domain.TemplateSyncErrorCode, format string, args ...a
 // file inside the clone loses the server-side temp path, the clone itself
 // becomes ".". git and the HCL parser both put that path in messages.
 //
+// It is cut short: it can hold any amount of the template's text, and Temporal,
+// which carries it, ends a workflow given more than it takes.
+//
 // An invalidSync becomes the error Temporal does not retry and the workflow
 // records as the sync's reason, its code in the details. It carries no
 // cause: the message already says it, and Temporal would record a cause's
@@ -397,10 +403,18 @@ func activityError(repoPath string, err error) error {
 	if repoPath != "" {
 		message = strings.NewReplacer(repoPath+string(filepath.Separator), "", repoPath, ".").Replace(message)
 	}
+	message = storable(message)
 	if invalid, ok := errors.AsType[*invalidSync](err); ok {
 		return temporal.NewNonRetryableApplicationError(message, domain.InvalidTemplateErrorType, nil, invalid.code)
 	}
 	return &repoRelativeError{message: message, err: err}
+}
+
+// storable is the start of a message, more than any person reads, without what
+// Temporal or Postgres wouldn't take: a sync whose reason can't be recorded
+// reads as one that was lost, and is started again.
+func storable(message string) string {
+	return fmt.Sprintf("%.4000s", strings.ReplaceAll(strings.ToValidUTF8(message, "\ufffd"), "\x00", ""))
 }
 
 // repoRelativeError shows the rewritten message while keeping the cause
@@ -433,11 +447,11 @@ func checkTemplateRoot(repo *os.Root, rootPath string) error {
 	return nil
 }
 
-// The api reads a template's files into its own memory, and git packs a file
-// of one repeated byte to almost nothing at any size, so a repository can
-// check out more than the api has. Real templates are kilobytes; these caps
-// are generous. The configuration files read together share one budget, so many
-// of them cost no more than one may.
+// git packs a file of one repeated byte to almost nothing at any size, so a
+// repository can check out more than there is memory to read. Real templates
+// are far below these caps; the largest public modules found have 1.5 MiB of
+// configuration (2027-01-01). The configuration files read together share one
+// budget, so many of them cost no more than one may.
 const (
 	maxTemplateMetadataBytes = 1 << 20
 	maxTemplateSourceBytes   = 10 << 20
@@ -491,6 +505,10 @@ func readTemplateMetadata(clone fs.FS, rootPath string, repoName string) (parsed
 	}
 	metadata.Description = strings.TrimSpace(fileMetadata.Description)
 	metadata.Tags = cleanTags(fileMetadata.Tags)
+	// Postgres stores none.
+	if strings.ContainsRune(metadata.Name+metadata.Description+strings.Join(metadata.Tags, ""), 0) {
+		return parsedTemplateMetadata{}, errors.New("template.yaml holds a NUL character")
+	}
 	return metadata, nil
 }
 
@@ -683,7 +701,8 @@ func applyVariableBlock(variable domain.TemplateVariable, block *hcl.Block, sour
 		if err != nil {
 			return domain.TemplateVariable{}, fmt.Errorf("description: %w", err)
 		}
-		variable.Description = description
+		// Postgres stores no NUL, and nothing depends on one here.
+		variable.Description = strings.ReplaceAll(description, "\x00", "")
 	}
 	if _, ok := content.Attributes["default"]; ok {
 		variable.HasDefault = true
@@ -723,6 +742,9 @@ func hclStringValue(attr *hcl.Attribute) (string, error) {
 	if diags.HasErrors() {
 		return "", errors.New(diags.Error())
 	}
+	if value.IsNull() {
+		return "", errors.New("must not be null")
+	}
 	if value.Type() != cty.String {
 		return "", fmt.Errorf("must be a string, got %s", value.Type().FriendlyName())
 	}
@@ -733,6 +755,9 @@ func hclBoolValue(attr *hcl.Attribute) (bool, error) {
 	value, diags := attr.Expr.Value(nil)
 	if diags.HasErrors() {
 		return false, errors.New(diags.Error())
+	}
+	if value.IsNull() {
+		return false, errors.New("must not be null")
 	}
 	if value.Type() != cty.Bool {
 		return false, fmt.Errorf("must be a bool, got %s", value.Type().FriendlyName())

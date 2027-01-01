@@ -419,12 +419,26 @@ register one, but that limits who can attack, not what an attack can do.
 mechanism of the sandbox, where it lives, and what it doesn't cover.
 
 Template sync is the one place the api handles a template's files. It clones
-the repository and reads its Terraform files and `template.yaml`, its
+the repository as the api's own user, outside any sandbox. A process of its
+own then reads the template: its Terraform files, `template.yaml` and
 `.tfvars` files, and the Terraform files of the modules it uses from the same
-repository, outside any sandbox, as the api's own user; it parses them and
-runs none of them. Every
-read goes through an `os.Root`, so a link out of the clone fails, and reads
-stop at 1 MiB for `template.yaml` and 10 MiB for the rest together. The clone itself has no size cap.
+repository. It parses them and runs none of them. The process is the api's own
+binary, started for that one sync (`openplan-api read-template`), with only the
+environment git gets: `PATH`, `HOME`, `TMPDIR`, and the proxy and CA settings.
+It may take 256 MiB of memory beyond what it starts with, 64 MiB of stack and
+10 seconds. A template that takes more is invalid, and the api goes on. One
+template is read at a time.
+
+Every read goes through an `os.Root`, so a link out of the clone fails, and
+reads stop at 1 MiB for `template.yaml` and 10 MiB for the Terraform files of
+the template's own folder. When those and its modules' pass 10 MiB together,
+the whole repository counts as the template. The clone itself has no size cap.
+Of what git prints, the api keeps the lines it asked for and 64 KiB of anything
+else.
+
+What the api keeps of a template it treats as text. The one thing it parses
+again is a variable's type, when someone saves values: one at a time, of at most
+64 KiB, nested at most 100 deep, and without working out the defaults in it.
 
 Whoever can push to a registered template's ref decides what its next sync
 records. A stack runs that revision only once someone installs it or changes

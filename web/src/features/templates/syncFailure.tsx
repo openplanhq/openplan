@@ -65,7 +65,7 @@ export function syncFailureWords(
         cause: path === "" ? "The module at the repository's root has an error" : <>The module in <Value>{path}</Value> has an error</>,
         next: (
           <>
-            Show details says where. Fix it on {ref} {register ? "and register it again." : "and sync again."}
+            Show details says what's wrong. Fix it on {ref} {register ? "and register it again." : "and sync again."}
           </>
         )
       };

@@ -82,9 +82,9 @@ What a production install relies on. The
   and reaches every stack's run output through the executor's S3 key and
   Valkey user.
 - **Template sync** clones a template's repository as the api's own user,
-  outside any sandbox, with no size cap on the clone; it parses the files and
-  runs none of them. Whoever can push to a template's ref decides what its
-  next sync records.
+  outside any sandbox, with no size cap on the clone. A process of its own,
+  limited in memory and time, parses the files and runs none of them. Whoever
+  can push to a template's ref decides what its next sync records.
 - **Concurrent changes to a stack's roles** can leave the stack with no
   owner, or a person with two roles on it (#244, #422). Platform role changes
   take turns.

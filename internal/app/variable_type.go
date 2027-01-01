@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
@@ -74,19 +75,68 @@ func countValues(value any) int {
 // any, as in Terraform. A type openplan can't parse is reported as not ok,
 // and the value goes unchecked: tofu is the authority on its own syntax and
 // will say what's wrong at plan, which beats refusing a value tofu accepts.
+//
+// So is one longer than a sync accepts, which an earlier release may have
+// stored, and one nested deeper than maxTypeDepth.
 func variableType(typeExpression string) (cty.Type, bool) {
 	if strings.TrimSpace(typeExpression) == "" {
 		return cty.DynamicPseudoType, true
 	}
+	if len(typeExpression) > domain.MaxVariableTypeBytes || nestsDeeper(typeExpression, maxTypeDepth) {
+		return cty.NilType, false
+	}
+	parsingType.Lock()
+	defer parsingType.Unlock()
 	expression, diags := hclsyntax.ParseExpression([]byte(typeExpression), "type", hcl.InitialPos)
 	if diags.HasErrors() {
 		return cty.NilType, false
 	}
+	// The default in optional(type, default) is any expression the template's
+	// author wrote, and reading the type would work it out. Nothing here needs
+	// it, so it goes first.
+	_ = hclsyntax.VisitAll(expression, func(node hclsyntax.Node) hcl.Diagnostics {
+		if call, ok := node.(*hclsyntax.FunctionCallExpr); ok && call.Name == "optional" && len(call.Args) == 2 {
+			call.Args = call.Args[:1]
+		}
+		return nil
+	})
 	wantType, _, diags := typeexpr.TypeConstraintWithDefaults(expression)
 	if diags.HasErrors() {
 		return cty.NilType, false
 	}
 	return wantType, true
+}
+
+// parsingType has the api parse one type at a time. Parsing takes some 400
+// times a type's length in memory, and any number of people can save at once.
+var parsingType sync.Mutex
+
+// maxTypeDepth is three times the deepest type found in public modules: 30, in
+// Azure's caf-enterprise-scale (2027-01-01).
+const maxTypeDepth = 100
+
+// nestsDeeper reports whether parsing text, an expression, would go deeper than
+// limit. Brackets and templates nest until they close. Signs, conditions, splats
+// and a template's directives nest too, and where they end takes parsing to
+// know, so each counts for good: a type with that many goes unchecked.
+func nestsDeeper(text string, limit int) bool {
+	tokens, _ := hclsyntax.LexExpression([]byte(text), "type", hcl.InitialPos)
+	depth := 0
+	for _, token := range tokens {
+		switch token.Type { //nolint:exhaustive // the other tokens don't nest
+		case hclsyntax.TokenOParen, hclsyntax.TokenOBrack, hclsyntax.TokenOBrace, hclsyntax.TokenTemplateInterp,
+			hclsyntax.TokenMinus, hclsyntax.TokenBang, hclsyntax.TokenQuestion, hclsyntax.TokenStar:
+			depth++
+		case hclsyntax.TokenTemplateControl:
+			depth += 2 // one for its closing bracket to take off
+		case hclsyntax.TokenCParen, hclsyntax.TokenCBrack, hclsyntax.TokenCBrace, hclsyntax.TokenTemplateSeqEnd:
+			depth = max(depth-1, 0)
+		}
+		if depth > limit {
+			return true
+		}
+	}
+	return false
 }
 
 // describeConversionError phrases a conversion failure as name, then the

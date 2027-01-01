@@ -636,6 +636,36 @@ func TestGetStack_TemplateIsNotLabelledFromAnotherTenantsRevision(t *testing.T) 
 	assert.Empty(t, view.Templates[0].DisplayName)
 }
 
+// Run #7 waits for approval, and rev-2, the revision st-1 wants, is gone.
+func TestGetStack_TemplateKeepsItsRunWhenItsRevisionIsNotFound(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	delete(w.Store.Revisions, apptest.RevisionID)
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	view, err := w.Service.GetStack(apptest.As(reader), app.GetStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID})
+
+	require.NoError(t, err)
+	require.Len(t, view.Templates, 1)
+	require.NotNil(t, view.Templates[0].ActiveRun)
+	assert.Equal(t, apptest.RunID, view.Templates[0].ActiveRun.ID)
+}
+
+// Olly started run #7.
+func TestGetStack_ActiveRunNamesWhoStartedIt(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenPlanWaitingApproval()
+	w.SignedIn("olly", "Olly Operator")
+	w.GrantStack(reader, authorization.RelationViewer)
+
+	view, err := w.Service.GetStack(apptest.As(reader), app.GetStackCommand{TenantID: apptest.Tenant, StackID: apptest.StackID})
+
+	require.NoError(t, err)
+	require.Len(t, view.Templates, 1)
+	require.NotNil(t, view.Templates[0].ActiveRun)
+	assert.Equal(t, "Olly Operator", view.Templates[0].ActiveRun.TriggerActorDisplayName)
+}
+
 func TestListCredentials_StackTemplateScopeLeavesOutAnotherTenantsCredential(t *testing.T) {
 	// cred-x is another tenant's, filed under st-1.
 	w := apptest.NewWorld(t)

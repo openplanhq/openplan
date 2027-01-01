@@ -613,13 +613,19 @@ type StackView struct {
 	Capabilities StackCapabilities
 }
 
-// StackTemplateView is one installed template plus the labels a read resolves
-// for it. Those labels are not stack template state: they are properties of the
-// desired revision, looked up per read so they cannot drift from the revision
-// in use. They live here rather than on domain.StackTemplate so the persisted
-// record has no fields that are only ever populated on one path.
+// StackTemplateView is one installed template plus what a read finds for it:
+// its unfinished run, and its labels. The labels are not stack template state:
+// they are properties of the desired revision, looked up per read so they
+// cannot drift from the revision in use. They live here rather than on
+// domain.StackTemplate so the persisted record has no fields that are only
+// ever populated on one path.
 type StackTemplateView struct {
 	domain.StackTemplate
+	// ActiveRun is the template's run that hasn't finished. It has one at
+	// most. Only a stack's read looks for it, so nil means there is none only
+	// there, and then whatever the last run changed about the template is
+	// already in the state beside it. That a run failed or was discarded isn't.
+	ActiveRun *domain.TemplateRun
 	// DisplayName is the desired revision's name, the name the template has
 	// in the catalogue too.
 	DisplayName string
@@ -1553,6 +1559,17 @@ func (service *Service) GetStack(ctx context.Context, command GetStackCommand) (
 	if err := service.labelStackTemplates(ctx, command.TenantID, pointers(view.Templates)...); err != nil {
 		return StackView{}, err
 	}
+	var active []*domain.TemplateRun
+	for _, stackTemplate := range view.Templates {
+		if stackTemplate.ActiveRun != nil {
+			active = append(active, stackTemplate.ActiveRun)
+		}
+	}
+	if len(active) > 0 {
+		if err := service.labelRunActors(ctx, active...); err != nil {
+			return StackView{}, fmt.Errorf("get stack: %w", err)
+		}
+	}
 
 	caps, err := ResolveStackCapabilities(ctx, service.Authorization, command.StackID)
 	if err != nil {
@@ -1583,11 +1600,9 @@ func (service *Service) labelStackTemplates(ctx context.Context, tenantID domain
 		byID[rev.ID] = rev
 	}
 	for _, view := range views {
-		rev, ok := byID[view.DesiredTemplateRevisionID]
-		if !ok {
-			continue
+		if rev, ok := byID[view.DesiredTemplateRevisionID]; ok {
+			view.label(rev)
 		}
-		*view = stackTemplateView(view.StackTemplate, rev)
 	}
 	return nil
 }
@@ -1606,14 +1621,19 @@ func pointers[T any](items []T) []*T {
 // call it with the revision they already hold, so they answer with the same
 // fields a read does without a second lookup.
 func stackTemplateView(stackTemplate domain.StackTemplate, revision domain.TemplateRevision) StackTemplateView {
-	return StackTemplateView{
-		StackTemplate: stackTemplate,
-		DisplayName:   revision.Name,
-		SourceRef:     revision.SourceRef,
-		RepoOwner:     revision.RepoOwner,
-		RepoName:      revision.RepoName,
-		RootPath:      revision.RootPath,
-	}
+	view := StackTemplateView{StackTemplate: stackTemplate}
+	view.label(revision)
+	return view
+}
+
+// label sets the view's labels from revision, its desired one, and leaves the
+// rest of the view as it is.
+func (view *StackTemplateView) label(revision domain.TemplateRevision) {
+	view.DisplayName = revision.Name
+	view.SourceRef = revision.SourceRef
+	view.RepoOwner = revision.RepoOwner
+	view.RepoName = revision.RepoName
+	view.RootPath = revision.RootPath
 }
 
 // ListStacks returns one page of the stacks the caller can view: those that are
@@ -2903,7 +2923,7 @@ func validateRegisterTemplateCommand(command RegisterTemplateCommand) error {
 	}
 	if _, err := domain.CleanTemplateRootPath(command.RootPath); err != nil {
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
-			"root_path must be a relative path inside the repository", "root_path"))
+			"root_path must be a relative path inside the repository, of at most 4096 bytes", "root_path"))
 	}
 	return errors.Join(problems...)
 }

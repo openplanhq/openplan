@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +77,17 @@ func TestCleanTemplateRootPath_RefusesBlankPath(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+// Longer than any system's paths, and passed to a command as one argument.
+func TestCleanTemplateRootPath_RefusesAPathOver4096Bytes(t *testing.T) {
+	longest := strings.Repeat("a", 4096)
+	_, err := domain.CleanTemplateRootPath(longest)
+	require.NoError(t, err)
+
+	_, err = domain.CleanTemplateRootPath(longest + "a")
+
+	assert.Error(t, err)
 }
 
 func TestCleanTemplateRootPath_RefusesPathLeavingTheRepository(t *testing.T) {

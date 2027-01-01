@@ -251,16 +251,23 @@ func (s *Store) GetStack(_ context.Context, tenantID domain.TenantID, id domain.
 }
 
 // GetStackWithTemplates is the stack with its templates that are not
-// destroyed, by id, labels left unset, as the Postgres store returns it.
+// destroyed, by id, each with its unfinished run, labels left unset, as the
+// Postgres store returns it.
 func (s *Store) GetStackWithTemplates(ctx context.Context, tenantID domain.TenantID, id domain.StackID) (app.StackView, error) {
 	stack, err := s.GetStack(ctx, tenantID, id)
 	if err != nil {
 		return app.StackView{}, err
 	}
+	active := map[domain.StackTemplateID]*domain.TemplateRun{}
+	for _, run := range s.Runs {
+		if run.TenantID == tenantID && !run.Status.Terminal() {
+			active[run.StackTemplateID] = &run
+		}
+	}
 	templates := []app.StackTemplateView{}
 	for _, stackTemplate := range s.tenantStackTemplates(tenantID) {
 		if stackTemplate.StackID == id {
-			templates = append(templates, app.StackTemplateView{StackTemplate: stackTemplate})
+			templates = append(templates, app.StackTemplateView{StackTemplate: stackTemplate, ActiveRun: active[stackTemplate.ID]})
 		}
 	}
 	return app.StackView{Stack: stack, Templates: templates}, nil

@@ -59,9 +59,9 @@ func processEnvironment(lookup func(string) (string, bool), env []string) []stri
 const processWaitDelay = 10 * time.Second
 
 // ProcessExecutor starts subprocesses as this process's own user with only the
-// allowlisted environment. The api's template sync uses it for git, and every
-// activity body uses it inside its sandbox: the sandbox, not this type, is
-// what keeps tenant code apart.
+// allowlisted environment. The api's template sync uses it for git and for the
+// process that reads the template, and every activity body uses it inside its
+// sandbox: the sandbox, not this type, is what keeps tenant code apart.
 type ProcessExecutor struct{}
 
 // Run starts one subprocess in dir and connects its output streams; ctx

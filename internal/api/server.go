@@ -1500,8 +1500,10 @@ type stackTemplateResponse struct {
 	// re-deriving the comparison is the mistake this replaced.
 	PlanState string `json:"plan_state"`
 	LiveState string `json:"live_state"`
-	CreatedBy string `json:"created_by"`
-	Lifecycle string `json:"lifecycle"`
+	// ActiveRun is the run that hasn't finished, null when there is none.
+	ActiveRun *templateRunResponse `json:"active_run"`
+	CreatedBy string               `json:"created_by"`
+	Lifecycle string               `json:"lifecycle"`
 	// WorkloadIdentity is omitted when the server has no issuer: no run of
 	// this install can get a token, so there is nothing to trust.
 	WorkloadIdentity *workloadIdentityResponse `json:"workload_identity,omitempty"`
@@ -1622,6 +1624,10 @@ func newStackTemplateResponse(view app.StackTemplateView, identity *workloadiden
 	}
 	if !stackTemplate.PendingPlanAt.IsZero() {
 		response.PendingPlanAt = stackTemplate.PendingPlanAt.Format(time.RFC3339Nano)
+	}
+	if view.ActiveRun != nil {
+		run := newTemplateRunResponse(*view.ActiveRun)
+		response.ActiveRun = &run
 	}
 	return response
 }

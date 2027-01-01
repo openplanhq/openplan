@@ -1088,11 +1088,27 @@ func (store *Store) GetStackWithTemplates(ctx context.Context, tenantID domain.T
 		return app.StackView{}, err
 	}
 
+	// The runs are read before the templates. What a run did to its template
+	// is stored before the run ends, or with it, so a template read after its
+	// run was found over shows what that run did. The other way round, a run
+	// that ended in between would leave neither itself nor its result.
+	latest, err := store.ListLatestTemplateRunsOn(ctx, tenantID, []domain.StackID{stackID})
+	if err != nil {
+		return app.StackView{}, err
+	}
+	// An unfinished run is its template's newest: no other starts until it ends.
+	active := map[domain.StackTemplateID]*domain.TemplateRun{}
+	for i := range latest {
+		if !latest[i].Status.Terminal() {
+			active[latest[i].StackTemplateID] = &latest[i]
+		}
+	}
+
 	// The repository returns views with their label fields unset; resolving
 	// those needs revision metadata, which is the service's job, not storage's.
 	templates, err := queryRows(ctx, store.pool, "get stack templates", func(row pgx.Row) (app.StackTemplateView, error) {
 		stackTemplate, err := scanStackTemplate(row)
-		return app.StackTemplateView{StackTemplate: stackTemplate}, err
+		return app.StackTemplateView{StackTemplate: stackTemplate, ActiveRun: active[stackTemplate.ID]}, err
 	}, `
 		select`+stackTemplateColumns+`
 		from stack_templates

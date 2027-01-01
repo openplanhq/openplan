@@ -182,7 +182,7 @@ the key in it.
 | `api.workloadIdentityIssuer` | `https://<ingress.host>/oidc` | The OIDC issuer template runs' AWS workload identity tokens name; a cloud must reach its two `.well-known` documents. Set it to a public bucket's URL for an install a cloud can't reach. Chosen once: every trust policy names it. |
 | `api.githubApp.id`, `api.githubApp.privateKeySecret` | none | A GitHub App that clones private template repositories. Set both or neither. |
 | `api.trustedCASecret` | none | A Secret whose `ca.crt` the api trusts, for Dex behind an internal CA. |
-| `api.resources` | 2 CPU, 2Gi, requests equal to limits | Requests and limits for the api container. Override requests and limits together. |
+| `api.resources` | 2 CPU, 2Gi, requests equal to limits | Requests and limits for the api container. Override requests and limits together. Reading a template can take 330 MiB of the memory, beside what the api itself takes. |
 | `executor.replicas` | `1` | Executors. Each runs `executor.maxSessions` runs at once, one by default, so this is how many runs go at once. |
 | `executor.resources` | 2 CPU, 2Gi, requests equal to limits | Requests and limits for the executor container. Override requests and limits together; see "Sizing the executor". |
 | `executor.maxSessions` | `1` | Runs at once on one executor, each in its own sandbox. |
