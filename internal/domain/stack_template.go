@@ -239,32 +239,33 @@ func (stackTemplate StackTemplate) matchesDesired(recorded snapshot) bool {
 // so two identical configs can differ byte-for-byte and the user would be told
 // to re-plan forever. Unparseable input reports false so callers fail closed.
 func sameJSONConfig(left json.RawMessage, right json.RawMessage) bool {
-	leftValue, ok := decodeConfig(left)
+	leftValue, ok := DecodeConfig(left)
 	if !ok {
 		return false
 	}
-	rightValue, ok := decodeConfig(right)
+	rightValue, ok := DecodeConfig(right)
 	if !ok {
 		return false
 	}
 	return sameJSONValue(leftValue, rightValue)
 }
 
-// decodeConfig parses a config keeping each number as written. Decoding to
-// float64 would make 9007199254740993 and 9007199254740992 one value, and a
-// plan for one would pass the apply gate for the other (#693).
-func decodeConfig(config json.RawMessage) (any, bool) {
+// DecodeConfig parses a config, one JSON object, keeping each number as
+// written. Decoding to float64 would make 9007199254740993 and
+// 9007199254740992 one value, and a plan for one would pass the apply gate for
+// the other (#693).
+func DecodeConfig(config json.RawMessage) (map[string]any, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(ConfigOrEmpty(config)))
 	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil || object == nil {
 		return nil, false
 	}
 	// A second value after the first is not one config.
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return nil, false
 	}
-	return value, true
+	return object, true
 }
 
 // sameJSONValue compares decoded JSON structurally: objects by key whatever

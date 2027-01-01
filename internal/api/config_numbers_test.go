@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -178,13 +179,53 @@ func TestUpdateConfig_NumberTooSmallForFloat64IsMalformed(t *testing.T) {
 }
 
 // Zero written any way is zero, not a number too small.
-func TestUpdateConfig_ZeroWrittenWithAnExponentIsStoredAsWritten(t *testing.T) {
+func TestUpdateConfig_ZeroIsStoredAsWritten(t *testing.T) {
+	for _, zero := range []string{"0", "-0.000", "-0.000e-5", "0E+308"} {
+		t.Run(zero, func(t *testing.T) {
+			h := configHarness(t)
+
+			response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"replicas":`+zero+`}}`)
+
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Equal(t, `{"replicas":`+zero+`}`, desiredConfig(h))
+		})
+	}
+}
+
+// Postgres writes 0e-16383 out as 16,385 characters too, and can't store
+// 0e-16384.
+func TestUpdateConfig_ZeroWithAnExponentPastFloat64RangeIsMalformed(t *testing.T) {
+	for _, zero := range []string{"0e-16383", "0e-16384", "-0.0E+999999999999"} {
+		t.Run(zero, func(t *testing.T) {
+			h := configHarness(t)
+
+			response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"ports":[`+zero+`]}}`)
+
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+			assert.JSONEq(t, schemaMismatchBody, response.Body.String())
+			assert.Equal(t, `{"size":"m"}`, desiredConfig(h))
+		})
+	}
+}
+
+// Decoded, a body of 1 MiB can take a hundred times its size, so a config of
+// too many values is refused before that. The body here is 800 KB, and the
+// server holds a few copies of it.
+func TestUpdateConfig_TooManyValuesAreRefusedWithoutDecodingThem(t *testing.T) {
 	h := configHarness(t)
+	request := newRequest(http.MethodPut, stackTemplateConfig, `{"config":{"ports":[`+strings.Repeat("0,", 400_000)+`0]}}`)
+	response := httptest.NewRecorder()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 
-	response := h.call("olive", http.MethodPut, stackTemplateConfig, `{"config":{"replicas":-0.000e-5}}`)
+	h.server.ServeHTTP(response, request.WithContext(apptest.As("olive")))
 
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Equal(t, `{"replicas":-0.000e-5}`, desiredConfig(h))
+	runtime.ReadMemStats(&after)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"config can hold at most 10000 values, counting every element of its lists and maps","request_id":"req-1",`+
+		`"errors":[{"pointer":"#/config","issue":"too_long",`+
+		`"detail":"config can hold at most 10000 values, counting every element of its lists and maps"}]}`, response.Body.String())
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(16<<20))
 }
 
 // The smallest float64 is still a number float64 holds.
