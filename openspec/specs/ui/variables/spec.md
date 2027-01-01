@@ -75,7 +75,7 @@ The page MUST show and save a number digit for digit.
 
 ### Requirement: Refuse a bad value where you typed it
 
-The page MUST NOT save text that isn't JSON where JSON is wanted, a value of the wrong type, or a required value left empty, and MUST say why under the box, text that isn't JSON before the rest.
+The page MUST NOT save text that isn't JSON where JSON is wanted, a value of the wrong type that openplan can check, or a required value left empty, and MUST say why under the box, text that isn't JSON before the rest.
 
 #### Scenario: Text that isn't JSON
 
@@ -84,7 +84,7 @@ The page MUST NOT save text that isn't JSON where JSON is wanted, a value of the
 
 #### Scenario: A value of the wrong type
 
-- **WHEN** you save a value that isn't of its variable's type, such as a word for a number, and no box holds text that should be JSON and isn't
+- **WHEN** you save a value that openplan can tell isn't of its variable's type, such as a word for a number, and no box holds text that should be JSON and isn't
 - **THEN** the reason is under its box, and nothing is saved
 
 #### Scenario: A required value left empty
@@ -153,3 +153,7 @@ Saving MUST start no run. Once the page has read the stack again, the template's
 
 - **WHEN** the template's state says applied, you save another value, and the page can read the stack again
 - **THEN** the state says changed, without a reload
+
+## Why These Decisions
+
+**A value of the wrong type is refused only when openplan can check it** (owner, 2027-01-01): it can't read every type, and checking in full what stands for an `any` inside a list, set or map would make saving a long one slow. The plan says what is wrong with the rest.
