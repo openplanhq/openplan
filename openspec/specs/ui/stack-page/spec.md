@@ -98,13 +98,18 @@ When you open the stack, and once what needs attention has loaded, each row MUST
 - **WHEN** a template's destroy stopped partway and the plan to destroy it again waits for approval
 - **THEN** its row is marked destroy failed, and says that one more thing needs a person
 
-### Requirement: Keep up without a reload
+### Requirement: Keep every row up to date
 
-While you look, the page MUST show that the open template was applied, and MUST mark any template whose plan starts to wait.
+The page MUST show what happens to every template of the stack without a reload, whichever template is open.
 
 #### Scenario: The open template is applied
 
 - **WHEN** an apply of the template that is open succeeds
+- **THEN** its row says it was applied, without a reload
+
+#### Scenario: An apply ends on another template
+
+- **WHEN** an apply succeeds on a template that isn't open
 - **THEN** its row says it was applied, without a reload
 
 #### Scenario: A plan starts to wait on another template

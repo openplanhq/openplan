@@ -1,6 +1,7 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { queryKeys } from "../../api/queryKeys";
 import type { StackTemplate, TemplateRun, TemplateVariable } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
 import { buildRun, buildStackTemplate, buildStackView, buildVariable } from "../../test/builders";
@@ -460,6 +461,19 @@ describe("TemplateVariablesTab", () => {
   });
 
   // @openspec ui/every-page#pressing-it-again
+  // The stack is read again on a timer, so someone else's save can land
+  // while a value is being typed.
+  it("keeps the edit when the stack is read again", async () => {
+    routesWith({ stack: inTurn(stackRead(INSTALLED), stackRead('{"region":"us-east-1","ids":[7]}')) });
+    const { queryClient } = renderVariablesTab();
+    type(await field("region *"), "ap-south-1");
+
+    await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.stack("tenant-1", "stack-1") }));
+
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "ids" })).toHaveValue("[\n  7\n]"));
+    expect(screen.getByRole("textbox", { name: "region *" })).toHaveValue("ap-south-1");
+  });
+
   it("cannot be saved twice while a save is out", async () => {
     routesWith({ save: () => new Promise<Response>(() => {}) });
     renderVariablesTab();

@@ -37,9 +37,10 @@ describe("useRefreshStackOnRunChange", () => {
     await waitFor(() => expect(refreshed(queryClient)).toEqual([true, true]));
   });
 
-  it("leaves them while the newest run is still working", async () => {
-    const queryClient = await withNewestRun("running");
+  // The header says what the run is doing, so it can't wait for the run to end.
+  it.each(["queued", "running", "approved"] as const)("refreshes the stack and attention once the newest run is %s", async (status) => {
+    const queryClient = await withNewestRun(status);
 
-    expect(refreshed(queryClient)).toEqual([false, false]);
+    await waitFor(() => expect(refreshed(queryClient)).toEqual([true, true]));
   });
 });

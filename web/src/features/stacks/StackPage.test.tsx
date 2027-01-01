@@ -5,7 +5,7 @@ import { queryKeys } from "../../api/queryKeys";
 import type { AttentionItem, StackTemplate } from "../../api/types";
 import type { StackCapabilities } from "../../auth/types";
 import { buildAttention, buildRun, buildStackTemplate, buildStackView, buildVariable } from "../../test/builders";
-import { inTurn, json, stubRoutes } from "../../test/fetch";
+import { inTurn, json, problem, stubRoutes } from "../../test/fetch";
 import { renderPage } from "../../test/render";
 import StackIndexPanel from "./StackIndexPanel";
 import StackPage from "./StackPage";
@@ -866,5 +866,37 @@ describe("StackPage: a template that isn't open", () => {
     await act(() => vi.advanceTimersByTimeAsync(30_000));
 
     expect(within(templateRow("dns")).getByText("plan to approve")).toBeInTheDocument();
+  });
+
+  const dnsApplying = { ...dns, active_run: buildRun({ stack_template_id: "st-2", operation: "apply", auto_approve: true, status: "running" }) };
+
+  /** network is open and dns is being applied; then, a poll later, the stack
+      answers after. */
+  async function applyingThen(after: Response) {
+    let stack = stackRead([network, dnsApplying]);
+    stubRoutes({
+      [STACK]: () => stack.clone(),
+      [ATTENTION]: () => page([]),
+      "/v1/tenants/tenant-1/stack-templates/st-1/runs": () => page([])
+    });
+    renderStackPage();
+    await templateList();
+
+    stack = after;
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+  }
+
+  // @openspec ui/stack-page#an-apply-ends-on-another-template
+  it("says it was applied once an apply of it ends, without a reload", async () => {
+    await applyingThen(stackRead([network, { ...dns, active_run: null, live_state: "matches", last_applied_at: "2026-03-14T05:21:00Z" }]));
+
+    expect(templateRow("dns")).toHaveTextContent("Applied");
+  });
+
+  it("stays as it was when the stack can't be read again", async () => {
+    await applyingThen(problem({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500));
+
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Payments");
+    expect(templateRow("dns")).toBeInTheDocument();
   });
 });

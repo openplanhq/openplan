@@ -4,7 +4,7 @@ import * as client from "./client";
 import { classifyQueryError } from "./problems";
 import { queryKeys } from "./queryKeys";
 import { isMovingRun, isSyncSettled, isTerminalRunStatus } from "./polling";
-import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackListItem, StackTemplate, Template, TemplateRun, TemplateRunStatus } from "./types";
+import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackListItem, StackTemplate, StackView, Template, TemplateRun, TemplateRunStatus } from "./types";
 
 // What getNextPageParam gives back: the next page's cursor, or undefined on
 // the last page, which is how TanStack Query knows there is no next page.
@@ -111,12 +111,44 @@ export function useTemplateRevisionsQuery(tenantID: string, templateID: string) 
   });
 }
 
+/**
+ * One stack with its templates, kept up to date while it is on screen: quickly
+ * while a run on any of them moves, and slowly otherwise, for a run that
+ * someone else starts. Like a runs list, one that never loaded isn't polled.
+ *
+ * The stack can say that no run is going any more, but not that the last one
+ * failed: what needs attention says that. So once a run has moved, that is read
+ * again before the new stack is given out. Otherwise a first apply that failed
+ * would read as never applied until it was.
+ */
 export function useStackQuery(tenantID: string, stackID: string) {
+  const queryClient = useQueryClient();
+  const queryKey = queryKeys.stack(tenantID, stackID);
   return useQuery({
-    queryKey: queryKeys.stack(tenantID, stackID),
-    queryFn: () => client.getStack(tenantID, stackID),
-    enabled: stackID !== ""
+    queryKey,
+    queryFn: async () => {
+      const before = queryClient.getQueryData<StackView>(queryKey);
+      const stack = await client.getStack(tenantID, stackID);
+      if (before && activeRuns(before) !== activeRuns(stack)) {
+        await queryClient.refetchQueries({ queryKey: queryKeys.attention(tenantID) });
+      }
+      return stack;
+    },
+    enabled: stackID !== "",
+    refetchInterval: (query) => stackRefetchInterval(query.state.data)
   });
+}
+
+// Every run that hasn't finished on the stack, and how far each has got.
+function activeRuns(stack: StackView): string {
+  return stack.templates.map(({ active_run }) => (active_run ? `${active_run.id}:${active_run.status}` : "")).join();
+}
+
+function stackRefetchInterval(stack: StackView | undefined): number | false {
+  if (stack === undefined) {
+    return false;
+  }
+  return stack.templates.some(({ active_run }) => active_run && isMovingRun(active_run)) ? POLL_INTERVAL_MS : SETTLED_RUNS_POLL_INTERVAL_MS;
 }
 
 /**
@@ -262,9 +294,9 @@ export function useTemplateRunQuery(tenantID: string, runID: string, options: { 
   });
 }
 
-// Once every run in a list has settled, nothing on screen can move. Runs this
-// page starts invalidate the list themselves, so the slow poll only has to
-// catch a run started from another tab or by someone else.
+// Once every run in a list, or on a stack, has settled, nothing on screen can
+// move. Runs this page starts invalidate the list themselves, so the slow poll
+// only has to catch a run started from another tab or by someone else.
 const SETTLED_RUNS_POLL_INTERVAL_MS = 30_000;
 
 // A runs list polls fast while a run in it is moving, and slowly once all of
