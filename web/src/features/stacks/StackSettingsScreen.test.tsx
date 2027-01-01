@@ -460,6 +460,23 @@ describe("changing a stack's name, slug and tags", () => {
     expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
   });
 
+  // Sent, one of the two would be lost. Fixed and sent again, it is the only
+  // request there was.
+  // @openspec ui/stack-settings#a-refused-change
+  it("sends nothing while two tags have one key", async () => {
+    const { changes } = paymentsWith({}, never);
+    await openEdit();
+    type("Tag 2 key", "env");
+
+    press("Save changes");
+
+    expect(screen.getByRole("textbox", { name: "Tag 2 key", description: "another tag already has this key" })).toBeInvalid();
+    type("Tag 2 key", "owner");
+    press("Save changes");
+    await screen.findByRole("button", { name: "Saving…" });
+    expect(changes()).toEqual([{ tags: { env: "prod", owner: "core" } }]);
+  });
+
   // @openspec ui/every-page#a-request-to-quote
   it("quotes the request ID when the server fails", async () => {
     paymentsWith({}, problem({ type: "about:blank", title: "Internal Server Error", status: 500, request_id: "req-7" }, 500));
