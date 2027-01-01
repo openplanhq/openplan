@@ -126,6 +126,7 @@ describe("StackPage", () => {
   });
 
   // @openspec ui/stack-page#a-stack-with-tags
+  // @openspec ui/create-stack#tags
   it("shows the stack's tags under its name", async () => {
     routesWith(json({ ...buildStackView({}, [network]), stack: { ...buildStackView().stack, tags: { env: "prod" } } }));
 

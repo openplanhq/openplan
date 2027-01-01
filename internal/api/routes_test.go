@@ -19,7 +19,7 @@ import (
 
 // @openspec backend/auth/changing-access#a-new-stack
 // @openspec ui/create-stack#what-you-may-do-there
-// @openspec ui/create-stack#a-name-too-close-to-another-stacks
+// @openspec ui/create-stack#no-slug-of-your-own
 func TestCreateStack_Is201AtItsLocationWithTheCreatorsCapabilities(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
@@ -47,6 +47,9 @@ func TestCreateStack_WithoutANameIsValidationFailedOnName(t *testing.T) {
 		response.Body.String())
 }
 
+// @openspec ui/create-stack#a-slug-of-your-own
+// @openspec ui/create-stack#tags
+// @openspec ui/create-stack#a-key-with-no-value
 func TestCreateStack_KeepsTheSlugAndTagsItWasGiven(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
@@ -77,6 +80,8 @@ func TestCreateStack_TakesASlugAndTagsWithSpacesAround(t *testing.T) {
 // Everything wrong is said at once, a tag's key and value both, and a key is
 // named as it was sent. 0x7f is the one control character that doesn't come
 // before the space.
+// @openspec ui/create-stack#several-things-wrong
+// @openspec ui/create-stack#a-character-a-slug-cant-have
 func TestCreateStack_SaysAllThatIsWrongWithASlugAndItsTags(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
@@ -95,7 +100,22 @@ func TestCreateStack_SaysAllThatIsWrongWithASlugAndItsTags(t *testing.T) {
 		response.Body.String())
 }
 
+// @openspec ui/create-stack#a-name-that-gives-no-slug
+func TestCreateStack_AsksForASlugWhenTheNameGivesNone(t *testing.T) {
+	h := newHarness(t)
+	h.world.GrantPlatform("ed", authorization.RelationEditor)
+
+	response := h.call("ed", http.MethodPost, tenantRoot+"/stacks", `{"name":"東京"}`)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code)
+	assert.JSONEq(t, `{"type":"https://openplan.run/problems/validation-failed","title":"The request has invalid fields","status":422,`+
+		`"detail":"slug can't be derived from this name; give one","request_id":"req-1","errors":[`+
+		`{"pointer":"#/slug","issue":"invalid_format","detail":"slug can't be derived from this name; give one"}]}`,
+		response.Body.String())
+}
+
 // Only small letters: a slug is never changed to fit.
+// @openspec ui/create-stack#a-character-a-slug-cant-have
 func TestCreateStack_RefusesACapitalInASlug(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
@@ -107,6 +127,8 @@ func TestCreateStack_RefusesACapitalInASlug(t *testing.T) {
 
 // Each tag at fault is named, in the order of its key, so a form can put the
 // reason on it.
+// @openspec ui/create-stack#a-character-a-key-cant-have
+// @openspec ui/create-stack#a-value-with-no-key
 func TestCreateStack_NamesEachTagItRefuses(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
