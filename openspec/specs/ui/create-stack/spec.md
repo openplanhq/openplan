@@ -68,6 +68,11 @@ The page MUST let you give the stack any number of tags.
 - **WHEN** you give tags as you create a stack
 - **THEN** the stack's page shows them
 
+#### Scenario: Pressing Enter in a tag
+
+- **WHEN** you press Enter in a tag's key or value
+- **THEN** no stack is created: from a key you go to its value, and from a value to the key of a new tag
+
 #### Scenario: Removing a tag
 
 - **WHEN** you remove a tag
