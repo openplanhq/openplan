@@ -54,6 +54,11 @@ type fakeGit struct {
 	history    string
 	historyErr error
 	fetched    []string
+	// tree is what git ls-tree prints, or treeErr fails it, and listed the
+	// folders each was asked for.
+	tree    string
+	treeErr error
+	listed  [][]string
 	// cloneTakes is how long a clone runs, and historyHangs makes a fetch
 	// run until its context ends.
 	cloneTakes   time.Duration
@@ -72,6 +77,15 @@ func (g *fakeGit) Run(ctx context.Context, _ string, _ []string, stdout, stderr 
 			return ctx.Err()
 		}
 		return g.historyErr
+	}
+	if i := slices.Index(args, "ls-tree"); i >= 0 {
+		g.listed = append(g.listed, args[slices.Index(args, "--")+1:])
+		if g.treeErr != nil {
+			_, _ = fmt.Fprintln(stderr, "fatal: not a tree object")
+			return g.treeErr
+		}
+		_, err := fmt.Fprint(stdout, g.tree)
+		return err
 	}
 	if slices.Contains(args, "rev-list") {
 		_, err := fmt.Fprint(stdout, g.history)
@@ -280,7 +294,7 @@ func TestSyncTemplateCompletesWithTheRevisionTheStoreRecorded(t *testing.T) {
 // Name falls back to the root's last segment without a template.yaml.
 // @openspec ui/registered-template#no-name-of-its-own
 func TestSyncTemplateRecordsTheRevisionItWasAskedToSync(t *testing.T) {
-	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": ``}})
+	f := newSyncFixture(t, &fakeGit{tree: "what git lists", files: map[string]string{"modules/vpc/main.tf": ``}})
 
 	_, err := f.sync(syncInput)
 
@@ -288,8 +302,81 @@ func TestSyncTemplateRecordsTheRevisionItWasAskedToSync(t *testing.T) {
 	assert.Equal(t, []domain.TemplateRevision{{
 		TenantID: "tenant-1", TemplateID: "template-1", RepoOwner: "acme", RepoName: "infra", SourceRef: "main",
 		ResolvedCommitSHA: headSHA, CommitSubject: "Add the VPC module", RootPath: "modules/vpc",
-		Name: "vpc", Status: domain.TemplateRevisionActive,
+		ContentHash: "1dbd6e6baf36b763b1b0996fc4a2b5bc176eeb34c14410af35868b2739afa366",
+		Name:        "vpc", Status: domain.TemplateRevisionActive,
 	}}, f.store.revisions)
+}
+
+// The hash is the SHA-256 of what git lists, worked out by hand:
+// printf 'what git lists' | sha256sum
+//
+// @openspec backend/templates/catalogue#a-change-in-a-module-it-uses
+func TestSyncTemplateHashesTheFoldersTheTemplateIsMadeOf(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{tree: "what git lists", files: map[string]string{
+		"modules/vpc/main.tf": module(`"../../shared/net"`),
+		"shared/net/main.tf":  ``,
+	}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{{"modules/vpc", "shared/net"}}, f.git.listed)
+	require.Len(t, f.store.revisions, 1)
+	assert.Equal(t, "1dbd6e6baf36b763b1b0996fc4a2b5bc176eeb34c14410af35868b2739afa366", f.store.revisions[0].ContentHash)
+}
+
+// loggedBy is what log lines run writes, as text.
+func loggedBy(t *testing.T, run func()) string {
+	t.Helper()
+	var lines strings.Builder
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&lines, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	run()
+	return lines.String()
+}
+
+// @openspec backend/templates/catalogue#a-template-that-reads-files-elsewhere
+func TestSyncTemplateHashesTheRepositoryWhenItCannotTellWhatATemplateReads(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": "locals {\n  p = file(\"../p.json\")\n}\n"}})
+
+	logged := loggedBy(t, func() {
+		_, err := f.sync(syncInput)
+		require.NoError(t, err)
+	})
+
+	assert.Equal(t, [][]string{{"."}}, f.git.listed)
+	assert.Len(t, f.store.revisions, 1)
+	// Whoever wonders why this template still shows every commit as an update
+	// finds the line to change.
+	assert.Contains(t, logged, "can't tell which files the template reads, so the whole repository counts")
+	assert.Contains(t, logged, "template_id=template-1")
+	assert.Contains(t, logged, "modules/vpc/main.tf:2")
+}
+
+// @openspec backend/templates/catalogue#a-template-at-the-top-of-its-repository
+func TestSyncTemplateAtTheTopOfItsRepositoryHashesAllOfIt(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"main.tf": ``}})
+	input := syncInput
+	input.RootPath = "."
+
+	logged := loggedBy(t, func() {
+		_, err := f.sync(input)
+		require.NoError(t, err)
+	})
+
+	assert.Equal(t, [][]string{{"."}}, f.git.listed)
+	assert.Empty(t, logged, "nothing is wrong with it")
+}
+
+func TestSyncTemplateRetriesWhenGitCannotListTheFolders(t *testing.T) {
+	// Never the template's fault, so the sync isn't invalid.
+	f := newSyncFixture(t, &fakeGit{treeErr: errors.New("exit status 128"), files: map[string]string{"modules/vpc/main.tf": ``}})
+
+	_, err := f.sync(syncInput)
+
+	requireRetried(t, err)
+	assert.Empty(t, f.store.revisions)
 }
 
 func TestSyncTemplateAnswersForRevisionsFromOtherRefs(t *testing.T) {

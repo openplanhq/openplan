@@ -172,6 +172,17 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		return domain.TemplateSyncActivityOutput{}, invalidTemplate(domain.TemplateSyncModuleInvalid, "infer template variables: %v", err)
 	}
 
+	folders, err := templateFolders(clone, rootPath)
+	if err != nil {
+		// A missed update is worse than a false one.
+		slog.InfoContext(ctx, "can't tell which files the template reads, so the whole repository counts", "template_id", input.TemplateID, "reason", err)
+		folders = []string{"."}
+	}
+	contentHash, err := activities.git.ContentHash(ctx, repoPath, folders)
+	if err != nil {
+		return domain.TemplateSyncActivityOutput{}, fmt.Errorf("hash what the template is made of: %w", err)
+	}
+
 	templateRevision := domain.TemplateRevision{
 		TenantID:          input.TenantID,
 		TemplateID:        input.TemplateID,
@@ -180,6 +191,7 @@ func (activities *TemplateSyncActivities) SyncTemplate(ctx context.Context, inpu
 		SourceRef:         input.SourceRef,
 		ResolvedCommitSHA: resolvedSHA,
 		CommitSubject:     cleanCommitSubject(head.Subject),
+		ContentHash:       contentHash,
 		RootPath:          rootPath,
 		Name:              metadata.Name,
 		Description:       metadata.Description,
