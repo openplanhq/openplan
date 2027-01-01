@@ -10,6 +10,8 @@ import { inputClass } from "../../shared/fieldClass";
 import PageHeader from "../../shared/PageHeader";
 import { useFieldErrors } from "../../shared/useFieldErrors";
 import BusyIcon from "../../shared/BusyIcon";
+import StackTagFields from "./StackTagFields";
+import { isEmptyTag, repeatedKeys, tagField, tagsToSend, type TagDraft } from "./stackTags";
 import { slugFromName } from "./stackWorkflow";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -23,11 +25,12 @@ export default function CreateStackScreen() {
   const mutation = useCreateStackMutation(tenantID);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
+  const [tags, setTags] = useState<TagDraft[]>([]);
   const [errorMessage, setErrorMessage] = useState("");
-  const { errors, show, clear } = useFieldErrors("#/");
+  const { errors, show, set, clear } = useFieldErrors("#/");
 
   const trimmed = name.trim();
-  const unsaved = trimmed !== "" || slug.trim() !== "";
+  const unsaved = trimmed !== "" || slug.trim() !== "" || !tags.every(isEmptyTag);
 
   // A slug left empty is made from the name, so either one can be the way out
   // of what was wrong with the other.
@@ -40,15 +43,17 @@ export default function CreateStackScreen() {
     event.preventDefault();
     if (trimmed === "") return;
     setErrorMessage("");
-    clear();
+    const repeated = repeatedKeys(tags);
+    set(repeated);
+    if (Object.keys(repeated).length > 0) return;
     try {
-      const result = await mutation.mutateAsync({ name: trimmed, slug: slug.trim(), tags: {} });
+      const result = await mutation.mutateAsync({ name: trimmed, slug: slug.trim(), tags: tagsToSend(tags) });
       navigate(`/stacks/${result.id}`);
     } catch (err) {
       // Each field's problem shows under it; the line under the button says
       // anything else.
       show(err);
-      setErrorMessage(apiErrorMessage(err, "Failed to create stack", fieldsShown("#/", ["name", "slug"])));
+      setErrorMessage(apiErrorMessage(err, "Failed to create stack", fieldsShown("#/", ["name", "slug", ...tags.map((tag) => tagField(tag.key))])));
     }
   };
 
@@ -105,6 +110,14 @@ export default function CreateStackScreen() {
             />
           )}
         </Field>
+        <StackTagFields
+          tags={tags}
+          errors={errors}
+          onChange={(next, was) => {
+            setTags(next);
+            if (was) clear(tagField(was.key));
+          }}
+        />
         <button
           type="submit"
           className={cn(buttonClass("primary"), "pointer-coarse:h-11")}

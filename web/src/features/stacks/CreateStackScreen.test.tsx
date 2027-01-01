@@ -24,6 +24,17 @@ function typeName(value: string) {
   type("Name", value);
 }
 
+function press(button: string) {
+  fireEvent.click(screen.getByRole("button", { name: button }));
+}
+
+// Adds a tag and types into it. The boxes are numbered from 1.
+function addTag(number: number, key: string, value: string) {
+  press("Add tag");
+  type(`Tag ${number} key`, key);
+  type(`Tag ${number} value`, value);
+}
+
 function submit() {
   fireEvent.click(screen.getByRole("button", { name: "Create stack" }));
 }
@@ -70,6 +81,18 @@ describe("CreateStackScreen", () => {
 
     await screen.findByText("the new stack's page");
     expect(requests[0]).toMatchObject({ method: "POST", url: "/v1/tenants/tenant-1/stacks", body: { name: "prod", slug: "", tags: {} } });
+  });
+
+  // @openspec ui/create-stack#what-it-asks-for
+  // @openspec ui/create-stack#no-tags-yet
+  it("starts with a name, a slug and no tag to fill in", () => {
+    renderCreateStack();
+
+    expect(screen.getAllByRole("textbox").map((box) => box.getAttribute("id"))).toEqual([
+      screen.getByRole("textbox", { name: "Name" }).id,
+      screen.getByRole("textbox", { name: "Slug" }).id
+    ]);
+    expect(within(screen.getByRole("group", { name: "Tags" })).getByRole("button", { name: "Add tag" })).toBeEnabled();
   });
 
   // @openspec ui/create-stack#leaving-without-a-stack
@@ -268,6 +291,207 @@ describe("CreateStackScreen", () => {
     expect(container.querySelector("[data-unsaved='true']")).toBeNull();
 
     type("Slug", "payments-prod");
+
+    expect(container.querySelector("[data-unsaved='true']")).not.toBeNull();
+  });
+
+  // @openspec ui/create-stack#adding-a-tag
+  it("adds an empty tag under the others, with the focus in its key", () => {
+    renderCreateStack();
+    addTag(1, "env", "production");
+
+    press("Add tag");
+
+    expect(screen.getByRole("textbox", { name: "Tag 1 key" })).toHaveValue("env");
+    expect(screen.getByRole("textbox", { name: "Tag 2 key" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Tag 2 value" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Tag 2 key" })).toHaveFocus();
+  });
+
+  // @openspec ui/create-stack#tags
+  // @openspec ui/create-stack#spaces-around-a-tag
+  it("sends the tags, trimmed", async () => {
+    const requests = stubFetch(json({ id: "stack-9", name: "prod" }));
+    renderCreateStack();
+
+    typeName("prod");
+    addTag(1, " env ", " production ");
+    addTag(2, "team", "core platform");
+    submit();
+
+    await screen.findByText("the new stack's page");
+    expect(requests[0].body).toMatchObject({ tags: { env: "production", team: "core platform" } });
+  });
+
+  // @openspec ui/create-stack#a-tag-left-empty
+  it("leaves out a tag left empty", async () => {
+    const requests = stubFetch(json({ id: "stack-9", name: "prod" }));
+    renderCreateStack();
+
+    typeName("prod");
+    addTag(1, "env", "production");
+    addTag(2, " ", "");
+    submit();
+
+    await screen.findByText("the new stack's page");
+    expect(requests[0].body).toHaveProperty("tags", { env: "production" });
+  });
+
+  // @openspec ui/create-stack#a-key-with-no-value
+  it("sends a tag with a key and no value", async () => {
+    const requests = stubFetch(json({ id: "stack-9", name: "prod" }));
+    renderCreateStack();
+
+    typeName("prod");
+    addTag(1, "trial", "");
+    submit();
+
+    await screen.findByText("the new stack's page");
+    expect(requests[0].body).toHaveProperty("tags", { trial: "" });
+  });
+
+  // @openspec ui/create-stack#a-value-with-no-key
+  it("sends a value with no key, to be refused, rather than drop it", async () => {
+    const requests = stubFetch(invalidFields({ pointer: "#/tags/", detail: "a tag needs a key" }));
+    renderCreateStack();
+
+    typeName("prod");
+    addTag(1, "", "production");
+    submit();
+
+    expect(await screen.findByRole("textbox", { name: "Tag 1 key", description: "a tag needs a key" })).toBeInvalid();
+    expect(requests[0].body).toHaveProperty("tags", { "": "production" });
+  });
+
+  it("says so on the tag that has the value, not on an empty one after it", async () => {
+    stubFetch(invalidFields({ pointer: "#/tags/", detail: "a tag needs a key" }));
+    renderCreateStack();
+
+    typeName("prod");
+    addTag(1, "", "production");
+    addTag(2, "", "");
+    submit();
+
+    expect(await screen.findByRole("textbox", { name: "Tag 1 key", description: "a tag needs a key" })).toBeInvalid();
+    expect(screen.getByRole("textbox", { name: "Tag 2 key" })).toBeValid();
+  });
+
+  // The pointers are as the server encodes them: a ~ is ~0 and a / is ~1, and
+  // what a URL fragment can't hold is a percent escape.
+  // @openspec ui/create-stack#a-character-a-key-cant-have
+  it.each([
+    ["cost center", "#/tags/cost%20center"],
+    ["a~b", "#/tags/a~0b"],
+    ["100%", "#/tags/100%25"],
+    ["a/b c", "#/tags/a~1b%20c"]
+  ])('puts the reason the key "%s" is refused on that tag, and nowhere else', async (key, pointer) => {
+    const rule = "a key may contain only letters, digits and - _ . / :";
+    stubFetch(invalidFields({ pointer, detail: rule }));
+    renderCreateStack();
+
+    typeName("prod");
+    addTag(1, "env", "production");
+    addTag(2, key, "4410");
+    submit();
+
+    expect(await screen.findByRole("textbox", { name: "Tag 2 key", description: rule })).toBeInvalid();
+    expect(screen.getByRole("textbox", { name: "Tag 1 key" })).toBeValid();
+    expect(screen.getAllByText(rule)).toHaveLength(1);
+  });
+
+  // @openspec ui/create-stack#several-things-wrong
+  it("gives every refused field its own reason, at once", async () => {
+    stubFetch(
+      invalidFields(
+        { pointer: "#/slug", detail: "the slug's reason" },
+        { pointer: "#/tags/cost%20center", detail: "the first tag's reason" },
+        { pointer: "#/tags/a~0b", detail: "the second tag's reason" }
+      )
+    );
+    renderCreateStack();
+
+    typeName("prod");
+    type("Slug", "payments_prod");
+    addTag(1, "cost center", "4410");
+    addTag(2, "a~b", "c");
+    submit();
+
+    expect(await screen.findByRole("textbox", { name: "Slug", description: "the slug's reason" })).toBeInvalid();
+    expect(screen.getByRole("textbox", { name: "Tag 1 key", description: "the first tag's reason" })).toBeInvalid();
+    expect(screen.getByRole("textbox", { name: "Tag 2 key", description: "the second tag's reason" })).toBeInvalid();
+  });
+
+  // What is sent holds one value for a key, so the other would be lost.
+  // @openspec ui/create-stack#two-tags-with-one-key
+  it("refuses two tags with one key, on the later one, and sends nothing", () => {
+    const requests = stubFetch();
+    renderCreateStack();
+
+    typeName("prod");
+    addTag(1, "env", "production");
+    addTag(2, "env ", "eu");
+    submit();
+
+    expect(screen.getByRole("textbox", { name: "Tag 2 key", description: "another tag already has this key" })).toBeInvalid();
+    expect(screen.getByRole("textbox", { name: "Tag 1 key" })).toBeValid();
+    expect(requests).toHaveLength(0);
+  });
+
+  // @openspec ui/create-stack#changing-a-refused-tag
+  it("clears a tag's reason once it is edited, and keeps the others'", async () => {
+    stubFetch(invalidFields({ pointer: "#/tags/cost%20center", detail: "the first tag's reason" }, { pointer: "#/tags/a~0b", detail: "the second tag's reason" }));
+    renderCreateStack();
+    typeName("prod");
+    addTag(1, "cost center", "4410");
+    addTag(2, "a~b", "c");
+    submit();
+    await screen.findByText("the first tag's reason");
+
+    type("Tag 1 key", "cost-center");
+
+    expect(screen.queryByText("the first tag's reason")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Tag 2 key", description: "the second tag's reason" })).toBeInvalid();
+  });
+
+  // @openspec ui/create-stack#removing-a-tag
+  it("keeps the other tags when one is removed, and puts the focus on Add tag", () => {
+    renderCreateStack();
+    addTag(1, "env", "production");
+    addTag(2, "team", "payments");
+
+    press("Remove tag env");
+
+    expect(screen.getByRole("textbox", { name: "Tag 1 key" })).toHaveValue("team");
+    expect(screen.getByRole("textbox", { name: "Tag 1 value" })).toHaveValue("payments");
+    expect(screen.queryByRole("textbox", { name: "Tag 2 key" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add tag" })).toHaveFocus();
+  });
+
+  it("names the button that removes a tag with no key yet by its number", () => {
+    renderCreateStack();
+
+    press("Add tag");
+
+    expect(screen.getByRole("button", { name: "Remove tag 1" })).toBeInTheDocument();
+  });
+
+  // An error on something the form doesn't draw must not go unsaid.
+  it("says an error on no field of the form under the button", async () => {
+    stubFetch(invalidFields({ pointer: "#/tags", detail: "too many tags" }));
+    renderCreateStack();
+
+    typeName("prod");
+    submit();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("too many tags");
+  });
+
+  it("counts a tag alone as unsaved work, and an empty one not", () => {
+    const { container } = renderCreateStack();
+    press("Add tag");
+    expect(container.querySelector("[data-unsaved='true']")).toBeNull();
+
+    type("Tag 1 value", "production");
 
     expect(container.querySelector("[data-unsaved='true']")).not.toBeNull();
   });

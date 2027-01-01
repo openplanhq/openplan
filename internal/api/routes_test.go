@@ -19,7 +19,7 @@ import (
 
 // @openspec backend/auth/changing-access#a-new-stack
 // @openspec ui/create-stack#what-you-may-do-there
-// @openspec ui/create-stack#a-name-too-close-to-another-stacks
+// @openspec ui/create-stack#no-slug-of-your-own
 func TestCreateStack_Is201AtItsLocationWithTheCreatorsCapabilities(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
@@ -47,6 +47,9 @@ func TestCreateStack_WithoutANameIsValidationFailedOnName(t *testing.T) {
 		response.Body.String())
 }
 
+// @openspec ui/create-stack#a-slug-of-your-own
+// @openspec ui/create-stack#tags
+// @openspec ui/create-stack#a-key-with-no-value
 func TestCreateStack_KeepsTheSlugAndTagsItWasGiven(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
@@ -62,6 +65,8 @@ func TestCreateStack_KeepsTheSlugAndTagsItWasGiven(t *testing.T) {
 
 // Each tag at fault is named, in the order of its key, so a form can put the
 // reason on it.
+// @openspec ui/create-stack#a-character-a-key-cant-have
+// @openspec ui/create-stack#a-value-with-no-key
 func TestCreateStack_NamesEachTagItRefuses(t *testing.T) {
 	h := newHarness(t)
 	h.world.GrantPlatform("ed", authorization.RelationEditor)
