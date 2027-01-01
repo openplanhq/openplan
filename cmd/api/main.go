@@ -151,6 +151,11 @@ func requiredPort[Port any](store appRepositories) (Port, error) {
 }
 
 func main() {
+	// A template's reader: this binary, started by the api for one sync. It is
+	// not the api and must not run its startup.
+	if len(os.Args) > 1 && os.Args[1] == activities.ReadTemplateSubcommand {
+		os.Exit(activities.ServeReadTemplate(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	// First, so every line the process writes is in the one format, the
 	// failure to start included.
 	slog.SetDefault(newLogger(os.Stderr, os.Getenv))

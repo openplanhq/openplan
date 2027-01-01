@@ -124,6 +124,24 @@ func TestTemplateFoldersFollowsModulesByRelativePath(t *testing.T) {
 	}
 }
 
+// git is given every folder's name, and a command takes only so much.
+func TestTemplateFoldersFailsWhenTheirNamesAreTooLong(t *testing.T) {
+	long := strings.Repeat("m", 200)
+	files := map[string]string{}
+	var main strings.Builder
+	for i := range 700 {
+		folder := long + strconv.Itoa(i)
+		main.WriteString("module \"m" + strconv.Itoa(i) + "\" {\n  source = \"./" + folder + "\"\n}\n")
+		files["a/"+folder+"/main.tf"] = ``
+	}
+	files["a/main.tf"] = main.String()
+
+	folders, err := templateFolders(t.Context(), repositoryOf(t, files, nil), "a")
+
+	assert.Empty(t, folders)
+	assert.EqualError(t, err, "its modules' folders have over 128 KiB of names")
+}
+
 func TestTemplateFoldersOfTheRepositorysTopIsAllOfIt(t *testing.T) {
 	folders, err := templateFolders(t.Context(), repositoryOf(t, map[string]string{"main.tf": module(`"./net"`), "net/main.tf": ``}, nil), ".")
 

@@ -527,7 +527,7 @@ describe("RegisterTemplatePanel", () => {
         code: "module_invalid",
         ref: "main",
         cause: "The module in modules/vpc has an error",
-        next: "Show details says where. Fix it on main and register it again."
+        next: "Show details says what's wrong. Fix it on main and register it again."
       }
     ];
     const failedFor = (code: string, ref = "main") =>

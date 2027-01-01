@@ -30,6 +30,7 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 	"github.com/vishu42/openplan/internal/githubapp"
 	"github.com/vishu42/openplan/internal/githubrepo"
+	"github.com/vishu42/openplan/internal/logging"
 	"github.com/vishu42/openplan/internal/runner"
 	"github.com/vishu42/openplan/internal/workflows"
 )
@@ -212,6 +213,9 @@ func (f *syncFixture) activities() *TemplateSyncActivities {
 	activities := NewTemplateSyncActivities(f.store, WithTemplateSyncTokenSource(f.tokens))
 	activities.git = runner.NewLocalGitRunnerWithExecutor(f.git)
 	activities.tempRoot = f.tempRoot
+	// Read here, not in a process of its own: what the reader adds is tested
+	// with it.
+	activities.readTemplate = readTemplate
 	return activities
 }
 
@@ -327,7 +331,7 @@ func loggedBy(t *testing.T, run func()) string {
 	t.Helper()
 	var lines strings.Builder
 	before := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&lines, nil)))
+	slog.SetDefault(logging.New(&lines, logging.Options{}))
 	t.Cleanup(func() { slog.SetDefault(before) })
 	run()
 	return lines.String()
@@ -961,6 +965,116 @@ func TestSyncTemplateRefusesTheFilesTofuReadsOverTenMiBTogether(t *testing.T) {
 
 	assert.Equal(t, "infer template variables: the .tf, .tf.json, .tofu and .tofu.json files are over 10 MiB together", invalidBecause(t, err))
 	assert.Empty(t, f.store.revisions)
+}
+
+// tofu refuses these too.
+func TestSyncTemplateRefusesANullWhereAValueIsNeeded(t *testing.T) {
+	for attribute, value := range map[string]string{"description": `true ? null : "x"`, "sensitive": `true ? null : false`} {
+		t.Run(attribute, func(t *testing.T) {
+			f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": "variable \"v\" {\n  " + attribute + " = " + value + "\n}\n"}})
+
+			_, err := f.sync(syncInput)
+
+			assert.Equal(t, `infer template variables: main.tf variable "v": `+attribute+`: must not be null`, invalidBecause(t, err))
+		})
+	}
+}
+
+// Postgres stores no NUL, and no name this long where it has to find it. A
+// sync that couldn't be recorded would be tried again at every look.
+//
+// @openspec backend/templates/catalogue#a-commit-that-cant-be-used
+func TestSyncTemplateRefusesWhatCannotBeStored(t *testing.T) {
+	long := strings.Repeat("a", 1025)
+	cases := map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"a NUL in a variable's name": {
+			map[string]string{"modules/vpc/main.tf.json": `{"variable": {"v\u0000": {}}}`}, "variable \"v\\x00\": its name isn't valid",
+		},
+		"a NUL in a type": {
+			map[string]string{"modules/vpc/main.tf.json": `{"variable": {"v": {"type": "string\u0000"}}}`}, `variable "v": its type holds a NUL character`,
+		},
+		"a name too long": {
+			map[string]string{"modules/vpc/main.tf": `variable "` + long + `" {}`}, `variable "` + long + `": its name isn't valid`,
+		},
+		"a NUL in the template's name":        {map[string]string{"modules/vpc/template.yaml": `name: "a\0b"`}, "read template metadata: template.yaml holds a NUL character"},
+		"a NUL in the template's description": {map[string]string{"modules/vpc/template.yaml": `description: "a\0b"`}, "read template metadata: template.yaml holds a NUL character"},
+		"a NUL in a tag":                      {map[string]string{"modules/vpc/template.yaml": `tags: ["a\0b"]`}, "read template metadata: template.yaml holds a NUL character"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newSyncFixture(t, &fakeGit{files: c.files})
+
+			_, err := f.sync(syncInput)
+
+			assert.Equal(t, c.want, invalidBecause(t, err))
+		})
+	}
+}
+
+// HCL allows one there, and nothing depends on it.
+func TestSyncTemplateLeavesANULOutOfADescription(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": "variable \"v\" {\n  description = \"a\\u0000b\"\n}\n"}})
+
+	_, err := f.sync(syncInput)
+
+	require.NoError(t, err)
+	assert.Equal(t, "ab", f.store.variables[0][0].Description)
+}
+
+// yaml quotes the value it can't use in its error.
+func TestSyncTemplatesReasonCanAlwaysBeStored(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/template.yaml": `tags: "a\0b"`}})
+
+	_, err := f.sync(syncInput)
+
+	reason := invalidBecause(t, err)
+	assert.Contains(t, reason, "cannot unmarshal")
+	assert.NotContains(t, reason, "\x00")
+}
+
+// 99 Japanese characters and an extension are a name macOS allows and Linux
+// doesn't: no retry can check it out. Each libc has words of its own for it.
+//
+// @openspec backend/templates/catalogue#a-commit-that-cant-be-used
+func TestSyncTemplateOfAFileNameTooLongIsInvalid(t *testing.T) {
+	for _, words := range []string{"Filename too long", "File name too long"} {
+		t.Run(words, func(t *testing.T) {
+			f := newSyncFixture(t, &fakeGit{cloneErr: errors.New("exit status 128"), cloneOutput: "Cloning into '%s'...\nerror: unable to create file docs/x.md: " + words + "\nfatal: unable to checkout working tree\n"})
+
+			_, err := f.sync(syncInput)
+
+			assert.Contains(t, invalidBecause(t, err), words)
+			assert.Empty(t, invalidCode(t, err))
+		})
+	}
+}
+
+// Temporal carries the reason, and ends a workflow given more than it takes:
+// the sync would say nothing, and be started again at every look.
+func TestSyncTemplateGivesAReasonOfBoundedLength(t *testing.T) {
+	name := strings.Repeat("<", 400_000)
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{"modules/vpc/main.tf": `variable "` + name + `" {}` + "\n" + `variable "` + name + `" {}`}})
+
+	_, err := f.sync(syncInput)
+
+	reason := invalidBecause(t, err)
+	assert.Contains(t, reason, "duplicate variable")
+	assert.LessOrEqual(t, len(reason), 4_000)
+}
+
+// The api parses a variable's type again whenever someone saves values.
+func TestSyncTemplateRefusesATypeOver64KiB(t *testing.T) {
+	f := newSyncFixture(t, &fakeGit{files: map[string]string{
+		"modules/vpc/main.tf": "variable \"v\" {\n  type = object({" + strings.Repeat("a = string,", 6_000) + "})\n}\n",
+	}})
+
+	_, err := f.sync(syncInput)
+
+	assert.Equal(t, `variable "v": its type is over 64 KiB`, invalidBecause(t, err))
+	assert.Equal(t, domain.TemplateSyncModuleInvalid, invalidCode(t, err))
 }
 
 // @openspec ui/registered-template#a-commit-that-cant-be-read

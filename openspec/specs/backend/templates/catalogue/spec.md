@@ -137,7 +137,7 @@ A stack MUST be able to have any active revision of any template, and no other. 
 
 #### Scenario: A commit that can't be read
 
-- **WHEN** a sync can't read a template at a commit, because its folder isn't there or a file in it has an error
+- **WHEN** a sync can't read a template at a commit, because its folder isn't there, a file in it has an error, or its files take too much to read
 - **THEN** the commit doesn't become a revision, the sync says what is wrong, and the template keeps the latest revision it had
 
 ### Requirement: Keep a template that a stack has

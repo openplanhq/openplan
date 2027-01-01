@@ -2925,7 +2925,7 @@ func validateRegisterTemplateCommand(command RegisterTemplateCommand) error {
 	}
 	if _, err := domain.CleanTemplateRootPath(command.RootPath); err != nil {
 		problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
-			"root_path must be a relative path inside the repository", "root_path"))
+			"root_path must be a relative path inside the repository, of at most 4096 bytes", "root_path"))
 	}
 	return errors.Join(problems...)
 }

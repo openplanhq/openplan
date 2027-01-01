@@ -263,6 +263,16 @@ a tag is.
 `OPENPLAN_TEMPLATE_POLL_INTERVAL` sets the interval (at least `1m`); `0` turns
 polling off and deletes the schedule at the api's next start.
 
+A template's files are read by a process that the api starts for each sync,
+`openplan-api read-template`, one at a time. It takes some 40 MiB for a usual
+template and up to 330 MiB, beside what the api itself takes: leave room for it
+if you lower the api's memory. A template that needs more, or takes over 10
+seconds, is invalid, as is one with more than 10 MiB of Terraform files. Its
+page says so, and for the first two the api logs `a template stopped the process
+reading it`, with the template's id and how it ended. Out of memory, that can
+read `SIGSEGV`. A single file of over 2 MiB can be too much: split it, and sync
+again.
+
 ## Work waiting in the queue
 
 Starting a run, approving a plan and syncing a template each write a row to

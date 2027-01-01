@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -163,6 +166,44 @@ func TestResolveHeadReadsTheSHAAndSubjectFromStdoutAlone(t *testing.T) {
 	assert.Equal(t, runner.Commit{SHA: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", Subject: "fix: pin the aws provider"}, commit)
 }
 
+// What git prints can be the template author's, at any length: a line for each
+// file it can't create, or a commit's subject. The api holds on to it.
+func TestACloneFailureKeepsNoMoreThan64KiBOfGitsOutput(t *testing.T) {
+	line := "error: unable to create file x: File name too long\n"
+	printed := 0
+	executor := newFakeExecutor(func(_, stderr io.Writer, _ []string) error {
+		for range 10_000 {
+			n, err := io.WriteString(stderr, line)
+			if err != nil {
+				return err
+			}
+			printed += n
+		}
+		return errors.New("exit status 128")
+	})
+
+	err := runner.NewLocalGitRunnerWithExecutor(executor).Clone(t.Context(), repoURL, "main", dest, runner.GitCredential{})
+
+	var gitErr *runner.GitCommandError
+	require.ErrorAs(t, err, &gitErr)
+	assert.LessOrEqual(t, len(gitErr.Output), 64<<10)
+	assert.True(t, strings.HasPrefix(gitErr.Output, line))
+	assert.Equal(t, 10_000*len(line), printed, "git goes on: a write that fails would stop it")
+}
+
+func TestResolveHeadReadsNoMoreThan64KiBOfTheSubject(t *testing.T) {
+	executor := newFakeExecutor(func(stdout, _ io.Writer, _ []string) error {
+		_, err := io.WriteString(stdout, commitSHA+"\n"+strings.Repeat("a ", 1<<20))
+		return err
+	})
+
+	head, err := runner.NewLocalGitRunnerWithExecutor(executor).ResolveHead(t.Context(), dest)
+
+	require.NoError(t, err)
+	assert.Equal(t, commitSHA, head.SHA)
+	assert.LessOrEqual(t, len(head.Subject), 64<<10)
+}
+
 func TestResolveHeadReadsTheLocalCloneWithoutACredentialOrSignatureCheck(t *testing.T) {
 	// --no-show-signature: a host's log.showSignature would print a
 	// signature check ahead of the SHA.
@@ -231,6 +272,55 @@ func TestBranchHeadsReadsOnlyTheAskedBranchesFromStdout(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"main": "1111111111111111111111111111111111111111"}, heads)
+}
+
+// ls-remote matches a name against a ref's tail, so it can list any number of
+// branches nobody asked about, and it writes in pieces of its own choosing.
+func TestBranchHeadsFindsABranchAmongManyThatLookLikeIt(t *testing.T) {
+	executor := newFakeExecutor(func(stdout, _ io.Writer, _ []string) error {
+		lines := strings.Repeat(commitSHA+"\trefs/heads/x/refs/heads/main\n", 1000)
+		lines += "0123456789abcdef0123456789abcdef01234567\trefs/heads/main\n" + lines
+		for lines != "" {
+			piece := lines[:min(37, len(lines))]
+			if _, err := io.WriteString(stdout, piece); err != nil {
+				return err
+			}
+			lines = lines[len(piece):]
+		}
+		return nil
+	})
+
+	heads, err := runner.NewLocalGitRunnerWithExecutor(executor).BranchHeads(t.Context(), repoURL, []string{"main"}, runner.GitCredential{})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"main": "0123456789abcdef0123456789abcdef01234567"}, heads)
+}
+
+func TestBranchHeadsFailureLeavesOutTheBranchesItListed(t *testing.T) {
+	executor := newFakeExecutor(func(stdout, stderr io.Writer, _ []string) error {
+		_, _ = io.WriteString(stdout, strings.Repeat(commitSHA+"\trefs/heads/x\n", 1000))
+		_, _ = io.WriteString(stderr, "fatal: the remote end hung up unexpectedly\n")
+		return errors.New("exit status 128")
+	})
+
+	_, err := runner.NewLocalGitRunnerWithExecutor(executor).BranchHeads(t.Context(), repoURL, []string{"main"}, runner.GitCredential{})
+
+	var gitErr *runner.GitCommandError
+	require.ErrorAs(t, err, &gitErr)
+	assert.Equal(t, "fatal: the remote end hung up unexpectedly", gitErr.Output)
+}
+
+// A file's name is bytes to git, and Temporal carries only UTF-8.
+func TestAGitFailureIsAlwaysUTF8(t *testing.T) {
+	executor := newFakeExecutor(func(_, stderr io.Writer, _ []string) error {
+		_, _ = io.WriteString(stderr, "error: unable to create file a\xff\xffb\n")
+		return errors.New("exit status 128")
+	})
+
+	err := runner.NewLocalGitRunnerWithExecutor(executor).Clone(t.Context(), repoURL, "main", dest, runner.GitCredential{})
+
+	assert.True(t, utf8.ValidString(err.Error()))
+	assert.Contains(t, err.Error(), "unable to create file a")
 }
 
 func TestBranchHeadsFailureIsAGitCommandErrorWithTheTokenScrubbed(t *testing.T) {

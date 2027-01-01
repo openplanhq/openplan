@@ -129,6 +129,7 @@ api:
   # the node reserved for it. Override requests and limits together: Helm
   # merges maps, so setting only limits.memory keeps the 2Gi request and the
   # pod drops to Burstable.
+  # Reading a template can take 330 MiB beside what the api itself takes.
   resources:
     requests:
       cpu: "2"

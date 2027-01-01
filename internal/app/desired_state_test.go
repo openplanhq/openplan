@@ -164,6 +164,52 @@ func TestChangeStackTemplateRevision_SensitiveValueIsRefusedAndTheRevisionStays(
 	assert.JSONEq(t, `{"size":"m"}`, string(stored.DesiredConfigJSON))
 }
 
+// The default is the template's to write, and only the type is asked about: this
+// one can't be worked out, and the value is checked all the same.
+func TestUpdateStackTemplateConfig_ChecksAValueWithoutWorkingOutItsTypesDefaults(t *testing.T) {
+	w := apptest.NewWorld(t)
+	w.GivenIdleStackTemplate()
+	w.GivenRevision(apptest.RevisionID, domain.TemplateVariable{
+		Name: "node", TypeExpression: "object({ pool = object({ size = optional(number, var.size) }) })",
+	})
+	w.GrantStack(operator, authorization.RelationOperator)
+
+	_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+		TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"node":{"pool":{"size":"big"}}}`),
+	})
+
+	problems := app.FieldErrors(err)
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0].Message, "node.pool.size: ")
+}
+
+// The api doesn't parse a type that long or that deep, and leaves the value
+// unchecked, as with any type it can't read: tofu has the last word.
+func TestUpdateStackTemplateConfig_DoesNotReadATypeTooLargeOrTooDeep(t *testing.T) {
+	deep := strings.Repeat("list(", 101) + "number" + strings.Repeat(")", 101)
+	cases := map[string]string{
+		"brackets a hundred thousand deep": strings.Repeat("(", 100_000),
+		"lists 101 deep":                   deep,
+		"that deep after a comment":        "/*" + strings.Repeat(")", 200) + "*/" + deep,
+		"signs 101 deep":                   "object({ a = optional(number, " + strings.Repeat("-", 101) + "1) })",
+		"over 64 KiB":                      "number /*" + strings.Repeat("x", 64<<10) + "*/",
+	}
+	for name, typeExpression := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := apptest.NewWorld(t)
+			w.GivenIdleStackTemplate()
+			w.GivenRevision(apptest.RevisionID, domain.TemplateVariable{Name: "node", TypeExpression: typeExpression})
+			w.GrantStack(operator, authorization.RelationOperator)
+
+			_, err := w.Service.UpdateStackTemplateConfig(apptest.As(operator), app.UpdateStackTemplateConfigCommand{
+				TenantID: apptest.Tenant, StackTemplateID: apptest.StackTemplateID, ConfigJSON: json.RawMessage(`{"node":"no such thing"}`),
+			})
+
+			assert.NoError(t, err)
+		})
+	}
+}
+
 func TestUpdateStackTemplateConfig_WrongValueDeepInsideIsNamedByItsPath(t *testing.T) {
 	// The second subnet is the bad one, so the message points at index 1.
 	w := apptest.NewWorld(t)
