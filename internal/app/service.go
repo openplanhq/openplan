@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -2774,6 +2773,7 @@ func (service *Service) ListTemplateRunLogs(ctx context.Context, command ListTem
 // Validators check path IDs first and return on the first, since a client
 // can't fix those from a form. Body fields are then checked together and
 // joined, so one response reports everything wrong with the body.
+
 // validateCreateCredentialCommand checks required IDs, scope, variable name, and value before encryption.
 func validateCreateCredentialCommand(command CreateCredentialCommand) error {
 	if err := validateCredentialOwner(command.Scope, command.StackID, command.StackTemplateID); err != nil {
@@ -3114,31 +3114,6 @@ func slugify(value string, separator byte) string {
 		}
 	}
 	return strings.Trim(builder.String(), string(separator))
-}
-
-var (
-	stackSlug = regexp.MustCompile(`^[a-z0-9-]+$`)
-	tagKey    = regexp.MustCompile(`^[A-Za-z0-9_./:-]+$`)
-)
-
-// stackTagProblems names each tag at fault by its key, in the order of the
-// keys: a map has none, and the answer should be the same each time.
-func stackTagProblems(tags map[string]string) []error {
-	var problems []error
-	for _, key := range slices.Sorted(maps.Keys(tags)) {
-		switch trimmed := strings.TrimSpace(key); {
-		case trimmed == "":
-			problems = append(problems, fieldError(ErrInvalidCommand, IssueRequired, "a tag needs a key", "tags", key))
-		case !tagKey.MatchString(trimmed):
-			problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
-				"a key may contain only letters, digits and - _ . / :", "tags", key))
-		}
-		if strings.ContainsFunc(strings.TrimSpace(tags[key]), func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-			problems = append(problems, fieldError(ErrInvalidCommand, IssueInvalidFormat,
-				"a value can't hold a tab or another control character", "tags", key))
-		}
-	}
-	return problems
 }
 
 func cloneStringMap(input map[string]string) map[string]string {

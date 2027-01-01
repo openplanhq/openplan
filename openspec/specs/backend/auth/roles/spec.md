@@ -28,7 +28,7 @@ A stack MUST have four roles, viewer, operator, approver and owner, each allowin
 #### Scenario: An owner
 
 - **WHEN** someone is an owner of a stack
-- **THEN** they can also see and change who has a role on it, list, add and delete the secrets and variables in its Environment and in its templates', connect and disconnect AWS, and delete the stack
+- **THEN** they can also see and change who has a role on it, list, add and delete the secrets and variables in its Environment and in its templates', connect and disconnect AWS, change the stack's name, slug and tags, and delete the stack
 
 #### Scenario: What a higher role on the stack adds
 

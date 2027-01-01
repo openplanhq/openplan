@@ -147,6 +147,10 @@ func TestCreateStack_NamesEachTagItRefuses(t *testing.T) {
 
 // What a change leaves of stack-1, and what it makes of the rest. Each starts
 // from the name, slug and tags it gives.
+// @openspec backend/stacks/changing#only-the-tags
+// @openspec backend/stacks/changing#a-slug-nobody-gave
+// @openspec backend/stacks/changing#a-slug-someone-gave
+// @openspec backend/stacks/changing#back-to-the-names
 func TestUpdateStack_ChangesOnlyWhatWasSent(t *testing.T) {
 	type stack struct {
 		name, slug string
@@ -199,6 +203,7 @@ func TestUpdateStack_Is200WithTheStack(t *testing.T) {
 
 // The reasons a new stack is refused for, at the same places, and the stack is
 // as it was.
+// @openspec backend/stacks/changing#a-rule-broken
 func TestUpdateStack_RefusesWhatANewStackWouldBeRefused(t *testing.T) {
 	h := newHarness(t)
 	h.world.GivenStack()
@@ -240,6 +245,7 @@ func TestUpdateStack_AsksForASlugWhenTheNewNameGivesNone(t *testing.T) {
 }
 
 // A stack is found by its ID, which no change touches.
+// @openspec backend/stacks/changing#a-link-to-the-stack
 func TestUpdateStack_LeavesTheStackAtItsAddress(t *testing.T) {
 	h := newHarness(t)
 	h.world.GivenStack()

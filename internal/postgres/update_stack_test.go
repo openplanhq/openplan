@@ -29,6 +29,7 @@ func (a access) stackOne() domain.Stack {
 	return stack
 }
 
+// @openspec backend/stacks/changing#another-stacks-slug
 func TestAStackCannotTakeAnothersSlug(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -58,6 +59,7 @@ func TestAStackCannotTakeAnothersSlug(t *testing.T) {
 	}
 }
 
+// @openspec backend/stacks/changing#its-own-slug-again
 func TestAStacksOwnSlugIsNoClash(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -69,6 +71,7 @@ func TestAStacksOwnSlugIsNoClash(t *testing.T) {
 
 // The second change waits for the first, and is made to the stack as the first
 // left it.
+// @openspec backend/stacks/changing#two-people-at-once
 func TestTwoChangesOfAStackAtOnceBothStay(t *testing.T) {
 	t.Parallel()
 	a := withAccess(t)
@@ -125,4 +128,113 @@ func TestAChangeOfAStackWritesItsNameSlugAndTagsAlone(t *testing.T) {
 
 	assert.Equal(t, "bill", a.stackOne().Slug)
 	assert.JSONEq(t, before, rest())
+}
+
+// What the stack has made stays where it is. Below, stack-1 has st-web from
+// before, and an install of its own made through the service as olive, when the
+// stack was "web"; then it becomes "Billing", with the slug billing.
+
+type nextInstall domain.StackTemplateID
+
+func (id nextInstall) NewStackTemplateID() domain.StackTemplateID { return domain.StackTemplateID(id) }
+
+// installs puts the template on stack-1 once more, and returns the workspace
+// it got.
+func (a access) installs(id domain.StackTemplateID) string {
+	a.t.Helper()
+	service := a.openplan()
+	service.StackTemplateInstaller, service.StackTemplateIDs = a.store, nextInstall(id)
+	_, err := service.AddTemplateToStack(as(a.t.Context(), "olive"), app.AddTemplateToStackCommand{
+		TenantID: tenantA, StackID: "stack-1", TemplateRevisionID: desiredRevision, Key: string(id), ConfigJSON: []byte(`{}`),
+	})
+	require.NoError(a.t, err)
+	return a.seen(tenantA, id).WorkspaceName
+}
+
+func (a access) becomesBilling() {
+	a.t.Helper()
+	require.NoError(a.t, a.update(a.t.Context(), a.store, app.UpdateStackCommand{Name: new("Billing")}))
+	require.Equal(a.t, "billing", a.stackOne().Slug)
+}
+
+// The workspace is where a template's state is: in another one, the next plan
+// would find nothing and ask to create it all again.
+// @openspec backend/stacks/changing#a-template-already-on-the-stack
+func TestATemplateKeepsItsWorkspaceWhenItsStackGetsAnotherSlug(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []domain.OperationType{domain.OperationPlan, domain.OperationApply, domain.OperationDestroy} {
+		t.Run(string(operation), func(t *testing.T) {
+			t.Parallel()
+			a := withAccess(t)
+			require.Equal(t, "meg_web_00000001", a.installs("st-00000001"))
+			a.becomesBilling()
+
+			run, err := a.openplan().StartTemplateRun(as(t.Context(), "olive"), app.StartTemplateRunCommand{
+				TenantID: tenantA, StackTemplateID: "st-00000001", Operation: operation,
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, "meg_web_00000001", run.WorkspaceName)
+			assert.Equal(t, "meg_web_00000001", a.seen(tenantA, "st-00000001").WorkspaceName)
+		})
+	}
+}
+
+// @openspec backend/stacks/changing#a-template-already-on-the-stack
+func TestAPlanIsAppliedInTheWorkspaceItWasMadeIn(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	a.planWaits()
+	workspace := func() (name string) {
+		require.NoError(t, a.pool.QueryRow(t.Context(), `select workspace_name from template_runs where id = $1`, waitingRun).Scan(&name))
+		return name
+	}
+	before := workspace()
+	a.becomesBilling()
+
+	_, err := a.openplan().ApproveRun(as(t.Context(), "olive"), app.ApproveRunCommand{TenantID: tenantA, RunID: waitingRun})
+
+	require.NoError(t, err)
+	assert.Equal(t, before, workspace())
+}
+
+// @openspec backend/stacks/changing#a-template-added-afterwards
+func TestATemplateAddedAfterwardsIsNamedAfterTheNewSlug(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	a.becomesBilling()
+
+	assert.Equal(t, "meg_billing_00000002", a.installs("st-00000002"))
+}
+
+type nextConnection struct{}
+
+func (nextConnection) NewAWSConnectionID() domain.AWSConnectionID { return "conn-1" }
+
+// The roles are made in AWS under the names the connection was started with.
+// The stack gets its new name between that and someone saying they are there.
+// @openspec backend/stacks/changing#aws-roles-already-made
+func TestAnAWSConnectionKeepsItsRolesWhenItsStackGetsAnotherName(t *testing.T) {
+	t.Parallel()
+	a := withAccess(t)
+	service := a.openplan()
+	service.AWSConnections, service.AWSConnectionIDs = a.store, nextConnection{}
+	scope := app.AWSConnectionScope{TenantID: tenantA, Scope: domain.CredentialScopeStack, StackID: "stack-1"}
+	started, err := service.StartAWSConnection(as(t.Context(), "olive"), app.StartAWSConnectionCommand{
+		AWSConnectionScope: scope, AccountID: "111111111111",
+		PlanPolicyARNs:  []string{"arn:aws:iam::aws:policy/ReadOnlyAccess"},
+		ApplyPolicyARNs: []string{"arn:aws:iam::aws:policy/PowerUserAccess"},
+	})
+	require.NoError(t, err)
+	require.Contains(t, started.Connection.PlanRoleName, "openplan-web-")
+	a.becomesBilling()
+	_, err = service.ConfirmAWSConnection(as(t.Context(), "olive"), scope)
+	require.NoError(t, err)
+
+	// What a run signs in with.
+	connected, _, err := a.store.ConnectedAWSConnectionsForStackTemplate(t.Context(), tenantA, webTemplate)
+
+	require.NoError(t, err)
+	assert.Equal(t, started.Connection.PlanRoleARN(), connected.PlanRoleARN())
+	assert.Equal(t, started.Connection.ApplyRoleARN(), connected.ApplyRoleARN())
 }
