@@ -11,6 +11,11 @@ export interface TagDraft {
   error?: string;
 }
 
+/** The tags a stack has, to be typed over. */
+export function tagDrafts(tags: Record<string, string>): TagDraft[] {
+  return Object.entries(tags).map(([key, value], index) => ({ id: index + 1, key, value }));
+}
+
 /** Whether nothing is typed in a tag: it is left out, not refused. */
 export function isEmptyTag(tag: TagDraft): boolean {
   return tag.key.trim() === "" && tag.value.trim() === "";

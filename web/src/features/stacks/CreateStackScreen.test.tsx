@@ -577,6 +577,53 @@ describe("CreateStackScreen", () => {
     expect(screen.getByRole("textbox", { name: "Tag 2 key" })).toHaveValue("tier");
   });
 
+  // A browser sends the form on Enter in any of its boxes, unless the page
+  // stops it: fireEvent is false when it did.
+  // @openspec ui/create-stack#pressing-enter-in-a-tag
+  it("goes from a tag's key to its value on Enter, and sends nothing", () => {
+    renderCreateStack();
+    typeName("prod");
+    addTag(1, "env", "");
+
+    const sends = fireEvent.keyDown(screen.getByRole("textbox", { name: "Tag 1 key" }), { key: "Enter" });
+
+    expect(sends).toBe(false);
+    expect(screen.getByRole("textbox", { name: "Tag 1 value" })).toHaveFocus();
+  });
+
+  // @openspec ui/create-stack#pressing-enter-in-a-tag
+  it("goes from a tag's value to the key of a new one on Enter, and sends nothing", () => {
+    renderCreateStack();
+    typeName("prod");
+    addTag(1, "env", "production");
+
+    const sends = fireEvent.keyDown(screen.getByRole("textbox", { name: "Tag 1 value" }), { key: "Enter" });
+
+    expect(sends).toBe(false);
+    expect(screen.getByRole("textbox", { name: "Tag 2 key" })).toHaveFocus();
+  });
+
+  // @openspec ui/create-stack#pressing-enter-in-a-tag
+  it("adds no tag under an empty one on Enter", () => {
+    renderCreateStack();
+    press("Add tag");
+
+    const sends = fireEvent.keyDown(screen.getByRole("textbox", { name: "Tag 1 value" }), { key: "Enter" });
+
+    expect(sends).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "Tag 2 key" })).not.toBeInTheDocument();
+  });
+
+  // That Enter takes the word an input method offers.
+  it("leaves an Enter that ends a composed word alone", () => {
+    renderCreateStack();
+    addTag(1, "env", "とうきょう");
+
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Tag 1 value" }), { key: "Enter", isComposing: true });
+
+    expect(screen.queryByRole("textbox", { name: "Tag 2 key" })).not.toBeInTheDocument();
+  });
+
   it("names the button that removes a tag with no key yet by its number", () => {
     renderCreateStack();
 

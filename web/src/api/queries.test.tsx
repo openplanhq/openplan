@@ -24,6 +24,7 @@ import {
   useTemplateRunQuery,
   useTemplateRunsQuery,
   useTemplatesQuery,
+  useUpdateStackMutation,
   useUpdateStackTemplateConfigMutation,
   useVersionQuery
 } from "./queries";
@@ -346,6 +347,33 @@ describe("mutations", () => {
     await act(() => result.current.mutateAsync("stack-1"));
 
     expect(isInvalidated(queryClient, queryKeys.stack(T, "stack-1"))).toBe(true);
+  });
+
+  // The stacks page the person goes back to must not show the old name first.
+  it("drop the stacks lists that aren't on the page once a stack is changed", async () => {
+    stubFetch(json({ ...buildStackView().stack, name: "Billing" }));
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.stackList(T, "pay"), { pages: [], pageParams: [] });
+    const { result } = hook(() => useUpdateStackMutation(T, "stack-1"), queryClient);
+
+    await act(() => result.current.mutateAsync({ name: "Billing" }));
+
+    expect(queryClient.getQueryState(queryKeys.stackList(T, "pay"))).toBeUndefined();
+  });
+
+  it.each([
+    ["changed", () => json({ ...buildStackView().stack, name: "Billing" })],
+    ["refused a change", () => problem({ type: "about:blank", title: "Not Found", status: 404 }, 404)]
+  ])("read a stack and what needs attention again once it is %s", async (_, answer) => {
+    stubFetch(answer());
+    const queryClient = testQueryClient();
+    queryClient.setQueryData(queryKeys.stack(T, "stack-1"), buildStackView());
+    queryClient.setQueryData(queryKeys.attention(T), []);
+    const { result } = hook(() => useUpdateStackMutation(T, "stack-1"), queryClient);
+
+    await act(() => result.current.mutateAsync({ name: "Billing" }).catch(() => {}));
+
+    expect([isInvalidated(queryClient, queryKeys.stack(T, "stack-1")), isInvalidated(queryClient, queryKeys.attention(T))]).toEqual([true, true]);
   });
 
   it("refresh every page of the stacks list after creating a stack", async () => {

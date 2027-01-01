@@ -4,7 +4,7 @@ import * as client from "./client";
 import { classifyQueryError } from "./problems";
 import { queryKeys } from "./queryKeys";
 import { isMovingRun, isSyncSettled, isTerminalRunStatus } from "./polling";
-import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackListItem, StackTemplate, Template, TemplateRun, TemplateRunStatus } from "./types";
+import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, PlanChangesState, StackListItem, StackTemplate, StackView, StartAWSConnectionRequest, Template, TemplateRun, TemplateRunStatus } from "./types";
 
 // What getNextPageParam gives back: the next page's cursor, or undefined on
 // the last page, which is how TanStack Query knows there is no next page.
@@ -430,6 +430,26 @@ export function useCreateStackMutation(tenantID: string) {
     mutationFn: (body: Parameters<typeof client.createStack>[1]) => client.createStack(tenantID, body),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.stacks(tenantID) });
+    }
+  });
+}
+
+// The answer is the stack as it is now, so its pages show it at once. The lists
+// of stacks are dropped, as after a delete, so the stacks page the person goes
+// back to never shows the old name first. All of it is read again, refused or
+// not: a refusal may be news of what someone else did to the stack.
+export function useUpdateStackMutation(tenantID: string, stackID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (changes: Parameters<typeof client.updateStack>[2]) => client.updateStack(tenantID, stackID, changes),
+    onSuccess: (stack) => {
+      queryClient.setQueryData<StackView>(queryKeys.stack(tenantID, stackID), (view) => view && { ...view, stack });
+      queryClient.removeQueries({ queryKey: queryKeys.stacks(tenantID), type: "inactive" });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.stack(tenantID, stackID) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.stacks(tenantID) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.attention(tenantID) });
     }
   });
 }

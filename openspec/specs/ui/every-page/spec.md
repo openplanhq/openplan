@@ -136,7 +136,7 @@ Once you are in openplan, a page that openplan fails to load MUST say so, but no
 
 ### Requirement: Keep what you typed
 
-A form openplan refuses MUST keep what you typed. Create stack, Register template, Add template, Change revision, Variables and Environment MUST also put off the trip to sign in again.
+A form openplan refuses MUST keep what you typed. Create stack, a stack's Settings, Register template, Add template, Change revision, Variables and Environment MUST also put off the trip to sign in again.
 
 #### Scenario: A form that is refused
 
@@ -145,7 +145,7 @@ A form openplan refuses MUST keep what you typed. Create stack, Register templat
 
 #### Scenario: A session about to end
 
-- **WHEN** you are using openplan, have typed something into one of those six forms and haven't sent it, and your session is about to end
+- **WHEN** you are using openplan, have typed something into one of those forms and haven't sent it, and your session is about to end
 - **THEN** openplan waits, for up to 2 minutes, before it takes you to sign in, and what you haven't sent by then is lost
 
 ### Requirement: Take each press once
