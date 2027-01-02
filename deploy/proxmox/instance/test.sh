@@ -58,7 +58,7 @@ if has "$prodapi" OPENPLAN_FIRST_ADMIN_IDS; then fail "prod names first admins";
 # workload_identity_issuer: every AWS role prod's runs sign in to trusts this
 # exact URL, so changing it locks them all out. Only prod names it: another
 # instance signs with a key of its own, which isn't published there.
-block "$prodapi" "$(printf '            - name: OPENPLAN_WORKLOAD_IDENTITY_ISSUER\n              value: "https://pub-fc2be57f49d84f7b88107a28b90317f7.r2.dev"')" || fail "prod's workload identity issuer changed"
+block "$prodapi" "$(printf '            - name: OPENPLAN_WORKLOAD_IDENTITY_ISSUER\n              value: "https://pub-fc2be57f49d84f7b88107a28b90317f7.r2.dev/prod"')" || fail "prod's workload identity issuer changed"
 if has "$api" OPENPLAN_WORKLOAD_IDENTITY_ISSUER; then fail "an instance other than prod names prod's workload identity issuer"; fi
 if out=$(render --set openplan.api.rootSubject=CiQ3YzRi 2>&1); then fail "an instance rendered with the old root setting"; fi
 has "$out" 'api.rootSubject is no longer used' || fail "the old root setting failed without saying why: $out"

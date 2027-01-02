@@ -60,7 +60,7 @@ each preview's comes from [`argocd/apps/previews.yaml`](argocd/apps/previews.yam
 | `openplan.oidc.issuerURL` | `https://live.openplan.run/dex` | `https://pr7.live.openplan.run/dex` |
 | `openplan.s3.bucket` | `openplan-prod` | `openplan-pr7` |
 | `openplan.api.firstAdminIDs` | empty: nobody | not passed: the two in `values.yaml` (see Sign in with GitHub) |
-| `openplan.api.workloadIdentityIssuer` | a public R2 bucket (see Signing in to AWS) | not passed: its own `/oidc`, which AWS can't reach |
+| `openplan.api.workloadIdentityIssuer` | prod's folder in a public R2 bucket (see Signing in to AWS) | not passed: its own `/oidc`, which AWS can't reach |
 
 The rest is in [`values.yaml`](instance/values.yaml) and is the same for
 every instance. The render fails, naming the value, if:
@@ -274,9 +274,13 @@ one. Deleting a secret in the GitHub app revokes it everywhere.
 Prod's runs can sign in to AWS without static keys
 ([workload identity](../../docs/workload-identity.md)). AWS has to fetch
 openplan's issuer documents, and it can't reach the tailnet, so prod's issuer
-is the public address of the R2 bucket `openplan-oidc`, set in
-[`prod.yaml`](argocd/apps/prod.yaml). Previews keep their own address as
-issuer, so they can't sign in to AWS this way.
+is the folder `prod` at the public address of the R2 bucket `openplan-oidc`,
+set in [`prod.yaml`](argocd/apps/prod.yaml). Previews keep their own address
+as issuer, so they can't sign in to AWS this way.
+
+**One folder for each instance** (owner, 2027-01-02). Every instance signs
+with a key of its own, and AWS always reads `<issuer>/.well-known/`, so an
+instance's name goes in its issuer, never in a file's name.
 
 **Publishing the documents.** Nothing copies them to the bucket by itself. Do
 it once prod serves the issuer, and again whenever prod's database is
@@ -284,14 +288,14 @@ recreated, which makes a new signing key. From the tailnet, signed in to
 Cloudflare:
 
 ```bash
-issuer=https://pub-fc2be57f49d84f7b88107a28b90317f7.r2.dev
+issuer=https://pub-fc2be57f49d84f7b88107a28b90317f7.r2.dev/prod
 dir=$(mktemp -d)
 for doc in openid-configuration jwks.json; do
   curl -fsS "https://live.openplan.run/oidc/.well-known/$doc" -o "$dir/$doc"
 done
 if grep -qF "\"issuer\":\"$issuer\"" "$dir/openid-configuration"; then
   for doc in openid-configuration jwks.json; do
-    cf r2 objects put ".well-known/$doc" --bucket-name openplan-oidc \
+    cf r2 objects put "prod/.well-known/$doc" --bucket-name openplan-oidc \
       --file "$dir/$doc" --content-type application/json
   done
   # No output: AWS sees the key prod signs with.
@@ -306,8 +310,8 @@ fi
   rate-limits `r2.dev` addresses and means them for development. When it
   refuses a fetch, a run can fail to sign in.
 - **Keep write access to yourself.** Whoever can write to the bucket decides
-  which tokens AWS accepts. No stack's R2 token may reach it, the one for
-  Terraform state included.
+  which tokens AWS accepts, in every folder. No stack's R2 token may reach
+  it, the one for Terraform state included.
 
 ## Agents
 
