@@ -17,7 +17,7 @@ import (
 func TestDatastoreOffersOpenFGANoQuerier(t *testing.T) {
 	// Built around a zero upstream datastore: newDatastore pings Postgres, and
 	// choosing a querier needs no connection.
-	store := &Datastore{Datastore: &postgres.Datastore{}}
+	store := &Datastore{wholeReads: wholeReads{&postgres.Datastore{}}}
 
 	for _, consistency := range []openfgav1.ConsistencyPreference{
 		openfgav1.ConsistencyPreference_UNSPECIFIED,
