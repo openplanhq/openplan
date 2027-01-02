@@ -475,3 +475,23 @@ func TestMigrationLeavesOldRevisionsWithoutAContentHash(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"rev-1": "", "rev-2": ""}, hashes)
 }
+
+// A run's end clears the pending plan of whichever install it was, by tenant
+// and run (releaseRunPlan). That its behaviour holds, the run-end tests in
+// status_writers_test.go prove; this proves it no longer reads every install to
+// do so: an index on exactly that predicate, partial since most installs have
+// no plan pending.
+func TestMigrationIndexesInstallsWithAPendingPlanByItsRun(t *testing.T) {
+	t.Parallel()
+	pool := postgrestest.MigratedPool(t)
+
+	// Postgres prints the table with the test's schema, whose name is random.
+	var def string
+	require.NoError(t, pool.QueryRow(t.Context(), `
+		select replace(indexdef, schemaname || '.', '') from pg_indexes
+		where schemaname = current_schema() and indexname = 'stack_templates_tenant_id_pending_plan_run_id_idx'
+	`).Scan(&def))
+
+	assert.Equal(t, "CREATE INDEX stack_templates_tenant_id_pending_plan_run_id_idx ON stack_templates"+
+		" USING btree (tenant_id, pending_plan_run_id) WHERE (pending_plan_run_id IS NOT NULL)", def)
+}
