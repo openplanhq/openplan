@@ -179,14 +179,13 @@ func TestAReadGivesItsConnectionBackBeforeItsFirstRow(t *testing.T) {
 // new one upstream, which a check or a list might start using, fails here the
 // day the dependency is bumped rather than in production.
 func TestEveryReadThatAnswersWithAnIteratorIsOneTheDatastoreReadsWhole(t *testing.T) {
-	iterator := reflect.TypeOf((*storage.TupleIterator)(nil)).Elem()
-	datastore := reflect.TypeOf((*storage.OpenFGADatastore)(nil)).Elem()
+	iterator := reflect.TypeFor[storage.TupleIterator]()
+	datastore := reflect.TypeFor[storage.OpenFGADatastore]()
 
 	var answering []string
-	for index := range datastore.NumMethod() {
-		method := datastore.Method(index)
-		for out := range method.Type.NumOut() {
-			if method.Type.Out(out).Implements(iterator) {
+	for method := range datastore.Methods() {
+		for out := range method.Type.Outs() {
+			if out.Implements(iterator) {
 				answering = append(answering, method.Name)
 				break
 			}

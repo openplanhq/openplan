@@ -82,13 +82,13 @@ func TestListObjectsNamesEveryObjectACheckWouldAllow(t *testing.T) {
 				listed, err := auth.ListObjects(ctx, sub, relation, authorization.TypeStack)
 
 				require.NoError(t, err, relation)
-				assert.Equal(t, allowedBy(t, auth, sub, relation, stacks), listed, "%s on every stack", relation)
+				assert.Equal(t, allowedBy(ctx, t, auth, sub, relation, stacks), listed, "%s on every stack", relation)
 			}
 			for _, relation := range []authorization.Relation{authorization.RelationCanView, authorization.RelationCanManage} {
 				listed, err := auth.ListObjects(ctx, sub, relation, authorization.TypeCatalog)
 
 				require.NoError(t, err, relation)
-				assert.Equal(t, allowedBy(t, auth, sub, relation, catalogs), listed, "%s on every catalog", relation)
+				assert.Equal(t, allowedBy(ctx, t, auth, sub, relation, catalogs), listed, "%s on every catalog", relation)
 			}
 			visible, err := auth.ListObjects(ctx, sub, authorization.RelationCanView, authorization.TypeStack)
 			require.NoError(t, err)
@@ -388,13 +388,13 @@ func everyTwentieth(t *testing.T, sub string, stacks []authorization.Object, rel
 }
 
 // allowedBy is the ids among objects that a Check allows sub relation on.
-func allowedBy(t *testing.T, auth *authorization.Authorization, sub string, relation authorization.Relation, objects []authorization.Object) map[string]struct{} {
+func allowedBy(ctx context.Context, t *testing.T, auth *authorization.Authorization, sub string, relation authorization.Relation, objects []authorization.Object) map[string]struct{} {
 	t.Helper()
 	checks := make([]authorization.Check, len(objects))
 	for index, object := range objects {
 		checks[index] = authorization.Check{Relation: relation, Object: object}
 	}
-	answers, err := auth.CanAll(t.Context(), sub, checks)
+	answers, err := auth.CanAll(ctx, sub, checks)
 	require.NoError(t, err)
 	allowed := set()
 	for index, yes := range answers {
