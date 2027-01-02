@@ -656,8 +656,10 @@ func listen(ctx context.Context, address string) (net.Listener, error) {
 }
 
 // serve serves handler on listener until ctx is done, then gives the requests
-// in flight 5 seconds to finish. name is the listener's in the log: the api's
-// own, or the metrics one.
+// in flight 5 seconds to finish, and returns once they have or the time is
+// up: what the callers close after it, the pool first of all, is what those
+// requests are using. name is the listener's in the log: the api's own, or
+// the metrics one.
 func serve(ctx context.Context, name string, listener net.Listener, handler http.Handler) error {
 	slog.InfoContext(ctx, name+" listening", "address", listener.Addr().String())
 
@@ -668,15 +670,29 @@ func serve(ctx context.Context, name string, listener net.Listener, handler http
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	// Serve returns the moment Shutdown is called, not when its drain ends,
+	// so the drain is waited for below. Cancelled when Serve fails on its own
+	// as well, so the goroutine ends either way and the requests a failed
+	// server still had get the same drain.
+	serveCtx, cancel := context.WithCancel(ctx)
+	drained := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		// ctx is already done here; shutdown needs a live context of its own.
-		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
+		defer close(drained)
+		<-serveCtx.Done()
+		// ctx may be done here; shutdown needs a live context of its own.
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelShutdown()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			// The deadline, with requests still running: the process goes on
+			// to close what they use, so they fail. Said here, because they
+			// die without a word of their own.
+			slog.WarnContext(ctx, name+" stopped with requests still in flight", "error", err)
+		}
 	}()
 
 	err := server.Serve(listener)
+	cancel()
+	<-drained
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
