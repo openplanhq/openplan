@@ -33,12 +33,20 @@ spec:
           ports:
             - name: http
               containerPort: 8081
+            {{- if .Values.api.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ include "openplan.metricsPort" . }}
+            {{- end }}
           # Every setting comes from values, credentials by reference to a
           # Secret key, so the values file is the whole of the api's
           # configuration.
           env:
             - name: HTTP_ADDRESS
               value: ":8081"
+            {{- if .Values.api.metrics.enabled }}
+            - name: OPENPLAN_METRICS_ADDRESS
+              value: {{ printf ":%s" (include "openplan.metricsPort" .) | quote }}
+            {{- end }}
             - name: OPENPLAN_ENVIRONMENT
               value: production
             - name: OPENPLAN_PUBLIC_URL

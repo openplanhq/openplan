@@ -136,3 +136,41 @@ if [ -n "$(poll)" ]; then
   echo "an unset api.templatePollInterval still sets OPENPLAN_TEMPLATE_POLL_INTERVAL"
   exit 1
 fi
+
+# api.metrics: off by default, and then nothing of it renders, so an install
+# that never heard of it changes nothing. On, the api gets the address for the
+# port, which the Deployment names metrics and the Service exposes under that
+# name; an empty port stops the render by name, like a required value.
+service() { helm template openplan "$chart" -f "$values" "$@" --show-only templates/api-service.yaml; }
+if api | grep -qE 'OPENPLAN_METRICS_ADDRESS|name: metrics' || service | grep -q 'name: metrics'; then
+  echo "with api.metrics off, the api Deployment or Service still has a metrics port"
+  exit 1
+fi
+if ! api --set api.metrics.enabled=true | grep -A1 'name: OPENPLAN_METRICS_ADDRESS$' | grep -qF 'value: ":9464"'; then
+  echo "api.metrics.enabled alone doesn't give the api the default port 9464"
+  exit 1
+fi
+on="--set api.metrics.enabled=true --set api.metrics.port=9100"
+for want in 'value: ":9100"' 'name: metrics' 'containerPort: 9100'; do
+  # shellcheck disable=SC2086 # on is four words on purpose
+  if ! api $on | grep -qF "$want"; then
+    echo "with api.metrics on at port 9100, the api Deployment lacks: $want"
+    exit 1
+  fi
+done
+for want in 'name: metrics' 'port: 9100' 'targetPort: metrics'; do
+  # shellcheck disable=SC2086 # on is four words on purpose
+  if ! service $on | grep -qF "$want"; then
+    echo "with api.metrics on at port 9100, the api Service lacks: $want"
+    exit 1
+  fi
+done
+if out=$(api --set api.metrics.enabled=true --set api.metrics.port= 2>&1); then
+  echo "helm template succeeded with api.metrics on and api.metrics.port empty"
+  exit 1
+fi
+if ! printf '%s\n' "$out" | grep -qF "api.metrics.port is required"; then
+  echo "helm template failed with api.metrics.port empty but did not name it:"
+  printf '%s\n' "$out"
+  exit 1
+fi

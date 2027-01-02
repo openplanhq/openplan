@@ -56,6 +56,16 @@ path is the ref's place in values, for the error naming it.
 {{- end -}}
 
 {{/*
+The port the api serves its metrics on, read only once api.metrics.enabled is
+true: the Deployment's env and containerPort and the Service's port all come
+from here, so the three can't disagree and an empty port fails once, by name.
+Call with $.
+*/}}
+{{- define "openplan.metricsPort" -}}
+{{- required "api.metrics.port is required when api.metrics.enabled is true: the port the api serves its metrics on" .Values.api.metrics.port -}}
+{{- end -}}
+
+{{/*
 Temporal, which the api and the executor reach alike. Call with $.
 */}}
 {{- define "openplan.temporalEnv" -}}
