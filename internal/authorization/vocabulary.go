@@ -52,7 +52,7 @@ type identifier struct {
 // id: callers pass it as an exported ObjectType value, not always an in-package
 // literal, so it must not be able to smuggle a separator into the rendered form.
 func newIdentifier(objectType ObjectType, id string) (identifier, error) {
-	if objectType == "" || !safeTupleToken(string(objectType)) {
+	if !objectType.valid() {
 		return identifier{}, fmt.Errorf("%w: invalid object type", ErrInvalidInput)
 	}
 	if !safeTupleToken(id) {
@@ -96,7 +96,7 @@ func (ident identifier) String() string {
 // valid reports whether both halves are still ones newIdentifier would accept.
 // The zero value is never valid, so a struct literal cannot bypass validation.
 func (ident identifier) valid() bool {
-	return ident.objectType != "" && safeTupleToken(string(ident.objectType)) && safeTupleToken(ident.id)
+	return ident.objectType.valid() && safeTupleToken(ident.id)
 }
 
 // ObjectType is an object type declared in the authorization model. It is not
@@ -110,6 +110,16 @@ const (
 	TypePlatform ObjectType = "platform"
 	TypeCatalog  ObjectType = "catalog"
 )
+
+// valid reports whether the type can head a tuple's slot, or a ListObjects
+// question, without changing its meaning. The zero value never can.
+//
+//	TypeStack.valid()                → true
+//	ObjectType("stack:evil").valid() → false  (forges a prefix)
+//	ObjectType("").valid()           → false
+func (objectType ObjectType) valid() bool {
+	return objectType != "" && safeTupleToken(string(objectType))
+}
 
 // PlatformID is the id of the platform singleton. Every global authorization
 // question is asked about this one object, so the value is fixed here rather

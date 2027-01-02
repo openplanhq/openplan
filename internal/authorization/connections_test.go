@@ -3,6 +3,7 @@ package authorization_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -174,6 +175,27 @@ func TestAReadGivesItsConnectionBackBeforeItsFirstRow(t *testing.T) {
 	}
 }
 
+// The reads made safe that way are the ones that answer with an iterator. A
+// new one upstream, which a check or a list might start using, fails here the
+// day the dependency is bumped rather than in production.
+func TestEveryReadThatAnswersWithAnIteratorIsOneTheDatastoreReadsWhole(t *testing.T) {
+	iterator := reflect.TypeOf((*storage.TupleIterator)(nil)).Elem()
+	datastore := reflect.TypeOf((*storage.OpenFGADatastore)(nil)).Elem()
+
+	var answering []string
+	for index := range datastore.NumMethod() {
+		method := datastore.Method(index)
+		for out := range method.Type.NumOut() {
+			if method.Type.Out(out).Implements(iterator) {
+				answering = append(answering, method.Name)
+				break
+			}
+		}
+	}
+
+	assert.ElementsMatch(t, []string{"Read", "ReadUsersetTuples", "ReadStartingWithUser"}, answering)
+}
+
 // The rows read before a failure would pass for all there are, and a role
 // that is missing from them reads as "not permitted".
 func TestAReadThatFailsPartWayIsAnErrorHoweverOftenItIsAsked(t *testing.T) {
@@ -247,6 +269,10 @@ func TestACheckInsideATransactionIsRefused(t *testing.T) {
 		},
 		"CanAll": func(ctx context.Context) error {
 			_, err := auth.CanAll(ctx, "olive", []authorization.Check{{Relation: authorization.RelationCanView, Object: stackObject(t, "one")}})
+			return err
+		},
+		"ListObjects": func(ctx context.Context) error {
+			_, err := auth.ListObjects(ctx, "olive", authorization.RelationCanView, authorization.TypeStack)
 			return err
 		},
 	} {

@@ -3,6 +3,7 @@ package authorization
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -21,9 +22,9 @@ import (
 const modelTestFile = "authorization-model-tests.fga.yaml"
 
 // modelTests is the part of the CLI's test format the matrix uses. Decoding is
-// strict, so a key this runner does not implement (list_objects, list_users,
-// a tuple condition) fails the test instead of being skipped. Extend the
-// runner when the matrix needs one.
+// strict, so a key this runner does not implement (list_users, a tuple
+// condition, a check's context) fails the test instead of being skipped.
+// Extend the runner when the matrix needs one.
 type modelTests struct {
 	Name      string           `yaml:"name"`
 	ModelFile string           `yaml:"model_file"`
@@ -35,6 +36,13 @@ type modelTests struct {
 			Object     string          `yaml:"object"`
 			Assertions map[string]bool `yaml:"assertions"`
 		} `yaml:"check"`
+		// list_objects asks, per relation, which objects of a type the user
+		// holds it on: the question ListObjects puts (#1070).
+		ListObjects []struct {
+			User       string              `yaml:"user"`
+			Type       string              `yaml:"type"`
+			Assertions map[string][]string `yaml:"assertions"`
+		} `yaml:"list_objects"`
 	} `yaml:"tests"`
 }
 
@@ -64,15 +72,16 @@ func loadModelTests(t *testing.T) modelTests {
 	return matrix
 }
 
-// TestAuthorizationModelMatrix runs every check in the matrix against the
-// embedded model, the same way `fga model test` does.
+// TestAuthorizationModelMatrix runs every check and list in the matrix against
+// the embedded model, the same way `fga model test` does, on a server built as
+// the api builds its own, so a list runs the algorithm the api's does.
 func TestAuthorizationModelMatrix(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	matrix := loadModelTests(t)
 
 	datastore := memory.New()
-	engine, err := server.NewServerWithOpts(server.WithDatastore(datastore))
+	engine, err := server.NewServerWithOpts(serverOptions(datastore)...)
 	if err != nil {
 		datastore.Close()
 		t.Fatalf("start server: %v", err)
@@ -113,12 +122,7 @@ func TestAuthorizationModelMatrix(t *testing.T) {
 	for _, test := range matrix.Tests {
 		t.Run(test.Name, func(t *testing.T) {
 			for _, check := range test.Check {
-				relations := make([]string, 0, len(check.Assertions))
-				for relation := range check.Assertions {
-					relations = append(relations, relation)
-				}
-				slices.Sort(relations)
-				for _, relation := range relations {
+				for _, relation := range slices.Sorted(maps.Keys(check.Assertions)) {
 					want := check.Assertions[relation]
 					response, err := engine.Check(ctx, &openfgav1.CheckRequest{
 						StoreId:              store.GetId(),
@@ -131,6 +135,25 @@ func TestAuthorizationModelMatrix(t *testing.T) {
 					}
 					if got := response.GetAllowed(); got != want {
 						t.Errorf("%s %s on %s = %t, want %t", check.User, relation, check.Object, got, want)
+					}
+				}
+			}
+			for _, list := range test.ListObjects {
+				for _, relation := range slices.Sorted(maps.Keys(list.Assertions)) {
+					want := slices.Sorted(slices.Values(list.Assertions[relation]))
+					response, err := engine.ListObjects(ctx, &openfgav1.ListObjectsRequest{
+						StoreId:              store.GetId(),
+						AuthorizationModelId: modelID,
+						Type:                 list.Type,
+						Relation:             relation,
+						User:                 list.User,
+					})
+					if err != nil {
+						t.Errorf("list %s %s on every %s: %v", list.User, relation, list.Type, err)
+						continue
+					}
+					if got := slices.Sorted(slices.Values(response.GetObjects())); !slices.Equal(got, want) {
+						t.Errorf("%s %s on every %s = %v, want %v", list.User, relation, list.Type, got, want)
 					}
 				}
 			}

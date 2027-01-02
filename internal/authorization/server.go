@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openfga/openfga/pkg/server"
+	serverconfig "github.com/openfga/openfga/pkg/server/config"
 	"github.com/openfga/openfga/pkg/storage"
 
 	"github.com/vishu42/openplan/internal/migrationlock"
@@ -16,6 +17,30 @@ import (
 // named. The name is what bootstrap reconciles against, so it is configuration
 // rather than an identifier anyone has to record.
 const defaultStoreName = "openplan"
+
+// serverOptions is how every embedded server is built: the api's, a command's
+// (Open) and a test's (NewWithDatastore, the model matrix), so that all of them
+// answer the same way.
+func serverOptions(datastore storage.OpenFGADatastore) []server.OpenFGAServiceV1Option {
+	return []server.OpenFGAServiceV1Option{
+		server.WithDatastore(datastore),
+		// ListObjects decides what a list shows in one question (#1070), so its
+		// answer has to be whole. Upstream returns what it has found when its
+		// deadline (3 s) or its cap (1,000 objects) is reached, with no error,
+		// and a big tenant would get a short list that passed for the whole
+		// one. Both are off; checkTimeout is the one limit, as for a check.
+		server.WithListObjectsDeadline(0),
+		server.WithListObjectsMaxResults(0),
+		// The weighted-graph pipeline is the algorithm measured: a tenant's
+		// visible stacks in 7 statements whatever its size. The standalone
+		// binary runs it by default; the library runs the reverse-expand
+		// algorithm unless this flag is on (commands.NewListObjectsQuery).
+		// Its reads stay unbounded, as upstream leaves them: the bound it
+		// offers is released before a read's iterator is returned, and a read
+		// here runs on the first row (wholeRead), so it would reach nothing.
+		server.WithExperimentals(serverconfig.ExperimentalPipelineListObjects),
+	}
+}
 
 // Authorization answers authorization questions against an in-process OpenFGA.
 //
@@ -119,7 +144,7 @@ func overDatastore(ctx context.Context, datastore storage.OpenFGADatastore, stor
 	if storeName == "" {
 		storeName = defaultStoreName
 	}
-	engine, err := server.NewServerWithOpts(server.WithDatastore(datastore))
+	engine, err := server.NewServerWithOpts(serverOptions(datastore)...)
 	if err != nil {
 		datastore.Close()
 		return nil, fmt.Errorf("authorization: start server: %w", err)

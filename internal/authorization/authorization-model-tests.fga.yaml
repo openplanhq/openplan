@@ -19,6 +19,11 @@ tuples:
   - user: user:admin
     relation: admin
     object: platform:openplan
+  # admin is an editor too: two paths to everything it reaches, which a list
+  # must name once.
+  - user: user:admin
+    relation: editor
+    object: platform:openplan
   - user: user:editor
     relation: editor
     object: platform:openplan
@@ -240,3 +245,96 @@ tests:
         object: stack:example
         assertions:
           member: false
+
+  # What the lists ask in one question (#1070): which stacks someone may view,
+  # operate, approve or manage access on, and which catalogs they may read or
+  # change. Each answer is the objects the checks above say yes to, and no
+  # other; stack:orphan is in nobody's but its owner's.
+  - name: which objects a person holds a permission on
+    list_objects:
+      - user: user:owner
+        type: stack
+        assertions:
+          can_view: [stack:example, stack:orphan]
+          can_operate: [stack:example, stack:orphan]
+          can_approve: [stack:example, stack:orphan]
+          can_manage_access: [stack:example, stack:orphan]
+      - user: user:operator
+        type: stack
+        assertions:
+          can_view: [stack:example]
+          can_operate: [stack:example]
+          can_approve: []
+          can_manage_access: []
+      - user: user:approver
+        type: stack
+        assertions:
+          can_view: [stack:example]
+          can_operate: [stack:example]
+          can_approve: [stack:example]
+          can_manage_access: []
+      - user: user:viewer
+        type: stack
+        assertions:
+          can_view: [stack:example]
+          can_operate: []
+          can_approve: []
+          can_manage_access: []
+      - user: user:admin
+        type: stack
+        assertions:
+          can_view: [stack:example]
+          can_operate: [stack:example]
+          can_approve: [stack:example]
+          can_manage_access: [stack:example]
+      - user: user:editor
+        type: stack
+        assertions:
+          can_view: [stack:example]
+          can_operate: []
+          can_approve: []
+          can_manage_access: []
+      - user: user:platform-viewer
+        type: stack
+        assertions:
+          can_view: [stack:example]
+          can_operate: []
+          can_approve: []
+          can_manage_access: []
+      - user: user:unrelated
+        type: stack
+        assertions:
+          can_view: []
+          can_operate: []
+          can_approve: []
+          can_manage_access: []
+      - user: user:owner
+        type: catalog
+        assertions:
+          can_view: [catalog:default]
+          can_manage: []
+      - user: user:viewer
+        type: catalog
+        assertions:
+          can_view: [catalog:default]
+          can_manage: []
+      - user: user:admin
+        type: catalog
+        assertions:
+          can_view: [catalog:default]
+          can_manage: [catalog:default]
+      - user: user:editor
+        type: catalog
+        assertions:
+          can_view: [catalog:default]
+          can_manage: [catalog:default]
+      - user: user:platform-viewer
+        type: catalog
+        assertions:
+          can_view: [catalog:default]
+          can_manage: []
+      - user: user:unrelated
+        type: catalog
+        assertions:
+          can_view: []
+          can_manage: []

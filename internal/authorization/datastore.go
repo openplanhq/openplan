@@ -29,14 +29,16 @@ import (
 //	                         atomic with a domain change, and ListGrants reads
 //	                         inside the role-change transaction
 //	Read, ReadUsersetTuples,
-//	ReadStartingWithUser   → give their connection back before their first row
+//	ReadStartingWithUser   → give their connection back before their first row,
+//	                         and fail in a way the ListObjects pipeline can't
+//	                         take for the caller's cancellation (wholeReads)
 //	ReadAuthorizationModel → answers from memory once a model has been read
 //	Querier                → keeps OpenFGA's reads on the methods above
 //
 // A check's reads don't run on the caller's transaction, so Can and CanAll
 // refuse to be asked inside one (refuseInTransaction).
 type Datastore struct {
-	*postgres.Datastore
+	wholeReads // over upstream's Postgres datastore
 
 	// models are the models read so far, by store and model id. A model never
 	// changes once written, and a process uses one.
@@ -53,7 +55,7 @@ func newDatastore(pool *pgxpool.Pool) (*Datastore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("authorization: build datastore: %w", err)
 	}
-	return &Datastore{Datastore: inner}, nil
+	return &Datastore{wholeReads: wholeReads{inner}}, nil
 }
 
 // Write applies a tuple mutation, on the caller's transaction when there is one
@@ -74,7 +76,7 @@ func (store *Datastore) Write(
 ) error {
 	tx, ok := TxFrom(ctx)
 	if !ok {
-		return store.Datastore.Write(ctx, storeID, deletes, writes, opts...)
+		return store.OpenFGADatastore.Write(ctx, storeID, deletes, writes, opts...)
 	}
 	return writeOnTx(ctx, tx, storeID, deletes, writes, storage.NewTupleWriteOptions(opts...), time.Now().UTC())
 }
@@ -93,7 +95,7 @@ func (store *Datastore) ReadAuthorizationModel(ctx context.Context, storeID, mod
 	if model, ok := known.(*openfgav1.AuthorizationModel); ok {
 		return model, nil
 	}
-	model, err := store.Datastore.ReadAuthorizationModel(ctx, storeID, modelID)
+	model, err := store.OpenFGADatastore.ReadAuthorizationModel(ctx, storeID, modelID)
 	if err != nil {
 		return nil, err
 	}
@@ -109,23 +111,58 @@ func (store *Datastore) ReadAuthorizationModel(ctx context.Context, storeID, mod
 func (store *Datastore) ReadPage(ctx context.Context, storeID string, filter storage.ReadFilter, options storage.ReadPageOptions) ([]*openfgav1.Tuple, string, error) {
 	tx, ok := TxFrom(ctx)
 	if !ok {
-		return store.Datastore.ReadPage(ctx, storeID, filter, options)
+		return store.OpenFGADatastore.ReadPage(ctx, storeID, filter, options)
 	}
 	return readPageOnTx(ctx, tx, storeID, filter, options)
 }
 
-// Read, ReadUsersetTuples and ReadStartingWithUser are upstream's, with their
-// rows read whole.
-func (store *Datastore) Read(ctx context.Context, storeID string, filter storage.ReadFilter, options storage.ReadOptions) (storage.TupleIterator, error) {
-	return readWhole(store.Datastore.Read(ctx, storeID, filter, options))
+// wholeReads is any OpenFGA datastore with the three reads that answer with an
+// iterator made safe on a pool: the rows are read whole before the first is
+// handed out (wholeRead), and a read's failure is kept apart from the caller's
+// cancellation (readFailed). Datastore is built on it; a test puts it over
+// memory to fail a read at will.
+type wholeReads struct{ storage.OpenFGADatastore }
+
+func (store wholeReads) Read(ctx context.Context, storeID string, filter storage.ReadFilter, options storage.ReadOptions) (storage.TupleIterator, error) {
+	rows, err := store.OpenFGADatastore.Read(ctx, storeID, filter, options)
+	return readWhole(ctx, rows, err)
 }
 
-func (store *Datastore) ReadUsersetTuples(ctx context.Context, storeID string, filter storage.ReadUsersetTuplesFilter, options storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
-	return readWhole(store.Datastore.ReadUsersetTuples(ctx, storeID, filter, options))
+func (store wholeReads) ReadUsersetTuples(ctx context.Context, storeID string, filter storage.ReadUsersetTuplesFilter, options storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
+	rows, err := store.OpenFGADatastore.ReadUsersetTuples(ctx, storeID, filter, options)
+	return readWhole(ctx, rows, err)
 }
 
-func (store *Datastore) ReadStartingWithUser(ctx context.Context, storeID string, filter storage.ReadStartingWithUserFilter, options storage.ReadStartingWithUserOptions) (storage.TupleIterator, error) {
-	return readWhole(store.Datastore.ReadStartingWithUser(ctx, storeID, filter, options))
+func (store wholeReads) ReadStartingWithUser(ctx context.Context, storeID string, filter storage.ReadStartingWithUserFilter, options storage.ReadStartingWithUserOptions) (storage.TupleIterator, error) {
+	rows, err := store.OpenFGADatastore.ReadStartingWithUser(ctx, storeID, filter, options)
+	return readWhole(ctx, rows, err)
+}
+
+// ReadUserTuple answers with one row and no iterator, so it needs no
+// wholeRead; its failure is kept apart from the caller's cancellation like the
+// others', so the layer holds whichever read a list reaches. Not found is an
+// answer, not a failure, and stays what upstream's callers test for.
+func (store wholeReads) ReadUserTuple(ctx context.Context, storeID string, filter storage.ReadUserTupleFilter, options storage.ReadUserTupleOptions) (*openfgav1.Tuple, error) {
+	tuple, err := store.OpenFGADatastore.ReadUserTuple(ctx, storeID, filter, options)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return nil, readFailed(ctx, err)
+	}
+	return tuple, err
+}
+
+// readFailed is a read's error as OpenFGA gets it. The pipeline behind
+// ListObjects takes an error that unwraps to a context's for the caller's own
+// cancellation: it drops it and answers with the objects found so far (openfga
+// v1.23.0, internal/listobjects/pipeline). A read's own timeout is such an
+// error while the caller's context is still alive: pgx's connect_timeout fails
+// with one that unwraps to context.DeadlineExceeded. So the chain is cut then,
+// and the list fails as a failed read must make it; once the caller's context
+// has ended it is kept, so the caller still recognises its own cancellation.
+func readFailed(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("read tuples: %v", err)
 }
 
 // wholeRead is an iterator that reads every row when it is first asked for one.
@@ -148,9 +185,9 @@ type wholeRead struct {
 	err  error
 }
 
-func readWhole(rows storage.TupleIterator, err error) (storage.TupleIterator, error) {
+func readWhole(ctx context.Context, rows storage.TupleIterator, err error) (storage.TupleIterator, error) {
 	if err != nil {
-		return nil, err
+		return nil, readFailed(ctx, err)
 	}
 	return &wholeRead{TupleIterator: rows}, nil
 }
@@ -173,8 +210,8 @@ func (read *wholeRead) whole(ctx context.Context) (storage.TupleIterator, error)
 		}
 		if err != nil {
 			read.TupleIterator.Stop()
-			read.err = err
-			return nil, err
+			read.err = readFailed(ctx, err)
+			return nil, read.err
 		}
 		tuples = append(tuples, tuple)
 	}
@@ -228,4 +265,7 @@ func (store *Datastore) Close() {}
 
 // Datastore must remain a complete OpenFGA datastore, or it cannot be handed to
 // server.WithDatastore.
-var _ storage.OpenFGADatastore = (*Datastore)(nil)
+var (
+	_ storage.OpenFGADatastore = (*Datastore)(nil)
+	_ storage.OpenFGADatastore = wholeReads{}
+)

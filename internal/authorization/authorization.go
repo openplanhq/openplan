@@ -25,9 +25,11 @@ const readPageSize = 100
 
 // checkTimeout is how long OpenFGA gets for one question or one batch, waiting
 // for connections included. It is far past the milliseconds either needs, so
-// that a busy or slow database makes a list slow rather than fail. A request has no deadline of its own, so
-// without one a check that can't finish waits, with what it holds, for as long
-// as its caller does.
+// that a busy or slow database makes a list slow rather than fail. A request has
+// no deadline of its own, so without one a check that can't finish waits, with
+// what it holds, for as long as its caller does. A query Postgres never answers
+// outlives it: upstream runs its reads under a context without the cancel, so
+// statement_timeout is the operator's backstop there.
 const checkTimeout = 30 * time.Second
 
 // Check is one question within CanAll: a relation on an object, for the subject
@@ -48,27 +50,23 @@ type Check struct {
 //	no answer in checkTimeout → false, error
 //	ctx carries a transaction → false, error (refuseInTransaction)
 func (auth *Authorization) Can(ctx context.Context, subject string, relation Relation, object Object) (bool, error) {
-	subjectID, err := SubjectFromOIDCSub(subject)
+	subjectID, err := questionSubject(ctx, subject)
 	if err != nil {
-		return false, fmt.Errorf("%w: authorization subject: %w", ErrInvalidInput, err)
+		return false, err
 	}
 	if !relation.Valid() || !object.Valid() {
 		return false, fmt.Errorf("%w: invalid authorization check", ErrInvalidInput)
 	}
-	if err := refuseInTransaction(ctx); err != nil {
-		return false, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
-	defer cancel()
-
-	response, err := auth.server.Check(ctx, &openfgav1.CheckRequest{
-		StoreId:              auth.storeID,
-		AuthorizationModelId: auth.modelID,
-		TupleKey: &openfgav1.CheckRequestTupleKey{
-			User:     subjectID.String(),
-			Relation: relation.String(),
-			Object:   object.String(),
-		},
+	response, err := answered(ctx, func(ctx context.Context) (*openfgav1.CheckResponse, error) {
+		return auth.server.Check(ctx, &openfgav1.CheckRequest{
+			StoreId:              auth.storeID,
+			AuthorizationModelId: auth.modelID,
+			TupleKey: &openfgav1.CheckRequestTupleKey{
+				User:     subjectID.String(),
+				Relation: relation.String(),
+				Object:   object.String(),
+			},
+		})
 	})
 	if err != nil {
 		return false, fmt.Errorf("check %s on %s: %w", relation, object, err)
@@ -94,11 +92,8 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 	if len(checks) == 0 {
 		return nil, nil
 	}
-	subjectID, err := SubjectFromOIDCSub(subject)
+	subjectID, err := questionSubject(ctx, subject)
 	if err != nil {
-		return nil, fmt.Errorf("%w: authorization subject: %w", ErrInvalidInput, err)
-	}
-	if err := refuseInTransaction(ctx); err != nil {
 		return nil, err
 	}
 
@@ -122,13 +117,13 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 			}
 		}
 
-		batchCtx, cancel := context.WithTimeout(ctx, checkTimeout)
-		response, err := auth.server.BatchCheck(batchCtx, &openfgav1.BatchCheckRequest{
-			StoreId:              auth.storeID,
-			AuthorizationModelId: auth.modelID,
-			Checks:               items,
+		response, err := answered(ctx, func(ctx context.Context) (*openfgav1.BatchCheckResponse, error) {
+			return auth.server.BatchCheck(ctx, &openfgav1.BatchCheckRequest{
+				StoreId:              auth.storeID,
+				AuthorizationModelId: auth.modelID,
+				Checks:               items,
+			})
 		})
-		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("batch check: %w", err)
 		}
@@ -151,6 +146,91 @@ func (auth *Authorization) CanAll(ctx context.Context, subject string, checks []
 		}
 	}
 	return results, nil
+}
+
+// ListObjects answers which objects of objectType subject holds relation on:
+// the id, without the type prefix, of every one Can would allow. It is for
+// deciding what a list shows in one question instead of a Check per row
+// (#1070); the rows it names are the ones to read.
+//
+// The answer is whole, or it is an error, never a list shorter than the truth.
+// Upstream stops at its deadline or its cap and returns what it has, with no
+// error, so both are off (serverOptions) and an answer that comes after its
+// time is refused (answered): a short list read as the whole one would hide
+// stacks the person may see, or show a capability as missing.
+//
+//	alice views one and two of three → {one, two}, nil
+//	alice views nothing              → {}, nil
+//	OpenFGA cannot answer            → nil, error (never a decision)
+//	no answer in checkTimeout        → nil, error (never the part found so far)
+//	ctx carries a transaction        → nil, error (refuseInTransaction)
+func (auth *Authorization) ListObjects(ctx context.Context, subject string, relation Relation, objectType ObjectType) (map[string]struct{}, error) {
+	subjectID, err := questionSubject(ctx, subject)
+	if err != nil {
+		return nil, err
+	}
+	if !relation.Valid() || !objectType.valid() {
+		return nil, fmt.Errorf("%w: invalid authorization list", ErrInvalidInput)
+	}
+	response, err := answered(ctx, func(ctx context.Context) (*openfgav1.ListObjectsResponse, error) {
+		return auth.server.ListObjects(ctx, &openfgav1.ListObjectsRequest{
+			StoreId:              auth.storeID,
+			AuthorizationModelId: auth.modelID,
+			Type:                 string(objectType),
+			Relation:             relation.String(),
+			User:                 subjectID.String(),
+		})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list %s on every %s: %w", relation, objectType, err)
+	}
+	if response == nil {
+		return nil, fmt.Errorf("list %s on every %s returned no response", relation, objectType)
+	}
+	// The answer names its objects "type:id". One of another type, or one that
+	// isn't a canonical identifier, is an answer about something else, and the
+	// list fails rather than quietly leaving it out, as ListGrants does with a
+	// tuple it can't trust.
+	ids := make(map[string]struct{}, len(response.GetObjects()))
+	for _, named := range response.GetObjects() {
+		namedType, id, _ := strings.Cut(named, ":")
+		object, err := ObjectFromID(objectType, id)
+		if ObjectType(namedType) != objectType || err != nil {
+			return nil, fmt.Errorf("list %s on every %s: %q is not one", relation, objectType, named)
+		}
+		ids[object.ID()] = struct{}{}
+	}
+	return ids, nil
+}
+
+// questionSubject is what every question about a subject checks first: that it
+// names one, and that it isn't asked inside a transaction.
+func questionSubject(ctx context.Context, subject string) (Subject, error) {
+	subjectID, err := SubjectFromOIDCSub(subject)
+	if err != nil {
+		return Subject{}, fmt.Errorf("%w: authorization subject: %w", ErrInvalidInput, err)
+	}
+	if err := refuseInTransaction(ctx); err != nil {
+		return Subject{}, err
+	}
+	return subjectID, nil
+}
+
+// answered puts one question to OpenFGA with checkTimeout to answer in, and
+// takes no answer once that time is up or the caller has gone. ListObjects
+// answers a context that ends with the objects found so far and no error
+// (openfga v1.23.0, pkg/server/commands/list_objects.go), and a short list read
+// as the whole one would hide stacks; a check answers with an error of its own,
+// and gives nothing up here.
+func answered[Answer any](ctx context.Context, ask func(context.Context) (Answer, error)) (Answer, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	answer, err := ask(ctx)
+	if err == nil && ctx.Err() != nil {
+		var none Answer
+		return none, fmt.Errorf("answered after its time: %w", ctx.Err())
+	}
+	return answer, err
 }
 
 // refuseInTransaction refuses a check under a ctx that carries a transaction:
