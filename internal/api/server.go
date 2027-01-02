@@ -834,20 +834,10 @@ func (server *Server) handleListStacks(response http.ResponseWriter, request *ht
 		return
 	}
 
-	stacks := make([]domain.Stack, 0, len(summaries.Items))
-	for _, summary := range summaries.Items {
-		stacks = append(stacks, summary.Stack)
-	}
-	capsByID, err := app.ResolveStacksCapabilities(request.Context(), server.service.Authorization, stacks)
-	if err != nil {
-		writeAppError(response, err)
-		return
-	}
-
 	body := make([]stackListItemResponse, 0, len(summaries.Items))
 	for _, summary := range summaries.Items {
 		body = append(body, stackListItemResponse{
-			stackResponse:        newStackResponse(summary.Stack, capsByID[summary.Stack.ID]),
+			stackResponse:        newStackResponse(summary.Stack, summary.Capabilities),
 			AppliedTemplateCount: summary.AppliedTemplateCount,
 			Activity: stackActivityResponse{
 				Kind: string(summary.Activity.Kind),

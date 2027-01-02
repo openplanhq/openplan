@@ -189,12 +189,17 @@ type StackRepository interface {
 	CreateStack(ctx context.Context, stack domain.Stack) error
 	GetStack(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) (domain.Stack, error)
 	GetStackWithTemplates(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) (StackView, error)
-	ListStacks(ctx context.Context, tenantID domain.TenantID) ([]domain.Stack, error)
+	// ListStacks returns the tenant's stacks, newest first. visible is which
+	// of them may come back: nil is every stack, and a non-nil slice only the
+	// stacks it names, so an empty one is none. Who may view what is decided
+	// before the read and pushed into it, so a page is limit visible stacks.
+	ListStacks(ctx context.Context, tenantID domain.TenantID, visible []domain.StackID) ([]domain.Stack, error)
 	// ListStacksPage returns up to limit stacks after the cursor, in the order
-	// StackPageCursor.Before gives. With words, only stacks that have every one
-	// of them, each anywhere in the name, the slug or a tag written key:value,
+	// StackPageCursor.Before gives, among those visible names, as ListStacks
+	// reads it. With words, only stacks that have every one of them, each
+	// anywhere in the name, the slug or a tag written key:value,
 	// case-insensitively.
-	ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *StackPageCursor, limit int, words []string) ([]ListedStack, error)
+	ListStacksPage(ctx context.Context, tenantID domain.TenantID, visible []domain.StackID, after *StackPageCursor, limit int, words []string) ([]ListedStack, error)
 }
 
 // StackTemplateRepository reads installed template state for use cases.
@@ -1628,16 +1633,23 @@ func (view *StackTemplateView) label(revision domain.TemplateRevision) {
 // ListStacks returns one page of the stacks the caller can view: those that are
 // running first, then the last active first.
 func (service *Service) ListStacks(ctx context.Context, command ListStacksCommand) (Page[ListedStack], error) {
+	page, _, err := service.listStacks(ctx, command)
+	return page, err
+}
+
+// listStacks is ListStacks with how far the caller reaches, for
+// ListStackSummaries to say what each row may do from the same answer.
+func (service *Service) listStacks(ctx context.Context, command ListStacksCommand) (Page[ListedStack], stackReach, error) {
 	command.Query = strings.TrimSpace(command.Query)
 	if err := validateListStacksCommand(command); err != nil {
-		return Page[ListedStack]{}, err
+		return Page[ListedStack]{}, stackReach{}, err
 	}
 
-	page, err := listAccessibleStacksPage(ctx, service.Authorization, service.Stacks, command.TenantID, command.Page, strings.Fields(command.Query))
+	page, reach, err := listAccessibleStacksPage(ctx, service.Authorization, service.Stacks, command.TenantID, command.Page, strings.Fields(command.Query))
 	if err != nil {
-		return Page[ListedStack]{}, fmt.Errorf("list stacks: %w", err)
+		return Page[ListedStack]{}, stackReach{}, fmt.Errorf("list stacks: %w", err)
 	}
-	return page, nil
+	return page, reach, nil
 }
 
 // templatesList and templateRevisionsOfTemplateList name the cursors of the

@@ -1020,15 +1020,24 @@ func (store *Store) GetStack(ctx context.Context, tenantID domain.TenantID, stac
 	return stack, nil
 }
 
-func (store *Store) ListStacks(ctx context.Context, tenantID domain.TenantID) ([]domain.Stack, error) {
+// ListStacks is the tenant's stacks, newest first, or with visible only those
+// among them. The two lists below take the same visible: nil is every stack,
+// and a non-nil set only its stacks, so an empty one is none. A nil slice is
+// SQL null to pgx, and an empty one an empty array, which nothing is in.
+func (store *Store) ListStacks(ctx context.Context, tenantID domain.TenantID, visible []domain.StackID) ([]domain.Stack, error) {
 	return queryRows(ctx, store.pool, "list stacks", scanStack, `
 		select`+stackColumns+`
 		from stacks
 		where tenant_id = $1
 			and deleted_at is null
+			and ($2::text[] is null or id = any($2))
 		order by created_at desc, id desc
-	`, tenantID)
+	`, tenantID, visible)
 }
+
+// stackIsVisible keeps the stacks a that $8 names, or every stack when $8 is
+// null (ListStacks says which is which).
+const stackIsVisible = `($8::text[] is null or a.stack_id = any($8))`
 
 // stackHasWords keeps the stacks s that have every word of $7, each a LIKE
 // pattern, anywhere in the name, the slug or a tag.
@@ -1048,8 +1057,10 @@ const stackHasWords = `
 				)`
 
 // ListStacksPage reads the two parts of the list, the stacks that are running
-// and then the others, each from where after puts it. One statement reads both,
-// so no stack moves from one to the other in between.
+// and then the others, each from where after puts it, among the stacks
+// visible names (see ListStacks). One statement reads both, so no stack moves
+// from one to the other in between. The filter sits in each part, before its
+// limit, so a page is limit visible stacks, not what is visible of limit.
 //
 // Which stacks are running is read from the runs, by their status: few are in
 // progress among all there are. How the statuses are written decides whether
@@ -1057,7 +1068,7 @@ const stackHasWords = `
 // count it guesses a tenth of all runs whenever its statistics hold no
 // unfinished one. Either way it then reads every stack, which with a million
 // of them makes the page a hundred times slower.
-func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
+func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID, visible []domain.StackID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("stack page limit must be positive")
 	}
@@ -1092,6 +1103,7 @@ func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID
 				join stacks s on s.id = a.stack_id
 				where s.deleted_at is null
 					and (a.last_activity_at, a.stack_id) < ($2, $3)
+					and`+stackIsVisible+`
 					and`+stackHasWords+`
 				order by a.last_activity_at desc, a.stack_id desc
 				limit $6
@@ -1105,6 +1117,7 @@ func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID
 					and s.deleted_at is null
 					and (a.last_activity_at, a.stack_id) < ($4, $5)
 					and a.stack_id not in (select stack_id from running)
+					and`+stackIsVisible+`
 					and`+stackHasWords+`
 				order by a.last_activity_at desc, a.stack_id desc
 				limit $6
@@ -1116,7 +1129,7 @@ func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID
 		from stacks
 		join (select stack_id, is_running, last_activity, last_activity_at from page) listed on listed.stack_id = stacks.id
 		order by is_running desc, last_activity_at desc, id desc
-	`, tenantID, runningAfter, runningAfterID, othersAfter, othersAfterID, limit, patterns)
+	`, tenantID, runningAfter, runningAfterID, othersAfter, othersAfterID, limit, patterns, visible)
 }
 
 func (store *Store) GetStackWithTemplates(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) (app.StackView, error) {

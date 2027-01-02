@@ -111,7 +111,13 @@ func (f fixture) runOnStack(stack domain.StackID, status domain.TemplateRunStatu
 
 func (f fixture) stackPage(after *app.StackPageCursor, limit int, words ...string) []app.ListedStack {
 	f.t.Helper()
-	page, err := f.store.ListStacksPage(f.t.Context(), tenantA, after, limit, words)
+	return f.visibleStackPage(nil, after, limit, words...)
+}
+
+// visibleStackPage is stackPage among the stacks visible names.
+func (f fixture) visibleStackPage(visible []domain.StackID, after *app.StackPageCursor, limit int, words ...string) []app.ListedStack {
+	f.t.Helper()
+	page, err := f.store.ListStacksPage(f.t.Context(), tenantA, visible, after, limit, words)
 	require.NoError(f.t, err)
 	return page
 }
@@ -250,7 +256,7 @@ func TestAnotherTenantsRunningStacksAreInNoPage(t *testing.T) {
 	f := newFixture(t)
 	f.lastActives(lastActive{id: "running", kind: "ran", running: true})
 
-	page, err := f.store.ListStacksPage(t.Context(), tenantB, nil, 10, nil)
+	page, err := f.store.ListStacksPage(t.Context(), tenantB, nil, nil, 10, nil)
 
 	require.NoError(t, err)
 	assert.Empty(t, page)
@@ -268,6 +274,93 @@ func TestSearchingStacksLooksPastThePage(t *testing.T) {
 	found := f.stackPage(nil, 2, "pay")
 
 	assert.Equal(t, []domain.StackID{"pay-1", "pay-2"}, keys(found, listedID))
+}
+
+// mixedVisibility is three running stacks and three others, of which the
+// caller may view one running pair and one idle pair: run-3 and run-9, idle-2
+// and idle-9. The stacks they can't view sit between those they can in each
+// part, so a page that held them, or stopped at them, would show.
+func (f fixture) mixedVisibility() []domain.StackID {
+	f.t.Helper()
+	f.lastActives(
+		lastActive{id: "run-3", kind: "ran", minute: 2, running: true}, lastActive{id: "run-2", kind: "ran", minute: 2, running: true},
+		lastActive{id: "run-9", kind: "changed", minute: 1, running: true},
+		lastActive{id: "idle-3", kind: "ran", minute: 9}, lastActive{id: "idle-2", kind: "changed", minute: 9}, lastActive{id: "idle-9", kind: "created", minute: 0},
+	)
+	return []domain.StackID{"idle-9", "run-3", "idle-2", "run-9"}
+}
+
+// Four stacks are visible and the page holds three, so the limit counts
+// visible stacks, not stacks read; the running ones still come first; and a
+// cursor resumes after the stack it names whether or not that one is visible.
+// @openspec ui/stacks#few-stacks-you-can-see-among-many
+// @openspec backend/auth/visibility#the-next-page-and-a-search
+func TestAStacksPageHoldsOnlyTheVisibleStacksFromItsCursor(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	visible := f.mixedVisibility()
+	cursor := func(running bool, minute int, id domain.StackID) *app.StackPageCursor {
+		return &app.StackPageCursor{Running: running, LastActivityAt: createdEarlier.Add(time.Duration(minute) * time.Minute), ID: id}
+	}
+	cases := map[string]struct {
+		after *app.StackPageCursor
+		want  []domain.StackID
+	}{
+		"the first page":                          {nil, []domain.StackID{"run-3", "run-9", "idle-2"}},
+		"after the first running":                 {cursor(true, 2, "run-3"), []domain.StackID{"run-9", "idle-2", "idle-9"}},
+		"after a running one they can't view":     {cursor(true, 2, "run-2"), []domain.StackID{"run-9", "idle-2", "idle-9"}},
+		"after the last running":                  {cursor(true, 1, "run-9"), []domain.StackID{"idle-2", "idle-9"}},
+		"after one of the others they can't view": {cursor(false, 9, "idle-3"), []domain.StackID{"idle-2", "idle-9"}},
+		"after the last there is":                 {cursor(false, 0, "idle-9"), []domain.StackID{}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, keys(f.visibleStackPage(visible, tc.after, 3), listedID))
+		})
+	}
+}
+
+// @openspec ui/stacks#a-stack-you-cant-see
+func TestSearchingStacksFindsOnlyTheVisibleOnes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	visible := f.mixedVisibility()
+
+	found := f.visibleStackPage(visible, nil, 10, "idle")
+
+	assert.Equal(t, []domain.StackID{"idle-2", "idle-9"}, keys(found, listedID))
+}
+
+// An empty set is a caller who may view nothing, not one who may view all.
+func TestAStacksPageOfNoVisibleStackIsEmpty(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.mixedVisibility()
+
+	assert.Empty(t, f.visibleStackPage([]domain.StackID{}, nil, 10))
+}
+
+// The stacks share their creation time, so they go by id.
+func TestListingStacksHoldsOnlyTheVisibleOnesNewestFirst(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	visible := f.mixedVisibility()
+	cases := map[string]struct {
+		visible []domain.StackID
+		want    []domain.StackID
+	}{
+		"every stack":          {nil, []domain.StackID{"run-9", "run-3", "run-2", "idle-9", "idle-3", "idle-2"}},
+		"the visible ones":     {visible, []domain.StackID{"run-9", "run-3", "idle-9", "idle-2"}},
+		"none of them visible": {[]domain.StackID{}, []domain.StackID{}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stacks, err := f.store.ListStacks(t.Context(), tenantA, tc.visible)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, keys(stacks, func(stack domain.Stack) domain.StackID { return stack.ID }))
+		})
+	}
 }
 
 func TestAnActorsQueuedWorkPageStartsRightAfterItsCursor(t *testing.T) {

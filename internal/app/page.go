@@ -10,15 +10,13 @@ import (
 	"github.com/vishu42/openplan/internal/domain"
 )
 
-// Every growing list pages by cursor (keyset), never by offset. The deciding
-// case is the stacks list: a non-admin's stacks are filtered by OpenFGA after
-// the query, so an offset would re-walk and re-check every stack before the
-// page on every request, while a cursor starts where the last page stopped.
-// A cursor also keeps pages stable while rows arrive at the head, which runs
-// and the queue do while someone reads them.
+// Every growing list pages by cursor (keyset), never by offset. A cursor
+// starts where the last page stopped, where an offset would read every row
+// before the page on every request, and it keeps pages stable while rows
+// arrive at the head, which runs and the queue do while someone reads them.
 const (
 	DefaultPageLimit = 50
-	// MaxPageLimit bounds the BatchCheck fan-out and the payload of one page.
+	// MaxPageLimit bounds the payload of one page.
 	MaxPageLimit = 100
 )
 

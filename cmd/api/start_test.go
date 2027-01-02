@@ -246,6 +246,6 @@ type unasked struct {
 	authentication.SessionStore
 }
 
-func (oldInstall) ListStacks(context.Context, domain.TenantID) ([]domain.Stack, error) {
+func (oldInstall) ListStacks(context.Context, domain.TenantID, []domain.StackID) ([]domain.Stack, error) {
 	return []domain.Stack{{ID: "stack-1"}}, nil
 }

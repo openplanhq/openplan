@@ -324,8 +324,8 @@ func givenStacksByAge(w *apptest.World, names ...string) {
 	w.GrantOn(reader, "stack-4", authorization.RelationViewer)
 }
 
-// The walk resumes after the last stack handed out and keeps checking: the
-// stack between the two pages is skipped, not handed out.
+// The next page starts after the last stack handed out, and the stack between
+// the two, which the caller can't view, is left out of it.
 // @openspec backend/auth/visibility#the-next-page-and-a-search
 func TestListStacks_NextPageHoldsOnlyStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
@@ -391,14 +391,19 @@ func TestListStacks_AQueryIsSearchedByItsWords(t *testing.T) {
 	}
 }
 
-// One in three can be viewed, so a page takes more than one read of 50.
+// One in three of 90 can be viewed, many-3 the newest of them, so the 20 on a
+// page are the next 20 of those, in the list's order, and the second page
+// holds the 10 left.
 // @openspec backend/auth/visibility#the-next-page-and-a-search
 // @openspec ui/stacks#few-stacks-you-can-see-among-many
 func TestListStacks_APageIsFullHoweverFewStacksTheCallerCanView(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenManyStacks(w, 90)
+	var viewable []domain.StackID
 	for i := 3; i <= 90; i += 3 {
-		w.GrantOn(reader, domain.StackID(fmt.Sprintf("many-%d", i)), authorization.RelationViewer)
+		id := domain.StackID(fmt.Sprintf("many-%d", i))
+		w.GrantOn(reader, id, authorization.RelationViewer)
+		viewable = append(viewable, id)
 	}
 
 	first, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 20}})
@@ -406,36 +411,9 @@ func TestListStacks_APageIsFullHoweverFewStacksTheCallerCanView(t *testing.T) {
 	second, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 20, Cursor: first.NextCursor}})
 	require.NoError(t, err)
 
-	assert.Len(t, first.Items, 20)
-	assert.Len(t, second.Items, 10)
+	assert.Equal(t, viewable[:20], stackIDs(first.Items))
+	assert.Equal(t, viewable[20:], stackIDs(second.Items))
 	assert.Empty(t, second.NextCursor)
-}
-
-// The first stack's run ends while the first 50 are being checked, so it moves
-// to the head of those that aren't running, where the next read finds it again.
-// It takes more than 50 running for that read to start above it.
-// @openspec ui/stacks#a-stack-that-moves-while-you-load-more
-func TestListStacks_AStackThatStopsRunningBetweenTwoReadsIsListedOnce(t *testing.T) {
-	w := apptest.NewWorld(t)
-	givenManyStacks(w, 60)
-	for i := 1; i <= 55; i++ {
-		givenRunOn(w, domain.StackID(fmt.Sprintf("many-%d", i)), domain.TemplateRunRunning)
-	}
-	w.GrantPlatform(reader, authorization.RelationViewer)
-	// The runs started at one moment, so the stacks go by id, many-9 first.
-	whileListing(w, func() {
-		run := w.Store.Runs["run-many-9"]
-		run.Status, run.CompletedAt = domain.TemplateRunCompleted, apptest.Now.Add(time.Minute)
-		w.Store.Runs["run-many-9"] = run
-	})
-
-	page, err := w.Service.ListStacks(apptest.As(reader), app.ListStacksCommand{TenantID: apptest.Tenant, Page: app.PageRequest{Limit: 100}})
-
-	require.NoError(t, err)
-	ids := stackIDs(page.Items)
-	require.Equal(t, domain.StackID("many-9"), ids[0])
-	assert.Len(t, ids, 60)
-	assert.NotContains(t, ids[1:], domain.StackID("many-9"))
 }
 
 // A tab that was open through the upgrade still holds one.
@@ -473,17 +451,61 @@ func TestASearchIsLimitedByItsCharactersNotItsBytes(t *testing.T) {
 	}
 }
 
-// stackUnreadable is an engine that can't read who holds a role on one stack.
+// stackUnreadable is an engine that can't read who holds a role on one stack:
+// a read of that stack's tuple fails, and so does any read of tuples that
+// reaches one of its, which is how ListObjects meets it.
 type stackUnreadable struct {
 	storage.OpenFGADatastore
 	stack string
 }
 
+var errUnreadable = errors.New("connection reset")
+
 func (store stackUnreadable) ReadUserTuple(ctx context.Context, storeID string, filter storage.ReadUserTupleFilter, options storage.ReadUserTupleOptions) (*openfgav1.Tuple, error) {
 	if filter.Object == store.stack {
-		return nil, errors.New("connection reset")
+		return nil, errUnreadable
 	}
 	return store.OpenFGADatastore.ReadUserTuple(ctx, storeID, filter, options)
+}
+
+func (store stackUnreadable) Read(ctx context.Context, storeID string, filter storage.ReadFilter, options storage.ReadOptions) (storage.TupleIterator, error) {
+	return store.failingAt(store.OpenFGADatastore.Read(ctx, storeID, filter, options))
+}
+
+func (store stackUnreadable) ReadStartingWithUser(ctx context.Context, storeID string, filter storage.ReadStartingWithUserFilter, options storage.ReadStartingWithUserOptions) (storage.TupleIterator, error) {
+	return store.failingAt(store.OpenFGADatastore.ReadStartingWithUser(ctx, storeID, filter, options))
+}
+
+func (store stackUnreadable) ReadUsersetTuples(ctx context.Context, storeID string, filter storage.ReadUsersetTuplesFilter, options storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
+	return store.failingAt(store.OpenFGADatastore.ReadUsersetTuples(ctx, storeID, filter, options))
+}
+
+func (store stackUnreadable) failingAt(tuples storage.TupleIterator, err error) (storage.TupleIterator, error) {
+	if err != nil {
+		return nil, err
+	}
+	return unreadableTuples{TupleIterator: tuples, stack: store.stack}, nil
+}
+
+// unreadableTuples fails where the stack's tuple would have come.
+type unreadableTuples struct {
+	storage.TupleIterator
+	stack string
+}
+
+func (tuples unreadableTuples) Next(ctx context.Context) (*openfgav1.Tuple, error) {
+	return tuples.about(tuples.TupleIterator.Next(ctx))
+}
+
+func (tuples unreadableTuples) Head(ctx context.Context) (*openfgav1.Tuple, error) {
+	return tuples.about(tuples.TupleIterator.Head(ctx))
+}
+
+func (tuples unreadableTuples) about(tuple *openfgav1.Tuple, err error) (*openfgav1.Tuple, error) {
+	if err == nil && tuple.GetKey().GetObject() == tuples.stack {
+		return nil, errUnreadable
+	}
+	return tuple, err
 }
 
 // Leaving the stack out would say that the caller can't see it. reader views
@@ -493,6 +515,10 @@ func TestLists_AStackThatCannotBeCheckedFailsTheWholeList(t *testing.T) {
 	lists := map[string]read{
 		"stacks": func(ctx context.Context, s *app.Service) error {
 			_, err := s.ListStacks(ctx, app.ListStacksCommand{TenantID: apptest.Tenant, Page: firstPage})
+			return err
+		},
+		"stack summaries": func(ctx context.Context, s *app.Service) error {
+			_, err := s.ListStackSummaries(ctx, app.ListStacksCommand{TenantID: apptest.Tenant, Page: firstPage})
 			return err
 		},
 		"attention": func(ctx context.Context, s *app.Service) error {
@@ -513,7 +539,13 @@ func TestLists_AStackThatCannotBeCheckedFailsTheWholeList(t *testing.T) {
 
 			err = list(apptest.As(reader), w.Service)
 
-			require.ErrorContains(t, err, "connection reset")
+			// A failure, not a decision: OpenFGA answers a datastore error
+			// to ListObjects as its own internal error, so the cause isn't
+			// in the message, but neither is a refusal.
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, app.ErrUnauthenticated)
+			assert.NotErrorIs(t, err, app.ErrForbidden)
+			assert.NotErrorIs(t, err, app.ErrNotFound)
 		})
 	}
 }
@@ -779,14 +811,14 @@ type movingStacks struct {
 	how  func()
 }
 
-func (stacks movingStacks) ListStacks(ctx context.Context, tenantID domain.TenantID) ([]domain.Stack, error) {
+func (stacks movingStacks) ListStacks(ctx context.Context, tenantID domain.TenantID, visible []domain.StackID) ([]domain.Stack, error) {
 	defer stacks.move.Do(stacks.how)
-	return stacks.StackRepository.ListStacks(ctx, tenantID)
+	return stacks.StackRepository.ListStacks(ctx, tenantID, visible)
 }
 
-func (stacks movingStacks) ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
+func (stacks movingStacks) ListStacksPage(ctx context.Context, tenantID domain.TenantID, visible []domain.StackID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
 	defer stacks.move.Do(stacks.how)
-	return stacks.StackRepository.ListStacksPage(ctx, tenantID, after, limit, words)
+	return stacks.StackRepository.ListStacksPage(ctx, tenantID, visible, after, limit, words)
 }
 
 // whileListing has how happen once the service has first read any stacks.
@@ -794,8 +826,7 @@ func whileListing(w *apptest.World, how func()) {
 	w.Service.Stacks = movingStacks{StackRepository: w.Service.Stacks, move: &sync.Once{}, how: how}
 }
 
-// givenManyStacks is n stacks, many-1 the newest, a minute apart. It is more
-// than the 50 a list of stacks is checked in, so one read never does.
+// givenManyStacks is n stacks, many-1 the newest, a minute apart.
 func givenManyStacks(w *apptest.World, n int) {
 	for i := 1; i <= n; i++ {
 		id := domain.StackID(fmt.Sprintf("many-%d", i))
@@ -815,22 +846,8 @@ func givenRunOn(w *apptest.World, stackID domain.StackID, status domain.Template
 	return id
 }
 
-// @openspec ui/needs-attention#whose-stacks
-func TestListAttention_ReadsPastTheFirstFiftyStacks(t *testing.T) {
-	w := apptest.NewWorld(t)
-	givenManyStacks(w, 60)
-	givenRunOn(w, "many-59", domain.TemplateRunFailed)
-	givenRunOn(w, "many-60", domain.TemplateRunFailed)
-	w.GrantOn(reader, "many-60", authorization.RelationViewer)
-
-	items, err := w.Service.ListAttention(apptest.As(reader), app.ListAttentionCommand{TenantID: apptest.Tenant})
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"run_failed run-many-60"}, attentionRuns(items))
-}
-
-// A run starts on the last stack while the first ones are being checked, which
-// puts it ahead of them all. A list read a page at a time would be past it.
+// A run starts on the last stack right after the stacks were read, which puts
+// it ahead of them all. A list read a page at a time would be past it.
 func TestListAttention_AStackThatMovesUpMeanwhileIsStillListed(t *testing.T) {
 	w := apptest.NewWorld(t)
 	givenManyStacks(w, 60)

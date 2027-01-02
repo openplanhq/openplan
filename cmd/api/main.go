@@ -500,7 +500,7 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, ownVer
 	}
 	// Before serving too: until it has run, a stack from before the template
 	// catalog leaves its people unable to read templates.
-	stacks, err := store.ListStacks(ctx, cfg.Security.TenantID)
+	stacks, err := store.ListStacks(ctx, cfg.Security.TenantID, nil)
 	if err != nil {
 		return fmt.Errorf("list stacks for the template catalog: %w", err)
 	}

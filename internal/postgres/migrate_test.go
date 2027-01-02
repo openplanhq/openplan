@@ -344,7 +344,7 @@ func TestMigrationLeavesEveryStackThereIsUndeleted(t *testing.T) {
 
 	require.NoError(t, postgres.Migrate(t.Context(), pool))
 
-	stacks, err := postgres.NewStore(pool).ListStacks(t.Context(), "tenant-a")
+	stacks, err := postgres.NewStore(pool).ListStacks(t.Context(), "tenant-a", nil)
 	require.NoError(t, err)
 	require.Len(t, stacks, 1)
 	assert.Equal(t, domain.StackID("stack-1"), stacks[0].ID)
