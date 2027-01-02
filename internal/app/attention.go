@@ -26,6 +26,12 @@ type StackOverviewRepository interface {
 	ListLatestTemplateRuns(ctx context.Context, tenantID domain.TenantID) ([]domain.TemplateRun, error)
 	// ListLatestTemplateRunsOn is ListLatestTemplateRuns for the stacks named.
 	ListLatestTemplateRunsOn(ctx context.Context, tenantID domain.TenantID, stackIDs []domain.StackID) ([]domain.TemplateRun, error)
+	// ListLatestFailedDestroys returns each named stack template's newest
+	// destroy that failed, one per template that has one. Not its newest
+	// destroy: a template whose destroy failed can be destroyed again (#576),
+	// and while that destroy is in flight, or once it is discarded, the
+	// failure is still the one before it.
+	ListLatestFailedDestroys(ctx context.Context, tenantID domain.TenantID, stackTemplateIDs []domain.StackTemplateID) ([]domain.TemplateRun, error)
 }
 
 // AttentionKind is why an installed template needs a person.
@@ -236,7 +242,7 @@ func runFailedItems(
 
 // failedDestroyItems returns one item per visible template whose destroy
 // failed, each carrying that template's most recent failed destroy when it
-// has one.
+// has one. The destroys are read in one go for every failed template.
 func (service *Service) failedDestroyItems(
 	ctx context.Context,
 	tenantID domain.TenantID,
@@ -244,20 +250,30 @@ func (service *Service) failedDestroyItems(
 	templates map[domain.StackTemplateID]domain.StackTemplate,
 ) ([]AttentionItem, error) {
 	items := []AttentionItem{}
+	var failed []domain.StackTemplateID
 	for _, stackTemplate := range templates {
-		if stackTemplate.Lifecycle != domain.StackTemplateFailed {
-			continue
+		if stackTemplate.Lifecycle == domain.StackTemplateFailed {
+			failed = append(failed, stackTemplate.ID)
 		}
+	}
+	if len(failed) == 0 {
+		return items, nil
+	}
+	destroys, err := service.StackOverview.ListLatestFailedDestroys(ctx, tenantID, failed)
+	if err != nil {
+		return nil, fmt.Errorf("list failed destroys: %w", err)
+	}
+	destroyOf := make(map[domain.StackTemplateID]*domain.TemplateRun, len(destroys))
+	for i := range destroys {
+		destroyOf[destroys[i].StackTemplateID] = &destroys[i]
+	}
+	for _, id := range failed {
 		item := AttentionItem{
 			Kind:          AttentionDestroyFailed,
-			Stack:         stacks[stackTemplate.StackID],
-			StackTemplate: StackTemplateView{StackTemplate: stackTemplate},
+			Stack:         stacks[templates[id].StackID],
+			StackTemplate: StackTemplateView{StackTemplate: templates[id]},
 		}
-		destroy, err := service.latestFailedDestroy(ctx, tenantID, stackTemplate.ID)
-		if err != nil {
-			return nil, err
-		}
-		if destroy != nil {
+		if destroy := destroyOf[id]; destroy != nil {
 			item.Run = destroy
 			// A failed run always has a completion time (migration 0056).
 			item.At = destroy.CompletedAt
@@ -335,22 +351,4 @@ func (service *Service) visibleStackTemplates(ctx context.Context, tenantID doma
 		}
 	}
 	return visible, templates, nil
-}
-
-// latestFailedDestroy returns the stack template's most recent destroy run
-// that failed, or nil when it has none. Not its most recent destroy: a
-// template whose destroy failed can be destroyed again (#576), and while that
-// destroy is in flight, or once it is discarded, the failure is still the
-// one before it.
-func (service *Service) latestFailedDestroy(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) (*domain.TemplateRun, error) {
-	runs, err := service.TemplateRuns.ListTemplateRuns(ctx, tenantID, stackTemplateID)
-	if err != nil {
-		return nil, fmt.Errorf("list runs of %s: %w", stackTemplateID, err)
-	}
-	for i := range runs {
-		if runs[i].Operation == domain.OperationDestroy && runs[i].Status == domain.TemplateRunFailed {
-			return &runs[i], nil
-		}
-	}
-	return nil, nil
 }

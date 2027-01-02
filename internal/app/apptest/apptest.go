@@ -694,11 +694,9 @@ func (s *Store) AWSAccountHasIdentityProvider(_ context.Context, tenantID domain
 
 // CreateTemplateRun refuses a second unfinished run of one stack template, as
 // the Postgres store's template_runs_in_flight_idx does.
-func (s *Store) CreateTemplateRun(_ context.Context, run domain.TemplateRun) (int, error) {
-	for _, other := range s.Runs {
-		if other.TenantID == run.TenantID && other.StackTemplateID == run.StackTemplateID && !other.Status.Terminal() {
-			return 0, app.ErrTemplateRunInFlight
-		}
+func (s *Store) CreateTemplateRun(ctx context.Context, run domain.TemplateRun) (int, error) {
+	if _, err := s.GetTemplateRunInFlight(ctx, run.TenantID, run.StackTemplateID); !errors.Is(err, app.ErrNotFound) {
+		return 0, app.ErrTemplateRunInFlight
 	}
 	run.RunNumber = len(s.Runs) + 1
 	s.Runs[run.ID] = run
@@ -716,7 +714,9 @@ func (s *Store) GetTemplateRun(_ context.Context, tenantID domain.TenantID, id d
 	return run, nil
 }
 
-func (s *Store) ListTemplateRuns(_ context.Context, tenantID domain.TenantID, id domain.StackTemplateID) ([]domain.TemplateRun, error) {
+// runsOf is one stack template's runs, newest first by run number, the order
+// every read of them below goes in.
+func (s *Store) runsOf(tenantID domain.TenantID, id domain.StackTemplateID) []domain.TemplateRun {
 	var runs []domain.TemplateRun
 	for _, run := range s.Runs {
 		if run.TenantID == tenantID && run.StackTemplateID == id {
@@ -724,24 +724,45 @@ func (s *Store) ListTemplateRuns(_ context.Context, tenantID domain.TenantID, id
 		}
 	}
 	slices.SortFunc(runs, func(a, b domain.TemplateRun) int { return b.RunNumber - a.RunNumber })
-	return runs, nil
+	return runs
+}
+
+func (s *Store) GetTemplateRunInFlight(_ context.Context, tenantID domain.TenantID, id domain.StackTemplateID) (domain.TemplateRun, error) {
+	for _, run := range s.runsOf(tenantID, id) {
+		if !run.Status.Terminal() {
+			return run, nil
+		}
+	}
+	return domain.TemplateRun{}, app.ErrNotFound
+}
+
+// ListLatestFailedDestroys is each named stack template's newest failed
+// destroy, for the templates that have one. The order is the store's
+// business, not a promise: callers map the runs by template.
+func (s *Store) ListLatestFailedDestroys(_ context.Context, tenantID domain.TenantID, ids []domain.StackTemplateID) ([]domain.TemplateRun, error) {
+	destroys := []domain.TemplateRun{}
+	for _, id := range ids {
+		for _, run := range s.runsOf(tenantID, id) {
+			if run.Operation == domain.OperationDestroy && run.Status == domain.TemplateRunFailed {
+				destroys = append(destroys, run)
+				break
+			}
+		}
+	}
+	return destroys, nil
 }
 
 // ListTemplateRunsPage is the first page of one stack template's runs,
 // newest first.
 // No test pages runs, so a cursor is refused rather than guessed at.
-func (s *Store) ListTemplateRunsPage(ctx context.Context, tenantID domain.TenantID, id domain.StackTemplateID, beforeRunNumber, limit int) ([]domain.TemplateRun, error) {
+func (s *Store) ListTemplateRunsPage(_ context.Context, tenantID domain.TenantID, id domain.StackTemplateID, beforeRunNumber, limit int) ([]domain.TemplateRun, error) {
 	if beforeRunNumber != 0 {
 		return nil, ErrUnused
 	}
 	if limit <= 0 {
 		return nil, errors.New("fake: page limit must be positive")
 	}
-	// Already newest first by run number, the order this page reads in.
-	runs, err := s.ListTemplateRuns(ctx, tenantID, id)
-	if err != nil {
-		return nil, err
-	}
+	runs := s.runsOf(tenantID, id)
 	return append([]domain.TemplateRun{}, runs[:min(limit, len(runs))]...), nil
 }
 

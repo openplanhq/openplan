@@ -240,8 +240,10 @@ type CredentialCipher interface {
 type TemplateRunRepository interface {
 	CreateTemplateRun(ctx context.Context, run domain.TemplateRun) (int, error)
 	GetTemplateRun(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) (domain.TemplateRun, error)
-	// ListTemplateRuns returns tenant-owned runs for one stack template, most recent first.
-	ListTemplateRuns(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) ([]domain.TemplateRun, error)
+	// GetTemplateRunInFlight returns the stack template's unfinished run, or
+	// ErrNotFound when every run of it is over. There is at most one: no run
+	// starts while another is unfinished.
+	GetTemplateRunInFlight(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) (domain.TemplateRun, error)
 	// ListTemplateRunsPage returns up to limit runs numbered below
 	// beforeRunNumber, newest first; 0 starts from the newest.
 	ListTemplateRunsPage(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID, beforeRunNumber, limit int) ([]domain.TemplateRun, error)
@@ -2380,16 +2382,14 @@ func (service *Service) auditApprovalRejection(ctx context.Context, principal au
 // desired move underneath it would leave the person approving it reviewing
 // one thing while the template says another. Discard or finish the run first.
 func (service *Service) requireNoRunInFlight(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) error {
-	runs, err := service.TemplateRuns.ListTemplateRuns(ctx, tenantID, stackTemplateID)
+	run, err := service.TemplateRuns.GetTemplateRunInFlight(ctx, tenantID, stackTemplateID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
 	if err != nil {
-		return fmt.Errorf("list template runs: %w", err)
+		return fmt.Errorf("get template run in flight: %w", err)
 	}
-	for _, run := range runs {
-		if !run.Status.Terminal() {
-			return &RunInFlightError{RunNumber: run.RunNumber, Status: run.Status}
-		}
-	}
-	return nil
+	return &RunInFlightError{RunNumber: run.RunNumber, Status: run.Status}
 }
 
 // templateRunWorkflowInput is what both of a run's workflows start from: the

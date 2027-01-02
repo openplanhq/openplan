@@ -53,6 +53,9 @@ func tenantARows(t *testing.T) fixture {
 			'{arn:aws:iam::aws:policy/AdministratorAccess}', true, 'waiting', 'user-1', now())`, tenantA, webTemplate)
 	f.run(run{tenant: tenantA, id: webRun, stackTemplate: webTemplate, operation: domain.OperationApply,
 		status: domain.TemplateRunWaitingApproval, revision: desiredRevision, config: desiredConfig, number: 1})
+	// A failed destroy too, so the failed-destroys list has a row to leak.
+	f.run(run{tenant: tenantA, id: "run-destroy-failed", stackTemplate: webTemplate, operation: domain.OperationDestroy,
+		status: domain.TemplateRunFailed, revision: desiredRevision, config: desiredConfig, number: 0})
 	f.execution(tenantA, webRun, domain.RunPhasePlan, domain.TemplateRunExecutionSucceeded)
 	f.pendingPlan(webTemplate, webRun)
 	f.exec(`insert into template_run_logs (tenant_id, run_id, run_phase, seq, command, state)
@@ -98,6 +101,10 @@ func TestAnotherTenantCannotReadATenantsRow(t *testing.T) {
 		}},
 		{"run by number", func(ctx context.Context, store *postgres.Store) error {
 			_, err := store.GetTemplateRunByNumber(ctx, tenantB, webTemplate, 1)
+			return err
+		}},
+		{"run in flight", func(ctx context.Context, store *postgres.Store) error {
+			_, err := store.GetTemplateRunInFlight(ctx, tenantB, webTemplate)
 			return err
 		}},
 		{"run log", func(ctx context.Context, store *postgres.Store) error {
@@ -172,8 +179,8 @@ func TestAnotherTenantsListsHoldNoneOfATenantsRows(t *testing.T) {
 			revisions, err := store.ListTemplateRevisionsBySourcePage(ctx, tenantB, tenantTemplate, nil, 10)
 			return len(revisions), err
 		}},
-		{"runs", func(ctx context.Context, store *postgres.Store) (int, error) {
-			runs, err := store.ListTemplateRuns(ctx, tenantB, webTemplate)
+		{"failed destroys", func(ctx context.Context, store *postgres.Store) (int, error) {
+			runs, err := store.ListLatestFailedDestroys(ctx, tenantB, []domain.StackTemplateID{webTemplate})
 			return len(runs), err
 		}},
 		{"runs page", func(ctx context.Context, store *postgres.Store) (int, error) {
