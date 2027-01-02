@@ -4,7 +4,7 @@ import * as client from "./client";
 import { classifyQueryError } from "./problems";
 import { queryKeys } from "./queryKeys";
 import { isMovingRun, isSyncSettled, isTerminalRunStatus } from "./polling";
-import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackListItem, StackTemplate, StackView, Template, TemplateRun, TemplateRunStatus } from "./types";
+import type { AWSConnection, CredentialOwner, CredentialRequest, ListPage, StartAWSConnectionRequest, PlanChangesState, StackListItem, StackTemplate, StackView, Template, TemplateRun } from "./types";
 
 // What getNextPageParam gives back: the next page's cursor, or undefined on
 // the last page, which is how TanStack Query knows there is no next page.
@@ -280,6 +280,12 @@ export function useTemplateRevisionVariablesQuery(tenantID: string, templateRevi
 
 const POLL_INTERVAL_MS = 1500;
 
+// Once a run has settled, or every run in a list or on a stack has, nothing on
+// screen can move. Runs this page starts invalidate the list themselves, and a
+// plan approved or discarded here reaches the cache on its own, so the slow
+// poll only has to catch what another tab or someone else did.
+const SETTLED_RUNS_POLL_INTERVAL_MS = 30_000;
+
 // A template with no sync, or one not yet read, has nothing to follow.
 function templateRefetchInterval(template: Template | undefined): number | false {
   const status = template?.latest_sync?.status;
@@ -292,11 +298,14 @@ function templatesRefetchInterval(templates: Template[] | undefined): number | f
   return templates?.some((template) => templateRefetchInterval(template) !== false) ? POLL_INTERVAL_MS : false;
 }
 
-function runRefetchInterval(status: TemplateRunStatus | undefined, poll: boolean): number | false {
-  if (!poll) {
+// A run's own page follows the run while it moves, polls it slowly while its
+// plan waits for approval, which can be days, and stops once it is over. Until
+// the run is first read it polls fast, as it always has.
+function runRefetchInterval(run: TemplateRun | undefined, poll: boolean): number | false {
+  if (!poll || (run && isTerminalRunStatus(run.status))) {
     return false;
   }
-  return status && isTerminalRunStatus(status) ? false : POLL_INTERVAL_MS;
+  return !run || isMovingRun(run) ? POLL_INTERVAL_MS : SETTLED_RUNS_POLL_INTERVAL_MS;
 }
 
 export function useTemplateRunQuery(tenantID: string, runID: string, options: { poll: boolean }) {
@@ -304,15 +313,9 @@ export function useTemplateRunQuery(tenantID: string, runID: string, options: { 
     queryKey: queryKeys.templateRun(tenantID, runID),
     queryFn: () => client.getTemplateRun(tenantID, runID),
     enabled: runID !== "",
-    refetchInterval: (query: { state: { data?: TemplateRun } }) =>
-      runRefetchInterval(query.state.data?.status, options.poll)
+    refetchInterval: (query: { state: { data?: TemplateRun } }) => runRefetchInterval(query.state.data, options.poll)
   });
 }
-
-// Once every run in a list, or on a stack, has settled, nothing on screen can
-// move. Runs this page starts invalidate the list themselves, so the slow poll
-// only has to catch a run started from another tab or by someone else.
-const SETTLED_RUNS_POLL_INTERVAL_MS = 30_000;
 
 // A runs list polls fast while a run in it is moving, and slowly once all of
 // them have settled. It stops while its first load is failing: a poll starts a
