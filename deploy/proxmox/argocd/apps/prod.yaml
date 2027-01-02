@@ -38,6 +38,12 @@ spec:
         # made on Access, or with openplan-api make-admin.
         - name: openplan.api.firstAdminIDs
           value: ""
+        # Where AWS checks the tokens prod's runs sign in with: a public R2
+        # bucket, because AWS can't reach prod on the tailnet (owner,
+        # 2027-01-02). Every AWS role's trust policy names this URL, so it
+        # stays. README.md, "Signing in to AWS", says what the bucket holds.
+        - name: openplan.api.workloadIdentityIssuer
+          value: https://pub-fc2be57f49d84f7b88107a28b90317f7.r2.dev
   destination:
     server: https://kubernetes.default.svc
     namespace: openplan-prod
