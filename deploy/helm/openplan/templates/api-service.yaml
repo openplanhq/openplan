@@ -13,3 +13,8 @@ spec:
     - name: http
       port: 8081
       targetPort: http
+    {{- if .Values.api.metrics.enabled }}
+    - name: metrics
+      port: {{ include "openplan.metricsPort" . }}
+      targetPort: metrics
+    {{- end }}

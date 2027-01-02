@@ -125,6 +125,15 @@ api:
   # Optional. The name of an existing Secret whose ca.crt the api trusts in
   # addition to the public roots, for an OIDC issuer behind an internal CA.
   trustedCASecret: ""
+  # Prometheus metrics (docs/operations.md, "Metrics"). Off, the default,
+  # renders nothing of them: the api listens on no second port. On, the api
+  # serves GET /metrics on `port`, a listener of its own, which the Deployment
+  # and the api Service both name `metrics` for the cluster's Prometheus to
+  # scrape, by the Service or by the pods' labels; the Ingress never routes to
+  # it. The chart sets no scrape annotations.
+  metrics:
+    enabled: false
+    port: 9464
   # requests equal limits, so the pod is Guaranteed and never uses more than
   # the node reserved for it. Override requests and limits together: Helm
   # merges maps, so setting only limits.memory keeps the 2Gi request and the

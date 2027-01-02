@@ -125,8 +125,11 @@ front of the api doesn't proxy it: give the address to your Prometheus on the
 api's own network and publish it nowhere. Both compose files set `:9464` and
 publish no port for it; the dev stack's Prometheus
 (`docker compose --profile metrics up -d`) scrapes it as the `api` job. The
-release file ships no Prometheus: put yours on the stack's network
-(`openplan_default`, as an external network in its own compose file, or
+Helm chart leaves it off: `api.metrics.enabled: true` sets it to
+`api.metrics.port` (9464), a `metrics` port of the api pod and its Service
+for the cluster's Prometheus, and never of the Ingress. The release file
+ships no Prometheus: put yours on the stack's network (`openplan_default`,
+as an external network in its own compose file, or
 `docker network connect openplan_default <container>`) and scrape
 `api:9464`. To look by hand,
 `docker compose exec api wget -qO- http://127.0.0.1:9464/metrics`.
