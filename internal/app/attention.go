@@ -81,6 +81,8 @@ type StackSummary struct {
 	// applied (domain.StackTemplate.Applied).
 	AppliedTemplateCount int
 	Activity             domain.StackActivity
+	// Capabilities is what the caller may do on the stack.
+	Capabilities StackCapabilities
 }
 
 // ListAttention returns the plans waiting for approval, the failed destroys
@@ -284,9 +286,9 @@ func (service *Service) failedDestroyItems(
 }
 
 // ListStackSummaries lists the page of stacks ListStacks lists, each with what
-// its row says about it.
+// its row says about it and what the caller may do on it.
 func (service *Service) ListStackSummaries(ctx context.Context, command ListStacksCommand) (Page[StackSummary], error) {
-	stacks, err := service.ListStacks(ctx, command)
+	stacks, reach, err := service.listStacks(ctx, command)
 	if err != nil {
 		return Page[StackSummary]{}, err
 	}
@@ -317,9 +319,13 @@ func (service *Service) ListStackSummaries(ctx context.Context, command ListStac
 			applied[stackTemplate.StackID]++
 		}
 	}
+	caps, err := reach.capabilities(ctx, service.Authorization, ids)
+	if err != nil {
+		return Page[StackSummary]{}, fmt.Errorf("list stacks: resolve capabilities: %w", err)
+	}
 	for _, stack := range stacks.Items {
 		page.Items = append(page.Items, StackSummary{
-			Stack: stack.Stack, AppliedTemplateCount: applied[stack.ID], Activity: stack.Activity,
+			Stack: stack.Stack, AppliedTemplateCount: applied[stack.ID], Activity: stack.Activity, Capabilities: caps[stack.ID],
 		})
 	}
 	return page, nil

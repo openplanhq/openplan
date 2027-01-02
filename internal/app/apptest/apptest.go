@@ -285,21 +285,23 @@ func (s *Store) GetStackWithTemplates(ctx context.Context, tenantID domain.Tenan
 	return app.StackView{Stack: stack, Templates: templates}, nil
 }
 
-func (s *Store) ListStacks(_ context.Context, tenantID domain.TenantID) ([]domain.Stack, error) {
+// ListStacks reads visible as the store does: nil is every stack, and a
+// non-nil slice only the stacks it names.
+func (s *Store) ListStacks(_ context.Context, tenantID domain.TenantID, visible []domain.StackID) ([]domain.Stack, error) {
 	var stacks []domain.Stack
 	for _, stack := range s.Stacks {
-		if stack.TenantID == tenantID {
+		if stack.TenantID == tenantID && (visible == nil || slices.Contains(visible, stack.ID)) {
 			stacks = append(stacks, stack)
 		}
 	}
 	return sortNewestFirst(stacks, stackKey), nil
 }
 
-func (s *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
+func (s *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID, visible []domain.StackID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
 	if limit <= 0 {
 		return nil, errors.New("fake: page limit must be positive")
 	}
-	stacks, err := s.ListStacks(ctx, tenantID)
+	stacks, err := s.ListStacks(ctx, tenantID, visible)
 	if err != nil {
 		return nil, err
 	}
