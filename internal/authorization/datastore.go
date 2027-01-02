@@ -162,7 +162,8 @@ func readFailed(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return err
 	}
-	return fmt.Errorf("read tuples: %v", err)
+	// Not wrapped, on purpose: the chain is what would carry the context error.
+	return errors.New("read tuples: " + err.Error())
 }
 
 // wholeRead is an iterator that reads every row when it is first asked for one.
