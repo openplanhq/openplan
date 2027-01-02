@@ -199,6 +199,10 @@ services:
         condition: service_healthy
     environment:
       HTTP_ADDRESS: ":8081"
+      # Prometheus metrics (docs/operations.md, "Metrics"), on the compose
+      # network only: no ports entry below publishes it, so only a scraper
+      # you run on this network reaches it.
+      OPENPLAN_METRICS_ADDRESS: ":9464"
       POSTGRES_URL: postgres://openplan:${OPENPLAN_DB_PASSWORD:-openplan}@postgres:5432/openplan?sslmode=disable
       VALKEY_URL: redis://api:${VALKEY_API_PASSWORD:-api-local-only}@valkey:6379/0
       TEMPORAL_ADDRESS: temporal:7233

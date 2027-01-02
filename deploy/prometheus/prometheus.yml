@@ -2,6 +2,13 @@ global:
   scrape_interval: 5s
 
 scrape_configs:
+  # The api's own metrics: its Postgres pool and the embedded OpenFGA's
+  # checks, on the metrics listener docker-compose.yaml gives it
+  # (docs/operations.md, "Metrics").
+  - job_name: api
+    static_configs:
+      - targets: ["api:9464"]
+
   # Resource usage per container, keyed by container ID in the "name" label.
   # cAdvisor reads containers through containerd, which does not carry
   # Docker's labels, so the Compose service name comes from the job below.

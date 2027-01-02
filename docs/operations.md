@@ -115,6 +115,30 @@ also carries the fields of the place that logged it:
 
 No log line holds a credential's value, a token, a key or a password.
 
+## Metrics
+
+The api serves Prometheus metrics when `OPENPLAN_METRICS_ADDRESS` names an
+address to listen on (`:9464`, say): `GET /metrics` there, in Prometheus'
+text format, needs no session. Empty, the default, serves none. It is a
+listener of its own, never a route on the public port, so whatever is in
+front of the api doesn't proxy it: give the address to your Prometheus on the
+api's own network and publish it nowhere. Both compose files set `:9464` and
+publish no port for it; the dev stack's Prometheus
+(`docker compose --profile metrics up -d`) scrapes it as the `api` job. The
+release file ships no Prometheus: put yours on the stack's network
+(`openplan_default`, as an external network in its own compose file, or
+`docker network connect openplan_default <container>`) and scrape
+`api:9464`. To look by hand,
+`docker compose exec api wget -qO- http://127.0.0.1:9464/metrics`.
+
+What is there, with no tenant, user or stack in any label:
+
+| Family | What it is |
+| --- | --- |
+| `pgxpool_*`, labelled `pool="api"` | The api's Postgres pool, which everything it does goes over, permission checks included. `pgxpool_max_conns` is the 10 of [Postgres connections](#postgres-connections); `pgxpool_acquired_conns` how many are in use now; `pgxpool_empty_acquire` how many times a request found none free and waited, and `pgxpool_empty_acquire_wait_time_ns` how long, in all. A pool that is often empty is the one to make bigger, or to ask fewer things of. |
+| `openfga_*` | The embedded OpenFGA, which answers every permission check on that pool. `openfga_request_duration_ms` is each check (`grpc_method`) by how many datastore queries it took, in buckets; `openfga_datastore_query_count` a check's queries; `openfga_iter_query_duration_ms` each query a check makes, on its own; `openfga_check_result_count` checks by answer; `openfga_write_duration_ms` each change to who holds a role. A family appears with the first request of its kind. |
+| `go_*`, `process_*` | The api process: goroutines, memory, open file descriptors, CPU. |
+
 ## A run stuck in progress
 
 A run that says `queued` or `running` and never moves. Its page shows the
@@ -371,7 +395,8 @@ raised it. A request to openplan that needed it fails, and the api logs
   `SQL_VIS_MAX_CONNS` and `SQL_VIS_MAX_IDLE_CONNS` on Temporal lower that.
 
 `select usename, datname, count(*) from pg_stat_activity group by 1, 2 order
-by 3 desc` shows who holds them now.
+by 3 desc` shows who holds them now; how often the api's 10 run out is in its
+[Metrics](#metrics).
 
 To change the api's 10, add `pool_max_conns` to its database URL
 (`POSTGRES_URL`, or `postgres.urlSecret` in the chart) and restart it:

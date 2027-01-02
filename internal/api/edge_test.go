@@ -231,14 +231,21 @@ func TestStartRun_TemplateThatDoesNotExistIsNotFound(t *testing.T) {
 	assert.JSONEq(t, notFoundBody, response.Body.String())
 }
 
+// /metrics is among them: the api serves it on the metrics listener alone
+// (cmd/api), never on the public one.
+// @openspec backend/operations/metrics#metrics-asked-of-the-public-port
 func TestUnroutedPath_IsANotFoundProblem(t *testing.T) {
-	h := newHarness(t)
+	for _, path := range []string{"/v1/nothing-here", "/metrics"} {
+		t.Run(path, func(t *testing.T) {
+			h := newHarness(t)
 
-	response := h.call(anonymous, http.MethodGet, "/v1/nothing-here", "")
+			response := h.call(anonymous, http.MethodGet, path, "")
 
-	assert.Equal(t, http.StatusNotFound, response.Code)
-	assert.Equal(t, "application/problem+json", response.Header().Get("Content-Type"))
-	assert.JSONEq(t, notFoundBody, response.Body.String())
+			assert.Equal(t, http.StatusNotFound, response.Code)
+			assert.Equal(t, "application/problem+json", response.Header().Get("Content-Type"))
+			assert.JSONEq(t, notFoundBody, response.Body.String())
+		})
+	}
 }
 
 func TestKnownPathWithTheWrongMethod_Is405WithAllow(t *testing.T) {

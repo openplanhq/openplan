@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -346,6 +347,22 @@ func optionalString(getenv func(string) string, name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// listenAddress reads an address to listen on, host:port or :port, with
+// fallback when it is unset; an empty fallback leaves it empty. It refuses
+// what isn't host:port here, by name, rather than in the listener's error once
+// everything before it has started; a port out of range or a host that doesn't
+// resolve still fails at listen.
+func listenAddress(getenv func(string) string, name, fallback string) (string, error) {
+	address := optionalString(getenv, name, fallback)
+	if address == "" {
+		return "", nil
+	}
+	if _, _, err := net.SplitHostPort(address); err != nil {
+		return "", configError("%s must be an address to listen on, host:port or :port, got %q", name, address)
+	}
+	return address, nil
 }
 
 func optionalPositiveDuration(getenv func(string) string, name string, fallback time.Duration) (time.Duration, error) {
