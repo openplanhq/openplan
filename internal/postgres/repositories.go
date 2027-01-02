@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1022,22 +1023,64 @@ func (store *Store) GetStack(ctx context.Context, tenantID domain.TenantID, stac
 
 // ListStacks is the tenant's stacks, newest first, or with visible only those
 // among them. The two lists below take the same visible: nil is every stack,
-// and a non-nil set only its stacks, so an empty one is none. A nil slice is
-// SQL null to pgx, and an empty one an empty array, which nothing is in.
+// and a non-nil set only its stacks, so an empty one is none.
 func (store *Store) ListStacks(ctx context.Context, tenantID domain.TenantID, visible []domain.StackID) ([]domain.Stack, error) {
+	only, args := visibleOnly("id", visible, []any{tenantID})
 	return queryRows(ctx, store.pool, "list stacks", scanStack, `
 		select`+stackColumns+`
 		from stacks
 		where tenant_id = $1
-			and deleted_at is null
-			and ($2::text[] is null or id = any($2))
+			and deleted_at is null`+only+`
 		order by created_at desc, id desc
-	`, tenantID, visible)
+	`, args...)
 }
 
-// stackIsVisible keeps the stacks a that $8 names, or every stack when $8 is
-// null (ListStacks says which is which).
-const stackIsVisible = `($8::text[] is null or a.stack_id = any($8))`
+// visibleLookupLimit is the size of a visible set up to which visibleOnly
+// reads the stacks by their ids, and above which it walks the tenant's stacks
+// with the set as a hash table. Reading by id costs one index probe per id,
+// whatever the tenant's size; the walk costs the rows it passes over, which
+// grows with the tenant and shrinks with the set, plus building the hash
+// table, and it stops at the page's last row. Measured on 100,000 stacks
+// under a generic plan, for a first page of 20 with the visible stacks spread
+// evenly: by id 1.2 ms for 50 ids, 2.6 for 200, 8.3 for 1,000, 36 for 10,000
+// and 275 for 100,000; the walk 5.6, 1.9, 0.9, 2.0 and 15. The walk's worst
+// case is a set of the tenant's oldest stacks, which makes it pass over every
+// other row: 13 ms at that size whatever the set, which reading by id costs
+// at about 2,000 ids. The tenant-wide list (ListStacks) crosses later, at
+// about 5,000: it reads every visible stack, so the walk is a scan of the
+// whole tenant, 10 ms at that size, against 4.7 by id for 1,000 ids. At
+// 1,000 the two reads together cost the same either way, and the page, the
+// one a person waits for, is nine times faster walked (#1077).
+const visibleLookupLimit = 1000
+
+// visibleOnly is the condition on column, a stack id, that keeps the stacks
+// visible names (ListStacks says what visible means), and the statement's
+// arguments with what it reads: with a set, the column in it, as one more
+// argument; with nil, no condition and no argument, since pgx refuses one the
+// statement doesn't read.
+//
+// The condition has two shapes, by the set's size (visibleLookupLimit). Up to
+// the limit, "column = any($n)": the planner reads each id by the primary
+// key. Above it the set goes through a subquery inside coalesce, which the
+// planner cannot turn into a join: it builds one hash table of the set and
+// tests each row of the tenant's stacks against it, in the order the list
+// wants, so a page stops at its last row. Written as "column in (select
+// unnest($n))" alone, the subquery becomes a join, and the generic plan,
+// made without looking at the values, probes once per id and sorts, which
+// for 100,000 ids costs 300 ms; as "$n is null or column = any($n)", the old
+// one condition for both cases, it is a walk with the set compared one id at
+// a time, which for 10,000 of the tenant's oldest stacks took six seconds.
+func visibleOnly(column string, visible []domain.StackID, args []any) (string, []any) {
+	if visible == nil {
+		return "", args
+	}
+	set := "$" + strconv.Itoa(len(args)+1)
+	args = append(args, visible)
+	if len(visible) <= visibleLookupLimit {
+		return " and " + column + " = any(" + set + ")", args
+	}
+	return " and coalesce(" + column + " in (select unnest(" + set + "::text[])), false)", args
+}
 
 // stackHasWords keeps the stacks s that have every word of $7, each a LIKE
 // pattern, anywhere in the name, the slug or a tag.
@@ -1069,8 +1112,17 @@ const stackHasWords = `
 // unfinished one. Either way it then reads every stack, which with a million
 // of them makes the page a hundred times slower.
 func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID, visible []domain.StackID, after *app.StackPageCursor, limit int, words []string) ([]app.ListedStack, error) {
+	query, args, err := stacksPageQuery(tenantID, visible, after, limit, words)
+	if err != nil {
+		return nil, err
+	}
+	return queryRows(ctx, store.pool, "list stack page", scanListedStack, query, args...)
+}
+
+// stacksPageQuery is the statement ListStacksPage runs, with its arguments.
+func stacksPageQuery(tenantID domain.TenantID, visible []domain.StackID, after *app.StackPageCursor, limit int, words []string) (string, []any, error) {
 	if limit <= 0 {
-		return nil, fmt.Errorf("stack page limit must be positive")
+		return "", nil, fmt.Errorf("stack page limit must be positive")
 	}
 	start := pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
 	end := pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}
@@ -1088,7 +1140,8 @@ func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID
 	for _, word := range words {
 		patterns = append(patterns, "%"+escapeLikePattern(word)+"%")
 	}
-	return queryRows(ctx, store.pool, "list stack page", scanListedStack, `
+	only, args := visibleOnly("a.stack_id", visible, []any{tenantID, runningAfter, runningAfterID, othersAfter, othersAfterID, limit, patterns})
+	return `
 		with running as materialized (
 			select distinct st.stack_id
 			from template_runs r
@@ -1102,9 +1155,8 @@ func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID
 				join stack_activity a on a.stack_id = running.stack_id
 				join stacks s on s.id = a.stack_id
 				where s.deleted_at is null
-					and (a.last_activity_at, a.stack_id) < ($2, $3)
-					and`+stackIsVisible+`
-					and`+stackHasWords+`
+					and (a.last_activity_at, a.stack_id) < ($2, $3)` + only + `
+					and` + stackHasWords + `
 				order by a.last_activity_at desc, a.stack_id desc
 				limit $6
 			)
@@ -1116,20 +1168,19 @@ func (store *Store) ListStacksPage(ctx context.Context, tenantID domain.TenantID
 				where a.tenant_id = $1
 					and s.deleted_at is null
 					and (a.last_activity_at, a.stack_id) < ($4, $5)
-					and a.stack_id not in (select stack_id from running)
-					and`+stackIsVisible+`
-					and`+stackHasWords+`
+					and a.stack_id not in (select stack_id from running)` + only + `
+					and` + stackHasWords + `
 				order by a.last_activity_at desc, a.stack_id desc
 				limit $6
 			)
 			order by is_running desc, last_activity_at desc, stack_id desc
 			limit $6
 		)
-		select`+stackColumns+`, is_running, last_activity, last_activity_at
+		select` + stackColumns + `, is_running, last_activity, last_activity_at
 		from stacks
 		join (select stack_id, is_running, last_activity, last_activity_at from page) listed on listed.stack_id = stacks.id
 		order by is_running desc, last_activity_at desc, id desc
-	`, tenantID, runningAfter, runningAfterID, othersAfter, othersAfterID, limit, patterns, visible)
+	`, args, nil
 }
 
 func (store *Store) GetStackWithTemplates(ctx context.Context, tenantID domain.TenantID, stackID domain.StackID) (app.StackView, error) {
