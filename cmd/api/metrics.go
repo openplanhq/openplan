@@ -40,12 +40,12 @@ func startMetrics(ctx context.Context, address string, listen func(context.Conte
 	}
 	concrete, err := concretePool(pool)
 	if err != nil {
-		listener.Close()
+		_ = listener.Close()
 		return nil, err
 	}
 	collector := pgxpoolprometheus.NewCollector(concrete, map[string]string{"pool": "api"})
 	if err := prometheus.Register(collector); err != nil {
-		listener.Close()
+		_ = listener.Close()
 		return nil, fmt.Errorf("register pool metrics: %w", err)
 	}
 

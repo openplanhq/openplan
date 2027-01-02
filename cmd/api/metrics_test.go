@@ -24,16 +24,16 @@ import (
 // @openspec backend/operations/metrics#an-address-is-set
 func TestRun_ServesThePoolsMetricsWhereTheSettingSays(t *testing.T) {
 	pool := postgrestest.Pool(t)
-	var response *http.Response
-	var body string
+	var status int
+	var contentType, body string
 
 	asked := startWithMetrics(t, "127.0.0.1:9464", pool, func(_ context.Context, _ *authorization.Authorization, metrics net.Listener) {
-		response, body = scrape(t, metrics)
+		status, contentType, body = scrape(t, metrics)
 	})
 
 	assert.Equal(t, "127.0.0.1:9464", asked)
-	assert.Equal(t, http.StatusOK, response.StatusCode)
-	assert.Contains(t, response.Header.Get("Content-Type"), "text/plain")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Contains(t, contentType, "text/plain")
 	assert.Contains(t, body, `pgxpool_max_conns{pool="api"}`)
 }
 
@@ -47,7 +47,7 @@ func TestRun_ServesOpenFGAsMetricsToo(t *testing.T) {
 	startWithMetrics(t, ":9464", pool, func(ctx context.Context, auth *authorization.Authorization, metrics net.Listener) {
 		_, err := auth.Can(ctx, "vera", authorization.RelationCanView, authorization.Platform)
 		require.NoError(t, err)
-		_, body = scrape(t, metrics)
+		_, _, body = scrape(t, metrics)
 	})
 
 	assert.Contains(t, body, `openfga_check_result_count{allowed="false"}`)
@@ -115,12 +115,14 @@ func startWithMetrics(t *testing.T, address string, pool postgresPool, probe fun
 }
 
 // scrape is GET /metrics on the listener, as Prometheus does it.
-func scrape(t *testing.T, metrics net.Listener) (*http.Response, string) {
+// scrape reads the metrics once and returns the status, the content type and
+// the body, the response closed here so no caller holds it.
+func scrape(t *testing.T, metrics net.Listener) (status int, contentType, body string) {
 	t.Helper()
 	response, err := http.Get("http://" + metrics.Addr().String() + "/metrics")
 	require.NoError(t, err)
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
+	defer func() { _ = response.Body.Close() }()
+	read, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
-	return response, string(body)
+	return response.StatusCode, response.Header.Get("Content-Type"), string(read)
 }
