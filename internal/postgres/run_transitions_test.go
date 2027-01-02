@@ -615,16 +615,6 @@ func runIDs(runs []domain.TemplateRun) []domain.TemplateRunID {
 	return ids
 }
 
-func TestAStackTemplatesRunsListNewestFirst(t *testing.T) {
-	t.Parallel()
-	f := history(t)
-
-	runs, err := f.store.ListTemplateRuns(t.Context(), tenantA, webTemplate)
-
-	require.NoError(t, err)
-	assert.Equal(t, []domain.TemplateRunID{"run-c", "run-a", "run-b"}, runIDs(runs))
-}
-
 func TestTheRunsInAStatusListNewestFirst(t *testing.T) {
 	t.Parallel()
 	f := history(t)

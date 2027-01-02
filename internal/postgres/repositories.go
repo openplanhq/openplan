@@ -1194,12 +1194,14 @@ func (store *Store) ListTemplateRunsByStatus(ctx context.Context, tenantID domai
 	`, tenantID, status)
 }
 
-// latestTemplateRunsSQL reads the newest run of each of tenant $1's stack
-// templates that has run; what follows says which templates, st. A template's
-// newest run is its highest run number, so each template is one probe of the
-// run-number index rather than a read and sort of every run the tenant has had.
-// A template with no runs finds none.
-const latestTemplateRunsSQL = templateRunSelect + `
+// newestTemplateRunsSQL reads the newest run of each of tenant $1's stack
+// templates among the runs that pass runs, a further condition on n, the run,
+// with its leading "and", or none for any run; what follows says which
+// templates, st. A template's newest such run is its highest run number, so
+// each template is one probe of the run-number index rather than a read and
+// sort of every run the tenant has had. A template with no such run finds none.
+func newestTemplateRunsSQL(runs string) string {
+	return templateRunSelect + `
 		where r.tenant_id = $1
 			and r.id in (
 				select newest.id
@@ -1209,16 +1211,18 @@ const latestTemplateRunsSQL = templateRunSelect + `
 					from template_runs n
 					where n.tenant_id = st.tenant_id
 						and n.stack_template_id = st.id
+						` + runs + `
 					order by n.run_number desc
 					limit 1
 				) newest`
+}
 
 // ListLatestTemplateRuns returns each stack template's newest run in the
 // tenant, one per template that has run at all, whatever the template's
 // lifecycle. The attention list reads it to tell a failed plan or apply that
 // is still the template's last word from one a later run has superseded.
 func (store *Store) ListLatestTemplateRuns(ctx context.Context, tenantID domain.TenantID) ([]domain.TemplateRun, error) {
-	return queryRows(ctx, store.pool, "list latest template runs", scanTemplateRun, latestTemplateRunsSQL+`
+	return queryRows(ctx, store.pool, "list latest template runs", scanTemplateRun, newestTemplateRunsSQL("")+`
 				where st.tenant_id = $1
 			)
 		order by r.stack_template_id
@@ -1228,11 +1232,24 @@ func (store *Store) ListLatestTemplateRuns(ctx context.Context, tenantID domain.
 // ListLatestTemplateRunsOn returns each stack template's newest run on the
 // stacks named, one per template that has run at all.
 func (store *Store) ListLatestTemplateRunsOn(ctx context.Context, tenantID domain.TenantID, stackIDs []domain.StackID) ([]domain.TemplateRun, error) {
-	return queryRows(ctx, store.pool, "list latest template runs on stacks", scanTemplateRun, latestTemplateRunsSQL+`
+	return queryRows(ctx, store.pool, "list latest template runs on stacks", scanTemplateRun, newestTemplateRunsSQL("")+`
 				where st.tenant_id = $1 and st.stack_id = any($2)
 			)
 		order by r.stack_template_id
 	`, tenantID, stackIDs)
+}
+
+// ListLatestFailedDestroys returns each named stack template's newest destroy
+// that failed, one per template that has one. Not its newest destroy: a
+// template whose destroy failed can be destroyed again (#576), and while that
+// destroy is in flight, or once it is discarded, the failure is still the one
+// before it.
+func (store *Store) ListLatestFailedDestroys(ctx context.Context, tenantID domain.TenantID, stackTemplateIDs []domain.StackTemplateID) ([]domain.TemplateRun, error) {
+	return queryRows(ctx, store.pool, "list latest failed destroys", scanTemplateRun, newestTemplateRunsSQL("and n.operation = $3 and n.status = $4")+`
+				where st.tenant_id = $1 and st.id = any($2)
+			)
+		order by r.stack_template_id
+	`, tenantID, stackTemplateIDs, domain.OperationDestroy, domain.TemplateRunFailed)
 }
 
 func (store *Store) CreateStackTemplate(ctx context.Context, stackTemplate domain.StackTemplate) error {
@@ -1603,17 +1620,36 @@ func scanTemplateRun(row pgx.Row) (domain.TemplateRun, error) {
 	return run, nil
 }
 
-func (store *Store) GetTemplateRun(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) (domain.TemplateRun, error) {
-	run, err := scanTemplateRun(store.pool.QueryRow(ctx, templateRunSelect+`
-		where r.tenant_id = $1 and r.id = $2
-	`, tenantID, runID))
+// getTemplateRun reads the one run the where clause on r names, wrapping a
+// failure in label; no such run is app.ErrNotFound.
+func (store *Store) getTemplateRun(ctx context.Context, label, where string, args ...any) (domain.TemplateRun, error) {
+	run, err := scanTemplateRun(store.pool.QueryRow(ctx, templateRunSelect+where, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.TemplateRun{}, app.ErrNotFound
 	}
 	if err != nil {
-		return domain.TemplateRun{}, fmt.Errorf("get template run: %w", err)
+		return domain.TemplateRun{}, fmt.Errorf("%s: %w", label, err)
 	}
 	return run, nil
+}
+
+func (store *Store) GetTemplateRun(ctx context.Context, tenantID domain.TenantID, runID domain.TemplateRunID) (domain.TemplateRun, error) {
+	return store.getTemplateRun(ctx, "get template run", `
+		where r.tenant_id = $1 and r.id = $2
+	`, tenantID, runID)
+}
+
+// GetTemplateRunInFlight reads the stack template's unfinished run, or
+// app.ErrNotFound when every run of it is over. There is at most one:
+// template_runs_in_flight_idx (0021) refuses a second. The statuses are
+// spelled out, not bound, so the planner can prove that index answers the
+// query; they must stay the index predicate's, and so equal to
+// domain.TemplateRunStatus.Terminal(), which a test walks.
+func (store *Store) GetTemplateRunInFlight(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) (domain.TemplateRun, error) {
+	return store.getTemplateRun(ctx, "get template run in flight", `
+		where r.tenant_id = $1 and r.stack_template_id = $2
+			and r.status not in ('completed', 'failed', 'canceled')
+	`, tenantID, stackTemplateID)
 }
 
 // planSummary reassembles an execution's counts, which are written together:
@@ -1628,16 +1664,9 @@ func planSummary(add, change, destroy *int) *domain.PlanSummary {
 // GetTemplateRunByNumber reads a run by the number people see, which is
 // unique within its stack template.
 func (store *Store) GetTemplateRunByNumber(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID, runNumber int) (domain.TemplateRun, error) {
-	run, err := scanTemplateRun(store.pool.QueryRow(ctx, templateRunSelect+`
+	return store.getTemplateRun(ctx, "get template run by number", `
 		where r.tenant_id = $1 and r.stack_template_id = $2 and r.run_number = $3
-	`, tenantID, stackTemplateID, runNumber))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.TemplateRun{}, app.ErrNotFound
-	}
-	if err != nil {
-		return domain.TemplateRun{}, fmt.Errorf("get template run by number: %w", err)
-	}
-	return run, nil
+	`, tenantID, stackTemplateID, runNumber)
 }
 
 // ListTemplateRunsPage returns up to limit runs numbered below
@@ -1654,13 +1683,6 @@ func (store *Store) ListTemplateRunsPage(ctx context.Context, tenantID domain.Te
 		order by r.run_number desc
 		limit $4
 	`, tenantID, stackTemplateID, beforeRunNumber, limit)
-}
-
-func (store *Store) ListTemplateRuns(ctx context.Context, tenantID domain.TenantID, stackTemplateID domain.StackTemplateID) ([]domain.TemplateRun, error) {
-	return queryRows(ctx, store.pool, "list template runs", scanTemplateRun, templateRunSelect+`
-		where r.tenant_id = $1 and r.stack_template_id = $2
-		order by r.created_at desc, r.id desc
-	`, tenantID, stackTemplateID)
 }
 
 // RecordTemplateRunLog upserts one log's metadata, keyed by its run phase and
