@@ -160,6 +160,50 @@ describe("polling", () => {
     expect(requests.length).toBe(1);
   });
 
+  it("does not poll a run that has ended", async () => {
+    const requests = stubFetch(json(buildRun({ status: "completed" })));
+    hook(() => useTemplateRunQuery(T, "run-1", { poll: true }));
+    await advance(0);
+
+    await advance(60_000);
+
+    expect(requests.length).toBe(1);
+  });
+
+  // A plan can wait for days, as on the runs list (#1064); approving or
+  // discarding it here puts the outcome in the cache without a read.
+  it("polls a run only every 30s while its plan waits for approval", async () => {
+    const requests = stubFetch(json(buildRun({ status: "waiting_approval" })), json(buildRun({ status: "waiting_approval" })));
+    hook(() => useTemplateRunQuery(T, "run-1", { poll: true }));
+    await advance(0);
+
+    await advance(29_000);
+    const beforeThirty = requests.length;
+    await advance(1000);
+
+    expect([beforeThirty, requests.length]).toEqual([1, 2]);
+  });
+
+  // @openspec ui/every-page#a-run-under-way
+  it("follows a run every 1.5s again from the moment its plan is approved here", async () => {
+    const approved = json(buildRun({ id: "run-1", status: "approved" }));
+    const requests = stubRoutes({
+      "/v1/tenants/t1/template-runs/run-1": inTurn(json(buildRun({ id: "run-1", status: "waiting_approval" })), approved),
+      "POST /v1/tenants/t1/template-runs/run-1/approve": approved
+    });
+    const queryClient = testQueryClient();
+    hook(() => useTemplateRunQuery(T, "run-1", { poll: true }), queryClient);
+    const approve = hook(() => useApproveRunMutation(T), queryClient);
+    await advance(0);
+
+    await act(() => approve.result.current.mutateAsync("run-1"));
+    await advance(3000);
+
+    // Read on open, then at 1.5s and 3s after the approval: the 30s wait that
+    // the plan put on the page is dropped, not waited out.
+    expect(requests.filter((request) => request.method === "GET")).toHaveLength(3);
+  });
+
   // @openspec ui/every-page#a-run-under-way
   // @openspec ui/stack-page#the-open-template-is-applied
   // @openspec ui/installed-template#a-plan-starts-to-wait-while-you-look
