@@ -46,9 +46,13 @@ type APIConfig struct {
 	// Environment is OPENPLAN_ENVIRONMENT. Production turns on the checks a
 	// development install would fail: HTTPS URLs, secure cookies, and refusing
 	// the keys and passwords published in the examples.
-	Environment             Environment
-	PostgresURL             string
-	HTTPAddress             string
+	Environment Environment
+	PostgresURL string
+	HTTPAddress string
+	// MetricsAddress is OPENPLAN_METRICS_ADDRESS, where the api serves its
+	// Prometheus metrics: a listener of its own, never a route on HTTPAddress,
+	// so what is in front of the api never proxies them. Empty is off.
+	MetricsAddress          string
 	TemporalAddress         string
 	TemporalNamespace       string
 	ArtifactStore           ArtifactStoreConfig
@@ -213,9 +217,19 @@ func LoadAPIConfig(getenv func(string) string) (APIConfig, error) {
 		return APIConfig{}, err
 	}
 
+	httpAddress, err := listenAddress(getenv, "HTTP_ADDRESS", DefaultHTTPAddress)
+	if err != nil {
+		return APIConfig{}, err
+	}
+	metricsAddress, err := listenAddress(getenv, "OPENPLAN_METRICS_ADDRESS", "")
+	if err != nil {
+		return APIConfig{}, err
+	}
+
 	cfg := APIConfig{
 		PostgresURL:       strings.TrimSpace(getenv("POSTGRES_URL")),
-		HTTPAddress:       optionalString(getenv, "HTTP_ADDRESS", DefaultHTTPAddress),
+		HTTPAddress:       httpAddress,
+		MetricsAddress:    metricsAddress,
 		TemporalAddress:   strings.TrimSpace(getenv("TEMPORAL_ADDRESS")),
 		TemporalNamespace: strings.TrimSpace(getenv("TEMPORAL_NAMESPACE")),
 		ArtifactStore:     artifactStore,

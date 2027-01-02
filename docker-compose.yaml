@@ -233,6 +233,10 @@ services:
         condition: service_healthy
     environment:
       HTTP_ADDRESS: ":8081"
+      # Prometheus metrics (docs/operations.md, "Metrics"), on the compose
+      # network only: no ports entry below publishes it. The metrics profile's
+      # Prometheus scrapes it.
+      OPENPLAN_METRICS_ADDRESS: ":9464"
       POSTGRES_URL: postgres://${OPENPLAN_DB_USER:-openplan}:${OPENPLAN_DB_PASSWORD:-openplan}@postgres:5432/${OPENPLAN_DB_NAME:-openplan}?sslmode=disable
       VALKEY_URL: redis://api:${VALKEY_API_PASSWORD:-api-local-only}@valkey:6379/0
       TEMPORAL_ADDRESS: temporal:7233
@@ -340,9 +344,10 @@ services:
   #
   #   docker compose --profile metrics up -d
   #
-  # cAdvisor reads every container through containerd, Prometheus scrapes it,
-  # and Grafana serves a provisioned dashboard at http://localhost:3001 grouped
-  # by Compose service, so both executor replicas sum under one name.
+  # cAdvisor reads every container through containerd, Prometheus scrapes it
+  # and the api's own metrics (docs/operations.md, "Metrics"), and Grafana
+  # serves a provisioned dashboard at http://localhost:3001 grouped by Compose
+  # service, so both executor replicas sum under one name.
   #
   # No network panels: on Docker Desktop, containerd reports PIDs from a
   # namespace cAdvisor cannot see, so per-container network counters never

@@ -124,6 +124,7 @@ func TestLoadAPIConfigAppliesDefaultsToUnsetOptionalSettings(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, ":8081", cfg.HTTPAddress)
+	assert.Equal(t, "", cfg.MetricsAddress, "metrics are off unless asked for")
 	assert.Equal(t, 45*time.Minute, cfg.TerraformTimeout)
 	assert.Equal(t, 8*time.Hour, cfg.Security.SessionAbsoluteTTL)
 	assert.Equal(t, time.Hour, cfg.Security.SessionIdleTTL)
@@ -139,6 +140,7 @@ func TestLoadAPIConfigLetsAnOptionalSettingOverrideItsDefault(t *testing.T) {
 		field       func(config.APIConfig) string
 	}{
 		{"HTTP_ADDRESS", ":9090", func(cfg config.APIConfig) string { return cfg.HTTPAddress }},
+		{"OPENPLAN_METRICS_ADDRESS", "127.0.0.1:9464", func(cfg config.APIConfig) string { return cfg.MetricsAddress }},
 		{"TEMPORAL_NAMESPACE", "openplan-prod", func(cfg config.APIConfig) string { return cfg.TemporalNamespace }},
 		{"ARTIFACT_STORE_FILESYSTEM_ROOT", "/srv/openplan/artifacts", func(cfg config.APIConfig) string { return cfg.ArtifactStore.FilesystemRoot }},
 	}
@@ -149,6 +151,21 @@ func TestLoadAPIConfigLetsAnOptionalSettingOverrideItsDefault(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.value, tc.field(cfg))
 		})
+	}
+}
+
+// An address that isn't host:port is refused by name at startup, not found out
+// from the listener's error after everything before it has started.
+// @openspec backend/operations/metrics#not-an-address
+func TestLoadAPIConfigRefusesAnAddressThatIsNotHostPort(t *testing.T) {
+	for _, name := range []string{"HTTP_ADDRESS", "OPENPLAN_METRICS_ADDRESS"} {
+		for _, value := range []string{"9464", "localhost", "http://localhost:9464"} {
+			t.Run(name+"="+value, func(t *testing.T) {
+				_, err := config.LoadAPIConfig(developmentAPIEnv().with(name, value).getenv)
+
+				assertRefused(t, err, name+" must be an address to listen on")
+			})
+		}
 	}
 }
 

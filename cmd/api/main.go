@@ -111,7 +111,9 @@ type apiDependencies struct {
 	newService           func(app.Service) *app.Service
 	newVerifier          func(context.Context, authentication.OIDCVerifierConfig) (tokenVerifier, error)
 	newAuthorization     func(context.Context, postgresPool, string) (*authorization.Authorization, error)
-	listenAndServe       func(context.Context, string, http.Handler) error
+	// listen binds an address the api serves on: the public one and, when
+	// configured, the metrics listener's.
+	listen func(context.Context, string) (net.Listener, error)
 	// dialLiveLogs connects to the Valkey the executor publishes commands'
 	// output to: the API ends each finished log's stream there.
 	dialLiveLogs func(ctx context.Context, url string) (*redis.Client, error)
@@ -183,8 +185,8 @@ func newLogger(w io.Writer, getenv func(string) string) *slog.Logger {
 //
 // The API is not only an HTTP server: since the control plane moved here it
 // also runs the Temporal worker on the control queue and the queue loop. Both
-// stop by way of the context this returns -- listenAndServe shuts the server
-// down on it, and run's deferred stopControlPlane drains the worker. Handing
+// stop by way of the context this returns -- serve shuts each server down on
+// it, and run's deferred stopControlPlane drains the worker. Handing
 // run a context.Background() instead means the process dies on SIGTERM with
 // the worker still registered, abandoning in-flight control activities until
 // Temporal times them out.
@@ -250,7 +252,7 @@ func defaultAPIDependencies() apiDependencies {
 			}
 			return authorization.New(ctx, concrete, storeName)
 		},
-		listenAndServe:     listenAndServe,
+		listen:             listen,
 		dialLiveLogs:       logsink.Dial,
 		dialLiveLogReaders: logsink.DialReaders,
 		newLiveLogSubscriber: func(reader logsink.Reader) api.LiveLogSubscriber {
@@ -389,6 +391,16 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, ownVer
 	if err := pool.Ping(ctx); err != nil {
 		return fmt.Errorf("ping postgres: %w", err)
 	}
+
+	// As soon as there is a pool to report on, so the migrations' connections
+	// count too, and a metrics port that is taken stops the start here rather
+	// than after them. Stopped before the pool closes, since defers run
+	// last-in first-out.
+	stopMetrics, err := startMetrics(ctx, cfg.MetricsAddress, deps.listen, pool)
+	if err != nil {
+		return err
+	}
+	defer stopMetrics()
 
 	if err := deps.migratePostgres(ctx, pool); err != nil {
 		return fmt.Errorf("migrate postgres: %w", err)
@@ -561,8 +573,12 @@ func runWithDependencies(ctx context.Context, getenv func(string) string, ownVer
 	stopLiveStreams := context.AfterFunc(ctx, handler.CloseLiveStreams)
 	defer stopLiveStreams()
 
-	if err := deps.listenAndServe(ctx, cfg.HTTPAddress, handler); err != nil {
-		return fmt.Errorf("listen and serve api: %w", err)
+	listener, err := deps.listen(ctx, cfg.HTTPAddress)
+	if err != nil {
+		return fmt.Errorf("listen api: %w", err)
+	}
+	if err := serve(ctx, "api", listener, handler); err != nil {
+		return fmt.Errorf("serve api: %w", err)
 	}
 
 	return nil
@@ -632,13 +648,18 @@ func startControlPlane(ctx context.Context, cfg config.APIConfig, deps apiDepend
 // fail the probe by making it late.
 const readinessTimeout = 2 * time.Second
 
-func listenAndServe(ctx context.Context, address string, handler http.Handler) error {
+// listen binds address now, in the caller, so a port that is taken fails the
+// start with its error rather than a goroutine serving on it.
+func listen(ctx context.Context, address string) (net.Listener, error) {
 	var listenConfig net.ListenConfig
-	listener, err := listenConfig.Listen(ctx, "tcp", address)
-	if err != nil {
-		return err
-	}
-	slog.InfoContext(ctx, "api listening", "address", listener.Addr().String())
+	return listenConfig.Listen(ctx, "tcp", address)
+}
+
+// serve serves handler on listener until ctx is done, then gives the requests
+// in flight 5 seconds to finish. name is the listener's in the log: the api's
+// own, or the metrics one.
+func serve(ctx context.Context, name string, listener net.Listener, handler http.Handler) error {
+	slog.InfoContext(ctx, name+" listening", "address", listener.Addr().String())
 
 	server := &http.Server{
 		Handler: handler,
@@ -655,7 +676,7 @@ func listenAndServe(ctx context.Context, address string, handler http.Handler) e
 		_ = server.Shutdown(shutdownCtx)
 	}()
 
-	err = server.Serve(listener)
+	err := server.Serve(listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
