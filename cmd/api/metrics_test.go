@@ -7,8 +7,11 @@ import (
 	"net"
 	"net/http"
 	"testing"
+	"testing/synctest"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openfga/openfga/pkg/storage/memory"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/client"
@@ -84,6 +87,64 @@ func TestRun_StopsWhenTheMetricsAddressCannotBeBound(t *testing.T) {
 
 	require.ErrorIs(t, err, errTaken)
 	assert.ErrorContains(t, err, "listen metrics")
+}
+
+// The metrics listener's stop waits for the scrape it is answering: the pool's
+// numbers stay registered until the scrape has them, and are gone once stop
+// returns.
+// @openspec backend/operations/stopping#a-scrape-is-in-flight
+func TestStartMetrics_StopUnregistersThePoolOnlyOnceTheScrapeInFlightIsAnswered(t *testing.T) {
+	pool := undialledPool(t)
+	synctest.Test(t, func(t *testing.T) {
+		listener := newPipeListener()
+		stop, err := startMetrics(t.Context(), ":9464", func(context.Context, string) (net.Listener, error) { return listener, nil }, pool)
+		require.NoError(t, err)
+		client := listener.dial(t)
+		send(t, client, "/metrics")
+		// Until the scrape is in its handler, writing an answer nobody reads
+		// yet, a stop would refuse it instead of waiting for it.
+		synctest.Wait()
+		stopped := make(chan struct{})
+
+		go func() { defer close(stopped); stop() }()
+		synctest.Wait()
+
+		select {
+		case <-stopped:
+			t.Fatal("stop returned with a scrape in flight")
+		default:
+		}
+		assert.True(t, poolMetricsRegistered(t))
+		status, body := receive(t, client)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Contains(t, body, `pgxpool_max_conns{pool="api"}`)
+		<-stopped
+		assert.False(t, poolMetricsRegistered(t))
+	})
+}
+
+// undialledPool is a pool that never connects: the collector reads its
+// counters from memory, so nothing here asks Postgres anything.
+func undialledPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool, err := pgxpool.New(t.Context(), "postgres://openplan@localhost/openplan")
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// poolMetricsRegistered says whether the default registry still has the
+// pool's numbers.
+func poolMetricsRegistered(t *testing.T) bool {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() == "pgxpool_max_conns" {
+			return true
+		}
+	}
+	return false
 }
 
 // startWithMetrics starts the api with its metrics at address, on a real pool

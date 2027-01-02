@@ -26,8 +26,9 @@ import (
 // collector would be refused by the registry, since it names the same
 // families with another label; and one pool needs one collector.
 //
-// The returned function stops the listener and unregisters the pool, so a
-// start that ends can be followed by another in the same process.
+// The returned function stops the listener, once the scrape it may be
+// answering is done, and unregisters the pool, so a start that ends can be
+// followed by another in the same process.
 func startMetrics(ctx context.Context, address string, listen func(context.Context, string) (net.Listener, error), pool postgresPool) (stop func(), err error) {
 	if address == "" {
 		return func() {}, nil
